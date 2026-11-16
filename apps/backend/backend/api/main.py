@@ -8634,6 +8634,8 @@ class LibraryBody(BaseModel):
     collection: str | None = None
     collection_id: int | None = None
     tags: list[str] | None = None
+    fast: bool = False
+    force: bool = False
 
 
 class LibraryPatch(BaseModel):
@@ -8781,7 +8783,8 @@ def get_library_resume(limit: int = 6, legacy: bool = False) -> Any:
 
 @app.post("/api/library/detect")
 async def detect_library_url(body: DetectBody) -> dict[str, Any]:
-    from backend.library.service import LibraryService
+    from urllib.parse import urlparse
+    from backend.library.service import LibraryService, as_dict, kind_for
     from backend.library.enrich import infer_kind, normalize_url
     from backend.mcp.ssrf import check_url_async, UnsafeURL
     from backend.web.reader import fetch_readable
@@ -8795,7 +8798,11 @@ async def detect_library_url(body: DetectBody) -> dict[str, Any]:
     except UnsafeURL as exc:
         raise HTTPException(400, str(exc))
 
-    kind = infer_kind(norm)
+    kind = kind_for(norm)
+    if kind == "article":
+        inferred = infer_kind(norm)
+        if inferred and inferred != "article":
+            kind = inferred
     title = ""
     thumbnail = ""
     creator = ""
@@ -8813,24 +8820,68 @@ async def detect_library_url(body: DetectBody) -> dict[str, Any]:
     except Exception:
         pass
 
+    # Compute classification confidence
+    parsed = urlparse(norm)
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+    high_confidence_hosts = {
+        "youtube.com", "youtu.be", "instagram.com", "x.com", "twitter.com",
+        "open.spotify.com", "github.com", "steampowered.com", "store.steampowered.com",
+        "rawg.io", "openlibrary.org", "books.google.com", "themoviedb.org", "imdb.com",
+    }
+    if any(h in host for h in high_confidence_hosts):
+        confidence = 0.95
+    elif any(k in path for k in ("/recipe", "/podcast", "/game", "/book", "/movie", "/place")):
+        confidence = 0.85
+    elif title:
+        confidence = 0.80
+    else:
+        confidence = 0.60
+
     service = LibraryService()
     existing = service.store.by_url(norm)
     already_saved = existing is not None and not existing["deleted_at"]
+    existing_item = as_dict(existing) if already_saved and existing is not None else None
 
+    # Smart collection suggestion based on detected kind
     lists = service.store.get_lists()
-    suggested_collection = lists[0]["title"] if lists else "General"
+    KIND_LIST_MAP = {
+        "video": ["video", "movies", "movie", "watch", "youtube"],
+        "movie": ["movies", "movie", "films", "film", "watch"],
+        "game": ["games", "gaming", "steam"],
+        "book": ["books", "reading", "to read", "read"],
+        "podcast": ["podcasts", "podcast", "audio", "listen"],
+        "music": ["music", "songs", "tracks", "audio"],
+        "recipe": ["recipes", "recipe", "cooking", "food"],
+        "place": ["places", "travel", "locations", "trips"],
+        "app": ["apps", "tools", "tech", "development"],
+    }
+    keywords = KIND_LIST_MAP.get(kind, [])
+    matched_col = None
+    for lst in lists:
+        ltitle = (lst.get("title") or "").lower()
+        if any(kw in ltitle for kw in keywords):
+            matched_col = lst.get("title")
+            break
+
+    suggested_collection = matched_col or (lists[0]["title"] if lists else "General")
 
     return {
         "url": norm,
         "canonical_url": norm,
-        "detected_kind": kind or "article",
+        "type": kind,
+        "detected_kind": kind,
+        "confidence": confidence,
         "title": title or norm,
         "thumbnail": thumbnail,
         "duration_seconds": duration,
         "creator": creator,
         "source": source,
+        "collection_suggestion": suggested_collection,
         "suggested_collection": suggested_collection,
         "already_saved": already_saved,
+        "exists": already_saved,
+        "existing_item": existing_item,
     }
 
 
@@ -9228,14 +9279,26 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                 rating=body.rating,
             )
         elif body.url and body.url.strip():
-            captured = await service.capture_url(
-                body.url,
-                kind=normalized_kind,
-                category=body.category,
-                consumed_on=body.consumed_on,
-                notes=body.notes,
-                title=body.title,
-            )
+            if body.fast:
+                captured = await service.stage_skeleton(
+                    body.url,
+                    kind=normalized_kind,
+                    category=body.category,
+                    notes=body.notes,
+                    title=body.title,
+                    tags=body.tags,
+                    force=bool(body.force),
+                )
+            else:
+                captured = await service.capture_url(
+                    body.url,
+                    kind=normalized_kind,
+                    category=body.category,
+                    consumed_on=body.consumed_on,
+                    notes=body.notes,
+                    title=body.title,
+                    force=bool(body.force),
+                )
         elif body.media_path and Path(body.media_path).is_file():
             captured = await service.capture_media_file(
                 body.media_path,
@@ -9449,6 +9512,68 @@ async def backfill_links() -> dict[str, Any]:
     from backend.library.service import LibraryService
 
     return backfill_all_links(LibraryService())
+
+
+@app.get("/api/library/events")
+async def library_events(request: Request, poll: bool = False, since: int = 0, limit: int = 50) -> Any:
+    """Live SSE stream for library save-state changes, with polling fallback."""
+    from backend.library.events import get_event_bus
+    bus = get_event_bus()
+
+    # Polling fallback: if requested via query param or JSON Accept header
+    accept = request.headers.get("accept", "")
+    if poll or ("application/json" in accept and "text/event-stream" not in accept):
+        return {"events": bus.get_events(since_id=since, limit=limit)}
+
+    return StreamingResponse(bus.stream(request), media_type="text/event-stream")
+
+
+@app.post("/api/library/captures/{job_id}/retry")
+async def retry_library_capture(job_id: str) -> dict[str, Any]:
+    """Retry a failed capture job by job_id or item_id."""
+    from backend.library.capture_jobs import get_capture_tracker, classify_failure_reason
+    from backend.library.service import LibraryService
+    from backend.jobs import store as jobs_store
+
+    tracker = get_capture_tracker()
+    rec = tracker._jobs.get(job_id)
+    url = rec.url if rec else None
+    title = rec.title if rec else None
+    item_id = rec.item_id if rec else None
+
+    if not url:
+        job = jobs_store.get(job_id)
+        if job:
+            url = job.payload.get("url")
+            title = job.payload.get("title")
+
+    if not url and job_id.isdigit():
+        item_id = int(job_id)
+        row = LibraryService().store.get(item_id)
+        if row:
+            url = row["url"]
+            title = row["title"]
+
+    if not url:
+        raise HTTPException(404, f"cannot retry capture {job_id}: no URL found")
+
+    library = LibraryService()
+    try:
+        captured = await library.capture_url(url, title=title, existing_id=item_id, force=True)
+        outcome = "duplicate" if captured.already_logged else "saved"
+        reason = "already_saved" if captured.already_logged else None
+        tracker.complete_job(job_id, outcome=outcome, item_id=captured.item["id"], reason=reason)
+        return {"status": "retried", "outcome": outcome, "item_id": captured.item["id"]}
+    except Exception as exc:
+        reason = classify_failure_reason(exc)
+        tracker.complete_job(job_id, outcome="failed", error=str(exc))
+        return {"status": "failed", "outcome": "failed", "reason": reason}
+
+
+@app.post("/api/library/{item_id}/retry")
+async def retry_library_item(item_id: int) -> dict[str, Any]:
+    """Retry a failed or incomplete library item."""
+    return await retry_library_capture(str(item_id))
 
 
 @app.get("/api/library/{item_id}")

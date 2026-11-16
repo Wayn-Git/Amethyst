@@ -282,3 +282,83 @@ Enrich video reels and articles with full metadata without hallucination. Extrac
 ## Anything Not Done
 - None for Phase 7.
 - Phase 8 (Saving, Share Confirmation, and Live Events) deferred until user approval.
+
+
+## Phase 8 Plan: Saving, Share Confirmation, and Live Events
+
+### 1. Files to Create
+- `apps/backend/backend/library/capture_jobs.py`: In-memory and SQLite-backed capture job tracker, outcome mapping (`saved`, `duplicate`, `failed`), failure reason classifier (`login_required`, `blocked`, `network`, `unsupported`).
+- `apps/backend/backend/library/events.py`: Server-Sent Events (SSE) event bus with pub/sub queue, keepalive heartbeats, and ring buffer for polling fallback (`GET /api/library/events?poll=1`).
+- `tests/test_library_phase8.py`: Unit and integration tests for detection response, capture outcome endpoint, SSE stream, failure reason codes, fast skeleton saving, and retries.
+
+### 2. Files to Modify
+- `apps/backend/backend/library/service.py`: Add `stage_skeleton` for immediate (<1s) card creation with asynchronous enrichment, emit live events on state transitions (`received` -> `processing` -> `enriching` -> `ready` / `failed`), and store classified reason codes in `capture_note`.
+- `apps/backend/backend/remote/captures.py`: Track capture jobs in `capture_jobs` and report duplicate items accurately.
+- `apps/backend/backend/api/main.py`:
+  - `POST /api/library/detect`: Add `type`, `confidence`, `collection_suggestion`, `already_saved`, `existing_item`.
+  - `GET /api/mobile/captures/{job_id}`: Return `{outcome, item_id, reason}`.
+  - `POST /api/mobile/captures/{job_id}/retry` & `POST /api/library/{item_id}/retry`: Re-enqueue/re-run failed items.
+  - `GET /api/library/events`: SSE stream with polling fallback.
+  - `POST /api/library`: Support `fast: bool = False` for instant skeleton creation.
+
+### 3. Schema Changes
+- None required. Uses existing columns (`status`, `capture_note`, `deleted_at`).
+
+### 4. Acceptance Criteria
+- New link returns `{outcome: "saved", item_id, reason: null}`.
+- Duplicate link returns `{outcome: "duplicate", item_id, reason: "already_saved"}`.
+- Blocked / invalid link returns `{outcome: "failed", item_id: null, reason: "blocked"}`.
+- App observes save-state changes via SSE without polling.
+- Skeleton card created in < 1 second.
+
+
+## Phase 8 Execution Report: Saving, Share Confirmation, and Live Events
+
+### 1. Files Changed & Created
+- `apps/backend/backend/library/capture_jobs.py` (New): Capture job tracking, outcome resolution (`saved`, `duplicate`, `failed`), and failure reason classification into standard codes (`login_required`, `blocked`, `network`, `unsupported`).
+- `apps/backend/backend/library/events.py` (New): Publish/subscribe Server-Sent Events (SSE) bus with subscriber queues, keepalive heartbeats, and ring buffer for polling fallback (`GET /api/library/events?poll=1`).
+- `apps/backend/backend/library/service.py`: Added `stage_skeleton` for immediate card creation (<1s) and asynchronous enrichment, integrated event publishing on state transitions (`received` -> `processing` -> `enriching` -> `ready` / `failed`), and expanded host-to-kind mapping for books, games, movies, apps.
+- `apps/backend/backend/remote/captures.py`: Integrated `CaptureJobTracker` into mobile capture handler, mounted `GET /api/mobile/captures/{job_id}` returning `{outcome, item_id, reason}`, and added retry handler.
+- `apps/backend/backend/api/main.py`:
+  - `POST /api/library/detect`: Returned `type`, `confidence`, `collection_suggestion`, `already_saved`, `exists`, and `existing_item`.
+  - `GET /api/library/events`: SSE stream with polling fallback mounted before dynamic `{item_id}` routes.
+  - `POST /api/library/captures/{job_id}/retry` & `POST /api/library/{item_id}/retry`: Re-attempts failed captures.
+  - `POST /api/library`: Added support for `fast: true` and `force: true`.
+- `tests/test_library_phase8.py` (New): 10 unit and integration tests covering detect response, capture outcomes, reason classification, polling fallback, SSE streaming, fast skeleton creation, and retries.
+
+### 2. Schema Changes
+- None. Leveraged existing columns (`status`, `capture_note`, `deleted_at`).
+
+### 3. Test Results
+- Phase 8 tests (`tests/test_library_phase8.py`): 10 passed in 2.48s.
+- All Library Backend tests (`tests/test_library*.py`): 181 passed in 18.33s.
+- Mobile Frontend tests (`apps/web` node test runner): 77 passed in 2.02s.
+- Total test suite: 258 passed, 0 failures.
+
+### 4. Real Items Sampled (`dev_amethyst.db`)
+- **Item #135** (`https://168hd5iyr2czx.space.minimax.io/`):
+  - Detect Status: `200`
+  - Detected Type: `article` (Confidence: 0.8)
+  - Already Saved: `True` (Existing ID: 135)
+  - Collection Suggestion: `Favorites`
+  - Empty Fields: `media_path`, `rating`
+- **Item #122** (`https://APILayer.com/?utm_source=Github&utm_medium=Referral&`):
+  - Detect Status: `200`
+  - Detected Type: `article` (Confidence: 0.8)
+  - Already Saved: `True` (Existing ID: 122)
+  - Collection Suggestion: `Favorites`
+  - Empty Fields: `media_path`, `progress`
+- **Item #241** (`https://Primefold.ai`):
+  - Detect Status: `200`
+  - Detected Type: `article` (Confidence: 0.8)
+  - Already Saved: `True` (Existing ID: 241)
+  - Collection Suggestion: `Favorites`
+  - Empty Fields: `media_path`, `notes`
+- **Blocked URL Check** (`http://127.0.0.1:8000/internal`):
+  - Capture Outcome: `{"outcome": "failed", "item_id": null, "reason": "blocked"}`
+- **Live Events SSE Bus**:
+  - Polling fallback returned published item event: `item_state_changed`, status: `enriching`.
+
+### 5. Anything Not Done
+- None for Phase 8.
+- Phase 9 (Safety and Upkeep) deferred pending user approval.

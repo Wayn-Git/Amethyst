@@ -101,6 +101,25 @@ _KIND_BY_HOST = {
     "threads.com": "post",
     "tiktok.com": "video",
     "www.tiktok.com": "video",
+    # Books
+    "openlibrary.org": "book",
+    "www.openlibrary.org": "book",
+    "books.google.com": "book",
+    "goodreads.com": "book",
+    "www.goodreads.com": "book",
+    # Games
+    "steampowered.com": "game",
+    "store.steampowered.com": "game",
+    "rawg.io": "game",
+    "www.rawg.io": "game",
+    # Movies & Shows
+    "themoviedb.org": "movie",
+    "www.themoviedb.org": "movie",
+    "imdb.com": "movie",
+    "www.imdb.com": "movie",
+    # Apps & Tools
+    "github.com": "app",
+    "www.github.com": "app",
 }
 
 #: Spotify mixes music (/track, /album, /artist) with podcasts (/show,
@@ -447,6 +466,120 @@ class LibraryService:
 
     # -- capture ---------------------------------------------------------
 
+    async def stage_skeleton(
+        self,
+        url: str,
+        *,
+        title: str | None = None,
+        kind: str | None = None,
+        category: str | None = None,
+        notes: str | None = None,
+        source_ref: str | None = None,
+        tags: list[str] | None = None,
+        force: bool = False,
+    ) -> Captured:
+        """Immediately create a lightweight skeleton card (<1s) and enrich asynchronously."""
+        from backend.library.enrich import normalize_url, infer_kind
+        from backend.mcp.ssrf import check_url_async, UnsafeURL
+        from backend.library.events import get_event_bus
+        from backend.library.capture_jobs import classify_failure_reason
+
+        raw_input = str(url or "").strip()
+        url = normalize_url(raw_input)
+        if not url:
+            raise LibraryError("a url is needed")
+
+        try:
+            await check_url_async(url)
+        except UnsafeURL as exc:
+            raise LibraryError(str(exc)) from exc
+
+        existing = None
+        if source_ref:
+            existing = self.store.by_source_ref(source_ref)
+        if existing is None:
+            existing = self.store.by_url(url)
+
+        if existing is not None and not force:
+            is_skeleton = (
+                existing["status"] in ("received", "processing", "failed")
+                or (existing["title"] == existing["url"] and not existing["text_path"] and not existing["thumbnail_path"])
+            )
+            if not is_skeleton and not existing["deleted_at"]:
+                return Captured(as_dict(existing), already_logged=True)
+            item_id = existing["id"]
+            self.store.update(
+                item_id,
+                title=(title or existing["title"] or url)[:400],
+                status="received",
+                notes=notes or existing["notes"],
+            )
+        else:
+            inferred_kind = kind or infer_kind(url, title or "")
+            if inferred_kind not in KINDS:
+                inferred_kind = "article"
+            item_id = self.store.create(
+                kind=inferred_kind,
+                title=(title or url)[:400],
+                url=url,
+                category=category,
+                notes=notes,
+                source_ref=source_ref,
+            )
+            self.store.update(item_id, status="received")
+
+        if tags:
+            try:
+                self.store.bulk_tag([item_id], tags)
+            except Exception:
+                pass
+
+        bus = get_event_bus()
+        bus.publish(
+            "item_created",
+            item_id,
+            status="received",
+            data={"item_id": item_id, "title": title or url, "url": url, "status": "received"},
+        )
+
+        async def _background_process() -> None:
+            bus.publish(
+                "item_state_changed",
+                item_id,
+                status="processing",
+                data={"item_id": item_id, "status": "processing"},
+            )
+            self.store.update(item_id, status="processing")
+            try:
+                await self.capture_url(
+                    url,
+                    kind=kind,
+                    category=category,
+                    notes=notes,
+                    title=title,
+                    source_ref=source_ref,
+                    existing_id=item_id,
+                    force=True,
+                )
+            except Exception as exc:
+                reason = classify_failure_reason(exc)
+                self.store.update(item_id, status="failed", capture_note=f"{reason}: {exc}")
+                bus.publish(
+                    "item_failed",
+                    item_id,
+                    status="failed",
+                    data={"item_id": item_id, "status": "failed", "reason": reason, "error": str(exc)},
+                )
+
+        try:
+            task = asyncio.get_running_loop().create_task(_background_process())
+            _BACKGROUND_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_TASKS.discard)
+        except RuntimeError:
+            pass
+
+        return Captured(as_dict(self.store.get(item_id)), already_logged=False)
+
     async def capture_url(
         self,
         url: str,
@@ -691,6 +824,12 @@ class LibraryService:
                     except Exception:
                         pass
                 self.store.update(item_id, **updates)
+                from backend.library.events import get_event_bus
+                bus = get_event_bus()
+                if initial_status == "enriching":
+                    bus.publish("item_state_changed", item_id, status="enriching", data={"item_id": item_id, "status": "enriching"})
+                elif initial_status == "ready":
+                    bus.publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
                 thumb_url = meta.get("thumbnail_url")
                 if thumb_url:
                     await self._save_thumb(item_id, thumb_url)
@@ -929,6 +1068,9 @@ class LibraryService:
             updates["tags"] = json.dumps([app_tag])
 
         self.store.update(item_id, **updates)
+
+        from backend.library.events import get_event_bus
+        get_event_bus().publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
 
         # Save the thumbnail to disk so the card shows an image across all websites
         if thumb_url:
@@ -1191,6 +1333,9 @@ class LibraryService:
         if duration_seconds:
             updates["duration_seconds"] = duration_seconds
         self.store.update(item_id, **updates)
+
+        from backend.library.events import get_event_bus
+        get_event_bus().publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
 
         if initial_status == "enriching":
             self._enrich_later(item_id)
@@ -1595,6 +1740,9 @@ class LibraryService:
         if app_tag:
             updates["tags"] = json.dumps([app_tag])
         self.store.update(item_id, **updates)
+
+        from backend.library.events import get_event_bus
+        get_event_bus().publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
         with contextlib.suppress(Exception):
             from backend.library.storage.sync import trigger_auto_sync
             trigger_auto_sync(item_id)

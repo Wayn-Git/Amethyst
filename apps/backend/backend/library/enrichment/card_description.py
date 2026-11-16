@@ -207,3 +207,4 @@ def build_card_description(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         description_line = description_line[:137].rsplit(" ", 1)[0] + "…"
 
     return description_line, fields
+
