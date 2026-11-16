@@ -22,7 +22,8 @@ class WaybackClient:
 
     async def get_available_snapshot(self, target_url: str) -> dict[str, Any] | None:
         """Check if an archived snapshot is available for target_url."""
-        if not is_library_provider_enabled("wayback"):
+        from backend.library.privacy import get_privacy_manager
+        if not get_privacy_manager().is_enabled("wayback") or not is_library_provider_enabled("wayback"):
             log.debug("wayback provider disabled in settings; skipping snapshot query")
             return None
 

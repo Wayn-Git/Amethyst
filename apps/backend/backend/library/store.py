@@ -1107,9 +1107,16 @@ class LibraryStore:
 
     def delete(self, item_id: int) -> bool:
         self.conn.execute("DELETE FROM library_list_members WHERE item_id = ?", (item_id,))
+        try:
+            self.conn.execute("DELETE FROM library_extracted_links WHERE item_id = ?", (item_id,))
+        except Exception:
+            pass
         cursor = self.conn.execute("DELETE FROM library_items WHERE id = ?", (item_id,))
         self.conn.commit()
         return cursor.rowcount > 0
+
+    def hard_delete(self, item_id: int) -> bool:
+        return self.delete(item_id)
 
     def reorder(self, item_ids: list[int]) -> None:
         """Set manual sort position for a sequence of item ids."""

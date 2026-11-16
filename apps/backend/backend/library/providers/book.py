@@ -37,9 +37,12 @@ class BookProvider(BaseProvider):
         clean_id = (identifier or "").strip()
         result = ProviderResult(id=clean_id, type="book", provider=self.name)
 
-        # 1. Fetch from Open Library
-        ol_res = await self.openlibrary.fetch(clean_id)
-        ol_fields = ol_res.fields
+        from backend.library.privacy import get_privacy_manager
+        privacy = get_privacy_manager()
+
+        # 1. Fetch from Open Library if enabled
+        ol_res = await self.openlibrary.fetch(clean_id) if privacy.is_enabled("openlibrary") else None
+        ol_fields = ol_res.fields if ol_res else {}
 
         # 2. Extract title or ISBN for Google Books
         gb_query = clean_id
@@ -48,8 +51,8 @@ class BookProvider(BaseProvider):
         elif "title" in ol_fields and ol_fields["title"].value:
             gb_query = str(ol_fields["title"].value)
 
-        # 3. Fetch from Google Books
-        gb_res = await self.googlebooks.fetch(gb_query) if gb_query else None
+        # 3. Fetch from Google Books if enabled
+        gb_res = await self.googlebooks.fetch(gb_query) if (gb_query and privacy.is_enabled("googlebooks")) else None
         gb_fields = gb_res.fields if gb_res else {}
 
         # 4. Merge metadata
@@ -134,8 +137,14 @@ class BookProvider(BaseProvider):
         return result
 
     async def search(self, query: str, limit: int = 5) -> list[SearchResult]:
-        """Search books prioritizing Open Library with Google Books fallback."""
-        ol_results = await self.openlibrary.search(query, limit=limit)
-        if ol_results:
-            return ol_results
-        return await self.googlebooks.search(query, limit=limit)
+        """Search books prioritizing Open Library with Google Books fallback respecting privacy."""
+        from backend.library.privacy import get_privacy_manager
+        privacy = get_privacy_manager()
+
+        if privacy.is_enabled("openlibrary"):
+            ol_results = await self.openlibrary.search(query, limit=limit)
+            if ol_results:
+                return ol_results
+        if privacy.is_enabled("googlebooks"):
+            return await self.googlebooks.search(query, limit=limit)
+        return []

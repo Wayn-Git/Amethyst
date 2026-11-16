@@ -2,7 +2,7 @@
 
 ## Summary
 
-Phases 0 through 5 completed, tested, and verified on worktree branch `feat/library-backend` and development database copy `dev_amethyst.db`. Live database `amethyst.db` and branch `main` remain completely untouched.
+Phases 0 through 9 (all 10 phases of the Library backend revamp) completed, tested, and verified on worktree branch `feat/library-backend` and development database copy `dev_amethyst.db`. Live database `amethyst.db` and branch `main` remain completely untouched.
 
 ---
 
@@ -361,4 +361,35 @@ Enrich video reels and articles with full metadata without hallucination. Extrac
 
 ### 5. Anything Not Done
 - None for Phase 8.
-- Phase 9 (Safety and Upkeep) deferred pending user approval.
+
+
+## Phase 9: Safety, Upkeep, and Link Unshortening Fixes
+
+### 1. Goals & Verification
+- **Optimistic Concurrency Control**: `GET /api/library/{item_id}` emits `ETag` header; `PATCH /api/library/{item_id}` inspects `If-Match` header (stripping weak prefixes `W/` and quotes) and returns `HTTP 412 Precondition Failed` if another device or session updated the record concurrently.
+- **Sliding-Window Rate Limiting**: `apps/backend/backend/library/rate_limiter.py` enforces sliding-window limits on `/api/library/detect` (60/min), `POST /api/library` (30/min), `/api/share/capture` (30/min), `/api/library/{item_id}/enrich` (15/min), and `/api/library/lookup` (60/min), returning `HTTP 429 Too Many Requests` with `Retry-After` header.
+- **Retention Purge and File Upkeep**: `apps/backend/backend/library/upkeep.py` implements `purge_soft_deleted(days=30)` (`POST /api/library/purge`) to permanently remove soft-deleted records older than 30 days along with unlinking orphaned Markdown files, thumbnails, and media from disk. `hard_delete_item` handles permanent filesystem unlinking.
+- **Provider Privacy Controls**: `apps/backend/backend/library/privacy.py` provides `PrivacyManager` and full capability disclosures (`PROVIDER_DISCLOSURES`). Every provider can be toggled via `PATCH /api/library/privacy/{provider}` (`GET /api/library/privacy` returns the audit report). When disabled, outbound network calls are immediately blocked with safe empty fallback states.
+- **Provider Observability**: `GET /api/library/providers/metrics` returns provider uptime, health state, and cache row statistics.
+- **Link Unshortening & Media Filtering Fix**: Shortlinks (`t.co`, `bit.ly`, `tinyurl.com`, `buff.ly`, `goo.gl`, etc.) are resolved via fast HEAD/GET to canonical external project URLs (e.g. `https://t.co/JWsZe5XAoc` → `https://chatcn.dev/docs/icons`). Internal media CDNs (`video.twimg.com`, `pbs.twimg.com`, `fbcdn.net`, etc.) and self status URLs are filtered from outbound reference links.
+- **Extractive Summary Deduplication Fix**: Extractive fallback summarization eliminates synthetic `Executive Overview:` prefixes and strictly deduplicates takeaways against the summary narrative across desktop and mobile cards.
+- **Documentation**: Updated `docs/agent-context/sections/library.md` with complete Phase 0-9 backend architecture, providers, data flow, caching, and privacy.
+
+### 2. Files Changed / Created
+- `apps/backend/backend/library/upkeep.py`: Retention purge and file garbage collection.
+- `apps/backend/backend/library/rate_limiter.py`: Sliding-window in-memory rate limiter.
+- `apps/backend/backend/library/privacy.py`: Privacy disclosures and provider toggles.
+- `apps/backend/backend/library/providers/cache.py`: Cache stats method.
+- `apps/backend/backend/library/providers/registry.py`: Privacy integration and cache stats export.
+- `apps/backend/backend/library/enrichment/links_resolver.py`: Link unshortening and media CDN filtering.
+- `apps/backend/backend/library/enrich.py` & `summarizer.py`: Extractive summary deduplication.
+- `apps/backend/backend/api/main.py`: Concurrency 412, rate limiters, purge, privacy, and metrics endpoints.
+- `docs/agent-context/sections/library.md`: Central library backend agent documentation.
+- `tests/test_library_phase9.py`: 10 comprehensive tests.
+- `tests/conftest.py`: Autouse fixtures for rate limiter and privacy manager isolation.
+
+### 3. Test Results
+- `tests/test_library_phase9.py`: 10 passed.
+- All library tests: 191 passed (100% green).
+- Mobile frontend tests: 77 passed (100% green).
+- Real development database `dev_amethyst.db`: Verified all routes with live database copy. Live `amethyst.db` and `main` branch untouched.

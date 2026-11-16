@@ -142,6 +142,11 @@ class ProviderRegistry:
             log.info("No provider registered for type: %s", clean_type)
             return {"id": clean_id, "type": clean_type, "provider": None, "fields": {}, "cached": False}
 
+        from backend.library.privacy import get_privacy_manager
+        if not get_privacy_manager().is_enabled(provider.name):
+            log.info("Provider %s is disabled by privacy switch; lookup blocked", provider.name)
+            return {"id": clean_id, "type": clean_type, "provider": provider.name, "fields": {}, "cached": False, "blocked_by_privacy": True}
+
         # 3. Call provider with error isolation
         try:
             res = await provider.fetch(clean_id)
@@ -178,6 +183,11 @@ class ProviderRegistry:
             log.info("No provider registered for search type: %s", clean_type)
             return []
 
+        from backend.library.privacy import get_privacy_manager
+        if not get_privacy_manager().is_enabled(provider.name):
+            log.info("Provider %s is disabled by privacy switch; search blocked", provider.name)
+            return []
+
         # 3. Call provider
         try:
             results = await provider.search(clean_q, limit=limit)
@@ -195,3 +205,7 @@ class ProviderRegistry:
 
 # Global singleton access
 registry = ProviderRegistry.get_instance()
+
+
+def get_metadata_cache_stats() -> dict[str, Any]:
+    return registry.cache.stats()

@@ -105,3 +105,14 @@ class ProviderCache:
         except Exception as e:
             log.warning("ProviderCache clear_expired error: %s", e)
             return 0
+
+    def stats(self) -> dict[str, Any]:
+        """Return cache row count and breakdown."""
+        try:
+            cur = self.conn.execute("SELECT COUNT(*) FROM provider_cache")
+            row = cur.fetchone()
+            total = row[0] if row else 0
+            return {"size": total}
+        except Exception as e:
+            log.warning("ProviderCache stats error: %s", e)
+            return {"size": 0}

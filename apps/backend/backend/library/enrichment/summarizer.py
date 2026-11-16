@@ -179,7 +179,12 @@ class LibrarySummarizer:
             # 7. Format clean summary narrative with overview section
             summary_narrative = (parsed.get("summary") or "").strip()
             block_md = render_overview_block_markdown(overview_block)
-            full_summary = f"{summary_narrative}\n\n{block_md}".strip() if summary_narrative else block_md
+            if block_md and summary_narrative and block_md.strip().lower() in summary_narrative.lower():
+                full_summary = summary_narrative
+            elif block_md:
+                full_summary = f"{summary_narrative}\n\n{block_md}".strip() if summary_narrative else block_md
+            else:
+                full_summary = summary_narrative
 
             result = {
                 "summary": full_summary,
