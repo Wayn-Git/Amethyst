@@ -149,32 +149,43 @@ export default function PostArticleScreen({
   const summaryText = summaryParagraphs.join('\n\n')
 
   const takeaways = useMemo(() => {
-    if (Array.isArray(item.takeaways) && item.takeaways.length > 0) return item.takeaways
-    if (typeof item.takeaways === 'string' && item.takeaways.trim()) {
-      return item.takeaways
+    const normSummary = (summaryText || '').toLowerCase().trim()
+    let rawList = []
+    if (Array.isArray(item.takeaways) && item.takeaways.length > 0) {
+      rawList = item.takeaways
+    } else if (typeof item.takeaways === 'string' && item.takeaways.trim()) {
+      rawList = item.takeaways
         .split('\n')
         .map((s) => s.replace(/^[-•*]\s*|\d+\.\s*/, '').trim())
         .filter(Boolean)
-    }
-    if (item.summary) {
+    } else if (item.summary) {
       const lines = item.summary.split('\n').map((l) => l.trim()).filter(Boolean)
       const bullets = lines
         .filter((l) => /^[-•*]|\d+\./.test(l))
         .map((l) => l.replace(/^[-•*]\s*|\d+\.\s*/, '').trim())
-      if (bullets.length > 0) return bullets
-
-      const sentences = item.summary
-        .split(/(?<=[.!?])\s+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length > 15)
-      if (sentences.length > 1) return sentences.slice(0, 4)
+      if (bullets.length > 0) {
+        rawList = bullets
+      } else {
+        const sentences = item.summary
+          .split(/(?<=[.!?])\s+/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 15)
+        if (sentences.length > 1) rawList = sentences.slice(0, 4)
+      }
     }
+
+    const deduplicated = rawList.filter((t) => {
+      const clean = String(t || '').toLowerCase().trim()
+      return clean && clean !== normSummary && !normSummary.includes(clean)
+    })
+    if (deduplicated.length > 0) return deduplicated
+
     return [
       'A structured breakdown of this article will appear once enriched.',
       'Key arguments, takeaways, and referenced tools are extracted automatically.',
       'Audio synthesis and reader views are available.',
     ]
-  }, [item.takeaways, item.summary])
+  }, [item.takeaways, item.summary, summaryText])
 
   const tagList = useMemo(() => {
     if (Array.isArray(item.tags)) return item.tags.filter(Boolean)

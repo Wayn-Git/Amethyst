@@ -113,7 +113,18 @@ export function extractSummaryTldrAndDetails(rawText) {
     tldr = first.label ? `${first.label} ${first.text}` : first.text
   }
 
-  return { tldr, detailItems }
+  // Clean TL;DR of redundant prefixes
+  tldr = tldr.replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
+
+  // Deduplicate detailItems against tldr: never show the exact same sentence twice!
+  const normTldr = tldr.toLowerCase().trim()
+  const cleanDetails = detailItems.filter((item) => {
+    const itemText = (item.text || '').toLowerCase().replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
+    const fullText = (item.label ? `${item.label} ${item.text}` : item.text).toLowerCase().replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
+    return itemText !== normTldr && fullText !== normTldr
+  })
+
+  return { tldr, detailItems: cleanDetails }
 }
 
 export default function LibrarySummaryCard({

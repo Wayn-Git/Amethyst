@@ -178,10 +178,14 @@ function parseSummaryAndTakeaways(summaryRaw, explicitTakeaways) {
     }
   }
 
+  const filteredTakeaways = cleanedTakeaways.filter(
+    (t) => t.toLowerCase().trim() !== narrative.toLowerCase().trim()
+  )
+
   return {
     paragraph: narrativeParagraphs.join('\n\n'),
     paragraphs: narrativeParagraphs,
-    takeaways: cleanedTakeaways,
+    takeaways: filteredTakeaways,
   }
 }
 
