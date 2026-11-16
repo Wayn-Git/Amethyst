@@ -1102,14 +1102,18 @@ def _extractive_enrichment(
             if s not in takeaways and len(s) > 15:
                 takeaways.append(s)
 
-    if not takeaways and overview:
-        takeaways = [overview]
+    # Filter takeaways: never duplicate the overview sentence
+    norm_overview = overview.strip().lower()
+    valid_takeaways = [
+        t for t in takeaways
+        if t.strip() and t.strip().lower() != norm_overview
+    ]
 
     summary_parts = []
     if overview:
-        summary_parts.append(f'Executive Overview: {overview}')
-    if takeaways:
-        summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in takeaways[:4]))
+        summary_parts.append(overview)
+    if valid_takeaways:
+        summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in valid_takeaways[:4]))
 
     full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text[:300])
 

@@ -38,11 +38,14 @@ class MovieProvider(BaseProvider):
         clean_id = (identifier or "").strip()
         result = ProviderResult(id=clean_id, type="movie", provider=self.name)
 
-        # 1. Fetch from TMDB (details, credits, videos, watch providers, similar)
-        tmdb_res = await self.tmdb.fetch(clean_id)
-        tmdb_fields = tmdb_res.fields
+        from backend.library.privacy import get_privacy_manager
+        privacy = get_privacy_manager()
 
-        # 2. Fetch critical scores from OMDb (using imdb_id from TMDB if available, or original identifier)
+        # 1. Fetch from TMDB if enabled
+        tmdb_res = await self.tmdb.fetch(clean_id) if privacy.is_enabled("tmdb") else None
+        tmdb_fields = tmdb_res.fields if tmdb_res else {}
+
+        # 2. Fetch critical scores from OMDb if enabled
         omdb_query = ""
         if "imdb_id" in tmdb_fields and tmdb_fields["imdb_id"].value:
             omdb_query = str(tmdb_fields["imdb_id"].value)
@@ -53,7 +56,7 @@ class MovieProvider(BaseProvider):
         else:
             omdb_query = clean_id
 
-        omdb_res = await self.omdb.fetch(omdb_query) if omdb_query else None
+        omdb_res = await self.omdb.fetch(omdb_query) if (omdb_query and privacy.is_enabled("omdb")) else None
         omdb_fields = omdb_res.fields if omdb_res else {}
 
         # 3. Extract and merge attributes
@@ -171,8 +174,15 @@ class MovieProvider(BaseProvider):
         return result
 
     async def search(self, query: str, limit: int = 5) -> list[SearchResult]:
-        """Search movies prioritizing TMDB, with OMDb fallback."""
-        results = await self.tmdb.search(query, limit=limit)
+        """Search movies prioritizing TMDB, with OMDb fallback, respecting privacy switches."""
+        from backend.library.privacy import get_privacy_manager
+        privacy = get_privacy_manager()
+
+        results = []
+        if privacy.is_enabled("tmdb"):
+            results = await self.tmdb.search(query, limit=limit)
         if results:
             return results
-        return await self.omdb.search(query, limit=limit)
+        if privacy.is_enabled("omdb"):
+            return await self.omdb.search(query, limit=limit)
+        return []

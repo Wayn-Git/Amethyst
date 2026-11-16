@@ -149,6 +149,30 @@ Rules:
 - Do not search the filesystem per request; use the index.
 - Keep `capture_note` user-readable.
 
+## Providers, privacy, and metadata resolution
+
+- **Zero-Key First Architecture**: OpenLibrary (books), Steam (games), CheapShark (deals), Apple iTunes (podcasts/music), MusicBrainz (music), OpenStreetMap / Nominatim (places), Wikimedia Commons (place imagery), TheMealDB (recipes), GitHub API (apps), and Odesli (cross-platform music links) operate out of the box with zero keys required.
+- **Optional Keyed Providers**: TMDB (movies/series) works with bundled/default keys under burst throttling and 7-day caching. RAWG and OMDb are optional per-user overrides. Missing keys never block captures or fail saves.
+- **Provider Registry & Cache**: `backend/library/providers/registry.py` coordinates lookups and searches through `backend/library/providers/cache.py` (SQLite `provider_cache` table with configurable TTL and auto-purging).
+- **Privacy Controls**: `backend/library/privacy.py` provides `PrivacyManager` and full capability disclosures (`PROVIDER_DISCLOSURES`). Every provider can be toggled via `PATCH /api/library/privacy/{provider}` (`GET /api/library/privacy` returns the audit report). When disabled, outbound network calls are immediately blocked with safe empty fallback states.
+- **Provider Metrics**: `GET /api/library/providers/metrics` returns provider uptime, health state, and cache row statistics.
+
+## Link unshortening and outbound links resolver
+
+- `backend/library/enrichment/links_resolver.py` automatically follows redirect shortlinks (`t.co`, `bit.ly`, `tinyurl.com`, `buff.ly`, `goo.gl`, etc.) via fast HEAD/GET to resolve canonical destination project URLs (e.g. `t.co/JWsZe5XAoc` → `https://chatcn.dev/docs/icons`).
+- Outbound references filter internal media CDNs (`video.twimg.com`, `pbs.twimg.com`, `fbcdn.net`, etc.) and platform self-status links to ensure only real external project links appear in the Links tab and outbound references card.
+
+## Extractive summaries and grounding
+
+- Extractive fallback summarization in `backend/library/enrich.py` and `backend/library/enrichment/summarizer.py` eliminates synthetic `Executive Overview:` prefixes and strictly deduplicates takeaways against the summary narrative.
+- Entity grounding filters out hallucinated links against document text and `<known_links>`.
+
+## Safety, concurrency, and upkeep (Phase 9)
+
+- **Optimistic Concurrency Control**: `GET /api/library/{id}` emits an `ETag` header formatted from `updated_at`. `PATCH /api/library/{id}` inspects incoming `If-Match` headers (stripping weak prefixes `W/` and quotes) and raises `HTTP 412 Precondition Failed` if another device or session updated the item concurrently.
+- **Sliding-Window Rate Limiter**: `backend/library/rate_limiter.py` enforces sliding-window limits on `/api/library/detect` (60/min), `POST /api/library` (30/min), `/api/share/capture` (30/min), `/api/library/{item_id}/enrich` (15/min), and `/api/library/lookup` (60/min), raising `HTTP 429 Too Many Requests` with a standard `Retry-After` header.
+- **Retention Purge and File Upkeep**: `backend/library/upkeep.py` implements `purge_soft_deleted(days=30)` (`POST /api/library/purge`) to permanently remove soft-deleted records older than 30 days along with unlinking orphaned Markdown files, thumbnails, and media from disk. `hard_delete_item` handles complete filesystem unlinking.
+
 ## Mobile library
 
 The mobile Library lives in `apps/web/src/mobile/` and mirrors the desktop

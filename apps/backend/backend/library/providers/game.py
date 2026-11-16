@@ -40,9 +40,12 @@ class GameProvider(BaseProvider):
         clean_id = (identifier or "").strip()
         result = ProviderResult(id=clean_id, type="game", provider=self.name)
 
-        # 1. Fetch Steam data
-        steam_res = await self.steam.fetch(clean_id)
-        steam_fields = steam_res.fields
+        from backend.library.privacy import get_privacy_manager
+        privacy = get_privacy_manager()
+
+        # 1. Fetch Steam data if enabled
+        steam_res = await self.steam.fetch(clean_id) if privacy.is_enabled("steam") else None
+        steam_fields = steam_res.fields if steam_res else {}
 
         # 2. Determine title or query for RAWG and CheapShark
         title = ""
@@ -51,13 +54,13 @@ class GameProvider(BaseProvider):
         elif not clean_id.isdigit():
             title = clean_id
 
-        # 3. Fetch from RAWG (similar games, console platforms, scores)
-        rawg_res = await self.rawg.fetch(title or clean_id) if (title or clean_id) else None
+        # 3. Fetch from RAWG if enabled
+        rawg_res = await self.rawg.fetch(title or clean_id) if ((title or clean_id) and privacy.is_enabled("rawg")) else None
         rawg_fields = rawg_res.fields if rawg_res else {}
 
-        # 4. Fetch deals from CheapShark
+        # 4. Fetch deals from CheapShark if enabled
         cheapshark_res = None
-        if title:
+        if title and privacy.is_enabled("cheapshark"):
             cheapshark_res = await self.cheapshark.fetch(title)
         cheapshark_fields = cheapshark_res.fields if cheapshark_res else {}
 
@@ -155,11 +158,18 @@ class GameProvider(BaseProvider):
         return result
 
     async def search(self, query: str, limit: int = 5) -> list[SearchResult]:
-        """Search games across Steam, RAWG, and CheapShark."""
-        steam_results = await self.steam.search(query, limit=limit)
-        if steam_results:
-            return steam_results
-        rawg_results = await self.rawg.search(query, limit=limit)
-        if rawg_results:
-            return rawg_results
-        return await self.cheapshark.search(query, limit=limit)
+        """Search games across Steam, RAWG, and CheapShark respecting privacy switches."""
+        from backend.library.privacy import get_privacy_manager
+        privacy = get_privacy_manager()
+
+        if privacy.is_enabled("steam"):
+            steam_results = await self.steam.search(query, limit=limit)
+            if steam_results:
+                return steam_results
+        if privacy.is_enabled("rawg"):
+            rawg_results = await self.rawg.search(query, limit=limit)
+            if rawg_results:
+                return rawg_results
+        if privacy.is_enabled("cheapshark"):
+            return await self.cheapshark.search(query, limit=limit)
+        return []

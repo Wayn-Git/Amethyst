@@ -227,3 +227,4 @@ def test_retry_failed_capture_job(db, monkeypatch):
     assert data["status"] == "retried"
     assert data["outcome"] == "saved"
     assert data["item_id"] is not None
+

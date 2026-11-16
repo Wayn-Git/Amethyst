@@ -129,3 +129,4 @@ class LibraryEventBus:
 
 def get_event_bus() -> LibraryEventBus:
     return LibraryEventBus.get_instance()
+

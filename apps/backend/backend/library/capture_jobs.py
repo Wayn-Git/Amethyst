@@ -172,3 +172,4 @@ class CaptureJobTracker:
 
 def get_capture_tracker() -> CaptureJobTracker:
     return CaptureJobTracker.get_instance()
+

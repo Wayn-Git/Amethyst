@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -8713,6 +8713,14 @@ class MergeListsBody(BaseModel):
     type: str = "tag"
 
 
+class PurgeBody(BaseModel):
+    days: int = 30
+
+
+class PrivacyToggleBody(BaseModel):
+    enabled: bool
+
+
 _webp_thumb_cache: dict[int, str] = {}
 
 def get_item_webp_thumb(item_id: int, thumb_path: str | None = None) -> str | None:
@@ -8784,10 +8792,13 @@ def get_library_resume(limit: int = 6, legacy: bool = False) -> Any:
 @app.post("/api/library/detect")
 async def detect_library_url(body: DetectBody) -> dict[str, Any]:
     from urllib.parse import urlparse
+    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.service import LibraryService, as_dict, kind_for
     from backend.library.enrich import infer_kind, normalize_url
     from backend.mcp.ssrf import check_url_async, UnsafeURL
     from backend.web.reader import fetch_readable
+
+    get_rate_limiter().enforce("detect", max_requests=60, window_seconds=60.0)
 
     raw_url = str(body.url or "").strip()
     norm = normalize_url(raw_url)
@@ -9016,8 +9027,10 @@ async def search_library_lookup(
     q: str = Query(..., description="Search query string"),
     limit: int = Query(5, ge=1, le=5),
 ) -> dict[str, Any]:
+    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.providers import registry
 
+    get_rate_limiter().enforce("lookup", max_requests=60, window_seconds=60.0)
     results = await registry.search(type, q, limit=limit)
     return {"items": results, "total": len(results), "type": type, "query": q}
 
@@ -9027,8 +9040,10 @@ async def lookup_library_item(
     type: str,
     id: str = Query(..., description="Item identifier, URL, or external ID"),
 ) -> dict[str, Any]:
+    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.providers import registry
 
+    get_rate_limiter().enforce("lookup", max_requests=60, window_seconds=60.0)
     return await registry.lookup(type, id)
 
 
@@ -9037,6 +9052,17 @@ def get_library_providers_health(provider: str | None = None) -> dict[str, Any]:
     from backend.library.providers import health_tracker
 
     return {"providers": health_tracker.get_health(provider)}
+
+
+@app.get("/api/library/providers/metrics")
+def get_library_providers_metrics() -> dict[str, Any]:
+    from backend.library.providers import health_tracker
+    from backend.library.providers.registry import get_metadata_cache_stats
+
+    return {
+        "health": health_tracker.get_health(),
+        "cache": get_metadata_cache_stats(),
+    }
 
 
 @app.get("/api/library/count")
@@ -9240,7 +9266,10 @@ async def list_library(
 
 @app.post("/api/library", status_code=201)
 async def add_library_item(body: LibraryBody) -> dict[str, Any]:
+    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.service import LibraryError, LibraryService
+
+    get_rate_limiter().enforce("capture", max_requests=30, window_seconds=60.0)
 
     service = LibraryService()
     KIND_ALIASES = {
@@ -9576,25 +9605,71 @@ async def retry_library_item(item_id: int) -> dict[str, Any]:
     return await retry_library_capture(str(item_id))
 
 
+@app.post("/api/library/purge")
+def purge_library(body: PurgeBody | None = None) -> dict[str, Any]:
+    from backend.library.upkeep import purge_soft_deleted
+
+    days = body.days if body and body.days is not None else 30
+    res = purge_soft_deleted(days=days)
+    return {"status": "ok", **res}
+
+
+@app.get("/api/library/privacy")
+def get_library_privacy() -> dict[str, Any]:
+    from backend.library.privacy import get_privacy_manager
+
+    return {"providers": get_privacy_manager().get_report()}
+
+
+@app.patch("/api/library/privacy/{provider}")
+def toggle_library_privacy(provider: str, body: PrivacyToggleBody) -> dict[str, Any]:
+    from backend.library.privacy import get_privacy_manager
+
+    mgr = get_privacy_manager()
+    mgr.set_enabled(provider, body.enabled)
+    return {"provider": provider, "enabled": body.enabled}
+
+
 @app.get("/api/library/{item_id}")
-def get_library_item(item_id: int) -> dict[str, Any]:
+def get_library_item(item_id: int, response: Response) -> dict[str, Any]:
     from backend.library.service import as_dict
     from backend.library.store import LibraryStore
 
     row = LibraryStore().get(item_id)
     if row is None:
         raise HTTPException(404, f"no library item {item_id}")
+    if row["updated_at"]:
+        response.headers["ETag"] = f'"{row["updated_at"]}"'
     return as_dict(row)
 
 
 @app.patch("/api/library/{item_id}")
-def update_library_item(item_id: int, body: LibraryPatch) -> dict[str, Any]:
+def update_library_item(
+    item_id: int,
+    body: LibraryPatch,
+    response: Response,
+    if_match: str | None = Header(default=None),
+) -> dict[str, Any]:
     from backend.library.service import as_dict
     from backend.library.store import KINDS, LibraryStore
 
     store = LibraryStore()
-    if store.get(item_id) is None:
+    row = store.get(item_id)
+    if row is None:
         raise HTTPException(404, f"no library item {item_id}")
+
+    if if_match is not None:
+        def _norm_etag(v: str) -> str:
+            val = v.strip()
+            if val.startswith("W/") or val.startswith("w/"):
+                val = val[2:].strip()
+            return val.strip('"\'')
+
+        expected = _norm_etag(str(row["updated_at"] or ""))
+        given = _norm_etag(if_match)
+        if expected != given:
+            raise HTTPException(412, "Precondition Failed: item modified by another device")
+
     fields = body.model_dump(exclude_unset=True)
     if "kind" in fields and fields["kind"] not in KINDS:
         raise HTTPException(400, f"unknown kind. One of: {', '.join(KINDS)}")
@@ -9621,7 +9696,10 @@ def update_library_item(item_id: int, body: LibraryPatch) -> dict[str, Any]:
         _library.nudge()
     except Exception:
         pass
-    return as_dict(store.get(item_id))
+    updated = store.get(item_id)
+    if updated and updated["updated_at"]:
+        response.headers["ETag"] = f'"{updated["updated_at"]}"'
+    return as_dict(updated)
 
 
 @app.get("/api/library/{item_id}/job-status")
@@ -10100,7 +10178,10 @@ async def enrich_library_item(
     body: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Say what this item is about, from the text it has. The mirror of reindex."""
+    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.service import LibraryError, LibraryService
+
+    get_rate_limiter().enforce("enrich", max_requests=15, window_seconds=60.0)
 
     provider = body.get("provider") if isinstance(body, dict) else None
     model = body.get("model") if isinstance(body, dict) else None
@@ -11244,7 +11325,10 @@ def revoke_share_token() -> dict[str, Any]:
 async def share_capture(body: ShareBody, request: Request) -> dict[str, Any]:
     """Log a URL. The only thing a share token can do."""
     from backend import share
+    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.service import LibraryError, LibraryService
+
+    get_rate_limiter().enforce("share_capture", max_requests=30, window_seconds=60.0)
 
     if not share.enabled():
         # Not a 401: an endpoint that answers differently when it is switched
