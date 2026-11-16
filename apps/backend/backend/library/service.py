@@ -2021,12 +2021,37 @@ class LibraryService:
                 if not any(mr.get("url") == r.get("url") for mr in merged_resources if isinstance(mr, dict)):
                     merged_resources.append(r)
 
+            from backend.library.enrichment.links_resolver import (
+                INTERNAL_MEDIA_DOMAINS,
+                PLATFORM_HOSTS,
+                SHORTENER_DOMAINS,
+            )
+
+            def _is_clean_resource(r: dict) -> bool:
+                u = r.get("url") or ""
+                try:
+                    host = urlparse(u).netloc.replace("www.", "").lower()
+                    if any(host.endswith(d) or host == d for d in INTERNAL_MEDIA_DOMAINS):
+                        return False
+                    if any(host.endswith(d) or host == d for d in SHORTENER_DOMAINS):
+                        return False
+                    if host in PLATFORM_HOSTS and ("/status/" in u or "/reel/" in u or "/p/" in u):
+                        return False
+                except Exception:
+                    pass
+                return True
+
+            merged_resources = [r for r in merged_resources if isinstance(r, dict) and _is_clean_resource(r)]
+
             extra_dict = _json_dict(row.get("extra_data")) or {}
             if sum_res.get("overview_block"):
                 extra_dict["overview_block"] = sum_res["overview_block"]
 
-            if sum_res.get("summary") and (not clean_summary or clean_summary == body.strip()):
+            if sum_res.get("summary") and (not clean_summary or clean_summary == body.strip() or "Executive Overview:" in clean_summary):
                 clean_summary = sum_res["summary"]
+
+            if clean_summary:
+                clean_summary = re.sub(r'^(?:Executive Overview|Quick Summary|Summary):\s*', '', clean_summary, flags=re.IGNORECASE).strip()
 
             desc_line, sum_fields = build_card_description({
                 **row,

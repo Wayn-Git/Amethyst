@@ -1132,17 +1132,32 @@ def _extractive_enrichment(
     for u in re.findall(r'https?://[^\s()<>\"\']+', body):
         if u not in urls:
             urls.append(u)
+
+    from backend.library.enrichment.links_resolver import (
+        INTERNAL_MEDIA_DOMAINS,
+        PLATFORM_HOSTS,
+        SHORTENER_DOMAINS,
+    )
+
     for u in urls[:6]:
         try:
             parsed = urlparse(u)
-            dom = parsed.netloc.replace('www.', '')
-            if dom:
-                res_list.append({
-                    'type': 'link',
-                    'name': dom,
-                    'url': u,
-                    'detail': f'Link from {dom}',
-                })
+            dom = parsed.netloc.replace('www.', '').lower()
+            if not dom:
+                continue
+            if any(dom.endswith(d) or dom == d for d in INTERNAL_MEDIA_DOMAINS):
+                continue
+            if any(dom.endswith(d) or dom == d for d in SHORTENER_DOMAINS):
+                continue
+            if dom in PLATFORM_HOSTS:
+                if not parsed.path or parsed.path in ("/", "") or "/status/" in parsed.path or "/p/" in parsed.path or "/reel/" in parsed.path:
+                    continue
+            res_list.append({
+                'type': 'link',
+                'name': dom,
+                'url': u,
+                'detail': f'Link from {dom}',
+            })
         except Exception:
             pass
 
