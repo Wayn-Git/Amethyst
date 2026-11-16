@@ -169,7 +169,7 @@ export default function BookScreen({ item, resources, onUpdate, showToast }) {
     kvRows.push([humanize(key), value])
   }
 
-  const canUpdate = item.id != null && Number.isSafeInteger(Number(item.id))
+  const canUpdate = Boolean(onUpdate && item?.id != null)
   const baseProgress = PROGRESS_STEPS.includes(item.progress) ? item.progress : 'unstarted'
   const progress = draft?.progress ?? baseProgress
   const savedNotes = typeof item.notes === 'string' ? item.notes : ''

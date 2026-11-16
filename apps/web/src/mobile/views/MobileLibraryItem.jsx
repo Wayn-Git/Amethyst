@@ -18,6 +18,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
+  const [isEnriching, setIsEnriching] = useState(false)
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '' })
 
   const showToast = (message, status = 'success') => {
@@ -52,10 +53,12 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const isFavorite = item.is_favorite || item.favorite
 
-  const handleUpdate = async (id, patch) => {
+  const handleUpdate = async (idOrPatch, maybePatch) => {
+    const patch = maybePatch !== undefined ? maybePatch : idOrPatch
+    const targetId = maybePatch !== undefined ? idOrPatch : item.id
     setItem((prev) => ({ ...prev, ...patch }))
     try {
-      await api.updateLibraryItem(id, patch)
+      await api.updateLibraryItem(targetId, patch)
     } catch (err) {
       showToast('Could not save changes', 'error')
       throw err
@@ -93,72 +96,140 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   }
 
   const handleReEnrich = async () => {
-    showToast('Enriching in background…')
+    if (isEnriching || !item?.id) return
+    setIsEnriching(true)
+    showToast('Enriching item…')
     try {
-      await api.enrichLibraryItem?.(item.id)
-    } catch {}
+      const updated = await api.enrichLibraryItem?.(item.id)
+      if (updated && updated.id) {
+        setItem(updated)
+        if (Array.isArray(updated.resources)) {
+          setResources(updated.resources)
+        }
+        showToast('Enriched successfully')
+      } else {
+        const fullItem = await api.libraryItem?.(item.id)
+        if (fullItem) {
+          setItem(fullItem)
+          if (Array.isArray(fullItem.resources)) {
+            setResources(fullItem.resources)
+          }
+        }
+        showToast('Enriched')
+      }
+    } catch (err) {
+      showToast(`Enrichment failed: ${err.message || 'Error'}`, 'error')
+    } finally {
+      setIsEnriching(false)
+    }
   }
 
   return (
-    <div style={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch', background: '#F2F2F7', color: INK, position: 'relative', paddingBottom: 100 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', background: '#F2F2F7', color: INK, position: 'relative', overflow: 'hidden' }}>
       {/* Pinned Top Bar */}
       <div
         style={{
-          position: 'sticky',
-          top: 0,
-          background: 'rgba(242,242,247,0.92)',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
+          flexShrink: 0,
+          background: '#F2F2F7',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: 'calc(env(safe-area-inset-top, 0px) + 10px) 16px 10px',
+          padding: 'calc(env(safe-area-inset-top, 0px) + 12px) 16px 8px',
           zIndex: 50,
-          borderBottom: '1px solid #ECECF0',
         }}
       >
-        <GlassIconButton label="Back" width={44} onClick={onBack}>
+        <button
+          type="button"
+          aria-label="Back"
+          className="libi-glass"
+          onClick={onBack}
+          style={{
+            width: 46,
+            height: 46,
+            borderRadius: 23,
+            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#151517',
+            cursor: 'pointer',
+          }}
+        >
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
             <path d="M15 5l-7 7 7 7" />
           </svg>
-        </GlassIconButton>
+        </button>
 
-        <span
-          style={{
-            fontSize: 15,
-            fontWeight: 700,
-            textTransform: 'uppercase',
-            letterSpacing: '0.06em',
-            color: MUTED,
-          }}
-        >
-          {screen}
-        </span>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <GlassIconButton label="Share" width={44} onClick={handleShare}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button
+            type="button"
+            aria-label="Share"
+            className="libi-glass"
+            onClick={handleShare}
+            style={{
+              width: 46,
+              height: 46,
+              borderRadius: 23,
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#151517',
+              cursor: 'pointer',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 3v12M8 7l4-4 4 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7" />
             </svg>
-          </GlassIconButton>
+          </button>
 
-          <GlassIconButton label="More actions" width={44} onClick={() => setActionMenuOpen(true)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="12" cy="5" r="2" />
-              <circle cx="12" cy="12" r="2" />
-              <circle cx="12" cy="19" r="2" />
+          <button
+            type="button"
+            aria-label="More actions"
+            className="libi-glass"
+            onClick={() => setActionMenuOpen(true)}
+            style={{
+              width: 46,
+              height: 46,
+              borderRadius: 23,
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#151517',
+              cursor: 'pointer',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="5.5" cy="12" r="1.8" />
+              <circle cx="12" cy="12" r="1.8" />
+              <circle cx="18.5" cy="12" r="1.8" />
             </svg>
-          </GlassIconButton>
+          </button>
         </div>
       </div>
 
       {/* Main Content Area */}
-      <main style={{ padding: '16px 16px 110px' }}>
+      <main
+        className="libi-scroll"
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          WebkitOverflowScrolling: 'touch',
+          scrollbarWidth: 'none',
+          msOverflowStyle: 'none',
+          padding: '4px 16px 130px',
+          boxSizing: 'border-box',
+          width: '100%',
+        }}
+      >
         <LibraryTypeDetails
           item={item}
           screen={screen}
           resources={resources}
           sourceText={item.text_content || item.notes || ''}
+          isEnriching={isEnriching}
           onUpdate={handleUpdate}
           onOpenLink={handleOpenLink}
           onReEnrich={handleReEnrich}
@@ -166,51 +237,50 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         />
       </main>
 
-      {/* Pinned Bottom Bar (Spec §1.9) */}
+      {/* Floating Bottom Bar */}
       <div
         style={{
-          position: 'fixed',
-          bottom: 0,
+          position: 'absolute',
           left: 0,
           right: 0,
-          height: 'calc(env(safe-area-inset-bottom, 0px) + 68px)',
-          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-          background: 'rgba(255,255,255,0.85)',
-          backdropFilter: 'blur(28px) saturate(200%)',
-          WebkitBackdropFilter: 'blur(28px) saturate(200%)',
-          borderTop: '1px solid #ECECF0',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
+          bottom: 0,
           paddingLeft: 16,
           paddingRight: 16,
+          paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 16px), 24px)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
           zIndex: 40,
+          pointerEvents: 'none',
         }}
       >
         <button
           type="button"
           aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+          className="libi-glass"
           onClick={handleToggleFavorite}
           style={{
-            width: 50,
-            height: 50,
-            borderRadius: 25,
-            border: '1px solid #D8D8DE',
-            background: '#fff',
+            flex: 'none',
+            width: 58,
+            height: 58,
+            borderRadius: 29,
+            border: 0,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            flexShrink: 0,
+            pointerEvents: 'auto',
+            color: '#151517',
           }}
         >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke={isFavorite ? '#F5A524' : '#151517'} strokeWidth="2" strokeLinejoin="round">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke={isFavorite ? '#F5A524' : 'currentColor'} strokeWidth="2" strokeLinejoin="round">
             <path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" />
           </svg>
         </button>
 
         <button
           type="button"
+          className="libi-glass-dark"
           onClick={() => {
             if (onAskAgent) {
               onAskAgent(item)
@@ -222,23 +292,23 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           }}
           style={{
             flex: 1,
-            height: 50,
-            borderRadius: 14,
+            height: 58,
+            borderRadius: 29,
             border: 0,
-            background: '#0B5FD9',
             color: '#fff',
-            fontSize: 16,
-            fontWeight: 700,
+            fontSize: 17,
+            fontWeight: 600,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 8,
+            gap: 10,
             cursor: 'pointer',
-            boxShadow: '0 8px 24px rgba(11,95,217,0.3)',
+            pointerEvents: 'auto',
           }}
         >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" />
+            <path d="M18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z" />
           </svg>
           Discuss with Agent
         </button>

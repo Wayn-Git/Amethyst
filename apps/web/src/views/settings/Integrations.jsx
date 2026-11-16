@@ -235,6 +235,8 @@ export default function Integrations() {
     setSavingComposio(true)
     try {
       await api.deleteComposioKey()
+      setComposioStatus({ configured: false, connected: false, active: false, has_key: false })
+      setComposioToolkits([])
       setComposioKeyDraft('')
       await loadComposio()
       toast('Composio disconnected', 'ok')
@@ -250,7 +252,8 @@ export default function Integrations() {
     setView?.('capabilities')
   }
 
-  const isComposioConnected = Boolean(composioStatus?.active || composioStatus?.configured)
+  const isComposioConfigured = Boolean(composioStatus?.configured || composioStatus?.has_key)
+  const isComposioConnected = Boolean(composioStatus?.connected || composioStatus?.active)
   const connectedToolkits = useMemo(() => {
     return composioToolkits.filter((t) => t.connected)
   }, [composioToolkits])
@@ -552,9 +555,9 @@ export default function Integrations() {
               <div className="int-provider-info">
                 <div className="int-provider-title-line">
                   <span className="int-provider-name">Composio</span>
-                  {isComposioConnected ? (
-                    <span className="int-status-pill is-active">
-                      Connected
+                  {isComposioConfigured ? (
+                    <span className={`int-status-pill ${isComposioConnected ? 'is-active' : ''}`}>
+                      {isComposioConnected ? 'Connected' : 'Key Configured'}
                     </span>
                   ) : (
                     <span className="int-status-pill is-muted">
@@ -569,7 +572,7 @@ export default function Integrations() {
             </div>
 
             <div className="int-provider-actions" style={{ marginTop: 2 }}>
-              {isComposioConnected ? (
+              {isComposioConfigured ? (
                 <>
                   <HouseButton
                     type="button"
@@ -625,7 +628,7 @@ export default function Integrations() {
           </div>
 
           {/* Manual API Key Drawer */}
-          {!isComposioConnected && showManualKey && (
+          {!isComposioConfigured && showManualKey && (
             <div className="int-edit-drawer">
               <div className="int-drawer-helper">
                 <span>Enter your Composio API key from dashboard.composio.dev:</span>

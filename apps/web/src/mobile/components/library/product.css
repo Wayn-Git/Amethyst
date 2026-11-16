@@ -52,7 +52,7 @@
 /* Title + price row */
 .pr-title-row {
   margin-top: 14px;
-  padding: 0 4px;
+  padding: 0;
 }
 
 .pr-title {
@@ -86,7 +86,7 @@
 
 /* Uppercase section label */
 .pr-label {
-  margin: 16px 4px 8px;
+  margin: 16px 0 8px;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.07em;
@@ -98,7 +98,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 16px 4px 8px;
+  margin: 16px 0 8px;
 }
 
 .pr-h2 {
@@ -262,7 +262,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px;
+  padding: 12px 16px;
 }
 
 .pr-from-tile {

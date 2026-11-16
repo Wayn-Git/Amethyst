@@ -11473,3 +11473,20 @@
   max-width: 360px;
   margin: 0 auto;
 }
+
+
+.lib-grid-card {
+  transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1);
+  will-change: transform;
+}
+.lib-grid-card:active {
+  transform: scale(0.96);
+}
+
+.lib-list-row-card {
+  transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1);
+  will-change: transform;
+}
+.lib-list-row-card:active {
+  transform: scale(0.975);
+}

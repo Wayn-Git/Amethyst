@@ -262,7 +262,7 @@ function SourceCard({ item, cover }) {
 function StatusTrio({ item, onUpdate, showToast }) {
   const [busy, setBusy] = useState(false)
   const value = STATUS_OPTIONS.some(([key]) => key === item?.progress) ? item.progress : 'unstarted'
-  const canUpdate = item?.id != null && Number.isSafeInteger(Number(item.id))
+  const canUpdate = Boolean(onUpdate && item?.id != null)
 
   const choose = async (progress) => {
     if (busy || progress === value) return

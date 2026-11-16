@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { api } from '../../../api.js'
 import { safeStorage } from '../../../lib/storage.js'
@@ -9,6 +9,7 @@ const RECENT_SEARCHES_KEY = 'amethyst.mobile.recent_searches'
 
 export default function LibrarySearchScreen({
   open = true,
+  items = [],
   onClose,
   onBack,
   onSelectItem,
@@ -19,7 +20,7 @@ export default function LibrarySearchScreen({
   const handleSelect = onSelectItem || onOpenItem
   const [query, setQuery] = useState('')
   const [activeType, setActiveType] = useState('all')
-  const [results, setResults] = useState([])
+  const [serverResults, setServerResults] = useState([])
   const [loading, setLoading] = useState(false)
   const [recentSearches, setRecentSearches] = useState([])
   const [tryTerms, setTryTerms] = useState(['design', 'ai', 'video', 'tools', 'code'])
@@ -64,11 +65,36 @@ export default function LibrarySearchScreen({
     } catch {}
   }
 
-  // Live full-text search with debounce
+  // Client-side instant tokenized search over loaded items
+  const localResults = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return []
+    const words = q.replace(/^#/, '').split(/\s+/).filter(Boolean)
+    if (!words.length) return []
+
+    return (items || []).filter((item) => {
+      if (activeType !== 'all') {
+        const k = (item.kind || '').toLowerCase()
+        if (k !== activeType.toLowerCase()) return false
+      }
+      const title = (item.title || '').toLowerCase()
+      const notes = (item.notes || item.summary || item.description || item.capture_note || item.excerpt || '').toLowerCase()
+      const tags = Array.isArray(item.tags)
+        ? item.tags.join(' ').toLowerCase()
+        : String(item.tags || '').toLowerCase()
+      const url = (item.url || '').toLowerCase()
+      const author = (item.author || item.site || '').toLowerCase()
+      const haystack = `${title} ${notes} ${tags} ${url} ${author}`
+      return words.every((w) => haystack.includes(w))
+    })
+  }, [items, query, activeType])
+
+  // Live full-text search with debounce from backend API
   useEffect(() => {
     if (!open) return
-    if (!query.trim()) {
-      setResults([])
+    const q = query.trim()
+    if (!q) {
+      setServerResults([])
       setLoading(false)
       return
     }
@@ -77,15 +103,15 @@ export default function LibrarySearchScreen({
     const timer = setTimeout(() => {
       api
         .library({
-          q: query.trim(),
+          q,
           kind: activeType === 'all' ? '' : activeType,
           limit: 100,
         })
         .then((res) => {
-          setResults(res?.items || [])
+          setServerResults(res?.items || [])
         })
         .catch(() => {
-          setResults([])
+          setServerResults([])
         })
         .finally(() => {
           setLoading(false)
@@ -95,38 +121,65 @@ export default function LibrarySearchScreen({
     return () => clearTimeout(timer)
   }, [open, query, activeType])
 
+  // Unified merged results: instant local results first, supplemented by server matches
+  const results = useMemo(() => {
+    if (!query.trim()) return []
+    const map = new Map()
+    for (const it of localResults) {
+      map.set(it.id, it)
+    }
+    for (const it of serverResults) {
+      if (!map.has(it.id)) {
+        map.set(it.id, it)
+      }
+    }
+    return Array.from(map.values())
+  }, [localResults, serverResults, query])
+
   if (!open) return null
 
   const isQueryEmpty = !query.trim()
   const isZeroResults = !isQueryEmpty && !loading && results.length === 0
 
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 16 }}
+      transition={{ type: 'spring', damping: 32, stiffness: 380, mass: 0.8 }}
       style={{
         position: 'fixed',
         inset: 0,
+        width: '100%',
+        maxWidth: '100%',
         background: '#F2F2F7',
         zIndex: 120,
         display: 'flex',
         flexDirection: 'column',
         boxSizing: 'border-box',
+        overflowX: 'hidden',
+        willChange: 'transform, opacity',
       }}
     >
-      {/* Top Search Header */}
+      {/* Top Search Header: shifted higher up to top with max(14px) and safe area */}
       <div
         style={{
-          padding: 'max(50px, env(safe-area-inset-top, 0px)) 16px 12px',
+          padding: 'max(14px, calc(env(safe-area-inset-top, 0px) + 12px)) 16px 12px',
           display: 'flex',
           alignItems: 'center',
-          gap: 10,
+          gap: 12,
           background: '#F2F2F7',
           flex: 'none',
+          width: '100%',
+          boxSizing: 'border-box',
         }}
       >
-        {/* 52pt glass search field with radius 26 */}
+        {/* 52pt glass search field with radius 26 & shrinkable minWidth: 0 */}
         <div
           style={{
             flex: 1,
+            minWidth: 0,
+            maxWidth: '100%',
             height: 52,
             borderRadius: 26,
             display: 'flex',
@@ -136,6 +189,7 @@ export default function LibrarySearchScreen({
             boxShadow: 'inset 0 0 0 1.5px #0B5FD9, 0 0 0 4px rgba(11,95,217,.14)',
             ...GLASS_STYLE,
             background: 'rgba(255,255,255,0.7)',
+            boxSizing: 'border-box',
           }}
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#636366" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flex: 'none' }}>
@@ -154,6 +208,8 @@ export default function LibrarySearchScreen({
             placeholder="Search your library"
             style={{
               flex: 1,
+              minWidth: 0,
+              width: '100%',
               border: 0,
               outline: 'none',
               background: 'transparent',
@@ -173,6 +229,7 @@ export default function LibrarySearchScreen({
                 color: '#8E8E93',
                 cursor: 'pointer',
                 display: 'flex',
+                flexShrink: 0,
               }}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -182,7 +239,7 @@ export default function LibrarySearchScreen({
           )}
         </div>
 
-        {/* Cancel button that stays inside screen */}
+        {/* Cancel button that stays securely inside the screen */}
         <button
           type="button"
           onClick={handleClose}
@@ -194,7 +251,8 @@ export default function LibrarySearchScreen({
             fontWeight: 600,
             padding: '0 4px',
             cursor: 'pointer',
-            flex: 'none',
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
           }}
         >
           Cancel
@@ -482,6 +540,6 @@ export default function LibrarySearchScreen({
           </div>
         )}
       </div>
-    </div>
+    </motion.div>
   )
 }

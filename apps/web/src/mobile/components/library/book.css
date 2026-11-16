@@ -120,7 +120,7 @@
 
 /* Uppercase section label */
 .bk-label {
-  margin: 16px 4px 8px;
+  margin: 16px 0 8px;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.07em;
@@ -130,7 +130,7 @@
 
 .bk-h2 {
   margin: 0;
-  font-size: 22px;
+  fontSize: 22px;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: #151517;
@@ -140,7 +140,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 16px 4px 8px;
+  margin: 16px 0 8px;
 }
 
 /* Status trio — h48 r24 */
@@ -267,7 +267,7 @@
 
 /* Key-value details */
 .bk-kv-card {
-  padding: 4px 20px;
+  padding: 4px 16px;
 }
 
 .bk-kv {
@@ -363,7 +363,7 @@
   display: block;
   width: 100%;
   min-height: 132px;
-  padding: 18px 20px;
+  padding: 14px 16px;
   border: 0;
   outline: 0;
   background: transparent;

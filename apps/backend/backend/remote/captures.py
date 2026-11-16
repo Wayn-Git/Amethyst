@@ -30,8 +30,10 @@ class Capture(BaseModel):
     @model_validator(mode="after")
     def content(self):
         from urllib.parse import urlsplit
-        if not self.title.strip() or not (self.text.strip() or self.url.strip()):
-            raise ValueError("A title and text or URL are required")
+        if not self.title.strip():
+            raise ValueError("A title is required")
+        if not self.text.strip() and not self.url.strip():
+            self.text = self.title.strip()
         if self.url and urlsplit(self.url).scheme not in {"http", "https"}:
             raise ValueError("Only HTTP and HTTPS links can be captured")
         return self

@@ -1779,6 +1779,8 @@ class LibraryService:
             clean_summary = result.summary
             if not clean_summary and not result.note and text_source not in ("none", "") and body.strip() and 10 <= len(body.strip()) <= 400:
                 clean_summary = body.strip()
+            if not clean_summary and row.get("summary"):
+                clean_summary = row.get("summary")
 
             update_fields = {
                 "status": "ready",

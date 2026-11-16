@@ -222,8 +222,8 @@ export function JumpBackInCard({ item, onClick }) {
   }, [item, kind, progressText])
 
   return (
-    <motion.div
-      whileTap={{ scale: 0.98 }}
+    <div
+      className="lb-jump-card"
       onClick={() => onClick(item)}
       style={{
         flex: 'none',
@@ -242,6 +242,9 @@ export function JumpBackInCard({ item, onClick }) {
         overflow: 'hidden',
         boxShadow: 'none',
         scrollSnapAlign: 'start',
+        touchAction: 'pan-x pan-y',
+        willChange: 'transform',
+        transform: 'translateZ(0)',
       }}
     >
       {/* Background Media Thumbnail with screen blend + top mask so bottom stays clean */}
@@ -298,12 +301,13 @@ export function JumpBackInCard({ item, onClick }) {
             display: 'flex',
             alignItems: 'center',
             flex: 'none',
+            cursor: 'pointer',
           }}
         >
           Resume
         </span>
       </div>
-    </motion.div>
+    </div>
   )
 }
 
@@ -337,7 +341,7 @@ export default function LibraryListView({
 
   const handleTouchStart = (e) => {
     // If inside horizontal scroller, never pull
-    if (e.target.closest('[data-horizontal-scroll], .jump-carousel, [style*="overflow-x"], [style*="overflowX"]')) {
+    if (e.target.closest('[data-horizontal-scroll], .jump-carousel, .lb-jump-row, .lb-jump-card, [style*="overflow-x"], [style*="overflowX"]')) {
       touchTrackRef.current = null
       return
     }
@@ -535,7 +539,7 @@ export default function LibraryListView({
 
       {/* Section: Jump back in matching Main.dc.html - full bleed across phone screen */}
       {items.length > 0 && realResume && realResume.length > 0 && (
-        <div style={{ margin: '0 -16px 14px' }}>
+        <div style={{ margin: '0 -16px 14px', width: 'calc(100% + 32px)', boxSizing: 'border-box' }}>
           <div
             style={{
               padding: '0 16px',
@@ -577,6 +581,7 @@ export default function LibraryListView({
 
           <div
             data-horizontal-scroll="true"
+            className="jump-carousel lb-jump-row"
             onScroll={(e) => {
               const idx = Math.round(e.currentTarget.scrollLeft / 312)
               setActiveJumpIndex(Math.max(0, Math.min(idx, realResume.length - 1)))
@@ -586,7 +591,8 @@ export default function LibraryListView({
               gap: 12,
               overflowX: 'auto',
               WebkitOverflowScrolling: 'touch',
-              scrollSnapType: 'x mandatory',
+              touchAction: 'pan-x pan-y',
+              scrollSnapType: 'x proximity',
               scrollPadding: '0 16px',
               padding: '0 16px 8px',
               scrollbarWidth: 'none',
@@ -597,8 +603,6 @@ export default function LibraryListView({
             {realResume.map((item) => (
               <JumpBackInCard key={item.id} item={item} onClick={() => handleItemClick?.(item)} />
             ))}
-            {/* Trailing spacer so right padding matches left padding on scroll */}
-            <div style={{ width: 16, minWidth: 16, height: 1, flex: '0 0 16px', pointerEvents: 'none' }} />
           </div>
 
           {/* Dots Indicator */}
@@ -612,7 +616,8 @@ export default function LibraryListView({
                     height: 7,
                     borderRadius: 4,
                     background: i === activeJumpIndex ? INK : '#C7C7CC',
-                    transition: 'all 0.2s ease',
+                    transition: 'width 0.25s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s ease',
+                    willChange: 'width, background-color',
                   }}
                 />
               ))}

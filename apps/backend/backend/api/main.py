@@ -8629,7 +8629,11 @@ class LibraryBody(BaseModel):
     favorite: int | bool | None = None
     latitude: float | None = None
     longitude: float | None = None
+    location: str | None = None
     extra_data: dict | None = None
+    collection: str | None = None
+    collection_id: int | None = None
+    tags: list[str] | None = None
 
 
 class LibraryPatch(BaseModel):
@@ -8650,7 +8654,11 @@ class LibraryPatch(BaseModel):
     favorite: int | bool | None = None
     latitude: float | None = None
     longitude: float | None = None
+    location: str | None = None
     extra_data: dict | None = None
+    collection: str | None = None
+    collection_id: int | None = None
+    tags: list[str] | None = None
     deleted_at: str | None = None
     position: int | None = None
     remind_at: str | None = None
@@ -9065,13 +9073,37 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         }.items()
         if value is not None
     }
-    if follow_up and captured and captured.item and captured.item.get("id"):
-        try:
-            service.store.update(captured.item["id"], **follow_up)
-            from backend.library.service import as_dict as _as_dict
-            captured.item = _as_dict(service.store.get(captured.item["id"]))
-        except Exception as exc:
-            log.warning("library follow-up fields not applied: %s", exc)
+    if captured and captured.item and captured.item.get("id"):
+        item_id = captured.item["id"]
+        if follow_up:
+            try:
+                service.store.update(item_id, **follow_up)
+            except Exception as exc:
+                log.warning("library follow-up fields not applied: %s", exc)
+        if body.tags:
+            try:
+                service.store.bulk_tag([item_id], body.tags)
+            except Exception as exc:
+                log.warning("library tags not applied: %s", exc)
+        if body.collection_id:
+            try:
+                service.store.add_list_member(body.collection_id, item_id=item_id)
+            except Exception as exc:
+                log.warning("library collection_id not applied: %s", exc)
+        elif body.collection and body.collection.strip() and body.collection.strip().lower() != "default":
+            try:
+                col_name = body.collection.strip()
+                existing_lists = service.store.get_lists(include_empty=True)
+                matched_col = next((l for l in existing_lists if l["title"].lower() == col_name.lower()), None)
+                if matched_col:
+                    service.store.add_list_member(matched_col["id"], item_id=item_id)
+                else:
+                    new_lid = service.store.create_list(col_name)
+                    service.store.add_list_member(new_lid, item_id=item_id)
+            except Exception as exc:
+                log.warning("library collection not applied: %s", exc)
+        from backend.library.service import as_dict as _as_dict
+        captured.item = _as_dict(service.store.get(item_id), store=service.store)
     with contextlib.suppress(Exception):
         _library.nudge()
     if captured and captured.item and captured.item.get("id"):
@@ -9105,6 +9137,8 @@ class UpdateListBody(BaseModel):
     title: str | None = None
     description: str | None = None
     icon: str | None = None
+    is_favorite: int | bool | None = None
+    favorite: int | bool | None = None
 
 
 class AddListMemberBody(BaseModel):
@@ -9133,11 +9167,13 @@ async def create_library_list(body: CreateListBody) -> dict[str, Any]:
 async def update_library_list(list_id: int, body: UpdateListBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
+    is_fav = body.is_favorite if body.is_favorite is not None else body.favorite
     updated = LibraryService().store.update_list(
         list_id=list_id,
         title=body.title,
         description=body.description,
         icon=body.icon,
+        is_favorite=is_fav,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="List not found or nothing updated")
@@ -9243,6 +9279,15 @@ def update_library_item(item_id: int, body: LibraryPatch) -> dict[str, Any]:
         if column in fields:
             fields[column] = json.dumps(fields[column])
     store.update(item_id, **fields)
+    try:
+        from backend.library.storage.sync import trigger_auto_sync
+        trigger_auto_sync(item_id)
+    except Exception:
+        pass
+    try:
+        _library.nudge()
+    except Exception:
+        pass
     return as_dict(store.get(item_id))
 
 
@@ -9477,6 +9522,133 @@ def cancel_library_sync() -> dict[str, Any]:
     engine = LibrarySyncEngine()
     engine.cancel()
     return {"status": "cancelling", **engine.get_status()}
+
+
+class LibraryKeysUpdateRequest(BaseModel):
+    composio_api_key: str | None = None
+    gemini_api_key: str | None = None
+
+
+def _get_library_keys_status() -> dict[str, Any]:
+    from backend import secrets
+    from backend.mcp.composio_service import composio_service
+
+    composio_configured = composio_service.is_configured()
+    composio_status = composio_service.get_status() if composio_configured else {"connected": False, "active": False}
+
+    gemini_key = (
+        secrets.get_secret("amethyst/google")
+        or os.environ.get("GEMINI_API_KEY", "").strip()
+        or ""
+    )
+    from backend.config import configured_providers
+    from backend.provider_catalogue import preset as find_preset
+
+    providers = configured_providers()
+    google_cfg = providers.get("google") or providers.get("gemini")
+    google_preset = find_preset("google")
+    model_name = (
+        (getattr(google_cfg, "default_model", None) if google_cfg else None)
+        or (google_preset.default_model if google_preset else None)
+        or "gemini-2.0-flash"
+    )
+
+    return {
+        "composio": {
+            "configured": bool(composio_configured),
+            "connected": bool(composio_status.get("connected")),
+            "key_mode": composio_status.get("key_mode") or getattr(composio_service, "_key_mode", None),
+            "connected_count": composio_status.get("connected_count", 0),
+            "error": composio_status.get("error"),
+        },
+        "gemini": {
+            "configured": bool(gemini_key),
+            "provider": "google",
+            "model": model_name,
+        },
+    }
+
+
+@app.get("/api/library/keys")
+def get_library_keys() -> dict[str, Any]:
+    """Retrieve configuration status for library keys (Composio and Gemini)."""
+    return _get_library_keys_status()
+
+
+@app.post("/api/library/keys")
+async def update_library_keys(body: LibraryKeysUpdateRequest) -> dict[str, Any]:
+    """Configure or update Composio and Gemini keys for Library and sync operations."""
+    from backend import secrets
+    from backend.capabilities import CapabilityService, Kind
+    from backend.mcp.composio_service import composio_service, sanitize_composio_key
+
+    if body.composio_api_key is not None:
+        raw_comp = body.composio_api_key.strip()
+        if raw_comp:
+            clean_comp = sanitize_composio_key(raw_comp)
+            valid, err = composio_service.validate_api_key(clean_comp)
+            if not valid:
+                raise HTTPException(status_code=400, detail=err or "Invalid Composio API key")
+            if not composio_service.set_api_key(clean_comp):
+                raise HTTPException(status_code=400, detail="Failed to store Composio API key")
+            CapabilityService().set_enabled(Kind.CONNECTOR, "composio", True)
+            try:
+                await _apply_connector("composio", True)
+            except Exception:
+                pass
+        else:
+            composio_service.delete_api_key()
+            CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
+            try:
+                await _apply_connector("composio", False)
+            except Exception:
+                pass
+
+    if body.gemini_api_key is not None:
+        raw_gem = body.gemini_api_key.strip()
+        if raw_gem:
+            secrets.set_secret("amethyst/google", raw_gem)
+            os.environ["GEMINI_API_KEY"] = raw_gem
+            try:
+                from backend.config import add_provider, configured_providers
+                from backend.provider_catalogue import entry_for, preset as find_preset
+
+                if "google" not in configured_providers():
+                    p = find_preset("google")
+                    if p:
+                        add_provider(entry_for(p))
+            except Exception as exc:
+                log.warning("Could not auto-register google preset: %s", exc)
+        else:
+            secrets.delete_secret("amethyst/google")
+            os.environ.pop("GEMINI_API_KEY", None)
+
+    return _get_library_keys_status()
+
+
+@app.delete("/api/library/keys/{key_name}")
+async def delete_library_key(key_name: str) -> dict[str, Any]:
+    """Remove a library key (composio or gemini)."""
+    from backend import secrets
+    from backend.capabilities import CapabilityService, Kind
+    from backend.mcp.composio_service import composio_service
+
+    norm = key_name.lower().strip()
+    if norm in ("composio", "composio_api_key"):
+        composio_service.delete_api_key()
+        CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
+        try:
+            await _apply_connector("composio", False)
+        except Exception:
+            pass
+    elif norm in ("gemini", "google", "gemini_api_key"):
+        secrets.delete_secret("amethyst/google")
+        os.environ.pop("GEMINI_API_KEY", None)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown key type '{key_name}'")
+
+    return _get_library_keys_status()
+
 
 
 

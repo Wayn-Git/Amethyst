@@ -204,7 +204,7 @@ export default function MovieScreen({ item, resources, onUpdate, showToast }) {
     .map(([key, value]) => [humanize(key), value])
   if (entity.rating) kvRows.push(['Score', String(entity.rating)])
 
-  const canUpdate = item.id != null && Number.isSafeInteger(Number(item.id))
+  const canUpdate = Boolean(onUpdate && item?.id != null)
   const baseProgress = PROGRESS_STEPS.includes(item.progress) ? item.progress : 'unstarted'
   const ratingValue = item.rating == null ? null : Number(item.rating)
   const baseRating = ratingValue != null && Number.isFinite(ratingValue)

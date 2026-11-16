@@ -122,7 +122,7 @@ export function ItemActionBar({
         display: 'flex',
         alignItems: 'center',
         gap: 12,
-        zIndex: 40,
+        zIndex: 130,
         pointerEvents: 'auto',
       }}
     >
@@ -146,9 +146,20 @@ export function ItemActionBar({
           ...GLASS_STYLE,
         }}
       >
-        <svg width="24" height="24" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <motion.svg
+          animate={isFavorite ? { scale: [1, 1.35, 1], rotate: [0, 15, -10, 0] } : { scale: 1 }}
+          transition={{ type: 'spring', stiffness: 500, damping: 20 }}
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill={isFavorite ? '#F5A524' : 'none'}
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-        </svg>
+        </motion.svg>
       </motion.button>
 
       {/* 58pt Dark Glass Pill "Discuss with Agent" */}
@@ -440,13 +451,15 @@ export function getCardDescription(item) {
   const raw = item.description || item.summary || item.capture_note || item.notes || item.excerpt || ''
   if (!raw) return ''
   const clean = String(raw)
-    .replace(/^[#*-\s]+/, '')
+    .replace(/^Executive Overview:\s*/i, '')
+    .replace(/^Quick Summary:\s*/i, '')
+    .replace(/^Summary:\s*/i, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
+    .replace(/^[#*\-•\s]+/, '')
     .replace(/\n+/g, ' ')
-    .replace(/^Executive Overview:\s*/i, '')
     .trim()
   if (!clean) return ''
   return clean.length > 70 ? `${clean.slice(0, 70)}...` : clean
@@ -495,8 +508,8 @@ export function ListRowCard({
   }, [item.duration_text, item.duration_seconds])
 
   return (
-    <motion.div
-      whileTap={{ scale: 0.98 }}
+    <div
+      className="lib-list-row-card"
       onClick={multiSelect ? onSelectToggle : onClick}
       onContextMenu={(e) => {
         if (onLongPress) {
@@ -517,6 +530,8 @@ export function ListRowCard({
         cursor: 'pointer',
         position: 'relative',
         boxSizing: 'border-box',
+        willChange: 'transform',
+        transform: 'translateZ(0)',
       }}
     >
       {multiSelect && (
@@ -532,12 +547,25 @@ export function ListRowCard({
             alignItems: 'center',
             justifyContent: 'center',
             color: '#FFFFFF',
+            transition: 'background 0.2s ease, border-color 0.2s ease',
           }}
         >
           {selected && (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+            <motion.svg
+              initial={{ scale: 0, rotate: -20 }}
+              animate={{ scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 600, damping: 24 }}
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M5 12.5l4.5 4.5L19 7.5" />
-            </svg>
+            </motion.svg>
           )}
         </span>
       )}
@@ -731,7 +759,7 @@ export function ListRowCard({
           </div>
         )}
       </div>
-    </motion.div>
+    </div>
   )
 }
 
@@ -753,7 +781,7 @@ export function BottomSheet({
             position: 'fixed',
             inset: 0,
             background: 'rgba(0,0,0,.45)',
-            zIndex: 100,
+            zIndex: 150,
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'flex-end',
@@ -769,10 +797,18 @@ export function BottomSheet({
             role="dialog"
             aria-modal="true"
             aria-label={label || headTitle}
+            drag="y"
+            dragConstraints={{ top: 0 }}
+            dragElastic={{ top: 0.05, bottom: 0.7 }}
+            onDragEnd={(_e, info) => {
+              if (info.offset.y > 100 || info.velocity.y > 300) {
+                onClose?.()
+              }
+            }}
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
-            transition={{ type: 'spring', stiffness: 380, damping: 36 }}
+            transition={{ type: 'spring', damping: 32, stiffness: 360, mass: 0.8 }}
             style={{
               width: '100%',
               maxHeight: '92vh',
@@ -787,6 +823,9 @@ export function BottomSheet({
               boxSizing: 'border-box',
               paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 20px)',
               overflow: 'hidden',
+              willChange: 'transform',
+              transform: 'translateZ(0)',
+              touchAction: 'pan-y',
             }}
           >
             {grabber && (

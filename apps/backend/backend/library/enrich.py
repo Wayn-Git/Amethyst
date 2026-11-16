@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 #: not something to be summarised.
 MIN_ENRICHABLE_CHARS = 15
 MAX_ENRICH_CHARS = 24_000
-ENRICH_TIMEOUT = 30.0
+ENRICH_TIMEOUT = 12.0
 #: Nobody is waiting on this, so it walks further than a turn would. The journal's
 #: reasoning, unchanged.
 BACKGROUND_FALLBACK_LINKS = 4
@@ -1041,6 +1041,118 @@ def _refusal(text: str, text_source: str | None) -> str | None:
 
 
 
+def _clean_text_line(s: str) -> str:
+    s = re.sub(r'\!\[.*?\]\(.*?\)', '', s)
+    s = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', s)
+    s = re.sub(r'https?://[^\s]+', '', s)
+    s = re.sub(r'<[^>]+>', '', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def _extractive_enrichment(
+    body: str,
+    title: str,
+    kind: str,
+    known_urls: list[str] | None = None,
+) -> Enrichment | None:
+    """Extract key takeaways, summary overview, tags, and resources directly from body text."""
+    if not body or len(body.strip()) < 15:
+        return None
+    noise = (
+        'cookie', 'privacy policy', 'terms of service', 'all rights reserved',
+        'sign in', 'log in', 'subscribe', 'download app', 'share on',
+        'oops, content does not exist', 'view comments', 'views', 'likes', 'shares',
+        'estimated video earnings', 'dark mode', 'get e-mail', 'unfortunately, an error occurred',
+        'do you want to delete', 'do you want to stop', 'report it', 'thanks for reporting',
+        'my lists', 'saved search history', 'stories (0)', 'profiles (0)', 'downloaded (0)',
+        'enter duration', 'maximum is 5 minutes', 'please wait', 'ready for download',
+        'file will be automatically deleted', 'file does not exist',
+    )
+    raw_lines = body.splitlines()
+    clean_lines = []
+    for line in raw_lines:
+        cl = _clean_text_line(line)
+        if len(cl) > 15 and not any(n in cl.lower() for n in noise):
+            clean_lines.append(cl)
+
+    if not clean_lines:
+        clean_lines = [_clean_text_line(title)]
+
+    clean_text = ' '.join(clean_lines)
+    sentences = [
+        s.strip()
+        for s in re.split(r'(?<=[.!?])\s+', clean_text)
+        if len(s.strip()) > 20 and not any(n in s.lower() for n in noise)
+    ]
+
+    overview = ''
+    if sentences:
+        overview = ' '.join(sentences[:2])
+    elif clean_lines:
+        overview = clean_lines[0]
+
+    takeaways = []
+    for line in clean_lines:
+        if re.match(r'^[-*•\d+.]\s+', line):
+            cleaned = re.sub(r'^[-*•\d+.]\s+', '', line).strip()
+            if len(cleaned) > 15 and cleaned not in takeaways:
+                takeaways.append(cleaned)
+    if len(takeaways) < 2 and len(sentences) > 2:
+        for s in sentences[2:6]:
+            if s not in takeaways and len(s) > 15:
+                takeaways.append(s)
+
+    if not takeaways and overview:
+        takeaways = [overview]
+
+    summary_parts = []
+    if overview:
+        summary_parts.append(f'Executive Overview: {overview}')
+    if takeaways:
+        summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in takeaways[:4]))
+
+    full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text[:300])
+
+    tags = []
+    lower_text = (title + ' ' + clean_text).lower()
+    for topic in CANONICAL_TOPICS:
+        if topic in lower_text and topic not in tags:
+            tags.append(topic)
+            if len(tags) >= 3:
+                break
+    if not tags:
+        tags = [kind] if kind in CANONICAL_TOPICS else ['general']
+
+    res_list = []
+    urls = list(known_urls or [])
+    for u in re.findall(r'https?://[^\s()<>\"\']+', body):
+        if u not in urls:
+            urls.append(u)
+    for u in urls[:6]:
+        try:
+            parsed = urlparse(u)
+            dom = parsed.netloc.replace('www.', '')
+            if dom:
+                res_list.append({
+                    'type': 'link',
+                    'name': dom,
+                    'url': u,
+                    'detail': f'Link from {dom}',
+                })
+        except Exception:
+            pass
+
+    return Enrichment(
+        category=infer_category(res_list, tags, kind=kind),
+        summary=full_summary,
+        tags=tuple(tags),
+        resources=tuple(res_list),
+        note=None,
+        provider='local',
+        model='extractive',
+    )
+
+
 async def enrich_text(
     text: str,
     *,
@@ -1124,11 +1236,17 @@ async def enrich_text(
                     note=None if clean_fallback else "the text was too brief to extract further insights from.",
                 )
             if is_explicit:
-                # Explicit model requested by user failed or returned note: never substitute random models
+                if res.note:
+                    extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+                    if extractive and extractive.summary:
+                        return extractive
                 return res
         except Exception as exc:
             log.warning("explicit enrichment model %s:%s failed: %s", target_provider, target_model, exc)
             if is_explicit:
+                extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+                if extractive and extractive.summary:
+                    return extractive
                 return Enrichment(
                     note=f"Model {target_provider}:{target_model} failed: {exc}",
                     provider=target_provider,
@@ -1140,6 +1258,9 @@ async def enrich_text(
     if not links:
         links = default_chain(tier="fast", limit=BACKGROUND_FALLBACK_LINKS)
     if not links:
+        extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+        if extractive and extractive.summary:
+            return extractive
         return Enrichment(
             note="no model is configured, so there is no summary. The text above is"
             " what was actually said."
@@ -1170,6 +1291,10 @@ async def enrich_text(
                 note=None if clean_fallback else "the text was too brief to extract further insights from.",
             )
         last = result
+
+    extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+    if extractive and extractive.summary:
+        return extractive
 
     tried = ", ".join(str(link) for link in links)
     reason = last.note if last and last.note else "nothing came back"
@@ -1285,7 +1410,7 @@ async def resolve_and_verify_resource_urls(resources: tuple[dict, ...] | list[di
         import httpx
         async with httpx.AsyncClient() as client:
             tasks = [_resolve_working_resource_url(r, client) for r in resources]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=3.0)
             return tuple(
                 r if isinstance(r, dict) else orig
                 for r, orig in zip(results, resources)

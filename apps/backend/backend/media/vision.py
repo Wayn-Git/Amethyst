@@ -23,7 +23,32 @@ async def extract_frames(
     
     from backend.media.audio import probe_duration
     duration = await probe_duration(source, timeout=timeout)
-    
+
+    # Use fast seeking for videos with known duration to avoid decoding whole video
+    if duration and duration > 0 and count <= 10:
+        frames = []
+        for i in range(count):
+            t = (i + 1) * duration / (count + 1)
+            out_file = destination_dir / f"frame_{i+1:03d}.jpg"
+            code, output = await _run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-ss", f"{t:.2f}",
+                    "-i", str(source),
+                    "-vf", "scale=720:-1",
+                    "-vframes", "1",
+                    "-q:v", "5",
+                    str(out_file),
+                ],
+                timeout=timeout,
+                workspace=str(destination_dir),
+            )
+            if out_file.is_file():
+                frames.append(out_file)
+        if frames:
+            return frames
+
     if not duration or duration <= 0:
         # fallback: 1 frame every 3 seconds
         fps = "1/3"

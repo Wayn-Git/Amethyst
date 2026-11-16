@@ -64,6 +64,7 @@
     "jsqr": "^1.4.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.47.0",
+    "maplibre-gl": "^6.18.0",
     "motion": "^12.43.0",
     "radix-ui": "^1.8.1",
     "react": "^19.2.8",

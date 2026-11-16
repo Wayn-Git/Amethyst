@@ -300,6 +300,7 @@ async function reviewedRemoteAction(path, body) {
 
 async function j(url, opts) {
   let res
+  try { await initializeCredentials() } catch {}
   const base = getBase()
   const auth = getAuthHeaders()
   const cleanUrl = url.startsWith('/api/') ? url.slice(4) : (url.startsWith('/') ? url : `/${url}`)
@@ -1078,6 +1079,7 @@ export const api = {
   restoreLibraryItem: (id) => j(`/library/${id}/restore`, json('POST')),
   libraryItem: (id) => j(`/library/${id}`),
   addLibraryItem: (body) => j('/library', json('POST', body)),
+  createLibraryItem: (body) => j('/library', json('POST', body)),
   updateLibraryItem: (id, patch) => j(`/library/${id}`, json('PATCH', patch)),
   deleteLibraryItem: (id, opts = {}) => {
     const soft = typeof opts === 'boolean' ? opts : Boolean(opts?.soft)
@@ -1147,6 +1149,9 @@ export const api = {
   librarySyncStart: (body) => j('/library/sync/start', json('POST', body || {})),
   librarySyncStatus: () => j('/library/sync/status'),
   librarySyncCancel: () => j('/library/sync/cancel', json('POST', {})),
+  libraryKeys: () => j('/library/keys'),
+  updateLibraryKeys: (body) => j('/library/keys', json('POST', body)),
+  deleteLibraryKey: (keyName) => j(`/library/keys/${encodeURIComponent(keyName)}`, json('DELETE')),
 
   // Instagram capture. Credentials go one way only — set and delete; the status
   // reports whether each is present, never what it is.

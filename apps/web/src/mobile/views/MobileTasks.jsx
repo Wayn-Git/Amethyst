@@ -798,13 +798,17 @@ export default function MobileTasks() {
             const isDone = task.status === 'completed' || task.completed
             return (
               <div key={task.id || idx}>
-                <div
+                <motion.div
                   className="r"
-                  style={{ padding: '12px 0', cursor: 'pointer' }}
+                  whileTap={{ scale: 0.985 }}
+                  transition={{ type: 'spring', stiffness: 450, damping: 28 }}
+                  style={{ padding: '12px 0', cursor: 'pointer', willChange: 'transform' }}
                   onClick={() => toggleTask(task)}
                 >
                   {/* Round Checkbox */}
-                  <span
+                  <motion.span
+                    animate={{ scale: isDone ? [0.85, 1.15, 1] : 1 }}
+                    transition={{ type: 'spring', stiffness: 500, damping: 24 }}
                     style={{
                       width: 22,
                       height: 22,
@@ -816,25 +820,28 @@ export default function MobileTasks() {
                       background: isDone ? '#0071E3' : 'transparent',
                       border: isDone ? 'none' : '1.6px solid #8E8E93',
                       color: '#fff',
-                      transition: 'all 0.15s ease',
+                      transition: 'background 0.2s ease, border 0.2s ease',
                     }}
                   >
                     {isDone && (
-                      <svg
+                      <motion.svg
+                        initial={{ scale: 0, rotate: -20 }}
+                        animate={{ scale: 1, rotate: 0 }}
+                        transition={{ type: 'spring', stiffness: 600, damping: 24 }}
                         viewBox="0 0 24 24"
                         width="13"
                         height="13"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="2.2"
+                        strokeWidth="2.4"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         aria-hidden="true"
                       >
                         <path d="M20 6 9 17l-5-5" />
-                      </svg>
+                      </motion.svg>
                     )}
-                  </span>
+                  </motion.span>
 
                   {/* Task Details */}
                   <div style={{ flex: 1, minWidth: 0, marginLeft: 10 }}>
@@ -843,7 +850,7 @@ export default function MobileTasks() {
                         fontWeight: 500,
                         textDecoration: isDone ? 'line-through' : 'none',
                         color: isDone ? '#6E6E73' : '#1D1D1F',
-                        transition: 'color 0.15s',
+                        transition: 'color 0.2s ease, text-decoration 0.2s ease',
                       }}
                     >
                       {task.title}
@@ -853,7 +860,7 @@ export default function MobileTasks() {
                       {task.due ? `, ${task.due}` : ''}
                     </div>
                   </div>
-                </div>
+                </motion.div>
                 {idx < visibleTasks.length - 1 && <div className="hr" />}
               </div>
             )

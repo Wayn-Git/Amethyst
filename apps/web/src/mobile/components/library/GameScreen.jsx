@@ -173,7 +173,7 @@ export default function GameScreen({ item, resources, onUpdate, showToast }) {
 
   const hasUrl = Boolean(item.url && /^https?:\/\//i.test(item.url))
 
-  const canUpdate = item.id != null && Number.isSafeInteger(Number(item.id))
+  const canUpdate = Boolean(onUpdate && item?.id != null)
   const baseProgress = PROGRESS_STEPS.includes(item.progress) ? item.progress : 'unstarted'
   const progress = draft?.progress ?? baseProgress
 

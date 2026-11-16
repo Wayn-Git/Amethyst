@@ -52,9 +52,9 @@ export default function LibraryGridView({
         const meta = KIND_META[kind] || KIND_META.article
 
         return (
-          <motion.div
+          <div
             key={item.id}
-            whileTap={{ scale: 0.96 }}
+            className="lib-grid-card"
             onClick={selectMode ? () => onToggleSelect?.(item.id) : () => handleItemClick?.(item)}
             onContextMenu={(e) => {
               e.preventDefault()
@@ -71,6 +71,8 @@ export default function LibraryGridView({
               overflow: 'hidden',
               boxShadow: isSelected ? `0 0 0 2px ${BLUE}` : 'none',
               padding: isSelected ? 2 : 0,
+              willChange: 'transform',
+              transform: 'translateZ(0)',
             }}
           >
             {/* Square thumbnail with radius 18 */}
@@ -161,7 +163,7 @@ export default function LibraryGridView({
             >
               {item.title || item.url || 'Untitled save'}
             </div>
-          </motion.div>
+          </div>
         )
       })}
       </div>

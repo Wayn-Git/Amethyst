@@ -92,7 +92,7 @@ function Section({ delay = 0, className, children }) {
   )
 }
 
-export default function ProductScreen({ item, resources, onUpdate, showToast }) {
+export default function ProductScreen({ item, resources, isEnriching = false, onUpdate, onReEnrich, showToast }) {
   const thumb = useItemThumbnail(item)
   const [draft, setDraft] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -115,11 +115,21 @@ export default function ProductScreen({ item, resources, onUpdate, showToast }) 
 
   if (!item) return null
 
-  const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
+  let entity = item.entity
+  if (typeof entity === 'string') {
+    try { entity = JSON.parse(entity) } catch { entity = {} }
+  }
+  if (!entity || typeof entity !== 'object') entity = {}
 
+  const sourceAttrs = {
+    ...(entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}),
+    ...Object.fromEntries(
+      Object.entries(entity).filter(([k]) => !['attributes', 'actions', 'subtitle', 'title'].includes(k))
+    ),
+  }
 
   const attributes = {}
-  for (const [key, value] of Object.entries(entity.attributes || {})) {
+  for (const [key, value] of Object.entries(sourceAttrs)) {
     const name = String(key).trim().toLowerCase()
     const text = String(value ?? '').trim()
     if (name && text) attributes[name] = text
@@ -129,8 +139,9 @@ export default function ProductScreen({ item, resources, onUpdate, showToast }) 
     return null
   }
 
-  const price = attr(...PRICE_KEYS)
-  const meta = entity.subtitle || ''
+  const rawPrice = attr(...PRICE_KEYS)
+  const price = rawPrice ? (rawPrice.startsWith('$') || rawPrice.startsWith('€') || rawPrice.startsWith('£') || rawPrice.startsWith('¥') ? rawPrice : `$${rawPrice}`) : null
+  const meta = entity.subtitle || attributes.merchant || ''
 
   const kvRows = Object.entries(attributes)
     .filter(([key]) => !PRICE_KEYS.includes(key))
@@ -147,7 +158,7 @@ export default function ProductScreen({ item, resources, onUpdate, showToast }) 
   const seen = new Set()
   const shopRows = shops.filter((shop) => (seen.has(shop.url) ? false : (seen.add(shop.url), true)))
 
-  const canUpdate = item.id != null && Number.isSafeInteger(Number(item.id))
+  const canUpdate = Boolean(onUpdate && item?.id != null)
   const baseProgress = PROGRESS_STEPS.includes(item.progress) ? item.progress : 'unstarted'
   const progress = draft?.progress ?? baseProgress
 
@@ -282,16 +293,62 @@ export default function ProductScreen({ item, resources, onUpdate, showToast }) 
           </Section>
         )}
 
-        {kvRows.length > 0 && (
+        {(kvRows.length > 0 || isEnriching) && (
           <Section delay={0.2}>
-            <h2 className="pr-label">Details</h2>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '16px 0 8px' }}>
+              <h2 className="pr-label" style={{ margin: 0 }}>Details</h2>
+              {onReEnrich && (
+                <button
+                  type="button"
+                  onClick={onReEnrich}
+                  disabled={isEnriching}
+                  style={{
+                    height: 34,
+                    padding: '0 14px',
+                    borderRadius: 17,
+                    border: 0,
+                    background: isEnriching ? '#D3E3FD' : '#E4EDFC',
+                    color: '#0A55C4',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    cursor: isEnriching ? 'default' : 'pointer',
+                    opacity: isEnriching ? 0.8 : 1,
+                  }}
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className={isEnriching ? 'libi-spin' : ''}
+                  >
+                    <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
+                  </svg>
+                  {isEnriching ? 'Enriching…' : 'Re-enrich'}
+                </button>
+              )}
+            </div>
             <div className="pr-card pr-kv-card">
-              {kvRows.map(([name, value]) => (
-                <div key={name} className="pr-kv">
-                  <span className="pr-kv-k">{name}</span>
-                  <span className="pr-kv-v">{value}</span>
+              {isEnriching ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 0' }}>
+                  <div className="libi-shimmer" style={{ height: 16, width: '90%', borderRadius: 8 }} />
+                  <div className="libi-shimmer" style={{ height: 16, width: '70%', borderRadius: 8 }} />
                 </div>
-              ))}
+              ) : (
+                kvRows.map(([name, value]) => (
+                  <div key={name} className="pr-kv">
+                    <span className="pr-kv-k">{name}</span>
+                    <span className="pr-kv-v">{value}</span>
+                  </div>
+                ))
+              )}
             </div>
           </Section>
         )}

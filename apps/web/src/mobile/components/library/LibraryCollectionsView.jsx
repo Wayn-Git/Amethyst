@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { SectionLabel, Skeleton, BottomSheet } from '../libraryUi.jsx'
-import { INK, MUTED, BLUE, BLUE_SOFT, DEEP_BLUE, CARD_SHADOW, LINE } from './tokens.js'
+import { INK, MUTED, BLUE, BLUE_SOFT, DEEP_BLUE, CARD_SHADOW, LINE, KIND_COLORS } from './tokens.js'
 import { api } from '../../../api.js'
+import { useItemThumbnail } from '../../thumbnailLoader.jsx'
 
 /* Page 18: Empty collections state */
 export function EmptyCollectionsState({ onNewCollection }) {
@@ -87,42 +88,104 @@ export function EmptyCollectionsState({ onNewCollection }) {
   )
 }
 
-/* 2x2 Mosaic Thumbnail Cover */
-function CollectionCover({ collection, items = [] }) {
-  const sampleThumbs = (collection?.sample_thumbnails || [])
-    .map((s) => s.thumbnail_url || (s.item_id ? `/api/library/${s.item_id}/thumbnail` : null))
-    .filter(Boolean)
-  const itemThumbs = (items || []).map((it) => it.thumbnail_url).filter(Boolean)
-  const allThumbs = Array.from(new Set([...sampleThumbs, ...itemThumbs]))
-
-  if (allThumbs.length >= 4) {
+function SingleThumb({ item }) {
+  const thumb = useItemThumbnail(item)
+  if (thumb) {
     return (
-      <div style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 18, overflow: 'hidden', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2, background: '#E5E5EA' }}>
-        {allThumbs.slice(0, 4).map((src, i) => (
-          <img
-            key={i}
-            src={src}
-            alt=""
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-            loading="lazy"
-            onError={(e) => { e.currentTarget.style.display = 'none' }}
-          />
+      <img
+        src={thumb}
+        alt=""
+        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+        loading="lazy"
+        onError={(e) => { e.currentTarget.style.display = 'none' }}
+      />
+    )
+  }
+  const bg = (item?.kind && KIND_COLORS[item.kind]) || '#2B3040'
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        background: bg,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        color: '#FFFFFF',
+        fontSize: 10,
+        fontWeight: 700,
+        letterSpacing: '0.04em',
+      }}
+    >
+      {(item?.kind || 'SAVE').slice(0, 3).toUpperCase()}
+    </div>
+  )
+}
+
+/* 2x2 Mosaic Thumbnail Cover with authenticated 4-tier thumbnail loader */
+export function CollectionCover({ collection, items = [], allItems = [] }) {
+  // Find all items belonging to this collection
+  const resolvedItems = useMemo(() => {
+    // 1. Direct items array if provided and non-empty
+    if (Array.isArray(items) && items.length > 0) return items
+
+    // 2. Filter from allItems using collection id or title
+    if (collection && Array.isArray(allItems) && allItems.length > 0) {
+      const cId = collection.id
+      const cTitle = (collection.title || '').trim().toLowerCase()
+      const found = allItems.filter((it) => {
+        if (it.collection_details?.some((c) => c.id === cId || (c.title && c.title.toLowerCase() === cTitle))) return true
+        if (it.collections?.some((t) => typeof t === 'string' && t.toLowerCase() === cTitle)) return true
+        if (typeof it.collection === 'string' && it.collection.toLowerCase() === cTitle) return true
+        return false
+      })
+      if (found.length > 0) return found
+    }
+
+    // 3. Fallback to sample_thumbnails from backend list schema
+    if (collection?.sample_thumbnails?.length > 0) {
+      return collection.sample_thumbnails.map((st) => ({
+        id: st.item_id,
+        thumbnail_url: st.thumbnail_url,
+        url: st.url,
+      }))
+    }
+
+    if (collection?.cover_item_id) {
+      return [{ id: collection.cover_item_id, thumbnail_url: collection.thumbnail_url }]
+    }
+
+    return []
+  }, [collection, items, allItems])
+
+  if (resolvedItems.length >= 4) {
+    return (
+      <div
+        style={{
+          width: '100%',
+          aspectRatio: '1 / 1',
+          borderRadius: 18,
+          overflow: 'hidden',
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gridTemplateRows: '1fr 1fr',
+          gap: 2,
+          background: '#E5E5EA',
+        }}
+      >
+        {resolvedItems.slice(0, 4).map((it, idx) => (
+          <div key={it.id || idx} style={{ width: '100%', height: '100%', overflow: 'hidden', position: 'relative' }}>
+            <SingleThumb item={it} />
+          </div>
         ))}
       </div>
     )
   }
 
-  const singleThumb = allThumbs[0] || collection?.thumbnail_url
-  if (singleThumb) {
+  if (resolvedItems.length >= 1) {
     return (
-      <div style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 18, overflow: 'hidden', background: '#2B3040' }}>
-        <img
-          src={singleThumb}
-          alt=""
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          loading="lazy"
-          onError={(e) => { e.currentTarget.style.display = 'none' }}
-        />
+      <div style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 18, overflow: 'hidden', position: 'relative', background: '#2B3040' }}>
+        <SingleThumb item={resolvedItems[0]} />
       </div>
     )
   }
@@ -268,8 +331,10 @@ export default function LibraryCollectionsView({
   return (
     <div style={{ padding: '0 16px 20px', boxSizing: 'border-box' }}>
       {/* Dashed "New collection" button */}
-      <button
+      <motion.button
         type="button"
+        whileTap={{ scale: 0.98 }}
+        transition={{ type: 'spring', stiffness: 450, damping: 28 }}
         onClick={handleTriggerNewCol}
         style={{
           width: '100%',
@@ -293,7 +358,7 @@ export default function LibraryCollectionsView({
           <path d="M12 5v14M5 12h14" />
         </svg>
         <span>New collection</span>
-      </button>
+      </motion.button>
 
       {/* Two-Column Collections Grid */}
       <div
@@ -304,33 +369,70 @@ export default function LibraryCollectionsView({
           marginBottom: 28,
         }}
       >
-        {safeCollections.map((col) => (
-          <motion.div
-            key={col.id}
-            whileTap={{ scale: 0.96 }}
-            onClick={() => handleOpenCol?.(col)}
-            style={{
-              padding: 12,
-              borderRadius: 22,
-              background: '#FFFFFF',
-              boxShadow: CARD_SHADOW,
-              cursor: 'pointer',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            <CollectionCover collection={col} items={col.items || []} />
-            <div>
-              <div style={{ fontSize: 16, fontWeight: 700, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {col.title || 'Untitled collection'}
+        {safeCollections.map((col) => {
+          const matchedCount = (items || []).filter((it) => {
+            if (it.collection_details?.some((c) => c.id === col.id || (c.title && c.title.toLowerCase() === (col.title || '').toLowerCase()))) return true
+            if (it.collections?.some((t) => typeof t === 'string' && t.toLowerCase() === (col.title || '').toLowerCase())) return true
+            if (typeof it.collection === 'string' && it.collection.toLowerCase() === (col.title || '').toLowerCase()) return true
+            return false
+          }).length
+          const displayCount = Math.max(col.item_count ?? 0, col.items?.length ?? 0, matchedCount)
+
+          return (
+            <motion.div
+              key={col.id}
+              whileTap={{ scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 450, damping: 28 }}
+              onClick={() => handleOpenCol?.(col)}
+              style={{
+                padding: 12,
+                borderRadius: 22,
+                background: '#FFFFFF',
+                boxShadow: CARD_SHADOW,
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                willChange: 'transform',
+                transform: 'translateZ(0)',
+              }}
+            >
+              <div style={{ position: 'relative' }}>
+                <CollectionCover collection={col} items={col.items || []} allItems={items} />
+                {(col.is_favorite || col.favorite) && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 8,
+                      right: 8,
+                      width: 26,
+                      height: 26,
+                      borderRadius: 13,
+                      background: 'rgba(255,255,255,0.92)',
+                      boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: '#FF9500',
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="#FF9500" stroke="#FF9500" strokeWidth="1">
+                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                    </svg>
+                  </div>
+                )}
               </div>
-              <div style={{ fontSize: 13, color: MUTED }}>
-                {col.item_count ?? col.items?.length ?? 0} saves
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 700, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {col.title || 'Untitled collection'}
+                </div>
+                <div style={{ fontSize: 13, color: MUTED }}>
+                  {displayCount} {displayCount === 1 ? 'save' : 'saves'}
+                </div>
               </div>
-            </div>
-          </motion.div>
-        ))}
+            </motion.div>
+          )
+        })}
       </div>
 
       {/* Smart Groups (Page 7) */}
@@ -342,9 +444,11 @@ export default function LibraryCollectionsView({
             { id: 'wishlist', label: 'Wishlist and watchlist', icon: '🔖', color: '#0A55C4' },
             { id: 'unopened', label: 'Not opened yet', icon: '⏱', color: '#636366' },
           ].map((sg, i, arr) => (
-            <button
+            <motion.button
               key={sg.id}
               type="button"
+              whileTap={{ scale: 0.985, backgroundColor: 'rgba(0,0,0,0.03)' }}
+              transition={{ type: 'spring', stiffness: 450, damping: 30 }}
               onClick={() => handleSmartGroup?.(sg.id)}
               style={{
                 width: '100%',
@@ -368,7 +472,7 @@ export default function LibraryCollectionsView({
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C7C7CC" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M9 18l6-6-6-6" />
               </svg>
-            </button>
+            </motion.button>
           ))}
         </div>
       </div>

@@ -819,24 +819,51 @@ class LibraryStore:
 
     def search_text(self, query: str, limit: int = 50) -> list[sqlite3.Row]:
         """Search across all text fields in library_items (titles, notes, private notes, tags, summaries)."""
-        term = f"%{query}%"
-        return self.conn.execute(
-            """
+        clean_q = query.strip()
+        if not clean_q:
+            return []
+
+        words = clean_q.split()
+        if len(words) <= 1:
+            term = f"%{clean_q}%"
+            return self.conn.execute(
+                """
+                SELECT * FROM library_items
+                WHERE (deleted_at IS NULL OR deleted_at = '')
+                  AND (title LIKE ?
+                   OR notes LIKE ?
+                   OR private_notes LIKE ?
+                   OR summary LIKE ?
+                   OR author LIKE ?
+                   OR url LIKE ?
+                   OR tags LIKE ?
+                   OR category LIKE ?
+                   OR site LIKE ?)
+                ORDER BY is_pinned DESC, position ASC, id DESC
+                LIMIT ?
+                """,
+                (term, term, term, term, term, term, term, term, term, limit),
+            ).fetchall()
+
+        clauses = []
+        params = []
+        for w in words:
+            term = f"%{w}%"
+            clauses.append(
+                "(title LIKE ? OR notes LIKE ? OR private_notes LIKE ? OR summary LIKE ? "
+                "OR author LIKE ? OR url LIKE ? OR tags LIKE ? OR category LIKE ? OR site LIKE ?)"
+            )
+            params.extend([term] * 9)
+
+        sql = f"""
             SELECT * FROM library_items
-            WHERE title LIKE ?
-               OR notes LIKE ?
-               OR private_notes LIKE ?
-               OR summary LIKE ?
-               OR author LIKE ?
-               OR url LIKE ?
-               OR tags LIKE ?
-               OR category LIKE ?
-               OR site LIKE ?
+            WHERE (deleted_at IS NULL OR deleted_at = '')
+              AND {' AND '.join(clauses)}
             ORDER BY is_pinned DESC, position ASC, id DESC
             LIMIT ?
-            """,
-            (term, term, term, term, term, term, term, term, term, limit),
-        ).fetchall()
+        """
+        params.append(limit)
+        return self.conn.execute(sql, params).fetchall()
 
     def save_extracted_link(
         self,
@@ -897,7 +924,7 @@ class LibraryStore:
         self.conn.commit()
         return cursor.lastrowid
 
-    def get_lists(self, include_empty: bool = False) -> list[dict]:
+    def get_lists(self, include_empty: bool = True) -> list[dict]:
         """Fetch all lists with member counts, cover thumbnail, and sample item thumbnails."""
         having_clause = "" if include_empty else "HAVING item_count > 0"
         rows = self.conn.execute(
@@ -969,6 +996,7 @@ class LibraryStore:
         title: str | None = None,
         description: str | None = None,
         icon: str | None = None,
+        is_favorite: int | bool | None = None,
     ) -> bool:
         """Update list metadata."""
         sets = []
@@ -982,6 +1010,9 @@ class LibraryStore:
         if icon is not None:
             sets.append("icon = ?")
             params.append(icon.strip())
+        if is_favorite is not None:
+            sets.append("is_favorite = ?")
+            params.append(1 if is_favorite else 0)
         if not sets:
             return False
         sets.append("updated_at = datetime('now')")

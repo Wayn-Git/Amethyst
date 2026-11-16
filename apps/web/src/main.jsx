@@ -101,7 +101,12 @@ export const appReady = mount()
    quietly -- the shell has its own fallback, and a signal that never comes must
    not be a page that never loads. */
 const signalMounted = () => {
-  const send = () => window.pywebview?.api?.ready?.(SPOTLIGHT ? 'spotlight' : 'main')
+  const send = () => {
+    try {
+      window.AndroidBridge?.onAppReady?.()
+    } catch {}
+    window.pywebview?.api?.ready?.(SPOTLIGHT ? 'spotlight' : 'main')
+  }
   const root = document.getElementById('root')
   let tries = 0
   const check = () => {
@@ -111,5 +116,6 @@ const signalMounted = () => {
   }
   check()
 }
+signalMounted()
 if (window.pywebview) signalMounted()
 else window.addEventListener('pywebviewready', signalMounted, { once: true })

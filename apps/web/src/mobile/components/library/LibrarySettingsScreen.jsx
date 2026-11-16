@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { motion } from 'framer-motion'
 import { HeaderCircleButton, SectionLabel } from '../libraryUi.jsx'
 import { INK, MUTED, BLUE, DANGER_RED, CARD_SHADOW, LINE } from './tokens.js'
 import { api } from '../../../api.js'
@@ -60,7 +61,11 @@ export default function LibrarySettingsScreen({
   if (!open) return null
 
   return (
-    <div
+    <motion.div
+      initial={{ x: '100%', opacity: 0.95 }}
+      animate={{ x: 0, opacity: 1 }}
+      exit={{ x: '100%', opacity: 0.95 }}
+      transition={{ type: 'spring', damping: 32, stiffness: 360, mass: 0.8 }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -69,6 +74,8 @@ export default function LibrarySettingsScreen({
         display: 'flex',
         flexDirection: 'column',
         boxSizing: 'border-box',
+        boxShadow: '-8px 0 32px rgba(0, 0, 0, 0.12)',
+        willChange: 'transform',
       }}
     >
       {/* Top Header Bar */}
@@ -375,6 +382,6 @@ export default function LibrarySettingsScreen({
           Sign out
         </button>
       </div>
-    </div>
+    </motion.div>
   )
 }

@@ -61,10 +61,17 @@ export function getResolvedBase() {
   return base || 'http://localhost:8000'
 }
 
-export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }) {
+export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
   // Navigation & View Mode State
   const [mainTab, setMainTab] = useState('library') // 'library' | 'collections'
+  const [mainTabDirection, setMainTabDirection] = useState(1)
   const [viewMode, setViewMode] = useState(() => safeStorage.getItem('amethyst.default_view') || 'list') // 'list' | 'grid'
+
+  const switchMainTab = useCallback((targetTab) => {
+    if (targetTab === mainTab) return
+    setMainTabDirection(targetTab === 'collections' ? 1 : -1)
+    setMainTab(targetTab)
+  }, [mainTab])
   const [activeFilter, setActiveFilter] = useState('all')
   const [sortOrder, setSortOrder] = useState('new')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -88,6 +95,12 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
   // Multi-Select
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
+
+  // Report overlay state to Companion navigation bar
+  const hasOverlay = Boolean(createOpen || searchOpen || activeCollection || shareSheetData || actionItem || collectionSheetItem || filterOpen || tagManagerOpen)
+  useEffect(() => {
+    onOverlayChange?.(hasOverlay)
+  }, [hasOverlay, onOverlayChange])
 
   // Data & Toast
   const [items, setItems] = useState(() => {
@@ -236,6 +249,20 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
     if (statusFilter !== 'all') {
       if (statusFilter === 'favorites') {
         list = list.filter((it) => it.is_favorite || it.favorite)
+      } else if (statusFilter === 'unopened') {
+        list = list.filter((it) => it.progress === 'unstarted' || it.progress === 'unread' || it.progress === 'unopened' || !it.progress)
+      } else if (statusFilter === 'wishlist' || statusFilter === 'want_to_go') {
+        list = list.filter((it) =>
+          it.progress === 'wishlist' ||
+          it.progress === 'watchlist' ||
+          it.progress === 'want_to_go' ||
+          it.progress === 'unstarted' ||
+          !it.progress
+        )
+      } else if (statusFilter === 'planned' || statusFilter === 'in_progress') {
+        list = list.filter((it) => it.progress === 'in_progress' || it.progress === 'planned' || it.progress === 'reading' || it.progress === 'watching')
+      } else if (statusFilter === 'visited' || statusFilter === 'completed') {
+        list = list.filter((it) => it.progress === 'completed' || it.progress === 'visited' || it.progress === 'finished' || it.progress === 'watched')
       } else {
         list = list.filter((it) => it.progress === statusFilter)
       }
@@ -279,17 +306,47 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
 
   // CRUD Actions
   const handleSaveItem = async (payload) => {
-    const tempId = `optimistic-${Date.now()}`
+    const tempId = payload.id || `optimistic-${Date.now()}`
     const optItem = {
-      id: tempId,
       ...payload,
-      created_at: new Date().toISOString(),
+      id: tempId,
+      created_at: payload.created_at || new Date().toISOString(),
       status: 'ready',
       is_optimistic: true,
     }
-    setItems((prev) => [optItem, ...prev])
+    setItems((prev) => {
+      const next = [optItem, ...prev.filter((it) => it.id !== tempId)]
+      try {
+        safeStorage.setItem('amethyst.cached_library', JSON.stringify(next.slice(0, 200)))
+      } catch {}
+      return next
+    })
     showToast('Saved to Library', 'success')
-    loadData()
+
+    // Background sync to server
+    try {
+      const serverPayload = {
+        url: optItem.url || undefined,
+        title: optItem.title,
+        kind: optItem.kind,
+        notes: optItem.notes || optItem.text || optItem.title,
+        text: optItem.text || optItem.notes || optItem.title,
+        collection: optItem.collection,
+        tags: optItem.tags,
+      }
+      const saved = await api.createLibraryItem(serverPayload)
+      if (saved && saved.id) {
+        setItems((prev) => {
+          const updated = prev.map((it) => (it.id === tempId ? { ...saved, ...it, id: saved.id, is_optimistic: false } : it))
+          try {
+            safeStorage.setItem('amethyst.cached_library', JSON.stringify(updated.slice(0, 200)))
+          } catch {}
+          return updated
+        })
+      }
+    } catch (err) {
+      console.warn('Backend item sync deferred (offline/unreachable):', err)
+    }
   }
 
   const handleToggleFavorite = async (item) => {
@@ -357,61 +414,6 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
     safeStorage.setItem('amethyst.default_view', next)
   }
 
-  // Subview: Search
-  if (searchOpen) {
-    return (
-      <LibrarySearchScreen
-        open={true}
-        items={items}
-        onClose={() => setSearchOpen(false)}
-        onSelectItem={(it) => {
-          setSearchOpen(false)
-          onSelectItem?.(it)
-        }}
-        onOpenActions={(it) => setActionItem(it)}
-      />
-    )
-  }
-
-  // Subview: Settings
-  if (settingsOpen) {
-    return (
-      <LibrarySettingsScreen
-        open={true}
-        onClose={() => setSettingsOpen(false)}
-        onOpenTags={() => {
-          setSettingsOpen(false)
-          setTagManagerOpen(true)
-        }}
-        showToast={showToast}
-      />
-    )
-  }
-
-  // Subview: Collection Detail
-  if (activeCollection) {
-    return (
-      <CollectionDetailView
-        collection={activeCollection}
-        allLibraryItems={items}
-        onBack={() => setActiveCollection(null)}
-        onOpenItem={onSelectItem}
-        onOpenActions={(it) => setActionItem(it)}
-        onDiscussWithAgent={(col) => onOpenAsk?.({ type: 'collection', ...col })}
-        onUpdateCollection={(updated) => {
-          setCollections((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)))
-          setActiveCollection((prev) => ({ ...prev, ...updated }))
-        }}
-        onDeleteCollection={(colId) => {
-          setCollections((prev) => prev.filter((c) => c.id !== colId))
-          setActiveCollection(null)
-          showToast('Collection deleted')
-        }}
-        showToast={showToast}
-      />
-    )
-  }
-
   return (
     <div
       ref={scrollContainerRef}
@@ -421,6 +423,9 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
         flex: 1,
         height: '100%',
         overflowY: 'auto',
+        overflowX: 'hidden',
+        scrollbarWidth: 'none',
+        msOverflowStyle: 'none',
         WebkitOverflowScrolling: 'touch',
         position: 'relative',
         background: '#F2F2F7',
@@ -474,18 +479,52 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
           </div>
         </div>
 
-        {/* Segmented Control: Saved vs Collections */}
-        <div style={{ marginTop: 12, display: 'flex', padding: 3, borderRadius: 20, background: 'rgba(118,118,128,.12)' }}>
+        {/* Segmented Control: Saved vs Collections with Apple Hardware-Accelerated Sliding Pill */}
+        <div
+          role="tablist"
+          aria-label="Library main view"
+          style={{
+            marginTop: 12,
+            display: 'flex',
+            padding: 3,
+            borderRadius: 20,
+            background: 'rgba(118,118,128,.12)',
+            position: 'relative',
+            height: 50,
+            boxSizing: 'border-box',
+          }}
+        >
+          {/* Hardware-accelerated sliding indicator pill */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: 3,
+              bottom: 3,
+              left: 3,
+              width: 'calc(50% - 3px)',
+              borderRadius: 17,
+              background: '#FFFFFF',
+              boxShadow: '0 2px 8px rgba(0,0,0,.12), inset 0 0 0 1px rgba(255,255,255,.9)',
+              transform: `translate3d(${mainTab === 'collections' ? '100%' : '0%'}, 0, 0)`,
+              transition: 'transform 0.28s cubic-bezier(0.2, 0, 0, 1)',
+              willChange: 'transform',
+              zIndex: 1,
+            }}
+          />
+
           <button
             type="button"
-            onClick={() => setMainTab('library')}
+            role="tab"
+            aria-selected={mainTab === 'library'}
+            onClick={() => switchMainTab('library')}
             style={{
+              position: 'relative',
               flex: 1,
               height: 44,
-              borderRadius: 16,
+              borderRadius: 17,
               border: 0,
-              background: mainTab === 'library' ? '#fff' : 'transparent',
-              boxShadow: mainTab === 'library' ? '0 2px 8px rgba(0,0,0,.14), inset 0 0 0 1px rgba(255,255,255,.9)' : 'none',
+              background: 'transparent',
               fontSize: 16,
               fontWeight: mainTab === 'library' ? 700 : 500,
               color: mainTab === 'library' ? INK : '#48484A',
@@ -494,10 +533,11 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
               justifyContent: 'center',
               gap: 8,
               cursor: 'pointer',
-              transition: 'all 0.2s ease',
+              zIndex: 2,
+              transition: 'color 0.2s ease',
             }}
           >
-            Saved{' '}
+            <span>Saved</span>
             <span
               style={{
                 fontSize: 13,
@@ -506,6 +546,7 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
                 borderRadius: 10,
                 background: mainTab === 'library' ? '#E5E5EA' : 'rgba(118,118,128,.16)',
                 color: '#3A3A3C',
+                transition: 'background 0.25s ease',
               }}
             >
               {items.length}
@@ -514,14 +555,16 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
 
           <button
             type="button"
-            onClick={() => setMainTab('collections')}
+            role="tab"
+            aria-selected={mainTab === 'collections'}
+            onClick={() => switchMainTab('collections')}
             style={{
+              position: 'relative',
               flex: 1,
               height: 44,
-              borderRadius: 16,
+              borderRadius: 17,
               border: 0,
-              background: mainTab === 'collections' ? '#fff' : 'transparent',
-              boxShadow: mainTab === 'collections' ? '0 2px 8px rgba(0,0,0,.14), inset 0 0 0 1px rgba(255,255,255,.9)' : 'none',
+              background: 'transparent',
               fontSize: 16,
               fontWeight: mainTab === 'collections' ? 700 : 500,
               color: mainTab === 'collections' ? INK : '#48484A',
@@ -530,10 +573,11 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
               justifyContent: 'center',
               gap: 8,
               cursor: 'pointer',
-              transition: 'all 0.2s ease',
+              zIndex: 2,
+              transition: 'color 0.2s ease',
             }}
           >
-            Collections{' '}
+            <span>Collections</span>
             <span
               style={{
                 fontSize: 13,
@@ -542,6 +586,7 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
                 borderRadius: 10,
                 background: mainTab === 'collections' ? '#E5E5EA' : 'rgba(118,118,128,.16)',
                 color: '#3A3A3C',
+                transition: 'background 0.25s ease',
               }}
             >
               {collections.length}
@@ -592,8 +637,38 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
               </svg>
             </button>
 
-            {/* View Switcher */}
-            <div style={{ display: 'flex', gap: 4 }}>
+            {/* View Switcher with Apple Sliding Indicator */}
+            <div
+              style={{
+                position: 'relative',
+                display: 'flex',
+                gap: 4,
+                background: 'rgba(118,118,128,.12)',
+                padding: 3,
+                borderRadius: 24,
+                height: 48,
+                alignItems: 'center',
+                boxSizing: 'border-box',
+              }}
+            >
+              {/* Hardware-accelerated sliding indicator pill */}
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: 3,
+                  bottom: 3,
+                  left: 3,
+                  width: 42,
+                  borderRadius: 21,
+                  background: '#FFFFFF',
+                  boxShadow: '0 2px 6px rgba(0,0,0,.12), inset 0 0 0 0.5px rgba(0,0,0,0.04)',
+                  transform: `translate3d(${viewMode === 'grid' ? '46px' : '0px'}, 0, 0)`,
+                  transition: 'transform 0.25s cubic-bezier(0.2, 0, 0, 1)',
+                  willChange: 'transform',
+                  zIndex: 1,
+                }}
+              />
               <button
                 type="button"
                 aria-label="List view"
@@ -602,16 +677,19 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
                   safeStorage.setItem('amethyst.default_view', 'list')
                 }}
                 style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 22,
+                  position: 'relative',
+                  width: 42,
+                  height: 42,
+                  borderRadius: 21,
                   border: 0,
-                  background: viewMode === 'list' ? '#E4EDFC' : 'transparent',
+                  background: 'transparent',
                   color: viewMode === 'list' ? '#0A55C4' : '#636366',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   cursor: 'pointer',
+                  zIndex: 2,
+                  transition: 'color 0.2s ease',
                 }}
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -626,16 +704,19 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
                   safeStorage.setItem('amethyst.default_view', 'grid')
                 }}
                 style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 22,
+                  position: 'relative',
+                  width: 42,
+                  height: 42,
+                  borderRadius: 21,
                   border: 0,
-                  background: viewMode === 'grid' ? '#E4EDFC' : 'transparent',
+                  background: 'transparent',
                   color: viewMode === 'grid' ? '#0A55C4' : '#636366',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   cursor: 'pointer',
+                  zIndex: 2,
+                  transition: 'color 0.2s ease',
                 }}
               >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -648,52 +729,34 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
             </div>
 
             {/* Floating Type Filter Dropdown Menu */}
-            {typeMenuOpen && (
-              <div
-                style={{
-                  position: 'absolute',
-                  top: 54,
-                  left: 0,
-                  zIndex: 50,
-                  minWidth: 180,
-                  background: '#FFFFFF',
-                  borderRadius: 18,
-                  padding: '6px',
-                  boxShadow: '0 12px 36px rgba(0,0,0,.16), 0 0 0 1px rgba(0,0,0,.08)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 2,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveFilter('all')
-                    setTypeMenuOpen(false)
-                  }}
+            <AnimatePresence>
+              {typeMenuOpen && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.9, y: -6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.92, y: -6 }}
+                  transition={{ type: 'spring', stiffness: 450, damping: 30 }}
                   style={{
-                    height: 38,
-                    padding: '0 14px',
-                    borderRadius: 12,
-                    border: 0,
-                    background: activeFilter === 'all' ? '#E4EDFC' : 'transparent',
-                    color: activeFilter === 'all' ? '#0A55C4' : INK,
-                    fontSize: 14,
-                    fontWeight: activeFilter === 'all' ? 700 : 500,
-                    textAlign: 'left',
-                    cursor: 'pointer',
+                    position: 'absolute',
+                    top: 54,
+                    left: 0,
+                    zIndex: 50,
+                    minWidth: 180,
+                    background: '#FFFFFF',
+                    borderRadius: 18,
+                    padding: '6px',
+                    boxShadow: '0 12px 36px rgba(0,0,0,.16), 0 0 0 1px rgba(0,0,0,.08)',
                     display: 'flex',
-                    alignItems: 'center',
+                    flexDirection: 'column',
+                    gap: 2,
+                    transformOrigin: 'top left',
+                    willChange: 'transform, opacity',
                   }}
                 >
-                  All types
-                </button>
-                {ALL_11_TYPES.map((t) => (
                   <button
-                    key={t.id}
                     type="button"
                     onClick={() => {
-                      setActiveFilter(t.id)
+                      setActiveFilter('all')
                       setTypeMenuOpen(false)
                     }}
                     style={{
@@ -701,78 +764,149 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
                       padding: '0 14px',
                       borderRadius: 12,
                       border: 0,
-                      background: activeFilter === t.id ? '#E4EDFC' : 'transparent',
-                      color: activeFilter === t.id ? '#0A55C4' : INK,
+                      background: activeFilter === 'all' ? '#E4EDFC' : 'transparent',
+                      color: activeFilter === 'all' ? '#0A55C4' : INK,
                       fontSize: 14,
-                      fontWeight: activeFilter === t.id ? 700 : 500,
+                      fontWeight: activeFilter === 'all' ? 700 : 500,
                       textAlign: 'left',
                       cursor: 'pointer',
                       display: 'flex',
                       alignItems: 'center',
                     }}
                   >
-                    {t.label}
+                    All types
                   </button>
-                ))}
-              </div>
-            )}
+                  {ALL_11_TYPES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveFilter(t.id)
+                        setTypeMenuOpen(false)
+                      }}
+                      style={{
+                        height: 38,
+                        padding: '0 14px',
+                        borderRadius: 12,
+                        border: 0,
+                        background: activeFilter === t.id ? '#E4EDFC' : 'transparent',
+                        color: activeFilter === t.id ? '#0A55C4' : INK,
+                        fontSize: 14,
+                        fontWeight: activeFilter === t.id ? 700 : 500,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
       </header>
 
       {/* Main Content Area */}
-      <main style={{ padding: '4px 16px 0' }}>
+      <main style={{ padding: '4px 16px 0', position: 'relative' }}>
+        {/* Active Filter indicator pill */}
+        {mainTab === 'library' && statusFilter !== 'all' && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 14px', background: '#E4EDFC', borderRadius: 14, marginBottom: 10 }}>
+            <span style={{ fontSize: 13, fontWeight: 650, color: '#0A55C4' }}>
+              Filtered by: {statusFilter === 'favorites' ? '★ Favorites' : statusFilter === 'wishlist' ? '🔖 Wishlist & watchlist' : statusFilter === 'unopened' ? '⏱ Not opened yet' : statusFilter}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStatusFilter('all')}
+              style={{
+                border: 0,
+                background: 'transparent',
+                color: '#0A55C4',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: 'pointer',
+                padding: '2px 6px',
+              }}
+            >
+              Clear
+            </button>
+          </div>
+        )}
+
         {/* Real Active Saving & Attention Banners (§5.3) */}
         {mainTab === 'library' && <SavingBanners onRefresh={loadData} />}
 
-        {mainTab === 'collections' ? (
+        {/* Collections Tab */}
+        <div style={{ display: mainTab === 'collections' ? 'block' : 'none' }}>
           <LibraryCollectionsView
             collections={collections}
             items={items}
             onOpenCollection={setActiveCollection}
             onCreateCollection={async (title) => {
-              const res = await api.createLibraryList({ title })
-              if (res?.id) {
-                const newCol = { id: res.id, title, item_count: 0 }
-                setCollections((prev) => [newCol, ...prev])
-                showToast(`Created "${title}"`, 'success')
-                setActiveCollection(newCol)
+              const tempCol = {
+                id: `col-${Date.now()}`,
+                title,
+                item_count: 0,
+                is_optimistic: true,
+              }
+              setCollections((prev) => [tempCol, ...prev])
+              setActiveCollection(tempCol)
+              showToast(`Created "${title}"`, 'success')
+              try {
+                const res = await api.createLibraryList({ title })
+                if (res?.id) {
+                  setCollections((prev) =>
+                    prev.map((c) => (c.id === tempCol.id ? { ...c, id: res.id, is_optimistic: false } : c))
+                  )
+                  setActiveCollection((prev) =>
+                    prev?.id === tempCol.id ? { ...prev, id: res.id, is_optimistic: false } : prev
+                  )
+                }
+              } catch (err) {
+                console.warn('Backend collection creation deferred (offline):', err)
               }
             }}
             onOpenSmartGroup={(group) => {
-              setMainTab('library')
+              switchMainTab('library')
               setStatusFilter(group)
             }}
             onOpenItem={onSelectItem}
             onOpenActions={(it) => setActionItem(it)}
             showToast={showToast}
           />
-        ) : viewMode === 'grid' ? (
-          <LibraryGridView
-            items={processedItems}
-            activeFilter={activeFilter}
-            onFilterChange={setActiveFilter}
-            onOpenItem={onSelectItem}
-            onOpenActions={(it) => setActionItem(it)}
-            selectMode={selectMode}
-            selectedIds={selectedIds}
-            onToggleSelect={handleToggleSelect}
-          />
-        ) : (
-          <LibraryListView
-            items={processedItems}
-            jumpItems={jumpItems}
-            activeFilter={activeFilter}
-            onFilterChange={setActiveFilter}
-            onRefresh={loadData}
-            onOpenItem={onSelectItem}
-            onOpenActions={(it) => setActionItem(it)}
-            onOpenCreate={() => setCreateOpen(true)}
-            selectMode={selectMode}
-            selectedIds={selectedIds}
-            onToggleSelect={handleToggleSelect}
-          />
-        )}
+        </div>
+
+        {/* Saved (Library) Tab */}
+        <div style={{ display: mainTab === 'library' ? 'block' : 'none' }}>
+          {viewMode === 'grid' ? (
+            <LibraryGridView
+              items={processedItems}
+              activeFilter={activeFilter}
+              onFilterChange={setActiveFilter}
+              onOpenItem={onSelectItem}
+              onOpenActions={(it) => setActionItem(it)}
+              selectMode={selectMode}
+              selectedIds={selectedIds}
+              onToggleSelect={handleToggleSelect}
+            />
+          ) : (
+            <LibraryListView
+              items={processedItems}
+              jumpItems={jumpItems}
+              activeFilter={activeFilter}
+              onFilterChange={setActiveFilter}
+              onRefresh={loadData}
+              onOpenItem={onSelectItem}
+              onOpenActions={(it) => setActionItem(it)}
+              onOpenCreate={() => setCreateOpen(true)}
+              selectMode={selectMode}
+              selectedIds={selectedIds}
+              onToggleSelect={handleToggleSelect}
+            />
+          )}
+        </div>
       </main>
 
       {/* Modals & Action Sheets */}
@@ -886,6 +1020,58 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture }
         actionLabel={toast.actionLabel}
         onAction={toast.onAction}
       />
+
+      {/* Subviews with Apple iOS Push/Slide Transitions */}
+      <AnimatePresence>
+        {searchOpen && (
+          <LibrarySearchScreen
+            key="library-search"
+            open={true}
+            items={items}
+            onClose={() => setSearchOpen(false)}
+            onSelectItem={(it) => {
+              setSearchOpen(false)
+              onSelectItem?.(it)
+            }}
+            onOpenActions={(it) => setActionItem(it)}
+          />
+        )}
+
+        {settingsOpen && (
+          <LibrarySettingsScreen
+            key="library-settings"
+            open={true}
+            onClose={() => setSettingsOpen(false)}
+            onOpenTags={() => {
+              setSettingsOpen(false)
+              setTagManagerOpen(true)
+            }}
+            showToast={showToast}
+          />
+        )}
+
+        {activeCollection && (
+          <CollectionDetailView
+            key={`collection-${activeCollection.id || 'active'}`}
+            collection={activeCollection}
+            allLibraryItems={items}
+            onBack={() => setActiveCollection(null)}
+            onOpenItem={onSelectItem}
+            onOpenActions={(it) => setActionItem(it)}
+            onDiscussWithAgent={(col) => onOpenAsk?.({ type: 'collection', ...col })}
+            onUpdateCollection={(updated) => {
+              setCollections((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)))
+              setActiveCollection((prev) => ({ ...prev, ...updated }))
+            }}
+            onDeleteCollection={(colId) => {
+              setCollections((prev) => prev.filter((c) => c.id !== colId))
+              setActiveCollection(null)
+              showToast('Collection deleted')
+            }}
+            showToast={showToast}
+          />
+        )}
+      </AnimatePresence>
     </div>
   )
 }

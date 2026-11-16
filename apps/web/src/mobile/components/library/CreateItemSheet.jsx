@@ -8,7 +8,9 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
   const [url, setUrl] = useState('')
   const [detecting, setDetecting] = useState(false)
   const [detectedData, setDetectedData] = useState(null)
-  const [selectedKind, setSelectedKind] = useState('video')
+  const [isFromClipboard, setIsFromClipboard] = useState(false)
+  const [clipboardUrl, setClipboardUrl] = useState('')
+  const [selectedKind, setSelectedKind] = useState(null)
   const [selectedCollection, setSelectedCollection] = useState('Default')
   const [viewMode, setViewMode] = useState('main') // 'main' | 'more' | 'manual'
   const [manualType, setManualType] = useState('note')
@@ -17,18 +19,28 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
   const [saving, setSaving] = useState(false)
   const inputRef = useRef(null)
 
-  // Auto-check clipboard when opened
+  // Auto-check clipboard when opened & control nav visibility
   useEffect(() => {
     if (open) {
+      window.dispatchEvent(new CustomEvent('amethyst:nav:hide'))
       setViewMode('main')
       setDetectedData(null)
+      setIsFromClipboard(false)
+      setSelectedKind(null)
       checkClipboard()
     } else {
+      window.dispatchEvent(new CustomEvent('amethyst:nav:show'))
       setUrl('')
       setDetectedData(null)
       setDetecting(false)
+      setIsFromClipboard(false)
+      setClipboardUrl('')
+      setSelectedKind(null)
       setManualTitle('')
       setManualContent('')
+    }
+    return () => {
+      window.dispatchEvent(new CustomEvent('amethyst:nav:show'))
     }
   }, [open])
 
@@ -36,10 +48,10 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
         const text = await navigator.clipboard.readText()
-        if (text && (text.startsWith('http://') || text.startsWith('https://') || text.includes('.com') || text.includes('.org') || text.includes('youtu.be'))) {
-          const trimmed = text.trim()
-          setUrl(trimmed)
-          runDetect(trimmed)
+        const trimmed = (text || '').trim()
+        if (trimmed && (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.includes('.com') || trimmed.includes('.org') || trimmed.includes('youtu.be'))) {
+          // Do not overwrite url automatically! Store as suggestion candidate so user is not surprised.
+          setClipboardUrl(trimmed)
         }
       }
     } catch {
@@ -54,6 +66,8 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
         if (text) {
           const trimmed = text.trim()
           setUrl(trimmed)
+          setIsFromClipboard(true)
+          setClipboardUrl('')
           runDetect(trimmed)
           return
         }
@@ -65,6 +79,22 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
 
   const runDetect = async (targetUrl) => {
     if (!targetUrl || !targetUrl.trim()) return
+    const trimmed = targetUrl.trim()
+    const isHttp = /^https?:\/\//i.test(trimmed)
+    const hasDot = /^[a-zA-Z0-9-]+\.(com|org|net|io|co|app|dev|edu|gov|xyz|me|tv|ai|gg)/i.test(trimmed) || (trimmed.includes('.') && !trimmed.includes(' ') && trimmed.length > 4)
+
+    // If it's plain text note, classify as note immediately without running URL detection
+    if (!isHttp && !hasDot) {
+      setDetectedData({
+        url: '',
+        title: trimmed.length > 50 ? `${trimmed.slice(0, 50)}...` : trimmed,
+        detected_kind: 'note',
+        source: 'Note',
+      })
+      setSelectedKind('note')
+      return
+    }
+
     setDetecting(true)
     try {
       const res = await api.libraryDetect(targetUrl)
@@ -74,89 +104,123 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
         if (res.suggested_collection) {
           setSelectedCollection(res.suggested_collection)
         }
+        setDetecting(false)
+        return
       }
     } catch {
-      // Fallback detection
-      let kind = 'article'
-      if (/youtube\.com|youtu\.be|vimeo\.com/i.test(targetUrl)) kind = 'video'
-      else if (/recipe|cooking|food/i.test(targetUrl)) kind = 'recipe'
-      else if (/imdb|themoviedb|letterboxd/i.test(targetUrl)) kind = 'movie'
-      else if (/steam|ign|gamespot/i.test(targetUrl)) kind = 'game'
-      else if (/goodreads|openlibrary/i.test(targetUrl)) kind = 'book'
-      else if (/maps\.google|yelp/i.test(targetUrl)) kind = 'place'
-      else if (/spotify|podcasts\.apple/i.test(targetUrl)) kind = 'podcast'
-      else if (/amazon|etsy|shop/i.test(targetUrl)) kind = 'product'
-
-      setDetectedData({
-        url: targetUrl,
-        title: targetUrl.split('/').filter(Boolean).pop()?.replace(/[-_]/g, ' ') || 'Saved Link',
-        detected_kind: kind,
-        source: new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`).hostname.replace('www.', ''),
-      })
-      setSelectedKind(kind)
+      // Fallback detection when offline or disconnected
     } finally {
       setDetecting(false)
     }
+
+    let kind = 'article'
+    if (/youtube\.com|youtu\.be|vimeo\.com/i.test(trimmed)) kind = 'video'
+    else if (/recipe|cooking|food/i.test(trimmed)) kind = 'recipe'
+    else if (/imdb|themoviedb|letterboxd/i.test(trimmed)) kind = 'movie'
+    else if (/steam|ign|gamespot/i.test(trimmed)) kind = 'game'
+    else if (/goodreads|openlibrary/i.test(trimmed)) kind = 'book'
+    else if (/maps\.google|yelp/i.test(trimmed)) kind = 'place'
+    else if (/spotify|podcasts\.apple/i.test(trimmed)) kind = 'podcast'
+    else if (/amazon|etsy|shop/i.test(trimmed)) kind = 'product'
+
+    let source = 'Web'
+    try {
+      const u = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`)
+      source = u.hostname.replace('www.', '')
+    } catch {}
+
+    const fallbackTitle = trimmed.split('/').filter(Boolean).pop()?.replace(/[-_]/g, ' ') || 'Saved Link'
+
+    setDetectedData({
+      url: trimmed,
+      title: fallbackTitle,
+      detected_kind: kind,
+      source,
+    })
+    setSelectedKind(kind)
   }
 
-  const handleSaveDetected = async () => {
+  const handleSaveDetected = () => {
     if (saving) return
     setSaving(true)
-    try {
-      const payload = {
-        url: detectedData?.url || url,
-        title: detectedData?.title || 'Saved Link',
-        kind: selectedKind || detectedData?.detected_kind || 'article',
-        collection: selectedCollection,
-        notes: '',
-        tags: detectedData?.tags || [],
-      }
-      const saved = await api.createLibraryItem(payload)
-      showToast?.(`Saved as ${payload.kind.charAt(0).toUpperCase() + payload.kind.slice(1)}`)
-      onSave?.(saved)
-      if (onSavedOpen) {
-        onSavedOpen(saved)
-      }
-      onClose()
-    } catch (err) {
-      showToast?.(err.message || 'Could not save link')
-    } finally {
-      setSaving(false)
+    const targetUrl = (detectedData?.url || url || '').trim()
+    const isUrl = /^https?:\/\//i.test(targetUrl) || /^[a-zA-Z0-9-]+\.(com|org|net|io|co|app|dev)/i.test(targetUrl) || (targetUrl.includes('.') && !targetUrl.includes(' ') && targetUrl.length > 4)
+    const cleanKind = selectedKind || detectedData?.detected_kind || (isUrl ? 'article' : 'note')
+    const cleanTitle = (detectedData?.title || targetUrl || 'Saved item').trim()
+
+    const item = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      url: isUrl ? targetUrl : '',
+      title: cleanTitle,
+      kind: cleanKind,
+      collection: selectedCollection || 'Default',
+      notes: !isUrl ? targetUrl : '',
+      text: !isUrl ? targetUrl : '',
+      tags: detectedData?.tags || [],
+      created_at: new Date().toISOString(),
+      consumed_on: new Date().toISOString().split('T')[0],
+      progress: 'unstarted',
+      is_favorite: false,
+      status: 'ready',
+      is_optimistic: true,
     }
+
+    showToast?.(`Saved as ${cleanKind.charAt(0).toUpperCase() + cleanKind.slice(1)}`, 'success')
+    onSave?.(item)
+    if (onSavedOpen) {
+      onSavedOpen(item)
+    }
+    setSaving(false)
+    onClose()
   }
 
-  const handleSaveManual = async () => {
-    if (!manualTitle.trim()) {
+  const handleSaveManual = () => {
+    const cleanTitle = manualTitle.trim()
+    if (!cleanTitle) {
       showToast?.('Please enter a title')
       return
     }
     setSaving(true)
-    try {
-      const payload = {
-        title: manualTitle.trim(),
-        kind: manualType,
-        notes: manualContent.trim(),
-        tags: [],
-      }
-      const saved = await api.createLibraryItem(payload)
-      showToast?.(`Created ${manualType}`)
-      onSave?.(saved)
-      if (onSavedOpen) {
-        onSavedOpen(saved)
-      }
-      onClose()
-    } catch (err) {
-      showToast?.(err.message || 'Could not create item')
-    } finally {
-      setSaving(false)
+    const content = manualContent.trim() || cleanTitle
+    const item = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title: cleanTitle,
+      kind: manualType || 'note',
+      notes: content,
+      text: content,
+      collection: selectedCollection || 'Default',
+      tags: [],
+      created_at: new Date().toISOString(),
+      consumed_on: new Date().toISOString().split('T')[0],
+      progress: 'unstarted',
+      is_favorite: false,
+      status: 'ready',
+      is_optimistic: true,
     }
+
+    showToast?.(`Created ${manualType}`, 'success')
+    onSave?.(item)
+    if (onSavedOpen) {
+      onSavedOpen(item)
+    }
+    setSaving(false)
+    onClose()
   }
 
   const kindBg = KIND_COLORS[selectedKind] || '#2B3040'
 
   return (
     <BottomSheet open={open} onClose={onClose} height="auto">
-      <div style={{ padding: '4px 16px 28px', color: INK }}>
+      <div
+        style={{
+          padding: '4px 16px max(36px, calc(env(safe-area-inset-bottom, 0px) + 28px))',
+          color: INK,
+          maxHeight: 'calc(90vh - 40px)',
+          overflowY: 'auto',
+          WebkitOverflowScrolling: 'touch',
+          boxSizing: 'border-box',
+        }}
+      >
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 44, marginBottom: 12 }}>
           <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: '-0.025em' }}>
@@ -276,13 +340,21 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
           </div>
         ) : viewMode === 'manual' ? (
           /* Manual Item Editor */
-          <div>
+          <form onSubmit={(e) => { e.preventDefault(); handleSaveManual(); }}>
             <div style={{ marginBottom: 14 }}>
               <input
                 type="text"
                 value={manualTitle}
                 onChange={(e) => setManualTitle(e.target.value)}
-                placeholder="Title"
+                placeholder={
+                  manualType === 'place' ? 'Place name (e.g. Central Park)' :
+                  manualType === 'recipe' ? 'Recipe title (e.g. Pasta Carbonara)' :
+                  manualType === 'checklist' ? 'Checklist title (e.g. Weekend packing)' :
+                  manualType === 'book' ? 'Book title' :
+                  manualType === 'movie' ? 'Movie or show title' :
+                  manualType === 'game' ? 'Game title' : 'Note title'
+                }
+                autoFocus
                 style={{
                   width: '100%',
                   height: 52,
@@ -301,7 +373,12 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
               <textarea
                 value={manualContent}
                 onChange={(e) => setManualContent(e.target.value)}
-                placeholder={manualType === 'checklist' ? 'List items (one per line)' : 'Notes or content...'}
+                placeholder={
+                  manualType === 'place' ? 'Address, city, or location...' :
+                  manualType === 'checklist' ? 'List items (one per line)' :
+                  manualType === 'recipe' ? 'Ingredients, steps or notes...' :
+                  'Notes or content...'
+                }
                 rows={4}
                 style={{
                   width: '100%',
@@ -318,28 +395,62 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
               />
             </div>
             <button
-              onClick={handleSaveManual}
-              disabled={saving}
+              type="submit"
+              disabled={!manualTitle.trim() || saving}
               style={{
                 width: '100%',
                 height: 56,
                 borderRadius: 16,
                 border: 0,
-                background: BLUE,
+                background: manualTitle.trim() && !saving ? BLUE : '#C7C7CC',
                 color: '#fff',
                 fontSize: 17,
                 fontWeight: 700,
-                cursor: 'pointer',
+                cursor: manualTitle.trim() && !saving ? 'pointer' : 'default',
               }}
             >
               {saving ? 'Saving...' : `Save ${manualType}`}
             </button>
-          </div>
+          </form>
         ) : (
           /* create.html & createempty.html */
           <div>
+            {/* Clipboard Link Pill (Optional, user must click to paste) */}
+            {clipboardUrl && !url && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUrl(clipboardUrl)
+                  setIsFromClipboard(true)
+                  setClipboardUrl('')
+                  runDetect(clipboardUrl)
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  marginBottom: 12,
+                  padding: '8px 14px',
+                  borderRadius: 14,
+                  background: BLUE_SOFT,
+                  color: '#0A55C4',
+                  border: 0,
+                  fontSize: 13,
+                  fontWeight: 650,
+                  cursor: 'pointer',
+                  maxWidth: '100%',
+                }}
+              >
+                <span>📋 Paste from clipboard: {clipboardUrl.length > 28 ? clipboardUrl.slice(0, 28) + '…' : clipboardUrl}</span>
+              </button>
+            )}
+
             {/* Input field */}
-            <div
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (url.trim()) handleSaveDetected()
+              }}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -359,15 +470,17 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
                 type="text"
                 value={url}
                 onChange={(e) => {
-                  setUrl(e.target.value)
-                  if (e.target.value.trim().length > 7) {
-                    runDetect(e.target.value.trim())
+                  const val = e.target.value
+                  setUrl(val)
+                  setIsFromClipboard(false)
+                  if (val.trim().length > 3) {
+                    runDetect(val.trim())
                   } else {
                     setDetectedData(null)
                   }
                 }}
-                placeholder="Paste any link..."
-                aria-label="Link"
+                placeholder="Paste any link or type note..."
+                aria-label="Link or note"
                 style={{
                   flex: 1,
                   minWidth: 0,
@@ -380,6 +493,7 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
                 }}
               />
               <button
+                type="button"
                 onClick={handlePaste}
                 style={{
                   height: 40,
@@ -395,15 +509,15 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
               >
                 Paste
               </button>
-            </div>
+            </form>
 
             {/* Link detected indicator */}
-            {url && (
+            {url.trim() && (
               <div style={{ margin: '12px 4px 0', display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, color: '#0A55C4', fontWeight: 600 }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M5 12.5l4.5 4.5L19 7.5" />
                 </svg>
-                Link found on your clipboard
+                {isFromClipboard ? 'Link found on your clipboard' : 'Ready to save'}
               </div>
             )}
 
@@ -516,8 +630,33 @@ export default function CreateItemSheet({ open, onClose, onSave, onSavedOpen, sh
               </div>
             ) : (
               /* createempty.html helper text */
-              <div style={{ margin: '14px 4px 0', fontSize: 14, lineHeight: '20px', color: MUTED }}>
-                Paste a link and Amethyst picks the type, title, cover and collection for you. Or use Share from any app.
+              <div>
+                {url.trim() && !detecting ? (
+                  <div style={{ marginTop: 16 }}>
+                    <button
+                      type="button"
+                      onClick={handleSaveDetected}
+                      disabled={saving}
+                      style={{
+                        width: '100%',
+                        height: 56,
+                        borderRadius: 16,
+                        border: 0,
+                        background: BLUE,
+                        color: '#fff',
+                        fontSize: 17,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Save as Note
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ margin: '14px 4px 0', fontSize: 14, lineHeight: '20px', color: MUTED }}>
+                    Paste a link and Amethyst picks the type, title, cover and collection for you. Or use Share from any app.
+                  </div>
+                )}
               </div>
             )}
 

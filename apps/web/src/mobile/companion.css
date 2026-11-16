@@ -80,6 +80,22 @@
   display: none;
 }
 
+/* Ensure no scrollbar appears or reserves gutter space anywhere in companion */
+.companion,
+.companion *,
+.m-shell,
+.m-shell * {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+.companion *::-webkit-scrollbar,
+.m-shell *::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
 /* Typography */
 .m-h,
 .h {
@@ -148,12 +164,14 @@
 .m-c.act,
 .c.act {
   cursor: pointer;
-  transition: transform 0.15s ease, background 0.15s ease;
+  will-change: transform;
+  transform: translateZ(0);
+  transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1), background 0.15s ease;
 }
 
 .m-c.act:active,
 .c.act:active {
-  transform: scale(0.97);
+  transform: scale(0.96) translateZ(0);
 }
 
 .m-blk,
@@ -292,12 +310,14 @@
   text-decoration: none;
   font-family: inherit;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-  transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+  will-change: transform;
+  transform: translateZ(0);
+  transition: background 0.15s ease, color 0.15s ease, transform 0.2s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .m-ch:active,
 .ch:active {
-  transform: scale(0.96);
+  transform: scale(0.95) translateZ(0);
 }
 
 .m-ch.on,
@@ -321,12 +341,14 @@
   justify-content: center;
   gap: 8px;
   cursor: pointer;
-  transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+  will-change: transform;
+  transform: translateZ(0);
+  transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, background 0.15s ease;
 }
 
 .m-bt:active,
 .bt:active {
-  transform: scale(0.97);
+  transform: scale(0.96) translateZ(0);
 }
 
 .m-bt.l,
@@ -405,12 +427,14 @@
   padding: 0;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   cursor: pointer;
-  transition: transform 0.15s ease, background 0.15s ease;
+  will-change: transform;
+  transform: translateZ(0);
+  transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1), background 0.15s ease;
 }
 
 .m-ib:active,
 .ib:active {
-  transform: scale(0.94);
+  transform: scale(0.92) translateZ(0);
 }
 
 .m-ib.k,
@@ -654,12 +678,14 @@
   padding: 0;
   margin: 0;
   text-decoration: none;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  will-change: transform;
+  transform: translateZ(0);
 }
 
 .m-pill button:active,
 .pill button:active {
-  transform: scale(0.92);
+  transform: scale(0.91);
 }
 
 .m-pill button.on,
@@ -1094,6 +1120,14 @@
   background: #F2F2F7;
   color: var(--lb-ink);
   letter-spacing: -0.01em;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.lb::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .lb * {
@@ -1238,7 +1272,13 @@
   font-size: 15px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+  transform: translateZ(0);
+}
+
+.lb-chip:active {
+  transform: scale(0.94);
 }
 
 .lb-chip.on {
@@ -1286,13 +1326,20 @@
   display: flex;
   gap: 12px;
   overflow-x: auto;
-  padding: 0 16px 6px;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  padding: 0 16px 8px;
   scrollbar-width: none;
+  -ms-overflow-style: none;
   scroll-snap-type: x proximity;
+  scroll-padding: 0 16px;
+  box-sizing: border-box;
 }
 
 .lb-jump-row::-webkit-scrollbar {
   display: none;
+  width: 0;
+  height: 0;
 }
 
 .lb-jump-card {
@@ -1308,6 +1355,13 @@
   flex-direction: column;
   justify-content: flex-end;
   cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease;
+  will-change: transform;
+  transform: translateZ(0);
+}
+
+.lb-jump-card:active {
+  transform: scale(0.96);
 }
 
 .lb-jump-kind {
@@ -1350,6 +1404,13 @@
   background: var(--lb-card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
   cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease;
+  will-change: transform;
+  transform: translateZ(0);
+}
+
+.lb-card:active {
+  transform: scale(0.975);
 }
 
 .lb-thumb {
@@ -1688,6 +1749,13 @@
   background: var(--lb-card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
   cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease;
+  will-change: transform;
+  transform: translateZ(0);
+}
+
+.lb-collection-card:active {
+  transform: scale(0.96);
 }
 
 .lb-collection-grid {

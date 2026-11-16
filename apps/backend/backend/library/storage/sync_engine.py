@@ -24,7 +24,7 @@ from backend.library.store import LibraryStore, library_dir
 
 log = logging.getLogger(__name__)
 
-STANDARD_SUBFOLDERS = ("articles", "books", "notes", "media", "other")
+STANDARD_SUBFOLDERS = ("articles", "books", "notes", "media", "recipes", "places", "other")
 
 
 class LibrarySyncEngine:
@@ -202,6 +202,10 @@ class LibrarySyncEngine:
             kind = "book"
         elif parent_folder == "notes":
             kind = "note"
+        elif parent_folder in ("recipes", "recipe"):
+            kind = "recipe"
+        elif parent_folder in ("places", "place"):
+            kind = "place"
         elif parent_folder == "media":
             kind = "music" if ext in (".mp3", ".m4a", ".wav", ".flac") else "video"
         else:
@@ -479,7 +483,8 @@ class LibrarySyncEngine:
             for col in (
                 "title", "url", "author", "site", "published_on", "consumed_on",
                 "notes", "rating", "summary", "tags", "resources", "category",
-                "progress", "is_pinned", "position", "duration_seconds", "status"
+                "progress", "is_pinned", "position", "duration_seconds", "status",
+                "entity", "extra_data", "checklist", "latitude", "longitude"
             ):
                 if col in item and item[col] is not None:
                     val = item[col]
@@ -788,9 +793,13 @@ def schedule_catalog_export(delay: float = 3.0) -> None:
     """Schedule background catalog export to Google Drive with debounce."""
     global _EXPORT_TASK
     try:
-        from backend.pairing.service import load_drive_inbox_settings
-        cfg = load_drive_inbox_settings()
-        root_id = cfg.root_folder_id
+        from backend.library.storage.config import StorageConfigStore
+        cfg = StorageConfigStore().get_config()
+        root_id = cfg.get("gdrive_root_id")
+        if not root_id:
+            from backend.pairing.service import load_drive_inbox_settings
+            inbox_cfg = load_drive_inbox_settings()
+            root_id = inbox_cfg.root_folder_id
         if not root_id:
             return
     except Exception:

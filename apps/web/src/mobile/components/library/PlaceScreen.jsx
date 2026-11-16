@@ -1,7 +1,7 @@
 /* Place detail screen — library revamp §8.10 (docs/agent-context/sections/library-revamp-design.md).
    Renders live item data only: sections without data are hidden. */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   BLUE,
@@ -15,6 +15,7 @@ import {
   statusLabelFor,
 } from './tokens.js'
 import { useItemThumbnail } from '../../thumbnailLoader.jsx'
+import AmethystMap from './map/AmethystMap.jsx'
 import './place.css'
 
 const httpUrl = (value) => {
@@ -128,74 +129,164 @@ function ArrowUpRightIcon({ size = 16, width = 2.4 }) {
   )
 }
 
-/* Stylized map hero from the board: water #B7D4F0, parks #CDE4C5, white roads,
-   ping r34 rgba(11,95,217,.14) under the pin. Decorative only. */
-function MapHeroSvg() {
-  return (
-    <svg className="pl-hero-map" viewBox="0 0 358 250" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      <rect width="358" height="250" fill="#E8E7E1" />
-      <path d="M0 198c96-18 200 14 358-4v56H0z" fill="#B7D4F0" />
-      <rect x="24" y="30" width="112" height="86" rx="14" fill="#CDE4C5" />
-      <rect x="228" y="118" width="106" height="80" rx="12" fill="#CDE4C5" />
-      <path d="M0 118h358" stroke="#fff" strokeWidth="10" />
-      <path d="M118 0v250" stroke="#fff" strokeWidth="14" />
-      <path d="M0 178L358 96" stroke="#fff" strokeWidth="8" />
-      <path d="M0 246c96-20 210 12 358-8" stroke="#fff" strokeWidth="9" />
-      <circle cx="150" cy="112" r="34" fill="rgba(11,95,217,.14)" />
-    </svg>
-  )
-}
-
 function attrValue(attributes, name) {
   const found = Object.entries(attributes || {}).find(([key]) => key.toLowerCase() === name)
   return found ? String(found[1] ?? '').trim() : ''
 }
 
-/* External link per contract: entity map action → item.url. */
-function pickLink(item, actions) {
-  const mapAction = actions.find((action) => /map|direction/i.test(`${action?.label || ''} ${action?.url || ''}`))
-  return httpUrl(mapAction?.url) || httpUrl(item?.url)
+function parseCoordsFromUrl(url) {
+  if (!url) return null
+  const atMatch = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)
+  if (atMatch) return [parseFloat(atMatch[1]), parseFloat(atMatch[2])]
+  const dMatch = url.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)
+  if (dMatch) return [parseFloat(dMatch[1]), parseFloat(dMatch[2])]
+  const qMatch = url.match(/[?&](?:q|query|ll)=(-?\d+\.\d+),(-?\d+\.\d+)/)
+  if (qMatch) return [parseFloat(qMatch[1]), parseFloat(qMatch[2])]
+  return null
 }
 
-function Hero({ item, link }) {
-  const thumbnail = useItemThumbnail(item)
+function parseStoredCoords(item, attributes) {
+  if (item?.latitude && item?.longitude) {
+    const lat = parseFloat(item.latitude)
+    const lng = parseFloat(item.longitude)
+    if (!isNaN(lat) && !isNaN(lng)) return [lat, lng]
+  }
+  if (item?.lat && item?.lng) {
+    const lat = parseFloat(item.lat)
+    const lng = parseFloat(item.lng)
+    if (!isNaN(lat) && !isNaN(lng)) return [lat, lng]
+  }
+  const raw = attrValue(attributes, 'coordinates')
+  if (raw) {
+    const parts = raw.split(/[,/]/).map((s) => parseFloat(s.trim()))
+    if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+      return [parts[0], parts[1]]
+    }
+  }
+  const fromUrl = parseCoordsFromUrl(item?.url)
+  if (fromUrl) return fromUrl
+  return null
+}
+
+function pickDirectionsLink(item, actions, coords) {
+  const mapAction = (actions || []).find((action) => /direction|route/i.test(`${action?.label || ''} ${action?.url || ''}`))
+  if (httpUrl(mapAction?.url)) return mapAction.url
+  if (coords) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${coords[0]},${coords[1]}`
+  }
+  const query = [item?.title, item?.notes, item?.text].filter(Boolean).join(', ')
+  if (query.trim()) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(query.trim())}`
+  }
+  return ''
+}
+
+function pickMapLink(item, actions, coords) {
+  const mapAction = (actions || []).find((action) => /map/i.test(`${action?.label || ''} ${action?.url || ''}`))
+  if (httpUrl(mapAction?.url)) return mapAction.url
+  if (httpUrl(item?.url) && /maps|goo\.gl|openstreetmap|waze/i.test(item.url)) return item.url
+  if (coords) {
+    return `https://www.google.com/maps/search/?api=1&query=${coords[0]},${coords[1]}`
+  }
+  const query = [item?.title, item?.notes, item?.text].filter(Boolean).join(', ')
+  if (query.trim()) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query.trim())}`
+  }
+  return httpUrl(item?.url) || ''
+}
+
+function InteractiveMapHero({ coords, placeName, mapLink, item }) {
+  const locations = useMemo(() => {
+    if (!coords) return []
+    return [
+      {
+        id: item?.id || 'place-1',
+        title: placeName,
+        coords,
+      },
+    ]
+  }, [coords, placeName, item?.id])
+
   return (
-    <div className="pl-hero">
-      {thumbnail ? (
-        <img className="pl-hero-img" src={thumbnail} alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} />
-      ) : (
-        <>
-          <MapHeroSvg />
-          <span className="pl-hero-pin" aria-hidden="true">
-            <ShopIcon size={22} />
-          </span>
-        </>
-      )}
-      {link && (
-        <motion.a
-          className="pl-open-maps pl-glass"
-          href={link}
-          target="_blank"
-          rel="noreferrer"
-          whileTap={{ scale: 0.97 }}
-          style={{ color: INK }}
-        >
-          Open in Maps
-        </motion.a>
-      )}
+    <div className="pl-hero" style={{ position: 'relative', overflow: 'hidden' }}>
+      <AmethystMap
+        locations={locations}
+        initialStyle="liberty"
+        showControls={true}
+        showRecenter={true}
+        showStyleSwitcher={true}
+        externalLink={mapLink ? { url: mapLink, label: 'Open in Maps' } : null}
+      />
     </div>
   )
 }
 
-export default function PlaceScreen({ item, resources = [], onUpdate, showToast }) {
+export default function PlaceScreen({ item, resources = [], isEnriching = false, onUpdate, onReEnrich, showToast }) {
   const toast = showToast || (() => {})
-  const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
-  const attributes = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
+  let entity = item?.entity
+  if (typeof entity === 'string') {
+    try { entity = JSON.parse(entity) } catch { entity = {} }
+  }
+  if (!entity || typeof entity !== 'object') entity = {}
+
+  const attributes = {
+    ...(entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}),
+    ...Object.fromEntries(
+      Object.entries(entity).filter(([k]) => !['attributes', 'actions', 'subtitle', 'title'].includes(k))
+    ),
+  }
   const actions = (Array.isArray(entity.actions) ? entity.actions : []).filter((action) => httpUrl(action?.url))
-  const link = pickLink(item, actions)
   const kind = KIND_META[canonicalKind(item?.type || 'place')] || KIND_META.place
   const subtitle = String(entity.subtitle || '').trim()
-  const canUpdate = Boolean(onUpdate) && item?.id != null && Number.isSafeInteger(Number(item.id))
+  const canUpdate = Boolean(onUpdate && item?.id != null)
+
+  // Parse or detect coordinates & location
+  const initialCoords = useMemo(() => parseStoredCoords(item, attributes), [item, attributes])
+  const [coords, setCoords] = useState(initialCoords)
+  const [detectedAddress, setDetectedAddress] = useState('')
+
+  // Geocoding effect if no coordinates yet
+  useEffect(() => {
+    if (coords) return
+    const query = [item?.title, item?.notes, item?.text].filter(Boolean).join(' ')
+    if (!query.trim() || query.length < 3) return
+
+    let active = true
+    const timer = setTimeout(() => {
+      fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`, {
+        headers: { 'Accept-Language': 'en' },
+      })
+        .then((res) => res.json())
+        .then((data) => {
+          if (!active || !Array.isArray(data) || !data.length) return
+          const lat = parseFloat(data[0].lat)
+          const lon = parseFloat(data[0].lon)
+          if (!isNaN(lat) && !isNaN(lon)) {
+            const newCoords = [lat, lon]
+            setCoords(newCoords)
+            if (data[0].display_name) {
+              setDetectedAddress(data[0].display_name)
+            }
+            if (canUpdate && !item?.latitude) {
+              onUpdate({
+                latitude: lat,
+                longitude: lon,
+                location: data[0].display_name || undefined,
+              }).catch(() => {})
+            }
+          }
+        })
+        .catch(() => {})
+    }, 400)
+
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [coords, item?.title, item?.notes, item?.text, canUpdate, onUpdate])
+
+  const mapLink = pickMapLink(item, actions, coords)
+  const directionsLink = pickDirectionsLink(item, actions, coords)
 
   /* Your status (§8.10.5): Want to go / Planned / Visited — optimistic with rollback. */
   const labels = STATUS_LABELS.place
@@ -240,13 +331,26 @@ export default function PlaceScreen({ item, resources = [], onUpdate, showToast 
     }
   }
 
-  const infoRows = INFO_ROWS.map(([name, icon]) => [name, icon, attrValue(attributes, name)]).filter((row) => row[2])
+  // Info rows
+  const locationFromAttr = attrValue(attributes, 'location') || attrValue(attributes, 'address')
+  const effectiveLocation = locationFromAttr || detectedAddress || (typeof item?.notes === 'string' && item.notes.length < 90 && !item.notes.includes('\n') ? item.notes : '')
+
+  const infoRows = INFO_ROWS.map(([name, icon]) => {
+    if (name === 'location') {
+      return [name, icon, effectiveLocation]
+    }
+    return [name, icon, attrValue(attributes, name)]
+  }).filter((row) => row[2])
 
   /* Details (§8.10.9): Type + Coordinates, plus matched resources when present. */
   const typeValue = attrValue(attributes, 'type') || kind.label
   const detailsRows = [['Type', typeValue]]
-  const coordinates = attrValue(attributes, 'coordinates')
-  if (coordinates) detailsRows.push(['Coordinates', coordinates])
+  const coordinatesStr = coords ? `${coords[0].toFixed(5)}, ${coords[1].toFixed(5)}` : attrValue(attributes, 'coordinates')
+  if (coordinatesStr) detailsRows.push(['Coordinates', coordinatesStr])
+  if (effectiveLocation && !infoRows.some(([n]) => n === 'location')) {
+    detailsRows.push(['Address', effectiveLocation])
+  }
+
   const matchedResources = (Array.isArray(resources) ? resources : []).filter(
     (resource) =>
       PLACE_TYPES.includes(String(resource?.type || '').toLowerCase()) &&
@@ -260,7 +364,12 @@ export default function PlaceScreen({ item, resources = [], onUpdate, showToast 
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.28, ease: 'easeOut' }}
     >
-      <Hero item={item} link={link} />
+      <InteractiveMapHero
+        coords={coords}
+        placeName={item?.title || 'Place'}
+        mapLink={mapLink}
+        item={item}
+      />
 
       <h1 className="pl-h1">{item?.title || 'Untitled place'}</h1>
       <p className="pl-meta" style={{ color: MUTED }}>
@@ -268,15 +377,15 @@ export default function PlaceScreen({ item, resources = [], onUpdate, showToast 
         {subtitle ? ` · ${subtitle}` : ''}
       </p>
 
-      {link && (
+      {directionsLink && (
         <div className="pl-actions">
           <motion.a
             className="pl-btn pl-btn-blue"
-            href={link}
+            href={directionsLink}
             target="_blank"
             rel="noreferrer"
             whileTap={{ scale: 0.97 }}
-            style={{ background: BLUE }}
+            style={{ background: BLUE, textDecoration: 'none' }}
           >
             <SendIcon />
             Directions
@@ -330,11 +439,58 @@ export default function PlaceScreen({ item, resources = [], onUpdate, showToast 
         </section>
       )}
 
-      {entity.synopsis && (
+      {(entity.synopsis || item?.summary || isEnriching) && (
         <section>
-          <h2 className="pl-lbl">Synopsis</h2>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '18px 0 8px' }}>
+            <h2 className="pl-lbl" style={{ margin: 0 }}>Synopsis</h2>
+            {onReEnrich && (
+              <button
+                type="button"
+                onClick={onReEnrich}
+                disabled={isEnriching}
+                style={{
+                  height: 38,
+                  padding: '0 16px',
+                  borderRadius: 19,
+                  border: 0,
+                  background: isEnriching ? '#D3E3FD' : '#E4EDFC',
+                  color: '#0A55C4',
+                  fontSize: 14,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  cursor: isEnriching ? 'default' : 'pointer',
+                  opacity: isEnriching ? 0.8 : 1,
+                }}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={isEnriching ? 'libi-spin' : ''}
+                >
+                  <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
+                </svg>
+                {isEnriching ? 'Enriching…' : 'Re-enrich'}
+              </button>
+            )}
+          </div>
           <div className="pl-card" style={{ boxShadow: CARD_SHADOW }}>
-            <p className="pl-synopsis">{String(entity.synopsis)}</p>
+            {isEnriching ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '4px 0 6px' }}>
+                <div className="libi-shimmer" style={{ height: 16, width: '92%', borderRadius: 8 }} />
+                <div className="libi-shimmer" style={{ height: 16, width: '100%', borderRadius: 8 }} />
+                <div className="libi-shimmer" style={{ height: 16, width: '74%', borderRadius: 8 }} />
+              </div>
+            ) : (
+              <p className="pl-synopsis">{String(entity.synopsis || item?.summary || '')}</p>
+            )}
           </div>
         </section>
       )}

@@ -44,10 +44,15 @@ export function getLibraryDetailScreen(item, resources = []) {
     try { resources = JSON.parse(resources || '[]') } catch { resources = [] }
   }
 
-  // 1. Entity attributes (e.g. Cuisine / Hours => place)
-  const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
+  // 1. Entity attributes (e.g. Cuisine / Hours => place, Price / Merchant => product)
+  let entity = item?.entity
+  if (typeof entity === 'string') {
+    try { entity = JSON.parse(entity) } catch { entity = {} }
+  }
+  if (!entity || typeof entity !== 'object') entity = {}
   const attributeNames = Object.keys(entity.attributes || {}).map((name) => name.toLowerCase())
   if (attributeNames.some((name) => ['cuisine', 'hours', 'best for', 'season', 'location'].includes(name))) return 'place'
+  if (entity.price || entity.merchant || entity.asin || entity.sku || attributeNames.includes('price')) return 'product'
 
   // 2. Extracted resource overrides (e.g. recipe / book / movie referenced in video/article)
   const resourceScreen = resources

@@ -53,7 +53,7 @@
 /* Title block */
 .gm-title-row {
   margin-top: 14px;
-  padding: 0 4px;
+  padding: 0;
 }
 
 .gm-title {
@@ -140,7 +140,7 @@
 
 /* Uppercase section label */
 .gm-label {
-  margin: 16px 4px 8px;
+  margin: 16px 0 8px;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.07em;
@@ -152,7 +152,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 16px 4px 8px;
+  margin: 16px 0 8px;
 }
 
 .gm-h2 {

@@ -36,7 +36,7 @@ from backend.pairing.config import (
 )
 from backend.pairing.network import get_lan_ipv4_addresses
 from backend.pairing.server import PairingServer
-from backend.secrets import resolve_api_key
+from backend.secrets import get_secret, resolve_api_key
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +132,25 @@ def build_credentials_bundle(
                 item["base_url"] = cfg.base_url
             providers_list.append(item)
 
+        # Include google / gemini if configured in secrets or env
+        gemini_key = (
+            get_secret("amethyst/google")
+            or os.environ.get("GEMINI_API_KEY", "").strip()
+            or ""
+        )
+        has_google = any(p["provider"] in ("google", "gemini") for p in providers_list)
+        if gemini_key and not has_google:
+            providers_list.append({
+                "provider": "google",
+                "model": "gemini-2.0-flash",
+                "api_key": gemini_key,
+            })
+            if not default_api_key:
+                default_provider_name = "google"
+                default_model = "gemini-2.0-flash"
+                default_api_key = gemini_key
+                default_idx = len(providers_list) - 1
+
         llm_bundle = {
             "providers": providers_list,
             "default": default_idx,
@@ -152,18 +171,26 @@ def build_credentials_bundle(
                 main_composio_key = phone_composio.get("api_key") or ""
             if not main_composio_uid:
                 main_composio_uid = phone_composio.get("user_id") or ""
+        if main_composio_key and not main_composio_uid:
+            main_composio_uid = "default"
 
         composio_bundle = {
             "api_key": main_composio_key,
             "user_id": main_composio_uid,
         }
         shared_providers_list = [p["provider"] for p in providers_list]
-        if main_composio_key or main_composio_uid:
+        if main_composio_key:
             shared_providers_list.append("composio")
 
     drive_cfg = load_drive_inbox_settings()
     root_id = drive_cfg.root_folder_id or ""
     inbox_id = drive_cfg.inbox_folder_id or ""
+    if not root_id:
+        try:
+            from backend.library.storage.config import StorageConfigStore
+            root_id = StorageConfigStore().get_config().get("gdrive_root_id") or ""
+        except Exception:
+            pass
     if not inbox_id and root_id:
         inbox_id = root_id
 

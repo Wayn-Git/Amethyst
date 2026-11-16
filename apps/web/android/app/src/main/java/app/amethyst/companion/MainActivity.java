@@ -11,12 +11,21 @@ import android.util.Log;
 import android.view.Window;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "AmethystSpike";
+    private volatile boolean isAppReady = false;
+
+    public class AndroidBridge {
+        @android.webkit.JavascriptInterface
+        public void onAppReady() {
+            isAppReady = true;
+        }
+    }
 
     private final BroadcastReceiver spikeReceiver = new BroadcastReceiver() {
         @Override
@@ -61,6 +70,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
         registerPlugin(AppUpdatesPlugin.class);
         registerPlugin(PairingPlugin.class);
         registerPlugin(ShareTargetPlugin.class);
@@ -68,6 +78,25 @@ public class MainActivity extends BridgeActivity {
         WebView.setWebContentsDebuggingEnabled(true);
 
         setupEdgeToEdgeAndSystemBars();
+
+        // Keep native splash active until the React app signals it has mounted!
+        final long startTime = System.currentTimeMillis();
+        splashScreen.setKeepOnScreenCondition(() -> {
+            if (System.currentTimeMillis() - startTime > 3500) {
+                return false;
+            }
+            return !isAppReady;
+        });
+
+        splashScreen.setOnExitAnimationListener(splashScreenViewProvider -> {
+            android.view.View view = splashScreenViewProvider.getView();
+            view.animate()
+                .alpha(0f)
+                .setDuration(220)
+                .setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator())
+                .withEndAction(splashScreenViewProvider::remove)
+                .start();
+        });
 
         IntentFilter filter = new IntentFilter("app.amethyst.companion.RUN_SPIKE");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -110,6 +139,7 @@ public class MainActivity extends BridgeActivity {
         super.onStart();
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
+            webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
             WebSettings settings = webView.getSettings();
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setDomStorageEnabled(true);

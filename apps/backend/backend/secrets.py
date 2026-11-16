@@ -245,9 +245,17 @@ def delete_secret(ref: str) -> None:
     store = _store()
     try:
         store.delete_password(service, username)
+        if service in ("amethyst", "psok"):
+            alt_s = "psok" if service == "amethyst" else "amethyst"
+            with contextlib.suppress(Exception):
+                store.delete_password(alt_s, username)
         if isinstance(store, _FileStore):
             with contextlib.suppress(Exception):
                 _keyring().delete_password(service, username)
+            if service in ("amethyst", "psok"):
+                alt_s = "psok" if service == "amethyst" else "amethyst"
+                with contextlib.suppress(Exception):
+                    _keyring().delete_password(alt_s, username)
     except Exception:
         pass
     finally:

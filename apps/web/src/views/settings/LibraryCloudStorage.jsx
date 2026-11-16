@@ -20,17 +20,29 @@ export default function LibraryCloudStorage() {
   const [syncStatus, setSyncStatus] = useState(null)
   const [syncing, setSyncing] = useState(false)
   const [folderInfo, setFolderInfo] = useState(null)
+  const [keysStatus, setKeysStatus] = useState(null)
+  const [composioInput, setComposioInput] = useState('')
+  const [geminiInput, setGeminiInput] = useState('')
+  const [showComposioKey, setShowComposioKey] = useState(false)
+  const [showGeminiKey, setShowGeminiKey] = useState(false)
+  const [savingComposio, setSavingComposio] = useState(false)
+  const [savingGemini, setSavingGemini] = useState(false)
+  const [deletingKey, setDeletingKey] = useState(null)
   const pollTimerRef = useRef(null)
 
   const loadData = useCallback(async () => {
     try {
-      const [cfg, mig, conns, syncSt] = await Promise.all([
+      const [cfg, mig, conns, syncSt, lKeys] = await Promise.all([
         api.storageConfig().catch(() => null),
         api.migrationStatus().catch(() => null),
         api.connectorsConnected().catch(() => null),
         api.librarySyncStatus().catch(() => null),
+        api.libraryKeys().catch(() => null),
       ])
 
+      if (lKeys) {
+        setKeysStatus(lKeys)
+      }
       if (cfg) {
         setConfig(cfg)
         setRootInput(cfg.gdrive_root_name || 'Amethyst/library')
@@ -251,6 +263,76 @@ export default function LibraryCloudStorage() {
     }
   }
 
+  const handleSaveComposioKey = async () => {
+    if (!composioInput.trim()) {
+      toast('Enter a Composio API key', 'bad')
+      return
+    }
+    setSavingComposio(true)
+    try {
+      const res = await api.updateLibraryKeys({ composio_api_key: composioInput.trim() })
+      setKeysStatus(res)
+      setComposioInput('')
+      setShowComposioKey(false)
+      toast('Composio API key saved and verified', 'ok')
+      loadData()
+    } catch (err) {
+      toast(`Failed to save Composio key: ${err.message}`, 'bad')
+    } finally {
+      setSavingComposio(false)
+    }
+  }
+
+  const handleDeleteComposioKey = async () => {
+    setDeletingKey('composio')
+    try {
+      const res = await api.deleteLibraryKey('composio')
+      setKeysStatus(res)
+      setDriveConnected(false)
+      setDriveAccount('')
+      toast('Composio API key removed and disconnected', 'ok')
+      loadData()
+    } catch (err) {
+      toast(`Failed to remove key: ${err.message}`, 'bad')
+    } finally {
+      setDeletingKey(null)
+    }
+  }
+
+  const handleSaveGeminiKey = async () => {
+    if (!geminiInput.trim()) {
+      toast('Enter a Gemini API key', 'bad')
+      return
+    }
+    setSavingGemini(true)
+    try {
+      const res = await api.updateLibraryKeys({ gemini_api_key: geminiInput.trim() })
+      setKeysStatus(res)
+      setGeminiInput('')
+      setShowGeminiKey(false)
+      toast('Gemini API key saved', 'ok')
+      loadData()
+    } catch (err) {
+      toast(`Failed to save Gemini key: ${err.message}`, 'bad')
+    } finally {
+      setSavingGemini(false)
+    }
+  }
+
+  const handleDeleteGeminiKey = async () => {
+    setDeletingKey('gemini')
+    try {
+      const res = await api.deleteLibraryKey('gemini')
+      setKeysStatus(res)
+      toast('Gemini API key removed', 'ok')
+      loadData()
+    } catch (err) {
+      toast(`Failed to remove key: ${err.message}`, 'bad')
+    } finally {
+      setDeletingKey(null)
+    }
+  }
+
   const total = migration?.total || 0
   const completed = migration?.completed || 0
   const pending = migration?.pending || 0
@@ -261,17 +343,246 @@ export default function LibraryCloudStorage() {
   const isActivelyMigrating = Boolean(migrating || migration?.is_running || (migration && migration.in_progress > 0))
 
   return (
-    <div className="codex-card">
-      {/* Row 1: Active Storage Provider */}
-      <div className="codex-row" style={{ padding: '16px 20px' }}>
-        <div className="codex-row-info">
-          <span className="codex-row-title">Cloud-backed storage</span>
-          <span className="codex-row-desc">
-            {config?.active_provider === 'google_drive'
-              ? 'Using Google Drive for cloud storage with local caching and offline search'
-              : 'Using local computer storage. Switch to Google Drive to enable cloud-backed library.'}
-          </span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Library API Keys & Providers Card */}
+      <div className="codex-card">
+        {/* Composio API Key Row */}
+        <div className="codex-row" style={{ padding: '16px 20px', flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+            <div className="codex-row-info">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    backgroundColor: keysStatus?.composio?.connected
+                      ? 'var(--ok, #22c55e)'
+                      : keysStatus?.composio?.configured
+                      ? 'var(--amber, #f59e0b)'
+                      : 'var(--text-dim)',
+                    flexShrink: 0,
+                  }}
+                />
+                <span className="codex-row-title">Composio Integration</span>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    fontWeight: 500,
+                    backgroundColor: keysStatus?.composio?.connected
+                      ? 'color-mix(in srgb, var(--ok, #22c55e) 15%, transparent)'
+                      : keysStatus?.composio?.configured
+                      ? 'color-mix(in srgb, var(--amber, #f59e0b) 15%, transparent)'
+                      : 'var(--subtle-bg, rgba(255,255,255,0.06))',
+                    color: keysStatus?.composio?.connected
+                      ? 'var(--ok, #22c55e)'
+                      : keysStatus?.composio?.configured
+                      ? 'var(--amber, #f59e0b)'
+                      : 'var(--text-dim)',
+                  }}
+                >
+                  {keysStatus?.composio?.connected
+                    ? 'Connected'
+                    : keysStatus?.composio?.configured
+                    ? 'Key Saved'
+                    : 'Not Configured'}
+                </span>
+              </div>
+              <span className="codex-row-desc">
+                Powers Google Drive cloud sync and external tool connectors. Synchronized to mobile companion.
+              </span>
+            </div>
+            {keysStatus?.composio?.configured && (
+              <HouseButton
+                type="button"
+                className="set-btn-sm"
+                onClick={handleDeleteComposioKey}
+                disabled={deletingKey === 'composio'}
+                style={{
+                  padding: '5px 14px',
+                  fontSize: '12px',
+                  color: 'var(--bad, #ef4444)',
+                  borderColor: 'color-mix(in srgb, var(--bad, #ef4444) 30%, transparent)',
+                }}
+              >
+                {deletingKey === 'composio' ? 'Removing…' : 'Remove Key'}
+              </HouseButton>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+            <div style={{ position: 'relative', flex: '1 1 auto' }}>
+              <input
+                type={showComposioKey ? 'text' : 'password'}
+                className="set-input"
+                value={composioInput}
+                onChange={(e) => setComposioInput(e.target.value)}
+                placeholder={keysStatus?.composio?.configured ? '•••••••••••••••• (Key saved — enter new to replace)' : 'Enter Composio API key (e.g. ck_... or uak_...)'}
+                style={{ width: '100%', paddingRight: '36px' }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowComposioKey(!showComposioKey)}
+                style={{
+                  position: 'absolute',
+                  right: 8,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  color: 'var(--text-dim)',
+                  padding: 4,
+                  display: 'flex',
+                }}
+                title={showComposioKey ? 'Hide key' : 'Show key'}
+              >
+                <Icon name={showComposioKey ? 'eye-off' : 'eye'} size={14} />
+              </button>
+            </div>
+            <HouseButton
+              type="button"
+              className="set-btn-sm"
+              onClick={handleSaveComposioKey}
+              disabled={savingComposio || !composioInput.trim()}
+              style={{ padding: '5px 16px', fontSize: '13px' }}
+            >
+              {savingComposio ? 'Verifying…' : 'Save Key'}
+            </HouseButton>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span>Need a key?</span>
+            <a
+              href="https://dashboard.composio.dev"
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
+            >
+              Get one from Composio Dashboard →
+            </a>
+          </div>
         </div>
+
+        {/* Gemini API Key Row */}
+        <div className="codex-row" style={{ padding: '16px 20px', flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+            <div className="codex-row-info">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    backgroundColor: keysStatus?.gemini?.configured ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
+                    flexShrink: 0,
+                  }}
+                />
+                <span className="codex-row-title">Google Gemini (AI Enrichment & Mobile Sync)</span>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    fontWeight: 500,
+                    backgroundColor: keysStatus?.gemini?.configured
+                      ? 'color-mix(in srgb, var(--ok, #22c55e) 15%, transparent)'
+                      : 'var(--subtle-bg, rgba(255,255,255,0.06))',
+                    color: keysStatus?.gemini?.configured ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
+                  }}
+                >
+                  {keysStatus?.gemini?.configured ? 'Configured' : 'Not Configured'}
+                </span>
+              </div>
+              <span className="codex-row-desc">
+                Generates library metadata, recipe ingredients/steps, place hours, and mobile captures. Synced to paired companion.
+              </span>
+            </div>
+            {keysStatus?.gemini?.configured && (
+              <HouseButton
+                type="button"
+                className="set-btn-sm"
+                onClick={handleDeleteGeminiKey}
+                disabled={deletingKey === 'gemini'}
+                style={{
+                  padding: '5px 14px',
+                  fontSize: '12px',
+                  color: 'var(--bad, #ef4444)',
+                  borderColor: 'color-mix(in srgb, var(--bad, #ef4444) 30%, transparent)',
+                }}
+              >
+                {deletingKey === 'gemini' ? 'Removing…' : 'Remove Key'}
+              </HouseButton>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+            <div style={{ position: 'relative', flex: '1 1 auto' }}>
+              <input
+                type={showGeminiKey ? 'text' : 'password'}
+                className="set-input"
+                value={geminiInput}
+                onChange={(e) => setGeminiInput(e.target.value)}
+                placeholder={keysStatus?.gemini?.configured ? '•••••••••••••••• (Key saved — enter new to replace)' : 'Enter Gemini API key (AIza...)'}
+                style={{ width: '100%', paddingRight: '36px' }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowGeminiKey(!showGeminiKey)}
+                style={{
+                  position: 'absolute',
+                  right: 8,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  color: 'var(--text-dim)',
+                  padding: 4,
+                  display: 'flex',
+                }}
+                title={showGeminiKey ? 'Hide key' : 'Show key'}
+              >
+                <Icon name={showGeminiKey ? 'eye-off' : 'eye'} size={14} />
+              </button>
+            </div>
+            <HouseButton
+              type="button"
+              className="set-btn-sm"
+              onClick={handleSaveGeminiKey}
+              disabled={savingGemini || !geminiInput.trim()}
+              style={{ padding: '5px 16px', fontSize: '13px' }}
+            >
+              {savingGemini ? 'Saving…' : 'Save Key'}
+            </HouseButton>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span>Need an API key?</span>
+            <a
+              href="https://aistudio.google.com/app/apikey"
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
+            >
+              Get a Gemini key from Google AI Studio →
+            </a>
+          </div>
+        </div>
+      </div>
+
+      {/* Cloud-backed storage Card */}
+      <div className="codex-card">
+        {/* Row 1: Active Storage Provider */}
+        <div className="codex-row" style={{ padding: '16px 20px' }}>
+          <div className="codex-row-info">
+            <span className="codex-row-title">Cloud-backed storage</span>
+            <span className="codex-row-desc">
+              {config?.active_provider === 'google_drive'
+                ? 'Using Google Drive for cloud storage with local caching and offline search'
+                : 'Using local computer storage. Switch to Google Drive to enable cloud-backed library.'}
+            </span>
+          </div>
         <AnimatedSelect
           value={config?.active_provider || 'local'}
           onChange={handleSelectProvider}
@@ -546,5 +857,6 @@ export default function LibraryCloudStorage() {
         )}
       </div>
     </div>
-  )
+  </div>
+)
 }

@@ -7,7 +7,7 @@
   <link rel="apple-touch-icon" href="/logo.svg" />
   <link rel="mask-icon" href="/logo.svg" color="#873FFF" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval'; img-src 'self' data: blob: https: http:; media-src * blob: data:; font-src * data:; style-src * 'unsafe-inline';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' blob: data:; script-src * 'unsafe-inline' 'unsafe-eval' blob:; worker-src * blob: data:; child-src * blob: data:; img-src * 'self' data: blob: https: http:; media-src * blob: data:; font-src * data:; connect-src * blob: data: https: http:; style-src * 'unsafe-inline';" />
   <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0b0c11" media="(prefers-color-scheme: dark)" />
   <meta name="description"
@@ -46,6 +46,17 @@
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       overflow-x: hidden;
     }
+    @media (max-width: 768px), (pointer: coarse) {
+      * {
+        scrollbar-width: none !important;
+        -ms-overflow-style: none !important;
+      }
+      *::-webkit-scrollbar {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+      }
+    }
     [data-startup="loading"] {
       display: flex;
       flex-direction: column;
@@ -55,56 +66,62 @@
       box-sizing: border-box;
       padding: 24px;
       position: relative;
-      background: radial-gradient(90% 55% at 12% 100%, #FFB68A 0%, rgba(255,182,138,0) 70%),
-                  radial-gradient(90% 60% at 100% 80%, #5B9BFF 0%, rgba(91,155,255,0) 70%),
-                  radial-gradient(80% 50% at 50% 0%, #DCE9FF 0%, rgba(220,233,255,0) 75%),
-                  #F4F6FB;
-      color: #1D1D1F;
+      background: radial-gradient(90% 55% at 10% 100%, #FFDAC1 0%, rgba(255,218,193,0) 70%),
+                  radial-gradient(90% 60% at 100% 85%, #C2DCFF 0%, rgba(194,220,255,0) 70%),
+                  radial-gradient(80% 50% at 50% 0%, #E8E5FF 0%, rgba(232,229,255,0) 75%),
+                  #F7F8FC;
+      color: #0F0F12;
       user-select: none;
       -webkit-user-select: none;
       overflow: hidden;
+      transition: opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1), transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes startupBadgeIn {
+      0% { transform: scale(0.88); opacity: 0; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    @keyframes startupTextIn {
+      0% { transform: translateY(8px); opacity: 0; }
+      100% { transform: translateY(0); opacity: 1; }
     }
     .startup-glass-badge {
-      width: 96px;
-      height: 96px;
-      border-radius: 28px;
-      background: rgba(255, 255, 255, 0.65);
-      -webkit-backdrop-filter: blur(22px) saturate(180%);
-      backdrop-filter: blur(22px) saturate(180%);
-      border: 1px solid rgba(255, 255, 255, 0.75);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      width: 104px;
+      height: 104px;
+      border-radius: 30px;
+      background: #FFFFFF;
+      box-shadow: 0 20px 48px rgba(70, 50, 160, 0.12), 0 4px 16px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 1);
       display: flex;
       align-items: center;
       justify-content: center;
-      margin-bottom: 20px;
+      margin-bottom: 22px;
     }
     .startup-crystal {
-      width: 52px;
-      height: 52px;
+      width: 56px;
+      height: 56px;
       flex-shrink: 0;
       display: block;
     }
     .startup-wordmark {
       margin: 0;
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-      font-size: 32px;
-      font-weight: 700;
+      font-size: 34px;
+      font-weight: 750;
       letter-spacing: -0.045em;
-      line-height: 1;
-      color: #1D1D1F;
+      line-height: 1.1;
+      color: #0F0F12;
     }
     .startup-sub {
       position: absolute;
       left: 0;
       right: 0;
-      bottom: max(48px, env(safe-area-inset-bottom, 48px));
+      bottom: max(56px, calc(env(safe-area-inset-bottom, 24px) + 32px));
       text-align: center;
       margin: 0;
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-      font-size: 14px;
+      font-size: 15px;
       font-weight: 500;
-      color: #3A3A3C;
-      letter-spacing: -0.01em;
+      color: #555761;
+      letter-spacing: -0.015em;
     }
     [data-startup="error"] {
       padding: 32px;
@@ -143,19 +160,7 @@
 </head>
 
 <body>
-  <div id="root">
-    <section data-startup="loading" role="status" aria-label="Loading Amethyst">
-      <div class="startup-glass-badge">
-        <svg class="startup-crystal" xmlns="http://www.w3.org/2000/svg" viewBox="524.5 524 560 560" aria-hidden="true">
-          <path fill="#873FFF" d="M804 536L684 651L791 1015L768 1018L644 888L572 889L806 1072L1038 887L968 887L843 1018L819 1015L927 651Z" />
-          <path fill="#873FFF" d="M1016 701L928 722L847 986L960 870L1039 846Z" />
-          <path fill="#873FFF" d="M595 701L570 845L651 870L763 985L682 722Z" />
-        </svg>
-      </div>
-      <h1 class="startup-wordmark">Amethyst</h1>
-      <p class="startup-sub">One mind for your digital life.</p>
-    </section>
-  </div>
+  <div id="root"></div>
   <script type="module" src="/src/bootstrap.js"></script>
 </body>
 

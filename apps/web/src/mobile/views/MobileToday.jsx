@@ -178,10 +178,10 @@ export default function MobileToday({
         flexDirection: 'column',
         gap: 16,
       }}
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6 }}
-      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.16, ease: 'easeOut' }}
     >
       {/* Top Profile / Greeting Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
@@ -256,7 +256,9 @@ export default function MobileToday({
 
       {/* Dynamic Status / Approval Banner */}
       {confirmations.length > 0 ? (
-        <div
+        <motion.div
+          whileTap={{ scale: 0.98 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
           style={{
             boxSizing: 'border-box',
             padding: '12px 14px',
@@ -267,6 +269,7 @@ export default function MobileToday({
             alignItems: 'center',
             gap: 12,
             boxShadow: '0 14px 30px rgba(15,15,18,0.22)',
+            willChange: 'transform',
           }}
         >
           <div
@@ -310,7 +313,7 @@ export default function MobileToday({
           >
             Review
           </button>
-        </div>
+        </motion.div>
       ) : activeJobs.length > 0 ? (
         <div
           style={{
@@ -365,8 +368,10 @@ export default function MobileToday({
         }}
       >
         {/* PC CPU Status Card (Spans 2 rows) */}
-        <div
+        <motion.div
           onClick={() => onSelectTab?.('devices')}
+          whileTap={{ scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
           style={{
             gridRow: 'span 2',
             boxSizing: 'border-box',
@@ -379,6 +384,7 @@ export default function MobileToday({
             justifyContent: 'space-between',
             boxShadow: '0 14px 30px rgba(15,15,18,0.2)',
             cursor: 'pointer',
+            willChange: 'transform',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -415,7 +421,7 @@ export default function MobileToday({
               {cpuNum}%
             </div>
           </div>
-        </div>
+        </motion.div>
 
         {/* Weather Card */}
         <div
@@ -443,8 +449,10 @@ export default function MobileToday({
         </div>
 
         {/* Tasks Card */}
-        <div
+        <motion.div
           onClick={() => onSelectTab?.('tasks')}
+          whileTap={{ scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
           style={{
             boxSizing: 'border-box',
             padding: '16px 18px',
@@ -455,6 +463,7 @@ export default function MobileToday({
             flexDirection: 'column',
             justifyContent: 'space-between',
             cursor: 'pointer',
+            willChange: 'transform',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -472,7 +481,7 @@ export default function MobileToday({
               <div style={{ width: `${taskPercent}%`, height: '100%', borderRadius: 999, background: '#1570EF', transition: 'width 0.4s ease' }} />
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
 
       {/* "Your day" Card */}
@@ -570,8 +579,10 @@ export default function MobileToday({
       )}
 
       {/* "From your Library" Highlight Card */}
-      <div
+      <motion.div
         onClick={() => onSelectTab?.('library')}
+        whileTap={{ scale: 0.97 }}
+        transition={{ type: 'spring', stiffness: 420, damping: 26 }}
         style={{
           position: 'relative',
           minHeight: 140,
@@ -586,6 +597,7 @@ export default function MobileToday({
           cursor: 'pointer',
           overflow: 'hidden',
           boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+          willChange: 'transform',
         }}
       >
         {/* Top Header Row */}
@@ -678,7 +690,7 @@ export default function MobileToday({
             </div>
           )}
         </div>
-      </div>
+      </motion.div>
 
       {/* Bottom 2-Column Cards: Pull requests & Playing on PC */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>

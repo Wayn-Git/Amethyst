@@ -30,7 +30,7 @@ import MobileTerminal from './views/MobileTerminal.jsx'
 import MobileQuickCapture from './modals/MobileQuickCapture.jsx'
 import MobileSpikeHarness from './views/MobileSpikeHarness.jsx'
 import { resumePendingPipelineItems, enqueueSave, loadSavedItems } from './capturePipeline.js'
-import { getSecureKey, setSecureKey } from './secureStorage.js'
+import { getSecureKey, setSecureKey, removeSecureKey } from './secureStorage.js'
 import { reconcileDriveDuplicates } from './driveSync.js'
 import { getBundle, saveBundle, validateBundle } from './bundle.js'
 import { loadConnections, saveConnections } from './connectionStatus.js'
@@ -63,6 +63,19 @@ export default function Companion({ onUnpair }) {
   const [availableUpdate, setAvailableUpdate] = useState(null)
   const [updatingMobile, setUpdatingMobile] = useState(false)
   const [updateStatus, setUpdateStatus] = useState('')
+  const [navForcedHidden, setNavForcedHidden] = useState(false)
+  const [libraryOverlay, setLibraryOverlay] = useState(false)
+
+  useEffect(() => {
+    const handleHide = () => setNavForcedHidden(true)
+    const handleShow = () => setNavForcedHidden(false)
+    window.addEventListener('amethyst:nav:hide', handleHide)
+    window.addEventListener('amethyst:nav:show', handleShow)
+    return () => {
+      window.removeEventListener('amethyst:nav:hide', handleHide)
+      window.removeEventListener('amethyst:nav:show', handleShow)
+    }
+  }, [])
 
   const checkMobileUpdate = useCallback(async () => {
     if (Capacitor.getPlatform() !== 'android') return null
@@ -87,6 +100,9 @@ export default function Companion({ onUnpair }) {
   }, [])
 
   useEffect(() => {
+    try {
+      window.AndroidBridge?.onAppReady?.()
+    } catch {}
     window.__openSpikeHarness = () => setSpikeHarnessOpen(true)
     window.__enqueueSave = (url, config) => enqueueSave(url, config)
     window.__resumePipeline = (config) => resumePendingPipelineItems(config)
@@ -352,6 +368,28 @@ export default function Companion({ onUnpair }) {
           conns.googleDrive = null
         }
         await saveConnections(conns)
+
+        // Ensure keys are mirrored in native SecureStorage for mobile pipeline
+        if (fresh.composio?.api_key) {
+          await setSecureKey('COMPOSIO_API_KEY', fresh.composio.api_key)
+        } else {
+          await removeSecureKey('COMPOSIO_API_KEY')
+        }
+
+        const geminiKey =
+          fresh.llm?.providers?.find((p) => p.provider === 'google' || p.provider === 'gemini')?.api_key ||
+          (fresh.llm?.provider === 'google' || fresh.llm?.provider === 'gemini' ? fresh.llm?.api_key : '') ||
+          ''
+        if (geminiKey) {
+          await setSecureKey('GEMINI_API_KEY', geminiKey)
+        } else {
+          await removeSecureKey('GEMINI_API_KEY')
+        }
+
+        const driveFolder = fresh.drive?.root_folder_id || fresh.drive?.inbox_folder_id || ''
+        if (driveFolder) {
+          await setSecureKey('SPIKE_DRIVE_FOLDER', driveFolder)
+        }
       }
     } catch {
       // Non-blocking background credential sync
@@ -417,7 +455,7 @@ export default function Companion({ onUnpair }) {
       try {
         ws = new WebSocket(wsUrl)
         ws.onopen = () => {
-          if (!stopped) setIsOnline(true)
+          if (!stopped) setConnection((prev) => prev || { status: 'connected' })
         }
         ws.onmessage = (event) => {
           if (stopped) return
@@ -572,7 +610,7 @@ export default function Companion({ onUnpair }) {
 
       {/* Main Tab Views with Smooth View Transitions */}
       <main style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-        <AnimatePresence mode="wait">
+        <AnimatePresence initial={false}>
           {tab === 'today' && (
             <MobileToday
               key="today"
@@ -618,7 +656,14 @@ export default function Companion({ onUnpair }) {
           )}
 
           {tab === 'library' && (
-            <div style={{ flex: 1, height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+            <motion.div
+              key="library"
+              style={{ flex: 1, height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+            >
               <MobileLibrary
                 onSelectItem={(item) => {
                   setSelectedLibraryItem(item)
@@ -626,46 +671,81 @@ export default function Companion({ onUnpair }) {
                 }}
                 onOpenAsk={() => setLibrarySubView('ask')}
                 onOpenCapture={() => setQuickCaptureOpen(true)}
+                onOverlayChange={setLibraryOverlay}
               />
 
-              {librarySubView === 'ask' && (
-                <div style={{ position: 'fixed', inset: 0, zIndex: 120, background: '#F2F2F7', display: 'flex', flexDirection: 'column' }}>
-                  <MobileAskLibrary
-                    key="library-ask"
-                    onBack={() => setLibrarySubView(null)}
-                    onSelectItem={(item) => {
-                      setSelectedLibraryItem(item)
-                      setLibrarySubView('item')
+              <AnimatePresence>
+                {librarySubView === 'ask' && (
+                  <motion.div
+                    key="library-ask-overlay"
+                    style={{
+                      position: 'fixed',
+                      inset: 0,
+                      zIndex: 120,
+                      background: '#F2F2F7',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      boxShadow: '-8px 0 32px rgba(0, 0, 0, 0.12)',
+                      willChange: 'transform',
                     }}
-                  />
-                </div>
-              )}
+                    initial={{ x: '100%' }}
+                    animate={{ x: 0 }}
+                    exit={{ x: '100%' }}
+                    transition={{ type: 'spring', damping: 32, stiffness: 360, mass: 0.8 }}
+                  >
+                    <MobileAskLibrary
+                      key="library-ask"
+                      onBack={() => setLibrarySubView(null)}
+                      onSelectItem={(item) => {
+                        setSelectedLibraryItem(item)
+                        setLibrarySubView('item')
+                      }}
+                    />
+                  </motion.div>
+                )}
 
-              {librarySubView === 'item' && (
-                <div style={{ position: 'fixed', inset: 0, zIndex: 120, background: '#F2F2F7', display: 'flex', flexDirection: 'column' }}>
-                  <MobileLibraryItem
-                    key={`library-item-${selectedLibraryItem?.id || 'selected'}`}
-                    item={selectedLibraryItem}
-                    onBack={() => {
-                      setLibrarySubView(null)
-                      setSelectedLibraryItem(null)
+                {librarySubView === 'item' && (
+                  <motion.div
+                    key={`library-item-overlay-${selectedLibraryItem?.id || 'selected'}`}
+                    style={{
+                      position: 'fixed',
+                      inset: 0,
+                      zIndex: 120,
+                      background: '#F2F2F7',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      boxShadow: '0 -8px 32px rgba(0, 0, 0, 0.12)',
+                      willChange: 'transform',
                     }}
-                    onDeleteItem={() => {
-                      setLibrarySubView(null)
-                      setSelectedLibraryItem(null)
-                      refresh()
-                    }}
-                    onAskAgent={(item) => {
-                      setActiveSession({
-                        id: `temp-${Date.now()}`,
-                        title: `Discussion: ${item?.title || 'Saved Reel'}`,
-                      })
-                      setTab('agent')
-                    }}
-                  />
-                </div>
-              )}
-            </div>
+                    initial={{ y: '100%' }}
+                    animate={{ y: 0 }}
+                    exit={{ y: '100%' }}
+                    transition={{ type: 'spring', damping: 32, stiffness: 380, mass: 0.65 }}
+                  >
+                    <MobileLibraryItem
+                      key={`library-item-${selectedLibraryItem?.id || 'selected'}`}
+                      item={selectedLibraryItem}
+                      onBack={() => {
+                        setLibrarySubView(null)
+                        setSelectedLibraryItem(null)
+                      }}
+                      onDeleteItem={() => {
+                        setLibrarySubView(null)
+                        setSelectedLibraryItem(null)
+                        refresh()
+                      }}
+                      onAskAgent={(item) => {
+                        setActiveSession({
+                          id: `temp-${Date.now()}`,
+                          title: `Discussion: ${item?.title || 'Saved Reel'}`,
+                        })
+                        setTab('agent')
+                      }}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.div>
           )}
 
           {tab === 'devices' && (
@@ -705,7 +785,7 @@ export default function Companion({ onUnpair }) {
       )}
 
       {/* Floating Bottom Navigation Dock (Design Flow Screens 2, 3, 5, 7, 10, 11) */}
-      {!librarySubView && !activeSession && !pcSubView && (
+      {!librarySubView && !activeSession && !pcSubView && !quickCaptureOpen && !addWidgetsOpen && !settingsOpen && !diagnosticsOpen && !spikeHarnessOpen && !libraryOverlay && !navForcedHidden && (
         <nav className="m-nav" aria-label="Main navigation">
           <div className="m-pill">
             {/* Today Tab */}
@@ -806,10 +886,12 @@ export default function Companion({ onUnpair }) {
           </div>
 
           {/* Floating Action Button (FAB) -> Send to Amethyst / Create */}
-          <button
+          <motion.button
             type="button"
             className="m-fab"
             aria-label="Create"
+            whileTap={{ scale: 0.88 }}
+            transition={{ type: 'spring', stiffness: 450, damping: 25 }}
             onClick={() => {
               if (tab === 'library') {
                 window.dispatchEvent(new CustomEvent('amethyst:library:create'))
@@ -821,7 +903,7 @@ export default function Companion({ onUnpair }) {
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
-          </button>
+          </motion.button>
         </nav>
       )}
 

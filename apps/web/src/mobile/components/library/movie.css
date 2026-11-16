@@ -125,7 +125,7 @@
 
 /* Uppercase section label */
 .mv-label {
-  margin: 16px 4px 8px;
+  margin: 16px 0 8px;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.07em;
@@ -180,7 +180,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 20px;
+  padding: 12px 16px;
 }
 
 .mv-stars {
@@ -298,7 +298,7 @@
 
 /* Key-value details */
 .mv-kv-card {
-  padding: 4px 20px;
+  padding: 4px 16px;
 }
 
 .mv-kv {
