@@ -199,3 +199,4 @@ def down(conn: sqlite3.Connection) -> None:
     tables = [row[0] for row in cursor.fetchall()]
     for t in tables:
         conn.execute(f"DROP TABLE IF EXISTS {t}")
+

@@ -174,6 +174,13 @@ def test_feature_flags_isolated(clean_db_env):
 
 def test_api_endpoints_provider_settings_and_flags(clean_db_env):
     """Verify REST endpoints for provider settings and feature flags."""
+    from backend.security.remote_access import capability
+
+    assert capability("/api/library/settings/providers", "GET") == "library"
+    assert capability("/api/library/settings/providers", "PUT") == "library"
+    assert capability("/api/library/settings/flags", "GET") == "library"
+    assert capability("/api/library/settings/flags", "PUT") == "library"
+
     client = TestClient(app)
 
     # 1. GET /api/library/settings/providers

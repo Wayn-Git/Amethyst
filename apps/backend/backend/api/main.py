@@ -8658,7 +8658,6 @@ class LibraryPatch(BaseModel):
     extra_data: dict | None = None
     collection: str | None = None
     collection_id: int | None = None
-    tags: list[str] | None = None
     deleted_at: str | None = None
     position: int | None = None
     remind_at: str | None = None
@@ -8762,12 +8761,16 @@ def get_library_counts() -> dict[str, Any]:
 
 
 @app.get("/api/library/resume")
-def get_library_resume() -> list[dict[str, Any]]:
+def get_library_resume(limit: int = 6, legacy: bool = False) -> Any:
     from backend.library.service import LibraryService, as_dict
 
+    limit = max(1, min(limit, 12))
     service = LibraryService()
-    rows = service.store.get_resume_items(limit=2)
-    return [as_dict(r, store=service.store) for r in rows]
+    rows = service.store.get_resume_items(limit=limit)
+    items = [as_dict(r, store=service.store) for r in rows]
+    if legacy:
+        return items
+    return {"items": items}
 
 
 @app.post("/api/library/detect")
@@ -8829,32 +8832,40 @@ async def detect_library_url(body: DetectBody) -> dict[str, Any]:
 def bulk_delete_items(body: BulkIdsBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    count = LibraryService().store.bulk_soft_delete(body.item_ids)
-    return {"ok": True, "count": count}
+    if len(body.item_ids) > 100:
+        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
+    succeeded, failed = LibraryService().store.bulk_soft_delete_details(body.item_ids)
+    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
 
 
 @app.post("/api/library/bulk/restore")
 def bulk_restore_items(body: BulkIdsBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    count = LibraryService().store.bulk_restore(body.item_ids)
-    return {"ok": True, "count": count}
+    if len(body.item_ids) > 100:
+        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
+    succeeded, failed = LibraryService().store.bulk_restore_details(body.item_ids)
+    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
 
 
 @app.post("/api/library/bulk/collect")
 def bulk_collect_items(body: BulkCollectBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    count = LibraryService().store.bulk_add_to_list(body.list_id, body.item_ids)
-    return {"ok": True, "count": count}
+    if len(body.item_ids) > 100:
+        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
+    succeeded, failed = LibraryService().store.bulk_add_to_list_details(body.list_id, body.item_ids)
+    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
 
 
 @app.post("/api/library/bulk/tag")
 def bulk_tag_items(body: BulkTagBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    count = LibraryService().store.bulk_tag(body.item_ids, body.tags)
-    return {"ok": True, "count": count}
+    if len(body.item_ids) > 100:
+        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
+    succeeded, failed = LibraryService().store.bulk_tag_details(body.item_ids, body.tags)
+    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
 
 
 @app.get("/api/library/tags")
@@ -8890,6 +8901,31 @@ def delete_library_tag(tag: str) -> dict[str, Any]:
     return {"ok": True, "deleted": count}
 
 
+def compute_day_key(created_at_val: str | None, tz_name: str | None = None) -> str | None:
+    """Compute local calendar day (YYYY-MM-DD) from UTC created_at and user timezone."""
+    if not created_at_val:
+        return None
+    try:
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        clean = str(created_at_val).strip()
+        if clean.endswith("Z"):
+            clean = clean[:-1] + "+00:00"
+        dt = datetime.fromisoformat(clean)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if tz_name and tz_name.strip():
+            try:
+                target_tz = ZoneInfo(tz_name.strip())
+                dt = dt.astimezone(target_tz)
+            except Exception:
+                pass
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        return None
+
+
 @app.get("/api/library")
 async def list_library(
     q: str | None = None,
@@ -8906,6 +8942,7 @@ async def list_library(
     include_deleted: bool = False,
     limit: int = 50,
     offset: int = 0,
+    tz: str | None = None,
 ) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
@@ -8967,11 +9004,12 @@ async def list_library(
             items = items[offset : offset + limit]
 
     for it in items:
-        webp_data = get_item_webp_thumb(it["id"], it.get("thumbnail_path"))
-        if webp_data:
-            it["thumbnail_url"] = webp_data
-        elif not it.get("thumbnail_url") and (it.get("thumbnail_path") or it.get("has_thumbnail")):
+        if not it.get("thumbnail_url") and (it.get("thumbnail_path") or it.get("has_thumbnail")):
             it["thumbnail_url"] = f"/api/library/{it['id']}/thumbnail"
+        elif isinstance(it.get("thumbnail_url"), str) and it["thumbnail_url"].startswith("data:"):
+            it["thumbnail_url"] = f"/api/library/{it['id']}/thumbnail"
+        it.pop("thumbnail", None)
+        it["day_key"] = compute_day_key(it.get("created_at"), tz)
 
     return {
         "items": items,

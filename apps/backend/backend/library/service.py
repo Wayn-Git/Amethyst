@@ -160,7 +160,13 @@ def _json_dict(raw) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def as_dict(row, *, include_content: bool = True, store=None) -> dict:
+def as_dict(
+    row,
+    *,
+    include_content: bool = True,
+    store=None,
+    collections_map: dict | None = None,
+) -> dict:
     """One item, as the interface and the model both see it."""
     from backend.library.enrich import infer_category
 
@@ -284,6 +290,12 @@ def as_dict(row, *, include_content: bool = True, store=None) -> dict:
     elif data.get("has_thumbnail") and item_id:
         data["thumbnail_url"] = f"/api/library/{item_id}/thumbnail"
 
+    # Strip base64 payloads: return thumbnail_url only
+    if isinstance(data.get("thumbnail_url"), str) and data["thumbnail_url"].startswith("data:"):
+        data["thumbnail_url"] = f"/api/library/{item_id}/thumbnail" if item_id else None
+    if isinstance(data.get("thumbnail"), str) and data["thumbnail"].startswith("data:"):
+        data.pop("thumbnail", None)
+
     # 3. Fallback & resolution for media path
     media_p = Path(data["media_path"]) if data.get("media_path") else None
     if media_p and not media_p.is_file():
@@ -333,7 +345,9 @@ def as_dict(row, *, include_content: bool = True, store=None) -> dict:
 
     if item_id:
         try:
-            if store is not None:
+            if collections_map is not None:
+                cols = collections_map.get(item_id, [])
+            elif store is not None:
                 cols = store.get_item_collections(item_id)
             else:
                 from backend.library.store import LibraryStore
@@ -1931,7 +1945,9 @@ class LibraryService:
                 limit=limit,
                 offset=offset,
             )
-            return [as_dict(row, include_content=include_content, store=self.store) for row in rows]
+            item_ids = [r["id"] for r in rows if "id" in r.keys()]
+            cols_map = self.store.get_items_collections_batch(item_ids)
+            return [as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map) for row in rows]
 
         # A category filter has to find what `as_dict` *calls* an item, not
         # only what the column stores. Items filed as null or 'general' get an
@@ -1945,6 +1961,8 @@ class LibraryService:
         )
         if not list_id:
             rows += self.store.unfiled(kind=kind, tag=tag, order=order)
+        item_ids = [r["id"] for r in rows if "id" in r.keys()]
+        cols_map = self.store.get_items_collections_batch(item_ids)
         items: list[dict] = []
         seen: set[int] = set()
         for row in rows:
@@ -1953,7 +1971,7 @@ class LibraryService:
             if row["id"] in seen:
                 continue
             seen.add(row["id"])
-            item = as_dict(row, include_content=include_content, store=self.store)
+            item = as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map)
             if item.get("category") == category:
                 items.append(item)
         reverse = str(order).lower() != "asc"
@@ -1979,8 +1997,8 @@ class LibraryService:
         # infers a category for an item stored as null or 'general', computed
         # directly from row columns in-memory without hitting disk for text files.
         unfiled = self.store.conn.execute(
-            "SELECT kind, tags, resources FROM library_items WHERE category IS NULL OR category = ''"
-            " OR category = 'general'"
+            "SELECT kind, tags, resources FROM library_items WHERE (category IS NULL OR category = ''"
+            " OR category = 'general') AND (deleted_at IS NULL OR deleted_at = '')"
         ).fetchall()
         from backend.library.enrich import infer_category
         for row in unfiled:
@@ -1996,6 +2014,7 @@ class LibraryService:
                 "SELECT json_each.value AS tag, COUNT(DISTINCT library_items.id) AS count "
                 "FROM library_items, json_each(library_items.tags) "
                 "WHERE library_items.tags IS NOT NULL "
+                "  AND (library_items.deleted_at IS NULL OR library_items.deleted_at = '') "
                 "GROUP BY json_each.value ORDER BY count DESC, tag ASC LIMIT 100"
             ).fetchall()
             return {row["tag"]: row["count"] for row in rows}
@@ -2006,7 +2025,8 @@ class LibraryService:
         counts: dict[str, int] = {}
         try:
             rows = self.store.conn.execute(
-                "SELECT url FROM library_items WHERE url IS NOT NULL"
+                "SELECT url FROM library_items WHERE url IS NOT NULL "
+                "  AND (deleted_at IS NULL OR deleted_at = '')"
             ).fetchall()
             for row in rows:
                 app = app_tag_for_url(row["url"])
@@ -2116,10 +2136,12 @@ class LibraryService:
         # 1. SQL keyword search across all library item metadata
         try:
             text_rows = self.store.search_text(query, limit=limit)
+            item_ids = [r["id"] for r in text_rows if "id" in r.keys()]
+            cols_map = self.store.get_items_collections_batch(item_ids)
             for r in text_rows:
                 seen.add(r["id"])
                 out.append({
-                    **as_dict(r, include_content=False),
+                    **as_dict(r, include_content=False, store=self.store, collections_map=cols_map),
                     "excerpt": r["private_notes"] or r["notes"] or r["summary"] or r["title"],
                     "score": 1.0,
                 })
@@ -2141,6 +2163,8 @@ class LibraryService:
                 ).fetchall()
                 document_for = {row["chunk_id"]: row["document_id"] for row in rows}
                 items = self.store.by_document_ids(sorted({row["document_id"] for row in rows}))
+                item_ids = [it["id"] for it in items.values() if "id" in it.keys()]
+                cols_map = self.store.get_items_collections_batch(item_ids)
 
                 for hit in hits:
                     document_id = document_for.get(hit.chunk_id)
@@ -2149,7 +2173,7 @@ class LibraryService:
                         continue
                     seen.add(item["id"])
                     out.append({
-                        **as_dict(item, include_content=False),
+                        **as_dict(item, include_content=False, store=self.store, collections_map=cols_map),
                         "excerpt": _excerpt(hit.content),
                         "score": hit.score,
                     })
