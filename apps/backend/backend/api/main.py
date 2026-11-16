@@ -8959,6 +8959,35 @@ def browse_library_dates(
     return LibraryService().browse_dates(limit=limit, cursor=cursor, tz=tz)
 
 
+@app.get("/api/library/lookup/search")
+async def search_library_lookup(
+    type: str = Query(..., description="Target metadata type (e.g. movie, tv, game, book)"),
+    q: str = Query(..., description="Search query string"),
+    limit: int = Query(5, ge=1, le=5),
+) -> dict[str, Any]:
+    from backend.library.providers import registry
+
+    results = await registry.search(type, q, limit=limit)
+    return {"items": results, "total": len(results), "type": type, "query": q}
+
+
+@app.get("/api/library/lookup/{type}")
+async def lookup_library_item(
+    type: str,
+    id: str = Query(..., description="Item identifier, URL, or external ID"),
+) -> dict[str, Any]:
+    from backend.library.providers import registry
+
+    return await registry.lookup(type, id)
+
+
+@app.get("/api/library/providers/health")
+def get_library_providers_health(provider: str | None = None) -> dict[str, Any]:
+    from backend.library.providers import health_tracker
+
+    return {"providers": health_tracker.get_health(provider)}
+
+
 @app.get("/api/library/count")
 def get_library_count(
     q: str | None = None,

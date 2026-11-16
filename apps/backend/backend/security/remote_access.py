@@ -39,7 +39,7 @@ def capability(path: str, method: str) -> str | None:
         ("POST", r"/api/confirmations/[^/]+", "agent"),
         ("GET", r"/api/jobs(?:/[^/]+)?", "agent"),
         ("POST", r"/api/jobs/[^/]+/(?:retry|cancel|pause|resume)", "agent"),
-        ("GET|POST|PUT|PATCH|DELETE", r"/api/library(?:/browse/[^/]+|/[^/]+(?:/(?:thumbnail|media|slides/\d+|enrich|reindex|open|position))?)?", "library"),
+        ("GET|POST|PUT|PATCH|DELETE", r"/api/library(?:/browse/[^/]+|/lookup(?:/[^/]+)?|/providers/health|/[^/]+(?:/(?:thumbnail|media|slides/\d+|enrich|reindex|open|position))?)?", "library"),
         ("GET|PUT", r"/api/library/settings(?:/[^/]+)?", "library"),
         ("POST", r"/api/library/sync/(?:start|detect)", "library"),
         ("GET", r"/api/library/sync/status", "library"),
