@@ -9650,6 +9650,93 @@ async def delete_library_key(key_name: str) -> dict[str, Any]:
     return _get_library_keys_status()
 
 
+class LibraryProviderUpdate(BaseModel):
+    slug: str
+    api_key: str | None = None
+    api_secret: str | None = None
+    enabled: bool | None = None
+
+
+class LibraryProvidersUpdateRequest(BaseModel):
+    providers: list[LibraryProviderUpdate] | None = None
+    slug: str | None = None
+    api_key: str | None = None
+    api_secret: str | None = None
+    enabled: bool | None = None
+
+
+class LibraryFlagUpdate(BaseModel):
+    flag: str | None = None
+    flags: dict[str, bool] | None = None
+    enabled: bool | None = None
+
+
+@app.get("/api/library/settings/providers")
+def get_library_provider_settings_endpoint() -> dict[str, Any]:
+    """List library external metadata providers, masked keys, and privacy switches."""
+    from backend.config import load_library_provider_settings
+
+    return {"providers": load_library_provider_settings()}
+
+
+@app.put("/api/library/settings/providers")
+def update_library_provider_settings_endpoint(
+    body: LibraryProvidersUpdateRequest,
+) -> dict[str, Any]:
+    """Update API keys or privacy switches for library external metadata providers."""
+    from backend.config import save_library_provider_settings
+
+    if body.providers:
+        for p in body.providers:
+            save_library_provider_settings(
+                slug=p.slug,
+                api_key=p.api_key,
+                api_secret=p.api_secret,
+                enabled=p.enabled,
+            )
+    elif body.slug:
+        save_library_provider_settings(
+            slug=body.slug,
+            api_key=body.api_key,
+            api_secret=body.api_secret,
+            enabled=body.enabled,
+        )
+    else:
+        raise HTTPException(
+            status_code=400, detail="Provide 'providers' list or 'slug' to update"
+        )
+
+    from backend.config import load_library_provider_settings
+
+    return {"providers": load_library_provider_settings()}
+
+
+@app.get("/api/library/settings/flags")
+def get_library_feature_flags_endpoint() -> dict[str, Any]:
+    """Retrieve capability feature flags for library rollout phases."""
+    from backend.config import load_library_feature_flags
+
+    return {"flags": load_library_feature_flags()}
+
+
+@app.put("/api/library/settings/flags")
+def update_library_feature_flags_endpoint(body: LibraryFlagUpdate) -> dict[str, Any]:
+    """Update capability feature flags for library rollout phases."""
+    from backend.config import load_library_feature_flags, set_library_feature_flag
+
+    if body.flags:
+        for flag_name, is_enabled in body.flags.items():
+            set_library_feature_flag(flag_name, is_enabled)
+    elif body.flag and body.enabled is not None:
+        set_library_feature_flag(body.flag, body.enabled)
+    else:
+        raise HTTPException(
+            status_code=400, detail="Provide 'flags' map or 'flag' and 'enabled'"
+        )
+
+    return {"flags": load_library_feature_flags()}
+
+
 
 
 @app.post("/api/library/{item_id}/enrich")

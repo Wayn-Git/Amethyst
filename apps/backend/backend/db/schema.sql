@@ -2,6 +2,13 @@
 -- SQLite is the single relational engine (ADR-0002); documents live on the
 -- filesystem and secrets live in the OS keychain (ADR-0004, ADR-0012).
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version     INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    applied_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    checksum    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL,
