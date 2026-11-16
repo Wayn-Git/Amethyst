@@ -2,7 +2,7 @@
 
 ## Summary
 
-Phase 3 (Query Layer and Smart Collections) and Phase 4 (Provider Layer) completed, tested, and verified on worktree branch `feat/library-backend` and development database copy `dev_amethyst.db`. Live database `amethyst.db` and branch `main` remain completely untouched.
+Phases 0 through 5 completed, tested, and verified on worktree branch `feat/library-backend` and development database copy `dev_amethyst.db`. Live database `amethyst.db` and branch `main` remain completely untouched.
 
 ---
 
@@ -69,25 +69,61 @@ Establish a single testable provider architecture for outside metadata sources w
 
 ### Test Results
 - `tests/test_library_phase4.py`: 7 passed.
-- All library tests (`tests/test_library*.py`): 147 passed in 16.79s.
-- Mobile frontend tests (`apps/web` node test suite): 77 passed in 1.81s.
-- Total passing tests: 224 passed.
+- All library tests: 147 passed.
+- Mobile frontend tests: 77 passed.
 
 ---
 
-## Empty Fields on Real Sample Items (`dev_amethyst.db`)
+## Phase 5: Movies, Games, and Books
 
-Inspected across 10 sample items:
-- **10/10 empty**: `published_on`, `rating`, `tags`, `media_path`, `duration_seconds`, `uuid`, `updated_hlc`, `remind_at`, `reminded_at`, `private_notes`, `external_id`, `checksum`, `last_synced_at`, `checklist`, `deleted_at`, `last_opened_at`, `position_value`, `position_unit`, `position_total`, `summary_fields`, `app`, `collections`, `collection_details`.
-- **9/10 empty**: `site`, `capture_note`, `resources`, `enrichment_model`.
-- **8/10 empty**: `latitude`, `longitude`.
-- **7/10 empty**: `source_ref`.
-- **6/10 empty**: `author`, `creator_id`.
-- **5/10 empty**: `url`, `summary`, `enrichment_note`, `thumbnail_path`, `entity`, `extra_data`, `source_id`.
-- **4/10 empty**: `notes`, `document_id`, `word_count`, `enriched_at`, `text_source`.
+### Goal
+Build outside metadata providers for Movies & TV, Games, and Books on the Phase 4 provider interface, mapping to MovieScreen, GameScreen, and BookScreen without any model involvement.
+
+### Changes
+- **Files Created**:
+  - `apps/backend/backend/library/providers/tmdb.py`: TMDB provider fetching details, credits (cast & director), videos (YouTube trailer), recommendations, and watch providers for region `IN`.
+  - `apps/backend/backend/library/providers/omdb.py`: OMDb provider fetching IMDb, Rotten Tomatoes, and Metascore ratings, plus certifications.
+  - `apps/backend/backend/library/providers/movie.py`: Composite `MovieProvider` merging TMDB + OMDb into `MovieScreen` entity attributes (`year`, `runtime`, `genre`, `director`, `cast`, `rated`, `score`), trailer action, watch actions, and 4 similar titles with reasons.
+  - `apps/backend/backend/library/providers/steam.py`: Steam Store API provider fetching INR currency pricing (`cc=in`), cover art, PC platforms, developer/publisher, release date, and store link.
+  - `apps/backend/backend/library/providers/rawg.py`: RAWG API provider fetching console platforms (PlayStation, Xbox, Switch), Metacritic scores, and game series / similar games.
+  - `apps/backend/backend/library/providers/cheapshark.py`: CheapShark free API provider fetching multi-store PC game deals and lowest prices.
+  - `apps/backend/backend/library/providers/game.py`: Composite `GameProvider` merging Steam + RAWG + CheapShark into `GameScreen` entity attributes (`platforms`, `price`, `developer`, `publisher`, `released`, `score`), store actions, and similar games.
+  - `apps/backend/backend/library/providers/openlibrary.py`: Open Library provider fetching covers, page counts, publish years, publisher, subjects, borrow links, and subject-based similar books.
+  - `apps/backend/backend/library/providers/googlebooks.py`: Google Books provider fetching volume descriptions, average rating, preview links, and Google Play buy links.
+  - `apps/backend/backend/library/providers/book.py`: Composite `BookProvider` merging Open Library + Google Books into `BookScreen` entity attributes (`author`, `year`, `pages`, `publisher`, `isbn`, `genre`, `score`), borrow/buy actions, and similar books.
+  - `tests/test_library_phase5.py`: 6 acceptance tests.
+- **Files Modified**:
+  - `apps/backend/backend/config.py`: Added `cheapshark` to `KNOWN_LIBRARY_PROVIDERS`.
+  - `apps/backend/backend/library/providers/registry.py`: Auto-registered default MovieProvider, GameProvider, BookProvider, and specific underlying providers.
+  - `apps/backend/backend/library/providers/router.py`: Fixed non-capturing groups on TMDB and RottenTomatoes regexes for accurate identifier extraction.
+  - `apps/backend/backend/library/providers/__init__.py`: Exported all new provider classes.
+
+### Schema Changes
+- None required.
+
+### Test Results
+- `tests/test_library_phase5.py`: 6 passed.
+- All backend library tests (`tests/test_library*.py`): 153 passed.
+- Mobile frontend tests (`apps/web` node test suite): 77 passed.
+- Total passing tests: 230 passed.
+
+---
+
+## Empty Fields on Real Sample Items
+
+### Real Lookups via Live Providers
+1. **Game: Hades II (Steam ID `1145350`)**:
+   - Populated: `title` ("Hades II"), `synopsis`, `cover`, `attributes` (`platforms: "Windows / macOS"`, `price: "₹ 1,300"`, `developer: "Supergiant Games"`, `publisher: "Supergiant Games"`, `released: "25 Sep, 2025"`, `score: "94 Metacritic"`), `actions` (`View on Steam`, `Best Deal: $29.99 on CheapShark`), `rating: "94 Metacritic"`.
+   - Empty: `similar` (empty because RAWG API key is not configured; Steam does not expose similar games API).
+2. **Book: Dune (ISBN `9780441013593`)**:
+   - Populated: `title` ("Dune"), `author` ("Frank Herbert"), `synopsis`, `cover` (`https://covers.openlibrary.org/b/id/14565843-L.jpg`), `attributes` (`author: "Frank Herbert"`, `year: "August 2, 2005"`, `pages: "544"`, `publisher: "Ace Trade"`, `genre: "Dune (Imaginary place)..."`, `isbn: "9780441013593"`), `actions` (`Borrow on Open Library`).
+   - Empty: `rating` (Google Books free endpoint returned rate-limit 429 and was safely bypassed), `similar` (subject recommendations empty for this specific edition).
+3. **Movie: Dune: Part Two (`tt15239678`)**:
+   - Populated: None (clean empty state).
+   - Empty: `title`, `synopsis`, `poster`, `backdrop`, `attributes`, `actions`, `rating`, `similar` (clean empty state because free TMDB and OMDb keys are not configured in settings/env).
 
 ---
 
 ## Anything Not Done
-- None for Phases 3 and 4.
-- Real providers (TMDB, OMDb, Steam, RAWG, OpenLibrary, Google Books, Spotify, etc.) are intentionally deferred to Phase 5 and Phase 6 per the specification.
+- None for Phase 5.
+- Phase 6 providers (Podcasts, Places, Recipes, Products, Apps) deferred to Phase 6 per specification.

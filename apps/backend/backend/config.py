@@ -1753,6 +1753,12 @@ KNOWN_LIBRARY_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_enabled": True,
         "privacy_notice": "Sends Steam App IDs or titles to fetch store pricing in device currency.",
     },
+    "cheapshark": {
+        "name": "CheapShark PC Deals",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends game titles to search digital store discounts and pricing.",
+    },
     "openlibrary": {
         "name": "Open Library",
         "needs_key": False,

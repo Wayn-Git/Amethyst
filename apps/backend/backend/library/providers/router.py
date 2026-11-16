@@ -14,9 +14,9 @@ from urllib.parse import urlparse
 ROUTE_PATTERNS: list[tuple[re.Pattern, str, str]] = [
     # 1. Movies & TV
     (re.compile(r"https?://(?:www\.)?imdb\.com/title/(tt\d+)", re.I), "movie", "imdb"),
-    (re.compile(r"https?://(?:www\.)?themoviedb\.org/(movie|tv)/(\d+)", re.I), "movie", "tmdb"),
+    (re.compile(r"https?://(?:www\.)?themoviedb\.org/(?:movie|tv)/(\d+)", re.I), "movie", "tmdb"),
     (re.compile(r"https?://(?:www\.)?letterboxd\.com/film/([^/]+)", re.I), "movie", "letterboxd"),
-    (re.compile(r"https?://(?:www\.)?rottentomatoes\.com/(m|tv)/([^/]+)", re.I), "movie", "rottentomatoes"),
+    (re.compile(r"https?://(?:www\.)?rottentomatoes\.com/(?:m|tv)/([^/]+)", re.I), "movie", "rottentomatoes"),
 
     # 2. Games
     (re.compile(r"https?://(?:store\.)?steampowered\.com/app/(\d+)", re.I), "game", "steam"),

@@ -21,9 +21,49 @@ class ProviderRegistry:
 
     _instance: ProviderRegistry | None = None
 
-    def __init__(self, cache: ProviderCache | None = None):
+    def __init__(self, cache: ProviderCache | None = None, auto_register: bool = True):
         self._providers: dict[str, BaseProvider] = {}
         self.cache = cache or ProviderCache()
+        if auto_register:
+            self._register_default_providers()
+
+    def _register_default_providers(self) -> None:
+        """Register Phase 5 real metadata providers (movies, games, books)."""
+        try:
+            from backend.library.providers.book import BookProvider
+            from backend.library.providers.cheapshark import CheapSharkProvider
+            from backend.library.providers.game import GameProvider
+            from backend.library.providers.googlebooks import GoogleBooksProvider
+            from backend.library.providers.movie import MovieProvider
+            from backend.library.providers.omdb import OMDbProvider
+            from backend.library.providers.openlibrary import OpenLibraryProvider
+            from backend.library.providers.rawg import RAWGProvider
+            from backend.library.providers.steam import SteamProvider
+            from backend.library.providers.tmdb import TMDBProvider
+
+            # Underlying specific providers
+            tmdb = TMDBProvider()
+            omdb = OMDbProvider()
+            steam = SteamProvider()
+            rawg = RAWGProvider()
+            cheapshark = CheapSharkProvider()
+            openlibrary = OpenLibraryProvider()
+            googlebooks = GoogleBooksProvider()
+
+            self.register(tmdb)
+            self.register(omdb)
+            self.register(steam)
+            self.register(rawg)
+            self.register(cheapshark)
+            self.register(openlibrary)
+            self.register(googlebooks)
+
+            # Composite type providers
+            self.register(MovieProvider(tmdb=tmdb, omdb=omdb))
+            self.register(GameProvider(steam=steam, rawg=rawg, cheapshark=cheapshark))
+            self.register(BookProvider(openlibrary=openlibrary, googlebooks=googlebooks))
+        except Exception as e:
+            log.warning("Could not auto-register default providers: %s", e)
 
     @classmethod
     def get_instance(cls) -> ProviderRegistry:
