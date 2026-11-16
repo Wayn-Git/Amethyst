@@ -164,6 +164,20 @@ class ReelCapture:
 
         item_id = captured.item["id"]
 
+        extra_reel: dict[str, Any] = {}
+        if getattr(reel, "hashtags", None):
+            extra_reel["hashtags"] = reel.hashtags
+            t_list = [h.lower() for h in reel.hashtags[:5]]
+            import json as _json
+            self.library.store.update(item_id, tags=_json.dumps(t_list))
+        if getattr(reel, "tagged_location", None):
+            extra_reel["tagged_location"] = reel.tagged_location
+        if getattr(reel, "pinned_comment", None):
+            extra_reel["pinned_comment"] = reel.pinned_comment
+        if extra_reel:
+            import json as _json
+            self.library.store.update(item_id, extra_data=_json.dumps(extra_reel))
+
         # 1. Download thumbnail immediately so the card has an image on first paint
         thumb_url = reel.thumbnail_url or (reel.slide_urls[0] if reel.slide_urls else None)
         thumb_note = await self._add_thumbnail(
@@ -416,7 +430,8 @@ class ReelCapture:
             if detected_music.get("detail"):
                 music_line += f" by {detected_music['detail']}"
 
-        if speech_text or visual_text or music_line:
+        pinned = getattr(reel, "pinned_comment", None)
+        if speech_text or visual_text or music_line or pinned:
             source_parts = []
             if reel.has_text:
                 source_parts.append("caption")
@@ -426,6 +441,8 @@ class ReelCapture:
                 source_parts.append("visual content")
             if music_line:
                 source_parts.append("detected music")
+            if pinned:
+                source_parts.append("pinned comment")
             source = " and ".join(source_parts)
 
             text_pieces = []
@@ -435,12 +452,14 @@ class ReelCapture:
                 text_pieces.append(f"## Transcript\n\n{speech_text}")
             if visual_text:
                 text_pieces.append(f"## Visual Content\n\n{visual_text}")
+            if pinned:
+                text_pieces.append(f"## Pinned Comment\n\n{pinned}")
             if music_line:
                 text_pieces.append(music_line)
 
             new_text = "\n\n".join(text_pieces)
             await self.library.replace_text(item_id, new_text, text_source=source)
-            return music_note if (not speech_text and not visual_text and not reel.has_text and detected_music and is_music_intent) else ""
+            return music_note if (not speech_text and not visual_text and not reel.has_text and detected_music and is_music_intent and not pinned) else ""
 
         if not reel.has_text:
             return (

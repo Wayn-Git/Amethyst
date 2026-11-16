@@ -340,7 +340,23 @@ def as_dict(
     data["deleted_at"] = data.get("deleted_at") or None
     data["latitude"] = data.get("latitude")
     data["longitude"] = data.get("longitude")
-    data["extra_data"] = _json_dict(data.get("extra_data"))
+    data["extra_data"] = _json_dict(data.get("extra_data")) or {}
+    data["summary_fields"] = _json_dict(data.get("summary_fields")) or {}
+
+    from backend.library.enrichment.card_description import build_card_description
+    desc_line, sum_fields = build_card_description(data)
+    data["description"] = desc_line
+    data["card_description"] = desc_line
+    if not data["summary_fields"]:
+        data["summary_fields"] = sum_fields
+
+    extra = data.get("extra_data") or {}
+    overview = extra.get("overview_block") or {}
+    data["overview_block"] = overview
+    data["takeaways"] = overview.get("takeaways") or (
+        [ing.get("name") for ing in overview.get("ingredients", []) if ing.get("name")]
+    ) or overview.get("tips") or overview.get("pros") or []
+
     data["position"] = int(data.get("position") or 0)
     data["remind_at"] = data.get("remind_at") or None
     data["remind_action"] = data.get("remind_action") or "revisit"
@@ -822,6 +838,37 @@ class LibraryService:
                     pass
             if page and page.note:
                 capture_note = page.note
+
+            # Wayback Machine fallback for dead, deleted, or paywalled articles
+            if not text or (page and getattr(page, "note", None) and any(w in str(page.note).lower() for w in ("empty", "paywall", "blocked", "forbidden", "not found"))):
+                from backend.library.enrichment.wayback import WaybackClient
+                try:
+                    wb = WaybackClient()
+                    snapshot = await wb.fetch_archived_content(url)
+                    if snapshot and snapshot.get("html"):
+                        from backend.web.reader import FetchedPage, extract_metadata, reduce_html, _title_from_url
+                        meta = extract_metadata(snapshot["html"])
+                        wb_text, _ = reduce_html(snapshot["html"], base_url=snapshot.get("url") or url)
+                        if wb_text and wb_text.strip():
+                            page = FetchedPage(
+                                url=url,
+                                final_url=snapshot.get("url") or url,
+                                title=meta.get("title") or (page.title if page else None) or _title_from_url(url),
+                                text=wb_text,
+                                site=meta.get("site") or (page.site if page else None),
+                                author=meta.get("author") or (page.author if page else None),
+                                published_on=meta.get("published_on"),
+                                image=meta.get("image") or (page.image if page else None),
+                                note=f"retrieved from Wayback Machine ({snapshot.get('timestamp')})",
+                            )
+                            title = page.title
+                            author = page.author
+                            site = page.site
+                            text = page.text
+                            text_source = "wayback machine"
+                            capture_note = page.note
+                except Exception as wb_exc:
+                    log.debug("wayback fallback for %s failed: %s", url, wb_exc)
 
         if existing_id is not None:
             item_id = existing_id
@@ -1800,12 +1847,57 @@ class LibraryService:
             if not clean_summary and row.get("summary"):
                 clean_summary = row.get("summary")
 
+            from backend.library.enrichment.summarizer import LibrarySummarizer
+            from backend.library.enrichment.links_resolver import resolve_links_and_entities
+            from backend.library.enrichment.card_description import build_card_description
+
+            summarizer = LibrarySummarizer()
+            sum_res = await summarizer.summarize_item(
+                title=row["title"],
+                text=body,
+                kind=row["kind"],
+                category=result.category if result else (row.get("category") or "general"),
+                text_source=text_source,
+                client=client,
+                provider=provider,
+                model=model,
+            )
+
+            grounded_entities = sum_res.get("entities") or []
+            resolved_links = await resolve_links_and_entities(
+                urls=known_urls,
+                named_entities=grounded_entities,
+                source_text=body,
+            )
+            for r in resolved_links:
+                if not any(mr.get("url") == r.get("url") for mr in merged_resources if isinstance(mr, dict)):
+                    merged_resources.append(r)
+
+            extra_dict = _json_dict(row.get("extra_data")) or {}
+            if sum_res.get("overview_block"):
+                extra_dict["overview_block"] = sum_res["overview_block"]
+
+            if sum_res.get("summary") and (not clean_summary or clean_summary == body.strip()):
+                clean_summary = sum_res["summary"]
+
+            desc_line, sum_fields = build_card_description({
+                **row,
+                "kind": row["kind"],
+                "category": result.category if result else row.get("category", "general"),
+                "summary": clean_summary,
+                "extra_data": extra_dict,
+                "entity": result.entity if (result and getattr(result, "entity", None)) else row.get("entity"),
+            })
+            extra_dict["description_line"] = desc_line
+
             update_fields = {
                 "status": "ready",
                 "category": result.category,
                 "summary": clean_summary,
                 "tags": json.dumps(combined_tags) if combined_tags else None,
                 "resources": json.dumps(merged_resources) if merged_resources else None,
+                "extra_data": json.dumps(extra_dict),
+                "summary_fields": json.dumps(sum_fields),
                 "enrichment_note": result.note,
                 "enrichment_model": (
                     f"{result.provider}:{result.model}" if result.provider and result.model else None

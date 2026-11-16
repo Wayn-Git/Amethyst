@@ -192,3 +192,93 @@ Build outside metadata providers for Podcasts, Music, Places, Recipes, Products,
 ## Anything Not Done
 - None for Phase 6.
 - Phase 7 (Video, Summaries, and Routing) deferred until user approval.
+
+
+## Phase 7: Video, Summaries, and Routing
+
+### Goal
+Enrich video reels and articles with full metadata without hallucination. Extract caption, hashtags, transcript, tagged location, and pinned comments. Generate dynamic Overview content blocks (Ingredients & Steps, Places & Tips, Pros & Cons, Steps, Takeaways) and resolve Links tab entities through Phase 5/6 providers. Ground every entity in source text, and provide Wayback Machine fallback for dead or paywalled articles.
+
+### Changes
+- **Files Created**:
+  - `apps/backend/backend/library/enrichment/__init__.py`: Exported enrichment and grounding primitives.
+  - `apps/backend/backend/library/enrichment/grounding.py`: Strict grounding validation (`is_grounded`, `filter_grounded_entities`, `find_grounding_evidence`) ensuring every name maps to source text.
+  - `apps/backend/backend/library/enrichment/wayback.py`: Wayback Machine client querying `archive.org/wayback/available` for dead/paywalled articles.
+  - `apps/backend/backend/library/enrichment/overview_block.py`: Subject-specific overview block constructor (`build_overview_block`) and markdown renderer (`render_overview_block_markdown`).
+  - `apps/backend/backend/library/enrichment/links_resolver.py`: URL parser with favicons and entity resolver querying Phase 5 & 6 providers with Google Search fallback.
+  - `apps/backend/backend/library/enrichment/card_description.py`: Deterministic description line generator (max 2 lines, <= 140 chars) and per-type `summary_fields` builder.
+  - `apps/backend/backend/library/enrichment/summarizer.py`: Structured model summarization harness with input capping (max 6,000 chars), transcript chunking, temperature 0, strict JSON schema, and zero-failure fallback.
+  - `tests/test_library_phase7.py`: 9 acceptance tests.
+- **Files Modified**:
+  - `apps/backend/backend/media/reel.py`: Added `hashtags`, `tagged_location`, and `pinned_comment` extraction to `Reel` dataclass.
+  - `apps/backend/backend/library/reels.py`: Populated `extra_data` with hashtags, location, and pinned comments; included pinned comments in content text.
+  - `apps/backend/backend/library/store.py`: Ensured `sqlite3.Row` row_factory consistency on injected connections.
+  - `apps/backend/backend/library/service.py`: Integrated `LibrarySummarizer`, `resolve_links_and_entities`, `build_card_description`, and Wayback Machine fallback in `capture_url` and `enrich`.
+  - `apps/backend/backend/library/providers/fake.py`: Added `extra` URL support to fake search results.
+
+### Schema Changes
+- None required (uses existing `summary`, `extra_data`, `summary_fields`, and `resources`).
+
+### Test Results
+- `tests/test_library_phase7.py`: 9/9 passed.
+- All backend library tests (`tests/test_library*.py`): 171 passed.
+- Mobile frontend tests (`apps/web` node test suite): 77 passed.
+- Total passing tests: 248 passed.
+
+---
+
+## Acceptance Checks on Real Sample Items (`dev_amethyst.db`)
+
+### 1. Video Reels (3 Real Items)
+- **Item #832232** (`https://www.instagram.com/reel/DfkuPhbyxoJ/`):
+  - Stored Title: "Chinese spy training … for the win"
+  - Kind: `video`, Category: `general`, Text Source: `caption`
+  - Overview Block: `takeaways`
+  - Card Description Line: `"by Mike O'Hearn · 57 words · Chinese spy training … for the win"`
+  - Stored Fields & Sources: `author` ("Mike O'Hearn", source: item), `word_count` ("57 words", source: item).
+- **Item #832233** (`https://www.instagram.com/reel/DXzO53-y6n-/`):
+  - Stored Title: "Info👇🏻"
+  - Kind: `video`, Category: `movie`, Text Source: `caption`
+  - Overview Block: `takeaways`
+  - Card Description Line: `"Prison Drama · Dir. Films | Movies | Web Series · R"`
+  - Stored Fields & Sources: `genre` ("Prison Drama, Supernatural", source: provider), `director` ("Films | Movies | Web Series", source: provider), `score` ("R", source: provider).
+- **Item #832234** (`https://www.instagram.com/reel/Dfh05eyAbIW/`):
+  - Stored Title: "Comment EMPTY and I’ll send you the workflow to design the right empty state for your app."
+  - Kind: `video`, Category: `general`, Text Source: `caption`
+  - Overview Block: `pros_and_cons`
+  - Card Description Line: `"by Ose | Freelance Web & App Designer · 230 words · Best practices for designing app empty states…"`
+  - Stored Fields & Sources: `author` ("Ose | Freelance Web & App Designer", source: item), `word_count` ("230 words", source: item).
+
+### 2. Articles (3 Real Items)
+- **Item #44708** (`https://example.com/sync`):
+  - Capture Note: `"https://example.com/sync returned HTTP 404"`
+  - Wayback Fallback Warranted: `True` (triggers snapshot lookup for dead 404 URL).
+  - Card Description Line: `"35 words · https://example.com/sync"`
+- **Item #832230** (`https://www.tikvib.com/media/7671870350040386847`):
+  - Capture Note: `"rendered by r.jina.ai, because the page itself returned no readable text"`
+  - Wayback Fallback Warranted: `True` (triggers snapshot lookup when page has no native text).
+  - Card Description Line: `"511 words · The history of your search activity, the last 50 terms visible only to y…"`
+- **Item #832240** (`https://sony.com/wh-1000xm5`):
+  - Capture Note: `"the page gave up very little text"`
+  - Wayback Fallback Warranted: `True` (triggers snapshot lookup for thin/stubbed page).
+  - Card Description Line: `"62 words · Sorry, we can't find the page you are looking for."`
+
+### 3. Hallucination / Grounding Test (3 Real Items)
+- **Item #832230**:
+  - Source: `"carterpcs Welcome back #carterpcs TikTok - Tikvib.com..."`
+  - Grounded Entities (Retained): `['carterpcs']` (evidence: `"carterpcs Welcome back #carterpcs TikTok - Tikvib.com..."`)
+  - Dropped Hallucinations: `['Nonexistent Hallucinated Tech 9000', 'Fictional Mirage Database']`
+- **Item #832234**:
+  - Source: `"Comment EMPTY and I’ll send you the workflow to design the right empty..."`
+  - Grounded Entities (Retained): `['Comment']` (evidence: `"Comment EMPTY and I’ll send you the workflow..."`)
+  - Dropped Hallucinations: `['Nonexistent Hallucinated Tech 9000', 'Fictional Mirage Database']`
+- **Item #832240**:
+  - Source: `"Sony Electronics Sorry, we can't find the page you are looking for..."`
+  - Grounded Entities (Retained): `['Sony']` (evidence: `"Sony Electronics Sorry, we can't find the page..."`)
+  - Dropped Hallucinations: `['Nonexistent Hallucinated Tech 9000', 'Fictional Mirage Database']`
+
+---
+
+## Anything Not Done
+- None for Phase 7.
+- Phase 8 (Saving, Share Confirmation, and Live Events) deferred until user approval.

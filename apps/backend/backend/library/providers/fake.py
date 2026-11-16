@@ -99,6 +99,7 @@ class FakeProvider(BaseProvider):
                         image=data.get("image", f"https://images.fake.local/{ident}.jpg"),
                         provider=self.name,
                         type=self.type,
+                        extra={"url": data.get("url")},
                     )
                 )
                 if len(results) >= limit:

@@ -75,6 +75,9 @@ class Reel:
     video_path: Path | None
     slide_urls: list[str] = field(default_factory=list)
     direct_video_url: str | None = None
+    hashtags: list[str] = field(default_factory=list)
+    tagged_location: str | None = None
+    pinned_comment: str | None = None
 
     @property
     def has_text(self) -> bool:
@@ -240,6 +243,28 @@ def _to_reel(
 
     title = _title_from(caption) or raw_title or "an Instagram post"
     duration = info.get("duration") or (raw_info.get("duration") if raw_info else None)
+
+    # Extract hashtags, location and pinned comment
+    raw_tags = (info.get("tags") if info else None) or (raw_info.get("tags") if raw_info else None) or []
+    extracted_hashtags = [t.lstrip("#") for t in raw_tags if isinstance(t, str)]
+    if not extracted_hashtags and caption:
+        extracted_hashtags = re.findall(r"#([a-zA-Z0-9_\u00c0-\u017e]+)", caption)
+
+    loc = (info.get("location") if info else None) or (raw_info.get("location") if raw_info else None)
+    tagged_location = loc.get("name") if isinstance(loc, dict) else (str(loc) if loc else None)
+
+    comments = (info.get("comments") if info else None) or (raw_info.get("comments") if raw_info else None) or []
+    pinned_comment = None
+    if comments and isinstance(comments, list):
+        for c in comments:
+            if isinstance(c, dict) and (c.get("is_pinned") or c.get("pinned")):
+                pinned_comment = c.get("text") or c.get("comment")
+                break
+        if not pinned_comment and comments:
+            top = comments[0]
+            if isinstance(top, dict):
+                pinned_comment = top.get("text") or top.get("comment")
+
     return Reel(
         url=info.get("webpage_url") or (raw_info.get("webpage_url") if raw_info else None) or url,
         title=title[:400],
@@ -250,6 +275,9 @@ def _to_reel(
         video_path=video,
         slide_urls=slide_urls,
         direct_video_url=direct_video_url,
+        hashtags=extracted_hashtags,
+        tagged_location=tagged_location,
+        pinned_comment=pinned_comment,
     )
 
 

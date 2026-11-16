@@ -224,6 +224,8 @@ def app_tag_for_url(url: str | None) -> str | None:
 class LibraryStore:
     def __init__(self, conn: sqlite3.Connection | None = None):
         self.conn = conn or get_connection()
+        if self.conn.row_factory is None:
+            self.conn.row_factory = sqlite3.Row
         self._ensure_columns()
 
     def _ensure_columns(self) -> None:
