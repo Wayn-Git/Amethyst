@@ -28,8 +28,9 @@ class ProviderRegistry:
             self._register_default_providers()
 
     def _register_default_providers(self) -> None:
-        """Register Phase 5 real metadata providers (movies, games, books)."""
+        """Register Phase 5 and Phase 6 real metadata providers."""
         try:
+            # Phase 5: Movies, games, books
             from backend.library.providers.book import BookProvider
             from backend.library.providers.cheapshark import CheapSharkProvider
             from backend.library.providers.game import GameProvider
@@ -41,6 +42,21 @@ class ProviderRegistry:
             from backend.library.providers.steam import SteamProvider
             from backend.library.providers.tmdb import TMDBProvider
 
+            # Phase 6: Podcasts, places, recipes, products, apps
+            from backend.library.providers.app_provider import AppProvider
+            from backend.library.providers.github import GitHubProvider
+            from backend.library.providers.itunes import ITunesProvider
+            from backend.library.providers.music import MusicProvider
+            from backend.library.providers.musicbrainz import MusicBrainzProvider
+            from backend.library.providers.odesli import OdesliProvider
+            from backend.library.providers.osm import OSMProvider
+            from backend.library.providers.place import PlaceProvider
+            from backend.library.providers.podcast import PodcastProvider
+            from backend.library.providers.product import ProductProvider
+            from backend.library.providers.recipe import RecipeProvider
+            from backend.library.providers.themealdb import TheMealDBProvider
+            from backend.library.providers.wikimedia import WikimediaProvider
+
             # Underlying specific providers
             tmdb = TMDBProvider()
             omdb = OMDbProvider()
@@ -50,6 +66,14 @@ class ProviderRegistry:
             openlibrary = OpenLibraryProvider()
             googlebooks = GoogleBooksProvider()
 
+            itunes = ITunesProvider()
+            odesli = OdesliProvider()
+            musicbrainz = MusicBrainzProvider()
+            osm = OSMProvider()
+            wikimedia = WikimediaProvider()
+            themealdb = TheMealDBProvider()
+            github = GitHubProvider()
+
             self.register(tmdb)
             self.register(omdb)
             self.register(steam)
@@ -58,10 +82,25 @@ class ProviderRegistry:
             self.register(openlibrary)
             self.register(googlebooks)
 
+            self.register(itunes)
+            self.register(odesli)
+            self.register(musicbrainz)
+            self.register(osm)
+            self.register(wikimedia)
+            self.register(themealdb)
+            self.register(github)
+
             # Composite type providers
             self.register(MovieProvider(tmdb=tmdb, omdb=omdb))
             self.register(GameProvider(steam=steam, rawg=rawg, cheapshark=cheapshark))
             self.register(BookProvider(openlibrary=openlibrary, googlebooks=googlebooks))
+
+            self.register(PodcastProvider(itunes=itunes, odesli=odesli))
+            self.register(MusicProvider(odesli=odesli, musicbrainz=musicbrainz, itunes=itunes))
+            self.register(PlaceProvider(osm=osm, wikimedia=wikimedia))
+            self.register(RecipeProvider(themealdb=themealdb))
+            self.register(ProductProvider())
+            self.register(AppProvider(github=github, itunes=itunes))
         except Exception as e:
             log.warning("Could not auto-register default providers: %s", e)
 

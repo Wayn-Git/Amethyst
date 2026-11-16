@@ -127,3 +127,68 @@ Build outside metadata providers for Movies & TV, Games, and Books on the Phase 
 ## Anything Not Done
 - None for Phase 5.
 - Phase 6 providers (Podcasts, Places, Recipes, Products, Apps) deferred to Phase 6 per specification.
+
+## Phase 6: Podcasts, Places, Recipes, Products, and Apps
+
+### Goal
+Build outside metadata providers for Podcasts, Music, Places, Recipes, Products, and Apps/Tools on the Phase 4 provider interface, mapping directly to specialized mobile screens (PodcastEpisodeScreen, PlaceScreen, RecipeScreen, ProductScreen, AppScreen) without model involvement.
+
+### Changes
+- **Files Created**:
+  - `apps/backend/backend/library/providers/podcast_rss.py`: Podcast RSS parser extracting enclosures (audio stream), duration, episode numbers, show notes, and podcasting chapters.
+  - `apps/backend/backend/library/providers/itunes.py`: Apple iTunes search and lookup API for podcasts and software apps.
+  - `apps/backend/backend/library/providers/podcast.py`: Composite `PodcastProvider` merging RSS feeds and iTunes directory metadata into PodcastEpisodeScreen fields.
+  - `apps/backend/backend/library/providers/odesli.py`: Songlink/Odesli cross-platform streaming provider for universal music links.
+  - `apps/backend/backend/library/providers/musicbrainz.py`: MusicBrainz recording/release lookup and Cover Art Archive integration.
+  - `apps/backend/backend/library/providers/music.py`: Composite `MusicProvider` mapping tracks, artists, albums, and streaming actions.
+  - `apps/backend/backend/library/providers/osm.py`: OpenStreetMap Nominatim/Photon geocoding + Overpass API for opening hours, address, phone, and cuisine, strictly gated by `is_library_provider_enabled("geocoding")`.
+  - `apps/backend/backend/library/providers/wikimedia.py`: Wikimedia Commons image search for location photos.
+  - `apps/backend/backend/library/providers/place.py`: Composite `PlaceProvider` mapping coordinates, formatted address, hours, photos, and map/directions actions.
+  - `apps/backend/backend/library/providers/recipe_jsonld.py`: HTML scraper / JSON-LD extractor for schema.org/Recipe with Markdown conversion for mobile RecipeScreen.
+  - `apps/backend/backend/library/providers/themealdb.py`: TheMealDB free open recipe API.
+  - `apps/backend/backend/library/providers/recipe.py`: Composite `RecipeProvider` parsing ingredients with quantities and step-by-step instructions.
+  - `apps/backend/backend/library/providers/product_jsonld.py`: HTML scraper for schema.org/Product and schema.org/Offer.
+  - `apps/backend/backend/library/providers/product.py`: Composite `ProductProvider` extracting price, currency, availability, and merchant buy links.
+  - `apps/backend/backend/library/providers/github.py`: GitHub API for software repositories (stars, description, topics, latest release).
+  - `apps/backend/backend/library/providers/app_provider.py`: Composite `AppProvider` coordinating GitHub and iTunes software lookups.
+  - `tests/test_library_phase6.py`: 9 acceptance tests covering all Phase 6 providers and privacy guards.
+- **Files Modified**:
+  - `apps/backend/backend/library/providers/registry.py`: Registered podcast, music, place, recipe, product, and app providers.
+  - `apps/backend/backend/library/providers/__init__.py`: Exported all Phase 6 provider classes.
+
+### Schema Changes
+- None required.
+
+### Test Results
+- `tests/test_library_phase6.py`: 9 passed.
+- All backend library tests (`tests/test_library*.py`): 162 passed.
+- Mobile frontend tests (`apps/web` node test suite): 77 passed.
+- Total passing tests: 239 passed.
+
+---
+
+## Empty Fields on Real Sample Items (`dev_amethyst.db`)
+
+### 20 Real Items Sampled Across Categories
+- **100% empty**: `published_on`, `rating`, `remind_at`, `reminded_at`, `private_notes`, `checklist`, `deleted_at`, `last_opened_at`, `position_value`, `position_unit`, `position_total`, `summary_fields`.
+- **90–95% empty**: `duration_seconds` (95%), `capture_note` (90%), `media_path` (90%), `uuid` (90%), `updated_hlc` (90%), `latitude` (90%), `longitude` (90%).
+- **65–75% empty**: `enrichment_note` (75%), `extra_data` (75%), `notes` (70%), `site` (65%), `resources` (65%), `enrichment_model` (65%), `source_ref` (65%), `external_id` (65%), `checksum` (65%), `last_synced_at` (65%).
+- **40–55% empty**: `author` (55%), `entity` (55%), `creator_id` (55%), `document_id` (40%), `word_count` (40%), `enriched_at` (40%), `text_source` (40%).
+- **20–35% empty**: `url` (35%), `thumbnail_path` (35%), `source_id` (35%), `tags` (30%), `summary` (25%), `category` (20%).
+
+### Phase 6 Provider Lookups on Real Data
+1. **GitHub Tool (ID 23 - direct repo lookup)**:
+   - Populated: `title`, `author`, `synopsis`, `attributes` (`stars`, `license`, `topics`, `version`), `actions` (`View on GitHub`).
+   - Empty: `screenshots` (GitHub API does not supply screenshot galleries).
+2. **OpenStreetMap Place (Geocoding Disabled)**:
+   - Populated: None (clean empty result, 0 network requests per privacy gate).
+   - Empty: `address`, `hours`, `photos`, `actions`.
+3. **TheMealDB Recipe Lookup**:
+   - Populated: `title`, `cover`, `attributes` (`category`, `cuisine`), `ingredients` (structured list with measures), `steps` (parsed numbered steps).
+   - Empty: `prep_time`, `cook_time` (TheMealDB schema omits specific time breakdowns).
+
+---
+
+## Anything Not Done
+- None for Phase 6.
+- Phase 7 (Video, Summaries, and Routing) deferred until user approval.
