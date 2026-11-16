@@ -170,6 +170,31 @@ def rollback_migration(conn: sqlite3.Connection, migration: Migration) -> None:
         raise
 
 
+def backup_database(conn: sqlite3.Connection) -> Path | None:
+    """Take an automatic backup copy of the database file before running migrations on a real database."""
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        main_entry = next((r for r in rows if r[1] == "main"), None)
+        if not main_entry or not main_entry[2]:
+            return None
+        src_path = Path(main_entry[2])
+        if not src_path.is_file():
+            return None
+        from datetime import datetime, timezone
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        backup_path = src_path.with_name(f"{src_path.name}.backup_{ts}")
+        dest_conn = sqlite3.connect(backup_path)
+        try:
+            conn.backup(dest_conn)
+        finally:
+            dest_conn.close()
+        log.info("Automatic database backup created at %s", backup_path)
+        return backup_path
+    except Exception as e:
+        log.warning("Automatic database backup skipped: %s", e)
+        return None
+
+
 def migrate(
     conn: sqlite3.Connection,
     target_version: int | None = None,
@@ -178,13 +203,16 @@ def migrate(
     """Apply all pending migrations up to target_version (or latest)."""
     applied = set(get_applied_migrations(conn))
     all_migrations = load_migrations(migrations_dir)
-    applied_now: list[int] = []
+    pending = [
+        m
+        for m in all_migrations
+        if (target_version is None or m.version <= target_version) and m.version not in applied
+    ]
+    if pending:
+        backup_database(conn)
 
-    for m in all_migrations:
-        if target_version is not None and m.version > target_version:
-            break
-        if m.version in applied:
-            continue
+    applied_now: list[int] = []
+    for m in pending:
         apply_migration(conn, m)
         applied_now.append(m.version)
 
@@ -202,6 +230,9 @@ def rollback(
     rolled_back: list[int] = []
 
     to_rollback = [v for v in reversed(applied) if v > target_version]
+    if to_rollback:
+        backup_database(conn)
+
     for v in to_rollback:
         m = all_migrations.get(v)
         if not m:

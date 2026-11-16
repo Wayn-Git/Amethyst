@@ -8699,6 +8699,12 @@ class ReorderLibraryBody(BaseModel):
     item_ids: list[int]
 
 
+class PositionUpdateBody(BaseModel):
+    value: float | None = None
+    unit: str | None = None
+    total: float | None = None
+
+
 class MergeListsBody(BaseModel):
     source: str
     destination: str
@@ -8899,6 +8905,22 @@ def delete_library_tag(tag: str) -> dict[str, Any]:
 
     count = LibraryService().store.delete_tag(tag)
     return {"ok": True, "deleted": count}
+
+
+@app.get("/api/library/creators")
+def get_library_creators(limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    creators = LibraryService().store.get_creators(limit=limit, offset=offset)
+    return {"creators": creators, "total": len(creators)}
+
+
+@app.get("/api/library/sources")
+def get_library_sources(limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    sources = LibraryService().store.get_sources(limit=limit, offset=offset)
+    return {"sources": sources, "total": len(sources)}
 
 
 def compute_day_key(created_at_val: str | None, tz_name: str | None = None) -> str | None:
@@ -9374,6 +9396,28 @@ def restore_library_item(item_id: int) -> dict[str, Any]:
     if not LibraryService().store.restore(item_id):
         raise HTTPException(404, f"no library item {item_id}")
     return {"status": "restored", "id": item_id}
+
+
+@app.post("/api/library/{item_id}/open")
+def record_library_item_open(item_id: int) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    res = LibraryService().store.record_open(item_id)
+    if not res:
+        raise HTTPException(404, f"no library item {item_id}")
+    return {"ok": True, "id": item_id, **res}
+
+
+@app.put("/api/library/{item_id}/position")
+def update_library_item_position(item_id: int, body: PositionUpdateBody) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    res = LibraryService().store.update_position(
+        item_id, value=body.value, unit=body.unit, total=body.total
+    )
+    if not res:
+        raise HTTPException(404, f"no library item {item_id}")
+    return {"ok": True, "id": item_id, **res}
 
 
 @app.get("/api/settings/library")

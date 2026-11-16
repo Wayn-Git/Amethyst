@@ -275,6 +275,7 @@ register(Entity(
         "kind", "title", "url", "author", "site", "published_on",
         "consumed_on", "notes", "rating", "summary", "tags",
         "word_count", "duration_seconds", "source_ref",
+        "position_value", "position_unit", "position_total",
     ),
 ))
 
