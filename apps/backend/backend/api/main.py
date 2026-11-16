@@ -8923,6 +8923,80 @@ def get_library_sources(limit: int = 50, offset: int = 0) -> dict[str, Any]:
     return {"sources": sources, "total": len(sources)}
 
 
+@app.get("/api/library/browse/tags")
+def browse_library_tags(
+    limit: int = 40, cursor: str | None = None, q: str | None = None
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_tags(limit=limit, cursor=cursor, q=q)
+
+
+@app.get("/api/library/browse/creators")
+def browse_library_creators(
+    limit: int = 40, cursor: str | None = None, q: str | None = None
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_creators(limit=limit, cursor=cursor, q=q)
+
+
+@app.get("/api/library/browse/sources")
+def browse_library_sources(
+    limit: int = 40, cursor: str | None = None, q: str | None = None
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_sources(limit=limit, cursor=cursor, q=q)
+
+
+@app.get("/api/library/browse/dates")
+def browse_library_dates(
+    limit: int = 40, cursor: str | None = None, tz: str | None = None
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_dates(limit=limit, cursor=cursor, tz=tz)
+
+
+@app.get("/api/library/count")
+def get_library_count(
+    q: str | None = None,
+    kind: str | None = None,
+    types: str | None = None,
+    category: str | None = None,
+    tag: str | None = None,
+    tags_filter: str | None = Query(None, alias="tags"),
+    list_id: int | None = None,
+    state: str | None = None,
+    save_state: str | None = None,
+    status: str | None = None,
+    saved_within: str | None = None,
+    include_deleted: bool = False,
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    resolved_kind = kind or types or ""
+    resolved_tag = tag or tags_filter or ""
+    kinds = {v.strip() for v in resolved_kind.split(",") if v.strip()}
+    categories = {v.strip() for v in (category or "").split(",") if v.strip()}
+    tags = {v.strip() for v in resolved_tag.split(",") if v.strip()}
+
+    service = LibraryService()
+    cnt = service.store.count_query(
+        kind=next(iter(kinds), None) if len(kinds) == 1 else None,
+        category=next(iter(categories), None) if len(categories) == 1 else None,
+        tag=next(iter(tags), None) if len(tags) == 1 else None,
+        list_id=list_id,
+        state=state,
+        save_state=save_state or (status if status in ("received", "processing", "enriching", "ready", "failed") else None),
+        saved_within=saved_within,
+        include_deleted=include_deleted,
+        q=q,
+    )
+    return {"count": cnt}
+
+
 def compute_day_key(created_at_val: str | None, tz_name: str | None = None) -> str | None:
     """Compute local calendar day (YYYY-MM-DD) from UTC created_at and user timezone."""
     if not created_at_val:
@@ -8957,6 +9031,10 @@ async def list_library(
     tag: str | None = None,
     tags_filter: str | None = Query(None, alias="tags"),
     list_id: int | None = None,
+    state: str | None = None,
+    save_state: str | None = None,
+    saved_within: str | None = None,
+    cursor: str | None = None,
     order: str = "desc",
     sort: str | None = None,
     status: str | None = None,
@@ -8966,7 +9044,7 @@ async def list_library(
     offset: int = 0,
     tz: str | None = None,
 ) -> dict[str, Any]:
-    from backend.library.service import LibraryService
+    from backend.library.service import LibraryService, as_dict
 
     service = LibraryService()
     limit = max(1, min(limit, 500))
@@ -8976,12 +9054,45 @@ async def list_library(
     categories = {value.strip() for value in (category or "").split(",") if value.strip()}
     tags = {value.strip() for value in resolved_tag.split(",") if value.strip()}
 
-    if q and q.strip():
+    next_cursor = None
+    has_more = False
+
+    use_query_engine = bool(cursor or state or save_state or saved_within or sort)
+    if use_query_engine and not (q and q.strip()):
+        res = service.store.query(
+            kind=next(iter(kinds), None) if len(kinds) == 1 else None,
+            category=next(iter(categories), None) if len(categories) == 1 else None,
+            tag=next(iter(tags), None) if len(tags) == 1 else None,
+            list_id=list_id,
+            state=state,
+            save_state=save_state or (status if status in ("received", "processing", "enriching", "ready", "failed") else None),
+            saved_within=saved_within,
+            sort=sort or order,
+            cursor=cursor,
+            include_deleted=include_deleted,
+            limit=limit,
+            offset=offset,
+            q=q,
+        )
+        rows = res["rows"]
+        next_cursor = res.get("next_cursor")
+        has_more = res.get("has_more", False)
+        item_ids = [r["id"] for r in rows if "id" in r.keys()]
+        cols_map = service.store.get_items_collections_batch(item_ids)
+        items = [as_dict(r, store=service.store, collections_map=cols_map) for r in rows]
+    elif q and q.strip():
         items = await service.search(q, limit=max(limit, 200))
         if not include_deleted:
             items = [it for it in items if not it.get("deleted_at")]
         if status:
             items = [it for it in items if it.get("status") == status or it.get("progress") == status]
+        if state:
+            if state == "wishlist":
+                items = [it for it in items if it.get("progress") in ("wishlist", "watchlist", "want_to_go", "unstarted", "unread", "unopened", None, "")]
+            elif state == "in_progress":
+                items = [it for it in items if it.get("progress") in ("in_progress", "planned", "watching", "reading", "cooking", "listening", "playing")]
+            elif state == "done":
+                items = [it for it in items if it.get("progress") in ("completed", "visited", "finished", "watched", "read", "done")]
         if list_id is not None:
             items = [it for it in items if list_id in [c.get("id") for c in it.get("collection_details", [])]]
         if kinds:
@@ -8992,6 +9103,7 @@ async def list_library(
             items = [it for it in items if tags.intersection((it.get("tags") or []) + ([it.get("app")] if it.get("app") else []))]
         if str(sort or order).lower() in ("asc", "oldest"):
             items.reverse()
+        items = items[offset : offset + limit]
     else:
         if len(kinds) <= 1 and len(categories) <= 1 and len(tags) <= 1:
             items = service.recent(
@@ -9033,13 +9145,17 @@ async def list_library(
         it.pop("thumbnail", None)
         it["day_key"] = compute_day_key(it.get("created_at"), tz)
 
-    return {
+    res_payload: dict[str, Any] = {
         "items": items,
         "counts": service.counts(),
         "category_counts": service.category_counts(),
         "tag_counts": service.tag_counts(),
         "query": q or "",
     }
+    if cursor is not None or has_more or next_cursor is not None:
+        res_payload["next_cursor"] = next_cursor
+        res_payload["has_more"] = has_more
+    return res_payload
 
 
 @app.post("/api/library", status_code=201)
@@ -9256,8 +9372,11 @@ async def get_library_list_detail(list_id: int) -> dict[str, Any]:
 async def delete_library_list(list_id: int) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    deleted = LibraryService().store.delete_list(list_id)
-    return {"deleted": deleted, "id": list_id}
+    try:
+        deleted = LibraryService().store.delete_list(list_id)
+        return {"deleted": deleted, "id": list_id}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
 
 
 @app.post("/api/library/lists/{list_id}/members")

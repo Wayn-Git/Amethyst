@@ -200,6 +200,10 @@ def as_dict(
     if not status or status not in ("received", "processing", "enriching", "ready", "failed"):
         status = "ready"
     data["status"] = status
+    data["save_state"] = status
+
+    from backend.library.query import map_to_canonical_state
+    data["state"] = map_to_canonical_state(data.get("progress"))
 
     item_id = data.get("id")
 
@@ -2225,6 +2229,307 @@ class LibraryService:
             await asyncio.sleep(1.2)
 
         return processed
+
+    def browse_tags(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
+        import base64
+        import json
+        from backend.library.query import encode_cursor
+
+        limit = max(1, min(limit, 100))
+        where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
+        params: list[Any] = []
+        if q and q.strip():
+            where.append("t.name LIKE ?")
+            params.append(f"%{q.strip().lower()}%")
+
+        where_clause = " WHERE " + " AND ".join(where)
+        sql = f"""
+            SELECT t.id, t.name, COUNT(DISTINCT i.id) as item_count
+            FROM library_tags t
+            JOIN library_item_tags it ON it.tag_id = t.id
+            JOIN library_items i ON i.id = it.item_id
+            {where_clause}
+            GROUP BY t.id
+            HAVING item_count > 0
+            ORDER BY item_count DESC, t.name ASC
+        """
+        rows = self.store.conn.execute(sql, params).fetchall()
+
+        cur_data = None
+        if cursor and cursor.strip():
+            try:
+                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
+            except Exception:
+                pass
+
+        start_idx = 0
+        if cur_data and cur_data.get("browse") == "tags":
+            cur_c = cur_data.get("c", 0)
+            cur_n = cur_data.get("n", "")
+            for idx, r in enumerate(rows):
+                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["name"] > cur_n):
+                    start_idx = idx
+                    break
+            else:
+                start_idx = len(rows)
+
+        page = rows[start_idx : start_idx + limit]
+        has_more = (start_idx + limit) < len(rows)
+        next_cursor = None
+        if has_more and page:
+            last = page[-1]
+            next_cursor = encode_cursor({"browse": "tags", "c": last["item_count"], "n": last["name"]})
+
+        result_items = []
+        for r in page:
+            tid, tname, cnt = r["id"], r["name"], r["item_count"]
+            sample_rows = self.store.conn.execute(
+                """
+                SELECT i.id, i.thumbnail_path, i.url
+                FROM library_item_tags it
+                JOIN library_items i ON i.id = it.item_id
+                WHERE it.tag_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
+                """,
+                (tid,),
+            ).fetchall()
+            samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
+            result_items.append({"name": tname, "count": cnt, "sample_items": samples})
+
+        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(rows)}
+
+    def browse_creators(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
+        import base64
+        import json
+        from backend.library.query import encode_cursor
+
+        limit = max(1, min(limit, 100))
+        where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
+        params: list[Any] = []
+        if q and q.strip():
+            where.append("c.name LIKE ?")
+            params.append(f"%{q.strip().lower()}%")
+
+        where_clause = " WHERE " + " AND ".join(where)
+        sql = f"""
+            SELECT c.id, c.name, c.platform, c.avatar_url, COUNT(DISTINCT i.id) as item_count
+            FROM library_creators c
+            JOIN library_items i ON i.creator_id = c.id
+            {where_clause}
+            GROUP BY c.id
+            HAVING item_count > 0
+            ORDER BY item_count DESC, c.name ASC
+        """
+        rows = self.store.conn.execute(sql, params).fetchall()
+
+        cur_data = None
+        if cursor and cursor.strip():
+            try:
+                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
+            except Exception:
+                pass
+
+        start_idx = 0
+        if cur_data and cur_data.get("browse") == "creators":
+            cur_c = cur_data.get("c", 0)
+            cur_id = cur_data.get("id", 0)
+            for idx, r in enumerate(rows):
+                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
+                    start_idx = idx
+                    break
+            else:
+                start_idx = len(rows)
+
+        page = rows[start_idx : start_idx + limit]
+        has_more = (start_idx + limit) < len(rows)
+        next_cursor = None
+        if has_more and page:
+            last = page[-1]
+            next_cursor = encode_cursor({"browse": "creators", "c": last["item_count"], "id": last["id"]})
+
+        result_items = []
+        for r in page:
+            cid = r["id"]
+            sample_rows = self.store.conn.execute(
+                """
+                SELECT i.id, i.thumbnail_path, i.url
+                FROM library_items i
+                WHERE i.creator_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
+                """,
+                (cid,),
+            ).fetchall()
+            samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
+            result_items.append({
+                "id": cid,
+                "name": r["name"],
+                "platform": r["platform"],
+                "avatar_url": r["avatar_url"],
+                "count": r["item_count"],
+                "sample_items": samples,
+            })
+
+        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(rows)}
+
+    def browse_sources(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
+        import base64
+        import json
+        from backend.library.query import encode_cursor
+
+        limit = max(1, min(limit, 100))
+        where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
+        params: list[Any] = []
+        if q and q.strip():
+            where.append("(s.host LIKE ? OR s.name LIKE ?)")
+            params.extend([f"%{q.strip().lower()}%", f"%{q.strip().lower()}%"])
+
+        where_clause = " WHERE " + " AND ".join(where)
+        sql = f"""
+            SELECT s.id, s.host, s.name, s.icon_url, COUNT(DISTINCT i.id) as item_count
+            FROM library_sources s
+            JOIN library_items i ON i.source_id = s.id
+            {where_clause}
+            GROUP BY s.id
+            HAVING item_count > 0
+            ORDER BY item_count DESC, s.host ASC
+        """
+        rows = self.store.conn.execute(sql, params).fetchall()
+
+        cur_data = None
+        if cursor and cursor.strip():
+            try:
+                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
+            except Exception:
+                pass
+
+        start_idx = 0
+        if cur_data and cur_data.get("browse") == "sources":
+            cur_c = cur_data.get("c", 0)
+            cur_id = cur_data.get("id", 0)
+            for idx, r in enumerate(rows):
+                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
+                    start_idx = idx
+                    break
+            else:
+                start_idx = len(rows)
+
+        page = rows[start_idx : start_idx + limit]
+        has_more = (start_idx + limit) < len(rows)
+        next_cursor = None
+        if has_more and page:
+            last = page[-1]
+            next_cursor = encode_cursor({"browse": "sources", "c": last["item_count"], "id": last["id"]})
+
+        result_items = []
+        for r in page:
+            sid = r["id"]
+            sample_rows = self.store.conn.execute(
+                """
+                SELECT i.id, i.thumbnail_path, i.url
+                FROM library_items i
+                WHERE i.source_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
+                """,
+                (sid,),
+            ).fetchall()
+            samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
+            result_items.append({
+                "id": sid,
+                "host": r["host"],
+                "name": r["name"],
+                "icon_url": r["icon_url"],
+                "count": r["item_count"],
+                "sample_items": samples,
+            })
+
+        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(rows)}
+
+    def browse_dates(self, limit: int = 40, cursor: str | None = None, tz: str | None = None) -> dict[str, Any]:
+        import base64
+        from collections import defaultdict
+        from datetime import datetime, timezone
+        import json
+        from zoneinfo import ZoneInfo
+        from backend.library.query import encode_cursor
+
+        limit = max(1, min(limit, 100))
+        rows = self.store.conn.execute(
+            """
+            SELECT id, saved_at, created_at, thumbnail_path, url
+            FROM library_items
+            WHERE (deleted_at IS NULL OR deleted_at = '')
+            ORDER BY COALESCE(saved_at, created_at) DESC
+            """
+        ).fetchall()
+
+        target_tz = None
+        if tz and tz.strip():
+            try:
+                target_tz = ZoneInfo(tz.strip())
+            except Exception:
+                pass
+
+        groups: dict[str, list[dict]] = defaultdict(list)
+        for r in rows:
+            ts_val = r["saved_at"] or r["created_at"] or "2026-01-01 00:00:00"
+            clean = str(ts_val).strip()
+            if clean.endswith("Z"):
+                clean = clean[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(clean)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if target_tz:
+                    dt = dt.astimezone(target_tz)
+                period = dt.strftime("%Y-%m")
+            except Exception:
+                period = clean[:7] if len(clean) >= 7 else "Unknown"
+
+            groups[period].append({
+                "item_id": r["id"],
+                "thumbnail_url": f"/api/library/{r['id']}/thumbnail",
+            })
+
+        sorted_periods = sorted(groups.keys(), reverse=True)
+
+        cur_data = None
+        if cursor and cursor.strip():
+            try:
+                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
+            except Exception:
+                pass
+
+        start_idx = 0
+        if cur_data and cur_data.get("browse") == "dates":
+            cur_p = cur_data.get("p", "")
+            for idx, p in enumerate(sorted_periods):
+                if p < cur_p:
+                    start_idx = idx
+                    break
+            else:
+                start_idx = len(sorted_periods)
+
+        page_periods = sorted_periods[start_idx : start_idx + limit]
+        has_more = (start_idx + limit) < len(sorted_periods)
+        next_cursor = None
+        if has_more and page_periods:
+            next_cursor = encode_cursor({"browse": "dates", "p": page_periods[-1]})
+
+        result_items = []
+        for p in page_periods:
+            item_list = groups[p]
+            try:
+                dt_label = datetime.strptime(p, "%Y-%m").strftime("%B %Y")
+            except Exception:
+                dt_label = p
+            result_items.append({
+                "period": p,
+                "label": dt_label,
+                "count": len(item_list),
+                "sample_items": item_list[:3],
+            })
+
+        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(sorted_periods)}
 
 
 

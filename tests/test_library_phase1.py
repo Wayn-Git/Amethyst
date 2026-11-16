@@ -163,7 +163,7 @@ def test_counts_ignore_soft_deleted(clean_db_env):
     client = TestClient(app)
     api_counts = client.get("/api/library/counts").json()
     assert api_counts.get("saved") == 2  # id1 and id2 only, id3 excluded
-    assert api_counts.get("collections") == 1
+    assert api_counts.get("collections") == 4  # 1 created + 3 seeded system collections
 
 
 def test_library_patch_duplicate_tags():

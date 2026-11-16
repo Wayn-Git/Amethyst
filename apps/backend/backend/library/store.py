@@ -286,6 +286,8 @@ class LibraryStore:
         for col, col_type in (
             ("uuid", "TEXT"),
             ("updated_hlc", "TEXT"),
+            ("rule", "TEXT DEFAULT NULL"),
+            ("is_system", "INTEGER NOT NULL DEFAULT 0"),
         ):
             try:
                 self.conn.execute(f"ALTER TABLE library_lists ADD COLUMN {col} {col_type}")
@@ -595,6 +597,104 @@ class LibraryStore:
             sql += f" ORDER BY library_items.is_pinned DESC, library_items.consumed_on {order_dir}, library_items.id {order_dir} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return self.conn.execute(sql, params).fetchall()
+
+    def query(
+        self,
+        *,
+        kind: str | None = None,
+        category: str | None = None,
+        tag: str | None = None,
+        list_id: int | None = None,
+        state: str | None = None,
+        save_state: str | None = None,
+        saved_within: str | None = None,
+        sort: str = "newest",
+        cursor: str | None = None,
+        include_deleted: bool = False,
+        limit: int = 40,
+        offset: int = 0,
+        q: str | None = None,
+    ) -> dict[str, Any]:
+        from backend.library.query import build_library_query, encode_cursor
+
+        limit = max(1, min(limit, 100))
+        list_sql, list_params, _, _, _ = build_library_query(
+            self.conn,
+            kind=kind,
+            category=category,
+            tag=tag,
+            list_id=list_id,
+            state=state,
+            save_state=save_state,
+            saved_within=saved_within,
+            sort=sort,
+            cursor=cursor,
+            include_deleted=include_deleted,
+            limit=limit,
+            offset=offset,
+            q=q,
+        )
+        raw_rows = self.conn.execute(list_sql, list_params).fetchall()
+        has_more = len(raw_rows) > limit
+        page_rows = raw_rows[:limit]
+        next_cursor = None
+        if has_more and page_rows:
+            last = page_rows[-1]
+            last_dict = dict(last)
+            norm_sort = sort.lower().strip() if sort else "newest"
+            p = last_dict.get("is_pinned", 0)
+            iid = last_dict["id"]
+            if norm_sort in ("newest", "oldest"):
+                v = last_dict.get("saved_at") or last_dict.get("created_at") or ""
+                next_cursor = encode_cursor({"sort": norm_sort, "p": p, "v": v, "id": iid})
+            elif norm_sort == "a_to_z":
+                v = last_dict.get("title") or ""
+                next_cursor = encode_cursor({"sort": norm_sort, "p": p, "v": v, "id": iid})
+            elif norm_sort == "last_opened":
+                last_opened = (last_dict.get("last_opened_at") or "").strip()
+                ho = 0 if last_opened else 1
+                sv = last_dict.get("saved_at") or last_dict.get("created_at") or ""
+                next_cursor = encode_cursor(
+                    {"sort": norm_sort, "p": p, "ho": ho, "lo": last_opened, "sv": sv, "id": iid}
+                )
+            elif norm_sort == "manual":
+                v = last_dict.get("position", 0)
+                next_cursor = encode_cursor({"sort": norm_sort, "p": p, "v": v, "id": iid})
+
+        return {
+            "rows": page_rows,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
+
+    def count_query(
+        self,
+        *,
+        kind: str | None = None,
+        category: str | None = None,
+        tag: str | None = None,
+        list_id: int | None = None,
+        state: str | None = None,
+        save_state: str | None = None,
+        saved_within: str | None = None,
+        include_deleted: bool = False,
+        q: str | None = None,
+    ) -> int:
+        from backend.library.query import build_library_query
+
+        _, _, count_sql, count_params, _ = build_library_query(
+            self.conn,
+            kind=kind,
+            category=category,
+            tag=tag,
+            list_id=list_id,
+            state=state,
+            save_state=save_state,
+            saved_within=saved_within,
+            include_deleted=include_deleted,
+            q=q,
+        )
+        return self.conn.execute(count_sql, count_params).fetchone()[0]
 
     def soft_delete(self, item_id: int) -> bool:
         cursor = self.conn.execute(
@@ -1213,32 +1313,64 @@ class LibraryStore:
         result = []
         for r in rows:
             d = dict(r)
-            if d.get("cover_item_id"):
-                d["thumbnail_url"] = f"/api/library/{d['cover_item_id']}/thumbnail"
+            if d.get("is_smart") and d.get("rule"):
+                try:
+                    from backend.library.query import compile_smart_rule
+                    r_where, r_params, r_joins = compile_smart_rule(self.conn, d["rule"])
+                    w_list = ["(library_items.deleted_at IS NULL OR library_items.deleted_at = '')"] + r_where
+                    j_str = " " + " ".join(r_joins) if r_joins else ""
+                    w_str = " WHERE " + " AND ".join(w_list)
+                    count_sql = f"SELECT COUNT(DISTINCT library_items.id) FROM library_items{j_str}{w_str}"
+                    d["item_count"] = self.conn.execute(count_sql, r_params).fetchone()[0]
 
-            # Query up to 4 sample item thumbnails for Apple-style folder collage (excluding deleted items)
-            sample_rows = self.conn.execute(
-                """
-                SELECT m.item_id, i.thumbnail_path, i.url
-                FROM library_list_members m
-                JOIN library_items i ON m.item_id = i.id
-                WHERE m.list_id = ?
-                  AND (i.deleted_at IS NULL OR i.deleted_at = '')
-                ORDER BY m.position ASC, m.added_at DESC
-                LIMIT 4
-                """,
-                (d["id"],),
-            ).fetchall()
-            sample_thumbs = []
-            for sr in sample_rows:
-                s_dict = dict(sr)
-                thumb_u = f"/api/library/{s_dict['item_id']}/thumbnail" if s_dict.get("thumbnail_path") or s_dict.get("item_id") else None
-                sample_thumbs.append({
-                    "item_id": s_dict["item_id"],
-                    "thumbnail_url": thumb_u,
-                    "url": s_dict.get("url"),
-                })
-            d["sample_thumbnails"] = sample_thumbs
+                    # Live sample thumbnails for smart collection
+                    sample_sql = (
+                        f"SELECT library_items.id, library_items.thumbnail_path, library_items.url "
+                        f"FROM library_items{j_str}{w_str} "
+                        f"ORDER BY COALESCE(library_items.saved_at, library_items.created_at) DESC LIMIT 4"
+                    )
+                    sample_rows = self.conn.execute(sample_sql, r_params).fetchall()
+                    sample_thumbs = []
+                    for sr in sample_rows:
+                        sample_thumbs.append({
+                            "item_id": sr[0],
+                            "thumbnail_url": f"/api/library/{sr[0]}/thumbnail",
+                            "url": sr[2],
+                        })
+                    d["sample_thumbnails"] = sample_thumbs
+                    d["sample_items"] = sample_thumbs
+                    if sample_thumbs:
+                        d["cover_item_id"] = sample_thumbs[0]["item_id"]
+                        d["thumbnail_url"] = sample_thumbs[0]["thumbnail_url"]
+                except Exception as e:
+                    log.warning("Could not compute live smart collection counts for list %s: %s", d.get("id"), e)
+            else:
+                if d.get("cover_item_id"):
+                    d["thumbnail_url"] = f"/api/library/{d['cover_item_id']}/thumbnail"
+
+                # Query up to 4 sample item thumbnails for Apple-style folder collage (excluding deleted items)
+                sample_rows = self.conn.execute(
+                    """
+                    SELECT m.item_id, i.thumbnail_path, i.url
+                    FROM library_list_members m
+                    JOIN library_items i ON m.item_id = i.id
+                    WHERE m.list_id = ?
+                      AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                    ORDER BY m.position ASC, m.added_at DESC
+                    LIMIT 4
+                    """,
+                    (d["id"],),
+                ).fetchall()
+                sample_thumbs = []
+                for sr in sample_rows:
+                    s_dict = dict(sr)
+                    thumb_u = f"/api/library/{s_dict['item_id']}/thumbnail" if s_dict.get("thumbnail_path") or s_dict.get("item_id") else None
+                    sample_thumbs.append({
+                        "item_id": s_dict["item_id"],
+                        "thumbnail_url": thumb_u,
+                        "url": s_dict.get("url"),
+                    })
+                d["sample_thumbnails"] = sample_thumbs
             result.append(d)
         return result
 
@@ -1248,7 +1380,10 @@ class LibraryStore:
         return dict(row) if row else None
 
     def delete_list(self, list_id: int) -> bool:
-        """Delete a list and its member relations."""
+        """Delete a list and its member relations. System lists are protected."""
+        is_sys = self.conn.execute("SELECT is_system FROM library_lists WHERE id = ?", (list_id,)).fetchone()
+        if is_sys and is_sys[0]:
+            raise PermissionError("System collections cannot be deleted")
         self.conn.execute("DELETE FROM library_list_members WHERE list_id = ?", (list_id,))
         cursor = self.conn.execute("DELETE FROM library_lists WHERE id = ?", (list_id,))
         self.conn.commit()
