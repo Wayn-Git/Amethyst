@@ -1,6 +1,7 @@
 import { nativeVault, isNativeMobile } from '../lib/credentials.js'
 import { safeStorage } from '../lib/storage.js'
 import { secureStoreItem, secureGetItem, secureRemoveItem } from '../lib/cryptoStorage.js'
+import { resetGeminiHealth } from './geminiHealth.js'
 
 export const BUNDLE_KEY = 'amethyst.v2.bundle'
 
@@ -164,6 +165,11 @@ export async function saveBundle(bundle) {
       // Non-blocking in test environment
     }
   }
+
+  // Reset Gemini health tracking so re-pairing / PC QR scans clear failure banner
+  try {
+    resetGeminiHealth()
+  } catch {}
 
   const vault = await nativeVault()
   if (vault) {

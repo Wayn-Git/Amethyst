@@ -235,6 +235,8 @@ export default function Integrations() {
     setSavingComposio(true)
     try {
       await api.deleteComposioKey()
+      setComposioStatus({ configured: false, connected: false, active: false, has_key: false })
+      setComposioToolkits([])
       setComposioKeyDraft('')
       await loadComposio()
       toast('Composio disconnected', 'ok')
@@ -250,7 +252,8 @@ export default function Integrations() {
     setView?.('capabilities')
   }
 
-  const isComposioConnected = Boolean(composioStatus?.active || composioStatus?.configured)
+  const isComposioConfigured = Boolean(composioStatus?.configured || composioStatus?.has_key)
+  const isComposioConnected = Boolean(composioStatus?.connected || composioStatus?.active)
   const connectedToolkits = useMemo(() => {
     return composioToolkits.filter((t) => t.connected)
   }, [composioToolkits])
@@ -355,6 +358,91 @@ export default function Integrations() {
       toast(e.message || 'Failed to stop emails', 'bad')
     } finally {
       setSavingNotifier(false)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. MICROSOFT TO DO INTEGRATION
+  // ---------------------------------------------------------------------------
+  const [msStatus, setMsStatus] = useState({ connected: false, loading: true, email: '' })
+  const [msDeviceFlow, setMsDeviceFlow] = useState(null)
+  const [msPolling, setMsPolling] = useState(false)
+  const msPollTimerRef = useRef(null)
+
+  const loadMsStatus = useCallback(async () => {
+    try {
+      const res = await api.microsoftStatus?.()
+      if (res) {
+        setMsStatus({
+          connected: Boolean(res.connected || res.active),
+          email: res.user_email || res.email || '',
+          loading: false,
+        })
+      }
+    } catch {
+      setMsStatus({ connected: false, email: '', loading: false })
+    }
+  }, [])
+
+  useEffect(() => {
+    loadMsStatus()
+    return () => {
+      if (msPollTimerRef.current) clearInterval(msPollTimerRef.current)
+    }
+  }, [loadMsStatus])
+
+  const handleStartMsAuth = async () => {
+    try {
+      setMsPolling(true)
+      const res = await api.startMicrosoftDeviceAuth?.()
+      if (res && res.user_code) {
+        setMsDeviceFlow({
+          userCode: res.user_code,
+          deviceCode: res.device_code,
+          verificationUri: res.verification_uri || 'https://microsoft.com/devicelogin',
+        })
+        window.open(res.verification_uri || 'https://microsoft.com/devicelogin', '_blank')
+        toast('Open Microsoft login page and enter the code', 'ok')
+
+        if (msPollTimerRef.current) clearInterval(msPollTimerRef.current)
+        msPollTimerRef.current = setInterval(async () => {
+          try {
+            const pollRes = await api.pollMicrosoftDeviceAuth?.(res.device_code)
+            if (pollRes && (pollRes.status === 'success' || pollRes.access_token)) {
+              clearInterval(msPollTimerRef.current)
+              setMsPolling(false)
+              setMsDeviceFlow(null)
+              setMsStatus({ connected: true, email: pollRes.user_email || 'Connected', loading: false })
+              toast('Microsoft To Do connected successfully!', 'ok')
+            }
+          } catch {
+            // keep polling
+          }
+        }, 3000)
+      }
+    } catch (err) {
+      setMsPolling(false)
+      toast(`Microsoft sign-in error: ${err.message}`, 'bad')
+    }
+  }
+
+  const handleCancelMsAuth = () => {
+    if (msPollTimerRef.current) clearInterval(msPollTimerRef.current)
+    setMsPolling(false)
+    setMsDeviceFlow(null)
+    toast('Microsoft sign-in cancelled', 'ok')
+  }
+
+  const handleDisconnectMs = async () => {
+    try {
+      if (msPollTimerRef.current) clearInterval(msPollTimerRef.current)
+      await api.disconnectMicrosoft?.()
+      setMsStatus({ connected: false, email: '', loading: false })
+      setMsDeviceFlow(null)
+      setMsPolling(false)
+      toast('Microsoft To Do disconnected', 'ok')
+    } catch (err) {
+      toast(`Disconnect failed: ${err.message}`, 'bad')
     }
   }
 
@@ -552,9 +640,9 @@ export default function Integrations() {
               <div className="int-provider-info">
                 <div className="int-provider-title-line">
                   <span className="int-provider-name">Composio</span>
-                  {isComposioConnected ? (
-                    <span className="int-status-pill is-active">
-                      Connected
+                  {isComposioConfigured ? (
+                    <span className={`int-status-pill ${isComposioConnected ? 'is-active' : ''}`}>
+                      {isComposioConnected ? 'Connected' : 'Key Configured'}
                     </span>
                   ) : (
                     <span className="int-status-pill is-muted">
@@ -569,7 +657,7 @@ export default function Integrations() {
             </div>
 
             <div className="int-provider-actions" style={{ marginTop: 2 }}>
-              {isComposioConnected ? (
+              {isComposioConfigured ? (
                 <>
                   <HouseButton
                     type="button"
@@ -625,7 +713,7 @@ export default function Integrations() {
           </div>
 
           {/* Manual API Key Drawer */}
-          {!isComposioConnected && showManualKey && (
+          {!isComposioConfigured && showManualKey && (
             <div className="int-edit-drawer">
               <div className="int-drawer-helper">
                 <span>Enter your Composio API key from dashboard.composio.dev:</span>
@@ -990,6 +1078,77 @@ export default function Integrations() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      </div>
+
+      {/* ====================================================================
+          4. TASKS & MICROSOFT TO DO
+          ==================================================================== */}
+      <div>
+        <div className="set-section-label">Tasks &amp; Microsoft To Do</div>
+        <div className="set-box">
+          <div className="int-provider-row">
+            <div className="int-provider-main">
+              <ServiceIcon card={{ slug: 'microsoft-todo', name: 'Microsoft To Do', domain: 'todo.microsoft.com' }} size="default" />
+              <div className="int-provider-info">
+                <div className="int-provider-title-line">
+                  <span className="int-provider-name">Microsoft To Do</span>
+                  {msStatus.connected ? (
+                    <span className="int-status-pill is-active">Connected {msStatus.email ? `· ${msStatus.email}` : ''}</span>
+                  ) : (
+                    <span className="int-status-pill is-muted">Not Connected</span>
+                  )}
+                </div>
+                <span className="int-provider-desc">
+                  Synchronize your task lists, due dates, and reminders seamlessly with Microsoft To Do and desktop/mobile task boards.
+                </span>
+              </div>
+            </div>
+
+            <div className="int-provider-actions">
+              {msStatus.connected ? (
+                <HouseButton
+                  type="button"
+                  className="set-btn-sm is-danger"
+                  onClick={handleDisconnectMs}
+                >
+                  Disconnect
+                </HouseButton>
+              ) : msPolling && msDeviceFlow ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className="int-status-pill" style={{ fontFamily: 'monospace', fontSize: 13, fontWeight: 700 }}>
+                    {msDeviceFlow.userCode}
+                  </span>
+                  <a
+                    href={msDeviceFlow.verificationUri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="set-btn-sm is-primary"
+                    style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  >
+                    <span>Open Login</span>
+                    <Icon name="arrow-up-right" size={10} />
+                  </a>
+                  <HouseButton
+                    type="button"
+                    className="set-btn-sm"
+                    onClick={handleCancelMsAuth}
+                  >
+                    Cancel
+                  </HouseButton>
+                </div>
+              ) : (
+                <HouseButton
+                  type="button"
+                  className="set-btn-sm is-primary"
+                  onClick={handleStartMsAuth}
+                >
+                  <Icon name="link" size={12} />
+                  <span>Connect</span>
+                </HouseButton>
+              )}
+            </div>
           </div>
         </div>
       </div>

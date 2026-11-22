@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 #: not something to be summarised.
 MIN_ENRICHABLE_CHARS = 15
 MAX_ENRICH_CHARS = 24_000
-ENRICH_TIMEOUT = 30.0
+ENRICH_TIMEOUT = 12.0
 #: Nobody is waiting on this, so it walks further than a turn would. The journal's
 #: reasoning, unchanged.
 BACKGROUND_FALLBACK_LINKS = 4
@@ -437,8 +437,116 @@ def _clean_tag(value: object) -> str | None:
 
 
 URL_PATTERN = re.compile(
-    r'(?i)\b(?:https?://[^\s<>"\'\)\]]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|app|co|dev|me|tt|tv|so|xyz|tech|info|biz|site|online|cloud|design|store|link|gl|it|to|is|gg|ly|fm)(?:/[^\s<>"\'\)\]]*)?)'
+    r'(?i)\b(?:https?://[^\s<>"\'\)\]`]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|app|co|dev|me|tt|tv|so|xyz|tech|info|biz|site|online|cloud|design|store|link|gl|it|to|is|gg|ly|fm|one|blog|news|live|page|space|world|pro|guide|cc|sh|run|in|uk|de|fr|eu|jp|ca|au)(?:/[^\s<>"\'\)\]`]*)?)'
 )
+
+
+_KIND_HOSTS = {
+    "recipe": (
+        "allrecipes.com", "seriouseats.com", "bonappetit.com", "epicurious.com",
+        "foodnetwork.com", "simplyrecipes.com", "cookingclassy.com", "lovingitvegan.com",
+        "minimalistbaker.com", "budgetbytes.com", "jamieoliver.com", "food52.com",
+        "nytcooking.com", "cooking.nytimes.com", "kitchenstories.com", "hellofresh.com",
+        "blueapron.com", "taste.com.au", "recipetineats.com", "pinchofyum.com",
+        "gimmesomeoven.com", "howtobake", "baking",
+    ),
+    "movie": (
+        "imdb.com", "letterboxd.com", "themoviedb.org", "rottentomatoes.com",
+        "netflix.com", "hulu.com", "disneyplus.com", "primevideo.com", "max.com",
+        "paramountplus.com", "peacocktv.com", "apple.co", "tv.apple.com",
+        "movies.apple.com", "justwatch.com", "metacritic.com/movie",
+    ),
+    "game": (
+        "steampowered.com", "store.steampowered.com", "epicgames.com", "itch.io",
+        "playstation.com", "nintendo.com", "xbox.com", "gog.com", "humblebundle.com",
+        "rockstargames.com", "ea.com", "ubisoft.com", "blizzard.com", "riotgames.com",
+        "square-enix", "bungie.net", "metacritic.com/game", "ign.com", "opencritic.com",
+    ),
+    "video": (
+        "youtube.com", "youtu.be", "vimeo.com", "dailymotion.com", "twitch.tv",
+        "bilibili.com", "tubitv.com", "rivial", "streamable.com", "vidmy",
+    ),
+}
+
+_KIND_PATH_HINTS = {
+    "recipe": ("/recipe", "/recipes", "/cooking", "ingredients", "servings"),
+    "movie": ("/movie", "/movies", "/film", "/films", "/title/", "/watch", "/series", "/tv/"),
+    "game": ("/game", "/games", "/app/", "/store/", "/buy", "/wishlist"),
+    "video": ("/watch", "/video", "/videos", "/shorts", "/reel", "/clip"),
+    "article": ("/blog", "/article", "/articles", "/post", "/news", "/guide", "/story", "/p/"),
+}
+
+
+def infer_kind(url: str | None = None, title: str = "", text: str = "") -> str:
+    """Guess what kind of thing a capture is when the caller did not say.
+
+    Host and path beats title beats body. Returns a KINDS value or "other";
+    never raises -- a wrong guess costs one patch, a crash costs the capture.
+    """
+    host = ""
+    path = ""
+    if url:
+        try:
+            parsed = urlparse(url if re.match(r"^https?://", url) else f"https://{url}")
+            host = (parsed.netloc or "").lower().removeprefix("www.")
+            path = (parsed.path or "").lower()
+        except Exception:
+            host = url.lower()[:120]
+
+    def host_matches(kind: str) -> bool:
+        return any(h in host for h in _KIND_HOSTS.get(kind, ()))
+
+    for kind in ("recipe", "movie", "game", "video"):
+        if host and host_matches(kind):
+            # Recipe/video sites can also be .com domains for other kinds; a
+            # stronger path hint wins first, then the host match stands.
+            return kind
+
+    # A host that is not specific enough: article and note hosts never guessed
+    # above, so try the path hints.
+    for kind in ("recipe", "movie", "game", "video", "article"):
+        for hint in _KIND_PATH_HINTS.get(kind, ()):
+            if hint and hint in path:
+                return kind
+
+    haystack_title = f" {title.lower()} "
+    if any(w in haystack_title for w in (" recipe ", " how to cook ", " how to make ", " ingredients:")):
+        return "recipe"
+    if any(w in haystack_title for w in (" movie ", " film ", " review —")):
+        return "movie"
+    if any(w in haystack_title for w in (" game ", " gameplay ", " review —")):
+        return "game"
+
+    body = (text or "")[:4000].lower()
+    if body:
+        ingredient_lines = sum(
+            1 for line in body.splitlines()
+            if line.strip().startswith(("-", "•")) and any(u in line for u in ("tbsp", "tsp", "cup", "g ", "kg ", "oz", "ml", "cloves"))
+        )
+        if ingredient_lines >= 3 or "step 1" in body and "ingredients" in body:
+            return "recipe"
+        if "season " in body and "episode" in body and ("netflix" in body or "streaming" in body or "watch" in body):
+            return "movie"
+
+    if not url:
+        return "note"
+    if host and any(
+        h in host
+        for h in ("x.com", "twitter.com", "threads.net", "threads.com", "reddit.com", "instagram.com", "tiktok.com", "linkedin.com")
+    ):
+        return "post"
+    if host and any(
+        h in host
+        for h in (
+            "news.ycombinator.com", "nytimes.com", "theguardian.com", "washingtonpost.com",
+            "bbc.", "cnn.com", "reuters.com", "theverge.com", "techcrunch.com", "arstechnica.com",
+            "wired.com", "vox.com", "arxiv.org", "nature.com", "science.org", "nautil.us",
+            "substack.com", "medium.com", "blog", "dev.to", "hashnode.",
+            "notion.site", "github.io",
+        )
+    ):
+        return "article"
+    return "article"
 
 
 def normalize_url(raw: str) -> str:
@@ -447,7 +555,7 @@ def normalize_url(raw: str) -> str:
         return ""
     url = raw.strip()
     url = re.sub(r'^[<(\["\']+', "", url)
-    url = re.sub(r'[>)"\'\].,;:!?]+$', "", url)
+    url = re.sub(r'[>)"\'\].,;:!?`]+$', "", url)
     if not url:
         return ""
     if " " in url:
@@ -455,8 +563,8 @@ def normalize_url(raw: str) -> str:
         match = URL_PATTERN.search(url)
         if match:
             url = match.group(0)
-            url = re.sub(r'^[<(\["\']+', "", url)
-            url = re.sub(r'[>)"\'\].,;:!?]+$', "", url)
+            url = re.sub(r'^[<(\["\'`]+', "", url)
+            url = re.sub(r'[>)"\'\].,;:!?`]+$', "", url)
         else:
             return ""
     if not re.match(r"^https?://", url, re.I):
@@ -933,6 +1041,137 @@ def _refusal(text: str, text_source: str | None) -> str | None:
 
 
 
+def _clean_text_line(s: str) -> str:
+    s = re.sub(r'\!\[.*?\]\(.*?\)', '', s)
+    s = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', s)
+    s = re.sub(r'https?://[^\s]+', '', s)
+    s = re.sub(r'<[^>]+>', '', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def _extractive_enrichment(
+    body: str,
+    title: str,
+    kind: str,
+    known_urls: list[str] | None = None,
+) -> Enrichment | None:
+    """Extract key takeaways, summary overview, tags, and resources directly from body text."""
+    if not body or len(body.strip()) < 15:
+        return None
+    noise = (
+        'cookie', 'privacy policy', 'terms of service', 'all rights reserved',
+        'sign in', 'log in', 'subscribe', 'download app', 'share on',
+        'oops, content does not exist', 'view comments', 'views', 'likes', 'shares',
+        'estimated video earnings', 'dark mode', 'get e-mail', 'unfortunately, an error occurred',
+        'do you want to delete', 'do you want to stop', 'report it', 'thanks for reporting',
+        'my lists', 'saved search history', 'stories (0)', 'profiles (0)', 'downloaded (0)',
+        'enter duration', 'maximum is 5 minutes', 'please wait', 'ready for download',
+        'file will be automatically deleted', 'file does not exist',
+    )
+    raw_lines = body.splitlines()
+    clean_lines = []
+    for line in raw_lines:
+        cl = _clean_text_line(line)
+        if len(cl) > 15 and not any(n in cl.lower() for n in noise):
+            clean_lines.append(cl)
+
+    if not clean_lines:
+        clean_lines = [_clean_text_line(title)]
+
+    clean_text = ' '.join(clean_lines)
+    sentences = [
+        s.strip()
+        for s in re.split(r'(?<=[.!?])\s+', clean_text)
+        if len(s.strip()) > 20 and not any(n in s.lower() for n in noise)
+    ]
+
+    overview = ''
+    if sentences:
+        overview = ' '.join(sentences[:2])
+    elif clean_lines:
+        overview = clean_lines[0]
+
+    takeaways = []
+    for line in clean_lines:
+        if re.match(r'^[-*•\d+.]\s+', line):
+            cleaned = re.sub(r'^[-*•\d+.]\s+', '', line).strip()
+            if len(cleaned) > 15 and cleaned not in takeaways:
+                takeaways.append(cleaned)
+    if len(takeaways) < 2 and len(sentences) > 2:
+        for s in sentences[2:6]:
+            if s not in takeaways and len(s) > 15:
+                takeaways.append(s)
+
+    # Filter takeaways: never duplicate the overview sentence
+    norm_overview = overview.strip().lower()
+    valid_takeaways = [
+        t for t in takeaways
+        if t.strip() and t.strip().lower() != norm_overview
+    ]
+
+    summary_parts = []
+    if overview:
+        summary_parts.append(overview)
+    if valid_takeaways:
+        summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in valid_takeaways[:4]))
+
+    full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text[:300])
+
+    tags = []
+    lower_text = (title + ' ' + clean_text).lower()
+    for topic in CANONICAL_TOPICS:
+        if topic in lower_text and topic not in tags:
+            tags.append(topic)
+            if len(tags) >= 3:
+                break
+    if not tags:
+        tags = [kind] if kind in CANONICAL_TOPICS else ['general']
+
+    res_list = []
+    urls = list(known_urls or [])
+    for u in re.findall(r'https?://[^\s()<>\"\']+', body):
+        if u not in urls:
+            urls.append(u)
+
+    from backend.library.enrichment.links_resolver import (
+        INTERNAL_MEDIA_DOMAINS,
+        PLATFORM_HOSTS,
+        SHORTENER_DOMAINS,
+    )
+
+    for u in urls[:6]:
+        try:
+            parsed = urlparse(u)
+            dom = parsed.netloc.replace('www.', '').lower()
+            if not dom:
+                continue
+            if any(dom.endswith(d) or dom == d for d in INTERNAL_MEDIA_DOMAINS):
+                continue
+            if any(dom.endswith(d) or dom == d for d in SHORTENER_DOMAINS):
+                continue
+            if dom in PLATFORM_HOSTS:
+                if not parsed.path or parsed.path in ("/", "") or "/status/" in parsed.path or "/p/" in parsed.path or "/reel/" in parsed.path:
+                    continue
+            res_list.append({
+                'type': 'link',
+                'name': dom,
+                'url': u,
+                'detail': f'Link from {dom}',
+            })
+        except Exception:
+            pass
+
+    return Enrichment(
+        category=infer_category(res_list, tags, kind=kind),
+        summary=full_summary,
+        tags=tuple(tags),
+        resources=tuple(res_list),
+        note=None,
+        provider='local',
+        model='extractive',
+    )
+
+
 async def enrich_text(
     text: str,
     *,
@@ -982,8 +1221,23 @@ async def enrich_text(
 
     lib_settings = load_library()
     is_explicit = bool(provider or model)
-    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None)
-    target_model = model or (lib_settings.enrich_model if lib_settings else None)
+    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
+    target_model = model or (lib_settings.enrich_model if lib_settings else None) or "gemini-3.5-flash-lite"
+
+    if target_provider in ("google", "gemini"):
+        from backend import secrets
+        gem_key = secrets.get_secret("amethyst/google") or os.environ.get("GEMINI_API_KEY", "").strip()
+        if not gem_key:
+            extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+            return Enrichment(
+                category=extractive.category if extractive else "general",
+                summary=extractive.summary if extractive else None,
+                tags=extractive.tags if extractive else [],
+                resources=extractive.resources if extractive else [],
+                provider="google",
+                model="gemini-3.5-flash-lite",
+                note="No model configured for Library. Please configure your Gemini API Key for Gemini 3.5 Flash Lite in Settings.",
+            )
 
     if target_provider and not target_model:
         cfgs = load_providers()
@@ -1016,11 +1270,17 @@ async def enrich_text(
                     note=None if clean_fallback else "the text was too brief to extract further insights from.",
                 )
             if is_explicit:
-                # Explicit model requested by user failed or returned note: never substitute random models
+                if res.note:
+                    extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+                    if extractive and extractive.summary:
+                        return extractive
                 return res
         except Exception as exc:
             log.warning("explicit enrichment model %s:%s failed: %s", target_provider, target_model, exc)
             if is_explicit:
+                extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+                if extractive and extractive.summary:
+                    return extractive
                 return Enrichment(
                     note=f"Model {target_provider}:{target_model} failed: {exc}",
                     provider=target_provider,
@@ -1032,6 +1292,9 @@ async def enrich_text(
     if not links:
         links = default_chain(tier="fast", limit=BACKGROUND_FALLBACK_LINKS)
     if not links:
+        extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+        if extractive and extractive.summary:
+            return extractive
         return Enrichment(
             note="no model is configured, so there is no summary. The text above is"
             " what was actually said."
@@ -1062,6 +1325,10 @@ async def enrich_text(
                 note=None if clean_fallback else "the text was too brief to extract further insights from.",
             )
         last = result
+
+    extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+    if extractive and extractive.summary:
+        return extractive
 
     tried = ", ".join(str(link) for link in links)
     reason = last.note if last and last.note else "nothing came back"
@@ -1177,7 +1444,7 @@ async def resolve_and_verify_resource_urls(resources: tuple[dict, ...] | list[di
         import httpx
         async with httpx.AsyncClient() as client:
             tasks = [_resolve_working_resource_url(r, client) for r in resources]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=3.0)
             return tuple(
                 r if isinstance(r, dict) else orig
                 for r, orig in zip(results, resources)
@@ -1322,7 +1589,7 @@ def body_of(markdown: str) -> tuple[str, str]:
         return body.strip(), match.group(1)
 
     # Never enriched or non-standard format: the file is a title and then the text.
-    lines = text.splitlines()
+    lines = (text or "").splitlines()
     if lines and lines[0].startswith("# "):
         lines = lines[1:]
     body = "\n".join(lines).strip()

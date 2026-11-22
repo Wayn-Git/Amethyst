@@ -1,6 +1,7 @@
 import { registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { enqueueShare, processQueue } from './shareQueue.js'
+import { requestTabSwitch } from './tabNav.js'
 
 export const ShareTarget = registerPlugin('ShareTarget')
 
@@ -14,6 +15,7 @@ export async function checkIncomingShare() {
     const item = await ShareTarget.getSharedItem()
     if (item && item.text && typeof item.text === 'string' && item.text.trim()) {
       await enqueueShare(item.text)
+      requestTabSwitch('library', { resetFilters: true })
       await ShareTarget.clearSharedItem()
       return item
     }
@@ -38,6 +40,7 @@ export function initShareTarget() {
     ShareTarget.addListener('shareReceived', async (item) => {
       if (item && item.text) {
         await enqueueShare(item.text)
+        requestTabSwitch('library', { resetFilters: true })
         await ShareTarget.clearSharedItem().catch(() => {})
       }
     })

@@ -135,6 +135,7 @@ _CONVENTIONAL_ENV = {
     "together": "TOGETHER_API_KEY",
     "fireworks": "FIREWORKS_API_KEY",
     "nvidia": "NVIDIA_API_KEY",
+    "kilocode": "KILO_API_KEY",
 }
 
 

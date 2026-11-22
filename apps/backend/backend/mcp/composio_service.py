@@ -1689,6 +1689,8 @@ class ComposioService:
     def delete_api_key(self) -> None:
         """Remove the Composio API key and clear local session state."""
         secrets.delete_secret(SECRET_KEY_REF)
+        for env_var in ("COMPOSIO_API_KEY", "COMPOSIO_USER_API_KEY", "COMPOSIO_CONSUMER_API_KEY"):
+            os.environ.pop(env_var, None)
         self._cached_client = None
         self._cached_session = None
         self._connections_cache = None
@@ -1704,6 +1706,11 @@ class ComposioService:
         conn = get_connection()
         conn.execute("DELETE FROM composio_state WHERE id = 1")
         conn.commit()
+        try:
+            from backend.pairing.config import clear_phone_composio_config
+            clear_phone_composio_config()
+        except Exception:
+            pass
 
     def is_configured(self) -> bool:
         """Check whether an API key is available."""
@@ -2054,9 +2061,18 @@ class ComposioService:
                 "key_mode": "project",
                 "session_id": None,
                 "enabled_toolkits": [],
+                "connected_count": 0,
                 "error": None,
             }
         mode = self.get_key_mode()
+        conns = self.get_connections()
+        has_active = bool(conns)
+
+        conn = get_connection()
+        row = conn.execute("SELECT session_id, mcp_url FROM composio_state WHERE id = 1").fetchone()
+        session_id = row["session_id"] if row else None
+        mcp_url = row["mcp_url"] if row else None
+
         if mode == "consumer":
             return {
                 "configured": True,
@@ -2066,23 +2082,20 @@ class ComposioService:
                 "key_mode": "consumer",
                 "session_id": "connect-gateway",
                 "enabled_toolkits": self.get_enabled_toolkits(),
-                "error": None,
+                "connected_count": len(conns),
+                "error": getattr(self, "_last_error", None),
             }
-
-        conn = get_connection()
-        row = conn.execute("SELECT session_id, mcp_url FROM composio_state WHERE id = 1").fetchone()
-        session_id = row["session_id"] if row else None
-        mcp_url = row["mcp_url"] if row else None
 
         return {
             "configured": True,
-            "connected": True,
-            "active": True,
+            "connected": has_active,
+            "active": has_active,
             "has_key": True,
             "key_mode": mode,
             "session_id": session_id,
             "enabled_toolkits": self.get_enabled_toolkits(),
-            "error": None,
+            "connected_count": len(conns),
+            "error": getattr(self, "_last_error", None),
         }
 
     def get_connections(self, force: bool = False) -> dict[str, dict[str, Any]]:
@@ -2530,8 +2543,13 @@ class ComposioService:
 
     def remove_connected_account(self, account_id: str) -> bool:
         """Revoke and delete a connected account by its ID."""
-        if not self.is_configured() or not account_id:
+        if not account_id:
             return False
+        # Always remove locally
+        self._on_fetch_success({key: account for key, account in self._last_good_connections.items() if str(account.get("id")) != str(account_id)})
+        self._connections_expires_at = 0
+        if not self.is_configured():
+            return True
         headers = self._auth_headers()
         try:
             import httpx
@@ -2540,18 +2558,21 @@ class ComposioService:
                 headers=headers,
                 timeout=15.0,
             )
-            if res.status_code in (200, 204):
-                self._on_fetch_success({key: account for key, account in self._last_good_connections.items() if account.get("id") != account_id})
-                self._connections_expires_at = 0
-                return True
-            return False
+            return res.status_code in (200, 204, 404)
         except Exception as exc:
-            log.warning("Failed to remove Composio connected account %s: %s", account_id, exc)
-            return False
+            log.warning("Failed to remove Composio connected account %s remotely: %s", account_id, exc)
+            return True
 
     def disconnect_toolkit(self, toolkit: str) -> bool:
         """Disconnect all active accounts for a toolkit slug."""
         slug = self._canonical_toolkit_slug(toolkit)
+        # Always purge locally
+        if slug in self._last_good_connections:
+            updated = dict(self._last_good_connections)
+            updated.pop(slug, None)
+            self._on_fetch_success(updated)
+            self._connections_expires_at = 0
+
         conns = self.get_connections(force=True)
         conn_info = conns.get(slug)
         if not conn_info or not conn_info.get("id"):
@@ -2577,7 +2598,7 @@ class ComposioService:
                             return True
                 except Exception:
                     pass
-            return False
+            return True
         return self.remove_connected_account(conn_info["id"])
 
     def start_browser_login(self) -> dict[str, Any]:

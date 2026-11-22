@@ -1136,6 +1136,7 @@ export function AppProvider({ children }) {
       try {
         safeStorage.setItem('amethyst_user_profile', JSON.stringify(updated))
       } catch {}
+      window.dispatchEvent(new CustomEvent('amethyst:profile-updated', { detail: updated }))
       return updated
     } catch (err) {
       toast(err.message || 'Failed to update profile', 'bad')

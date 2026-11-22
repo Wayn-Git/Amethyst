@@ -286,7 +286,8 @@ def _publish_library(conn, clock, limit: int) -> int:
     where, binds = _unseen("updated_at", mark)
     rows = conn.execute(
         "SELECT id, uuid, kind, title, url, author, site, published_on, consumed_on,"
-        " notes, rating, summary, tags, word_count, duration_seconds, source_ref, updated_at"
+        " notes, rating, summary, tags, word_count, duration_seconds, source_ref,"
+        " position_value, position_unit, position_total, updated_at"
         f" FROM library_items WHERE {where} ORDER BY updated_at, id LIMIT ?",
         (*binds, limit),
     ).fetchall()
@@ -301,10 +302,11 @@ def _publish_library(conn, clock, limit: int) -> int:
             "site": row[6], "published_on": row[7], "consumed_on": row[8],
             "notes": row[9], "rating": row[10], "summary": row[11], "tags": row[12],
             "word_count": row[13], "duration_seconds": row[14], "source_ref": row[15],
+            "position_value": row[16], "position_unit": row[17], "position_total": row[18],
         })
         if emitted is not None:
             published += 1
-        mark = _advance(mark, row[16], row[0])
+        mark = _advance(mark, row[19], row[0])
         _set_cursor(conn, LIBRARY_WATERMARK, *mark)
     return published
 

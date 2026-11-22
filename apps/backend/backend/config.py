@@ -47,6 +47,8 @@ class Paths:
 
     @property
     def db(self) -> Path:
+        if custom := os.environ.get("AMETHYST_DB_PATH"):
+            return Path(custom)
         return self.home / "amethyst.db"
 
     @property
@@ -370,12 +372,29 @@ def load_providers(path: Path | None = None) -> dict[str, ProviderConfig]:
             "strengths",
             "timeout",
         }
+        ref = entry.get("api_key_ref")
+        env = entry.get("api_key_env")
+        if not ref and not env:
+            try:
+                from backend.provider_catalogue import preset as find_preset
+
+                p_preset = find_preset(entry["name"])
+                if p_preset and not p_preset.local:
+                    ref = p_preset.api_key_ref
+                    env = p_preset.api_key_env
+                elif entry.get("base_url") and not any(
+                    h in str(entry.get("base_url")).lower() for h in ("localhost", "127.0.0.1")
+                ):
+                    ref = f"amethyst/{entry['name']}"
+            except Exception:
+                pass
+
         cfg = ProviderConfig(
             name=entry["name"],
             provider=entry.get("provider"),
             base_url=entry.get("base_url"),
-            api_key_ref=entry.get("api_key_ref"),
-            api_key_env=entry.get("api_key_env"),
+            api_key_ref=ref,
+            api_key_env=env,
             default_model=entry.get("default_model"),
             context_window=_positive_int(entry.get("context_window")),
             max_tools=_positive_int(entry.get("max_tools")),
@@ -1252,33 +1271,11 @@ class LibrarySettings:
 
 
 def get_default_library_model() -> tuple[str, str]:
-    """Find the default high-tier provider & model for the library section.
+    """Find the default provider & model for the library section.
 
-    Strictly defaults to a high-capability model (e.g. Groq LLaMA 3.3 70B,
-    OpenCode Zen MiMo, Google Gemini 2.5 Flash, or Nvidia Nemotron)
-    rather than Ministral 8B.
+    Strictly defaults to Gemini 3.5 Flash Lite for Library only.
     """
-    try:
-        from backend.config import configured_providers
-        cfgs = configured_providers()
-        if "groq" in cfgs:
-            return "groq", "llama-3.3-70b-versatile"
-        if "opencode-zen" in cfgs:
-            return "opencode-zen", "mimo-v2.6-flash-free"
-        if "google" in cfgs:
-            return "google", "gemini-2.5-flash"
-        if "nvidia" in cfgs:
-            return "nvidia", "nvidia/nemotron-3-super-120b-a12b"
-        from backend.config import load_tiers
-        tiers = load_tiers()
-        if "default" in tiers and tiers["default"].provider != "mistral":
-            return tiers["default"].provider, tiers["default"].model
-        for p, cfg in cfgs.items():
-            if p != "mistral" and cfg.model:
-                return p, cfg.model
-    except Exception:
-        pass
-    return "groq", "llama-3.3-70b-versatile"
+    return "google", "gemini-3.5-flash-lite"
 
 
 def load_library() -> LibrarySettings:
@@ -1302,6 +1299,9 @@ def load_library() -> LibrarySettings:
     def_prov, def_model = get_default_library_model()
     provider = str(raw_provider).strip() if (raw_provider and str(raw_provider).strip()) else def_prov
     model = str(raw_model).strip() if (raw_model and str(raw_model).strip()) else def_model
+    if model in ("cohere/north-mini-code:free", "openrouter/free"):
+        provider = def_prov
+        model = def_model
 
     return LibrarySettings(
         auto_enrich=(raw_auto != "0") if raw_auto is not None else True,
@@ -1714,3 +1714,282 @@ def save_drive_inbox_settings(patch: dict[str, Any]) -> DriveInboxSettings:
         )
     conn.commit()
     return load_drive_inbox_settings()
+
+
+# ==============================================================================
+# Library External Providers & Privacy Switches
+# ==============================================================================
+
+KNOWN_LIBRARY_PROVIDERS: dict[str, dict[str, Any]] = {
+    "tmdb": {
+        "name": "The Movie Database (TMDB)",
+        "needs_key": True,
+        "default_enabled": True,
+        "privacy_notice": "Sends movie and TV show titles or IDs to fetch metadata, posters, and watch providers.",
+    },
+    "omdb": {
+        "name": "Open Movie Database (OMDb)",
+        "needs_key": True,
+        "default_enabled": True,
+        "privacy_notice": "Sends IMDb IDs or titles to fetch IMDb and Rotten Tomatoes scores.",
+    },
+    "rawg": {
+        "name": "RAWG Video Games Database",
+        "needs_key": True,
+        "default_enabled": True,
+        "privacy_notice": "Sends game titles to fetch covers, release dates, and platforms.",
+    },
+    "igdb": {
+        "name": "Internet Game Database (IGDB)",
+        "needs_key": True,
+        "default_enabled": True,
+        "privacy_notice": "Sends game queries to Twitch/IGDB API for game specs and developers.",
+    },
+    "steam": {
+        "name": "Steam Store",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends Steam App IDs or titles to fetch store pricing in device currency.",
+    },
+    "cheapshark": {
+        "name": "CheapShark PC Deals",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends game titles to search digital store discounts and pricing.",
+    },
+    "openlibrary": {
+        "name": "Open Library",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends ISBNs or book titles to fetch authors, covers, and page counts.",
+    },
+    "googlebooks": {
+        "name": "Google Books",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends ISBNs or book titles to fetch descriptions and publisher info.",
+    },
+    "podcastindex": {
+        "name": "Podcast Index",
+        "needs_key": True,
+        "default_enabled": True,
+        "privacy_notice": "Sends podcast feed URLs or titles to search episodes and transcripts.",
+    },
+    "itunes": {
+        "name": "Apple iTunes Search",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends podcast or app titles to fetch artwork and direct episode links.",
+    },
+    "geocoding": {
+        "name": "Geocoding (Nominatim / Photon)",
+        "needs_key": False,
+        "default_enabled": False,
+        "privacy_notice": "Sends place names or coordinates to OpenStreetMap Nominatim for reverse geocoding and hours.",
+    },
+    "github": {
+        "name": "GitHub API",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends repository URLs to fetch READMEs, star counts, and latest releases.",
+    },
+    "wayback": {
+        "name": "Wayback Machine",
+        "needs_key": False,
+        "default_enabled": True,
+        "privacy_notice": "Sends paywalled or broken article URLs to retrieve archived snapshots.",
+    },
+}
+
+
+def mask_secret(secret: str | None) -> str:
+    """Mask a secret key so only last 4 characters are visible."""
+    if not secret:
+        return ""
+    clean = secret.strip()
+    if len(clean) <= 6:
+        return "****"
+    return f"{'*' * (len(clean) - 4)}{clean[-4:]}"
+
+
+def load_library_provider_settings() -> dict[str, dict[str, Any]]:
+    """Load configured provider keys and privacy switch states from app_settings."""
+    from backend.db.connection import get_connection
+
+    result: dict[str, dict[str, Any]] = {}
+    conn = get_connection()
+
+    keys_to_fetch = []
+    for slug in KNOWN_LIBRARY_PROVIDERS:
+        keys_to_fetch.extend([
+            f"library.provider.{slug}.api_key",
+            f"library.provider.{slug}.api_secret",
+            f"library.provider.{slug}.enabled",
+        ])
+
+    placeholders = ",".join("?" for _ in keys_to_fetch)
+    rows = conn.execute(
+        f"SELECT key, value FROM app_settings WHERE key IN ({placeholders})", keys_to_fetch
+    ).fetchall()
+    stored = {k: v for k, v in rows}
+
+    for slug, meta in KNOWN_LIBRARY_PROVIDERS.items():
+        raw_key = stored.get(f"library.provider.{slug}.api_key", "")
+        raw_secret = stored.get(f"library.provider.{slug}.api_secret", "")
+        stored_enabled = stored.get(f"library.provider.{slug}.enabled")
+
+        if stored_enabled is not None:
+            enabled = stored_enabled in ("1", "true", "True")
+        else:
+            enabled = meta["default_enabled"]
+
+        result[slug] = {
+            "slug": slug,
+            "name": meta["name"],
+            "needs_key": meta["needs_key"],
+            "has_key": bool(raw_key),
+            "api_key_masked": mask_secret(raw_key),
+            "has_secret": bool(raw_secret),
+            "api_secret_masked": mask_secret(raw_secret),
+            "enabled": enabled,
+            "privacy_notice": meta["privacy_notice"],
+        }
+
+    return result
+
+
+def save_library_provider_settings(
+    slug: str,
+    api_key: str | None = None,
+    api_secret: str | None = None,
+    enabled: bool | None = None,
+) -> dict[str, Any]:
+    """Save provider key and/or privacy switch to app_settings."""
+    if slug not in KNOWN_LIBRARY_PROVIDERS:
+        raise ValueError(f"Unknown library provider: {slug}")
+
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+
+    if api_key is not None and "****" not in api_key:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+            (f"library.provider.{slug}.api_key", api_key.strip()),
+        )
+
+    if api_secret is not None and "****" not in api_secret:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+            (f"library.provider.{slug}.api_secret", api_secret.strip()),
+        )
+
+    if enabled is not None:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+            (f"library.provider.{slug}.enabled", "1" if enabled else "0"),
+        )
+
+    conn.commit()
+    all_settings = load_library_provider_settings()
+    return all_settings[slug]
+
+
+def get_library_provider_raw_key(slug: str) -> tuple[str, str]:
+    """Retrieve raw unmasked (api_key, api_secret) for internal provider calls."""
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT key, value FROM app_settings WHERE key IN (?, ?)",
+        (f"library.provider.{slug}.api_key", f"library.provider.{slug}.api_secret"),
+    ).fetchall()
+    stored = {k: v for k, v in rows}
+    return stored.get(f"library.provider.{slug}.api_key", ""), stored.get(
+        f"library.provider.{slug}.api_secret", ""
+    )
+
+
+def is_library_provider_enabled(slug: str) -> bool:
+    """Check if provider is allowed to be contacted under privacy settings."""
+    if slug not in KNOWN_LIBRARY_PROVIDERS:
+        return False
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (f"library.provider.{slug}.enabled",)
+    ).fetchone()
+    if row is not None:
+        return row[0] in ("1", "true", "True")
+    return KNOWN_LIBRARY_PROVIDERS[slug]["default_enabled"]
+
+
+# ==============================================================================
+# Library Feature Flags
+# ==============================================================================
+
+LIBRARY_FEATURE_FLAGS: dict[str, bool] = {
+    "phase1_resume_limits": False,
+    "phase2_schema": False,
+    "phase3_smart_collections": False,
+    "phase3_cursor_pagination": False,
+    "phase4_provider_layer": False,
+    "phase5_media_providers": False,
+    "phase6_places_recipes": False,
+    "phase7_summaries_video": False,
+    "phase8_live_events": False,
+    "phase9_safety_retention": False,
+}
+
+
+def load_library_feature_flags() -> dict[str, bool]:
+    """Load all capability feature flags with default False."""
+    from backend.db.connection import get_connection
+
+    flags = dict(LIBRARY_FEATURE_FLAGS)
+    conn = get_connection()
+    keys = [f"library.flag.{name}" for name in LIBRARY_FEATURE_FLAGS]
+    placeholders = ",".join("?" for _ in keys)
+    rows = conn.execute(
+        f"SELECT key, value FROM app_settings WHERE key IN ({placeholders})", keys
+    ).fetchall()
+    for k, v in rows:
+        name = k.removeprefix("library.flag.")
+        if name in flags:
+            flags[name] = v in ("1", "true", "True")
+    return flags
+
+
+def set_library_feature_flag(flag_name: str, enabled: bool) -> bool:
+    """Set capability feature flag."""
+    if flag_name not in LIBRARY_FEATURE_FLAGS:
+        raise ValueError(f"Unknown library feature flag: {flag_name}")
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        (f"library.flag.{flag_name}", "1" if enabled else "0"),
+    )
+    conn.commit()
+    return enabled
+
+
+def is_library_feature_enabled(flag_name: str) -> bool:
+    """Check if specific capability feature flag is enabled."""
+    if flag_name not in LIBRARY_FEATURE_FLAGS:
+        return False
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (f"library.flag.{flag_name}",)
+    ).fetchone()
+    if row is not None:
+        return row[0] in ("1", "true", "True")
+    return LIBRARY_FEATURE_FLAGS[flag_name]

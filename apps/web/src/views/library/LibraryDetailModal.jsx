@@ -23,6 +23,7 @@ import './library-detail.css'
 export function formatModelDisplayName(modelStr) {
   if (!modelStr) return 'AI Synthesis'
   const clean = String(modelStr).trim()
+  if (clean.includes('gemini-3.5-flash-lite') || clean.includes('gemini-3.5')) return 'Gemini 3.5 Flash Lite'
   if (clean.includes('north-mini-code')) return 'Cohere North Mini (Free)'
   if (clean.includes('openrouter/free')) return 'OpenRouter Free'
   if (clean.includes('gemini-2.5-pro')) return 'Gemini 2.5 Pro'
@@ -374,7 +375,7 @@ export default function LibraryDetailModal({
 
   // Configured enrichment models
   const [configuredProvider, setConfiguredProvider] = useState('google')
-  const [configuredModel, setConfiguredModel] = useState('gemini-2.5-flash')
+  const [configuredModel, setConfiguredModel] = useState('gemini-3.5-flash-lite')
   const [availableModels, setAvailableModels] = useState([])
 
   // Internal export playlist modal
@@ -470,7 +471,7 @@ export default function LibraryDetailModal({
       nvidia: ['meta/llama-3.1-70b-instruct', 'deepseek-ai/deepseek-v4.1-flash'],
       mistral: ['mistral-large-latest', 'codestral-latest'],
       groq: ['llama-3.3-70b-versatile', 'mixtral-8x7b-32768'],
-      google: ['gemini-2.5-flash', 'gemini-2.0-flash'],
+      google: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
     }
 
     api.health?.()
@@ -488,7 +489,7 @@ export default function LibraryDetailModal({
           }
 
           for (const p of h.providers) {
-            const defModel = h.provider_defaults?.[p] || (p === 'google' ? 'gemini-2.5-flash' : p === 'groq' ? 'llama-3.3-70b-versatile' : null)
+            const defModel = h.provider_defaults?.[p] || (p === 'google' ? 'gemini-3.5-flash-lite' : p === 'groq' ? 'llama-3.3-70b-versatile' : null)
             if (defModel) addEntry(p, defModel)
             if (PRESET_LIBRARY_MODELS[p]) {
               for (const pm of PRESET_LIBRARY_MODELS[p]) {
@@ -1149,37 +1150,36 @@ export default function LibraryDetailModal({
         <header className="lib-page-header">
           <div className="lib-page-header-left">
             {/* Back to Library */}
-            <AppButton
-              variant="secondary"
-              size="medium"
-              className="lib-page-back-btn"
+            <button
+              type="button"
+              className="lib-topbar-pill-btn"
               onClick={onClose}
               title="Back to Library (Esc)"
               aria-label="Back to Library"
-              icon={<Icon name="arrow-left" size={14} />}
             >
-              Library
-            </AppButton>
+              <Icon name="arrow-left" size={16} />
+              <span>Library</span>
+            </button>
           </div>
 
-          <div className="lib-page-header-right">
+          <div className="lib-page-header-center">
             {/* Prev / Next with "1 of 285" queue trigger */}
             {items && items.length > 0 && currentIndex !== -1 && (
-              <div className="lib-page-pager">
+              <div className="lib-topbar-pager">
                 <button
                   type="button"
-                  className="lib-page-pager-btn"
+                  className="lib-topbar-circle-btn"
                   onClick={handlePrev}
                   disabled={!hasPrev}
                   title="Previous item (J or ←)"
                   aria-label="Previous item"
                 >
-                  <Icon name="chevron-left" size={14} />
+                  <Icon name="chevron-left" size={16} />
                 </button>
 
                 <button
                   type="button"
-                  className="lib-page-pager-queue-trigger"
+                  className="lib-topbar-pager-label"
                   onClick={() => setShowQueuePopover((v) => !v)}
                   title="View queue filmstrip"
                   aria-haspopup="true"
@@ -1188,18 +1188,18 @@ export default function LibraryDetailModal({
                   <span>
                     {currentIndex + 1} of {items.length}
                   </span>
-                  <Icon name="chevron-down" size={12} />
+                  <Icon name="chevron-down" size={12} style={{ marginLeft: 4, opacity: 0.6 }} />
                 </button>
 
                 <button
                   type="button"
-                  className="lib-page-pager-btn"
+                  className="lib-topbar-circle-btn"
                   onClick={handleNext}
                   disabled={!hasNext}
                   title="Next item (K or →)"
                   aria-label="Next item"
                 >
-                  <Icon name="chevron-right" size={14} />
+                  <Icon name="chevron-right" size={16} />
                 </button>
 
                 {showQueuePopover && (
@@ -1215,45 +1215,127 @@ export default function LibraryDetailModal({
                 )}
               </div>
             )}
+          </div>
 
-            {/* Copy Link Button */}
-            {item.url && (
-              <AppButton
-                variant="secondary"
-                size="icon"
-                className="lib-page-icon-btn"
-                onClick={handleCopyLink}
-                title="Copy original link (C)"
-                aria-label="Copy link"
-                icon={<Icon name={copiedLink ? 'check' : 'copy'} size={14} />}
+          <div className="lib-page-header-right">
+            {/* Favorite Button */}
+            <button
+              type="button"
+              className={`lib-topbar-circle-btn ${rating && rating >= 4 ? 'lib-topbar-circle-btn--fav' : ''}`}
+              onClick={handleToggleFavorite}
+              title={rating && rating >= 4 ? 'Remove from favorites' : 'Add to favorites'}
+              aria-label="Favorite"
+            >
+              <Icon
+                name={rating && rating >= 4 ? 'star-filled' : 'star'}
+                size={18}
+                className={rating && rating >= 4 ? 'text-amber-400 fill-amber-400' : ''}
               />
-            )}
+            </button>
 
-            {/* Keyboard Shortcuts Guide Trigger */}
-            <AppButton
-              variant="secondary"
-              size="icon"
-              className="lib-page-icon-btn"
-              onClick={() => setShowShortcutsModal(true)}
-              title="Keyboard shortcuts (?)"
-              aria-label="Keyboard shortcuts"
-              icon={<Icon name="keyboard" size={14} />}
-            />
+            {/* Overflow Menu with Theater, Shortcuts, Copy Link, Re-analyze, Delete */}
+            <div className="lib-cta-overflow-menu-wrap" ref={actionsMenuRef}>
+              <button
+                type="button"
+                className="lib-topbar-circle-btn"
+                onClick={() => setShowActionsMenu((v) => !v)}
+                title="More actions"
+                aria-label="More actions"
+                aria-haspopup="true"
+                aria-expanded={showActionsMenu}
+              >
+                <Icon name="dots" size={18} />
+              </button>
 
-            {/* The ONLY Theater Mode toggle in the entire view (icon-only like others) */}
-            <AppButton
-              variant="secondary"
-              size="icon"
-              className={`lib-header-theater-btn ${isTheater ? 'lib-header-theater-btn--active' : ''}`}
-              onClick={() => setIsTheater((prev) => !prev)}
-              title={isTheater ? 'Exit Theater Mode' : 'Focus media in Theater Mode'}
-              aria-label={isTheater ? 'Exit theater mode' : 'Enter theater mode'}
-              aria-pressed={isTheater}
-              icon={<Icon name={isTheater ? 'collapse' : 'desktop'} size={14} />}
-            />
+              {showActionsMenu && (
+                <div className="lib-overflow-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="lib-overflow-menu-item"
+                    onClick={() => {
+                      setShowActionsMenu(false)
+                      handleEnrich()
+                    }}
+                  >
+                    <Icon name="spark" size={14} />
+                    <span>Re-analyze</span>
+                  </button>
 
-            {/* Close Button */}
-            <CloseButton size="sm" onClick={onClose} slot={null} aria-label="Close detail view" />
+                  {item.url && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="lib-overflow-menu-item"
+                      onClick={() => {
+                        setShowActionsMenu(false)
+                        handleCopyLink()
+                      }}
+                    >
+                      <Icon name="copy" size={14} />
+                      <span>Copy link</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="lib-overflow-menu-item"
+                    onClick={() => {
+                      setShowActionsMenu(false)
+                      setIsTheater((prev) => !prev)
+                    }}
+                  >
+                    <Icon name={isTheater ? 'collapse' : 'desktop'} size={14} />
+                    <span>{isTheater ? 'Exit theater mode' : 'Theater mode'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="lib-overflow-menu-item"
+                    onClick={() => {
+                      setShowActionsMenu(false)
+                      setShowShortcutsModal(true)
+                    }}
+                  >
+                    <Icon name="keyboard" size={14} />
+                    <span>Keyboard shortcuts (?)</span>
+                  </button>
+
+                  {item.resources?.some((r) => r.type === 'music') && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="lib-overflow-menu-item"
+                      onClick={() => {
+                        setShowActionsMenu(false)
+                        handleExportPlaylistTrigger(item.resources.filter((r) => r.type === 'music'))
+                      }}
+                    >
+                      <Icon name="list-plus" size={14} />
+                      <span>Export Playlist</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="lib-overflow-menu-item lib-overflow-menu-item--danger"
+                    onClick={() => {
+                      setShowActionsMenu(false)
+                      if (window.confirm(`Delete "${item.title}" from library?`)) {
+                        onDelete?.(item)
+                        onClose?.()
+                      }
+                    }}
+                  >
+                    <Icon name="trash" size={14} />
+                    <span>Delete item</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -1971,9 +2053,10 @@ export default function LibraryDetailModal({
                       {/* Summary Card */}
                       <LibrarySummaryCard
                         summaryText={summaryText}
+                        takeaways={item.takeaways || item.extra_data?.overview_block?.takeaways || []}
                         isEnriching={isEnriching}
                         enrichError={enrichError}
-                        enrichmentModel={item.enrichment_model}
+                        enrichmentModel={item.enrichment_model || item.summary_model}
                         enrichedAt={item.enriched_at || item.updated_at}
                         configuredModel={configuredModel}
                         configuredProvider={configuredProvider}

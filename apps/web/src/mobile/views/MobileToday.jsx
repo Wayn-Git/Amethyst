@@ -4,6 +4,7 @@ import { api, appendAuthToken, getBase } from '../../api.js'
 import { safeStorage } from '../../lib/storage.js'
 import { storedIdentity } from '../../lib/credentials.js'
 import { getTransportManager } from '../../lib/sync/transportManager.js'
+import { LibraryThumbnail } from '../thumbnailLoader.jsx'
 import '../companion.css'
 
 function formatWhen(value) {
@@ -64,10 +65,18 @@ function resolveHighlightThumbnail(item) {
 
 export default function MobileToday({
   onSelectTab,
+  onOpenSettings,
   onOpenNotifications,
   telemetry,
 }) {
-  const [profile, setProfile] = useState(null)
+  const [profile, setProfile] = useState(() => {
+    try {
+      const cached = safeStorage.getItem('amethyst_user_profile')
+      return cached ? JSON.parse(cached) : null
+    } catch {
+      return null
+    }
+  })
   const [tasks, setTasks] = useState([])
   const [weather, setWeather] = useState(null)
   const [jobs, setJobs] = useState([])
@@ -148,6 +157,14 @@ export default function MobileToday({
     return () => clearInterval(timer)
   }, [loadData])
 
+  useEffect(() => {
+    const handleProfileUpdate = (e) => {
+      if (e?.detail) setProfile((prev) => ({ ...(prev || {}), ...e.detail }))
+    }
+    window.addEventListener('amethyst:profile-updated', handleProfileUpdate)
+    return () => window.removeEventListener('amethyst:profile-updated', handleProfileUpdate)
+  }, [])
+
   const userName = profile?.name || profile?.user_name || 'Bilal'
   const userInitial = userName.charAt(0).toUpperCase() || 'B'
 
@@ -177,14 +194,19 @@ export default function MobileToday({
         flexDirection: 'column',
         gap: 16,
       }}
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6 }}
-      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.16, ease: 'easeOut' }}
     >
       {/* Top Profile / Greeting Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <motion.div
+          style={{ display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}
+          whileTap={{ scale: 0.98 }}
+          onClick={onOpenSettings || onOpenNotifications}
+          title="Open settings & profile"
+        >
           <div
             style={{
               width: 48,
@@ -208,13 +230,13 @@ export default function MobileToday({
               {greetingTime()}
             </div>
           </div>
-        </div>
+        </motion.div>
 
-        {/* Notifications Button */}
+        {/* Settings Button */}
         <motion.button
           type="button"
-          aria-label={`Notifications${unreadMails.length ? `, ${unreadMails.length} unread` : ''}`}
-          onClick={onOpenNotifications}
+          aria-label="Settings"
+          onClick={onOpenSettings || onOpenNotifications}
           style={{
             position: 'relative',
             width: 48,
@@ -233,29 +255,17 @@ export default function MobileToday({
           whileTap={{ scale: 0.94 }}
         >
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0F0F12" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6 9a6 6 0 1 1 12 0c0 6 2 7.5 2 7.5H4S6 15 6 9z" />
-            <path d="M10 20a2 2 0 0 0 4 0" />
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-          {unreadMails.length > 0 && (
-            <span
-              style={{
-                position: 'absolute',
-                top: 11,
-                right: 12,
-                width: 9,
-                height: 9,
-                borderRadius: 999,
-                background: '#1570EF',
-                border: '2px solid #fff',
-              }}
-            />
-          )}
         </motion.button>
       </div>
 
       {/* Dynamic Status / Approval Banner */}
       {confirmations.length > 0 ? (
-        <div
+        <motion.div
+          whileTap={{ scale: 0.98 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
           style={{
             boxSizing: 'border-box',
             padding: '12px 14px',
@@ -266,6 +276,7 @@ export default function MobileToday({
             alignItems: 'center',
             gap: 12,
             boxShadow: '0 14px 30px rgba(15,15,18,0.22)',
+            willChange: 'transform',
           }}
         >
           <div
@@ -309,7 +320,7 @@ export default function MobileToday({
           >
             Review
           </button>
-        </div>
+        </motion.div>
       ) : activeJobs.length > 0 ? (
         <div
           style={{
@@ -364,8 +375,10 @@ export default function MobileToday({
         }}
       >
         {/* PC CPU Status Card (Spans 2 rows) */}
-        <div
+        <motion.div
           onClick={() => onSelectTab?.('devices')}
+          whileTap={{ scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
           style={{
             gridRow: 'span 2',
             boxSizing: 'border-box',
@@ -378,6 +391,7 @@ export default function MobileToday({
             justifyContent: 'space-between',
             boxShadow: '0 14px 30px rgba(15,15,18,0.2)',
             cursor: 'pointer',
+            willChange: 'transform',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -414,7 +428,7 @@ export default function MobileToday({
               {cpuNum}%
             </div>
           </div>
-        </div>
+        </motion.div>
 
         {/* Weather Card */}
         <div
@@ -442,8 +456,10 @@ export default function MobileToday({
         </div>
 
         {/* Tasks Card */}
-        <div
+        <motion.div
           onClick={() => onSelectTab?.('tasks')}
+          whileTap={{ scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
           style={{
             boxSizing: 'border-box',
             padding: '16px 18px',
@@ -454,6 +470,7 @@ export default function MobileToday({
             flexDirection: 'column',
             justifyContent: 'space-between',
             cursor: 'pointer',
+            willChange: 'transform',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -471,7 +488,7 @@ export default function MobileToday({
               <div style={{ width: `${taskPercent}%`, height: '100%', borderRadius: 999, background: '#1570EF', transition: 'width 0.4s ease' }} />
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
 
       {/* "Your day" Card */}
@@ -569,8 +586,10 @@ export default function MobileToday({
       )}
 
       {/* "From your Library" Highlight Card */}
-      <div
+      <motion.div
         onClick={() => onSelectTab?.('library')}
+        whileTap={{ scale: 0.97 }}
+        transition={{ type: 'spring', stiffness: 420, damping: 26 }}
         style={{
           position: 'relative',
           minHeight: 140,
@@ -585,6 +604,7 @@ export default function MobileToday({
           cursor: 'pointer',
           overflow: 'hidden',
           boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+          willChange: 'transform',
         }}
       >
         {/* Top Header Row */}
@@ -661,24 +681,23 @@ export default function MobileToday({
           </div>
 
           {/* Real Thumbnail */}
-          {resolveHighlightThumbnail(libraryHighlight) && !highlightImgError ? (
-            <img
-              src={resolveHighlightThumbnail(libraryHighlight)}
-              alt=""
+          {libraryHighlight && (
+            <div
               style={{
                 width: 68,
                 height: 68,
                 borderRadius: 16,
-                objectFit: 'cover',
+                overflow: 'hidden',
                 flexShrink: 0,
                 boxShadow: '0 3px 10px rgba(0,0,0,0.1)',
                 border: '1px solid rgba(255,255,255,0.6)',
               }}
-              onError={() => setHighlightImgError(true)}
-            />
-          ) : null}
+            >
+              <LibraryThumbnail item={libraryHighlight} />
+            </div>
+          )}
         </div>
-      </div>
+      </motion.div>
 
       {/* Bottom 2-Column Cards: Pull requests & Playing on PC */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>

@@ -14,14 +14,26 @@ def test_composio_status_shape(db):
         assert status["active"] is False
         assert status["has_key"] is False
 
-    # Configured
+    # Configured with active connections
     with patch.object(service, "is_configured", return_value=True), \
          patch.object(service, "get_key_mode", return_value="user"), \
-         patch.object(service, "get_enabled_toolkits", return_value=["gmail"]):
+         patch.object(service, "get_enabled_toolkits", return_value=["gmail"]), \
+         patch.object(service, "get_connections", return_value={"gmail": {"status": "ACTIVE"}}):
         status = service.get_status()
         assert status["configured"] is True
         assert status["connected"] is True
         assert status["active"] is True
+        assert status["has_key"] is True
+
+    # Configured without active connections
+    with patch.object(service, "is_configured", return_value=True), \
+         patch.object(service, "get_key_mode", return_value="user"), \
+         patch.object(service, "get_enabled_toolkits", return_value=["gmail"]), \
+         patch.object(service, "get_connections", return_value={}):
+        status = service.get_status()
+        assert status["configured"] is True
+        assert status["connected"] is False
+        assert status["active"] is False
         assert status["has_key"] is True
 
 @pytest.mark.asyncio

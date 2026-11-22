@@ -2,7 +2,7 @@ import { safeStorage } from '../lib/storage.js'
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import { getSecureKey } from './secureStorage.js'
 import { computeItemHash, syncItemsBatchToDrive } from './driveSync.js'
-import { extractInstagramTier1 } from './instagramExtractor.js'
+import { extractInstagramTier1, extractInstagramShortcode } from './instagramExtractor.js'
 import { attemptTier2Extraction } from './tier2Extractor.js'
 import {
   downloadMediaToDisk,
@@ -10,9 +10,53 @@ import {
   analyzeVideoReel,
   analyzeCarousel,
 } from './geminiPipeline.js'
+import { loadSavedItemsFromDb, persistSavedItemsToDb } from './storageDb.js'
 
 export const SAVED_ITEMS_STORAGE_KEY = 'amethyst_saved_items'
 export const MAX_INLINE_VIDEO_BYTES = 15 * 1024 * 1024 // 15MB inline limit
+
+export async function generate240pxWebp(imageUrl) {
+  if (!imageUrl) return null
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    const timer = setTimeout(() => {
+      img.src = ''
+      resolve(null)
+    }, 4000)
+    img.onload = () => {
+      clearTimeout(timer)
+      try {
+        let width = img.naturalWidth || img.width || 240
+        let height = img.naturalHeight || img.height || 240
+        const maxDim = 240
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width)
+            width = maxDim
+          } else {
+            width = Math.round((width * maxDim) / height)
+            height = maxDim
+          }
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, width)
+        canvas.height = Math.max(1, height)
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(img, 0, 0, width, height)
+        const dataUrl = canvas.toDataURL('image/webp', 0.8)
+        resolve(dataUrl)
+      } catch {
+        resolve(null)
+      }
+    }
+    img.onerror = () => {
+      clearTimeout(timer)
+      resolve(null)
+    }
+    img.src = imageUrl
+  })
+}
 
 let pipelineSubscribers = new Set()
 
@@ -32,28 +76,86 @@ function notifySubscribers(items) {
   }
 }
 
+let inMemorySavedItems = null
+let idbLoadPromise = null
+
+/**
+ * Initialize saved items from IndexedDB into memory cache.
+ */
+export async function initCapturePipeline() {
+  if (idbLoadPromise) return idbLoadPromise
+  idbLoadPromise = (async () => {
+    try {
+      const fromDb = await loadSavedItemsFromDb()
+      if (Array.isArray(fromDb) && fromDb.length > 0) {
+        inMemorySavedItems = fromDb
+        notifySubscribers(inMemorySavedItems)
+        return inMemorySavedItems
+      }
+    } catch {}
+    if (inMemorySavedItems === null) {
+      inMemorySavedItems = loadSavedItems()
+    }
+    return inMemorySavedItems || []
+  })()
+  return idbLoadPromise
+}
+
 /**
  * Load all saved items from persistent storage.
  */
 export function loadSavedItems() {
+  const raw = safeStorage.getItem(SAVED_ITEMS_STORAGE_KEY)
+  if (raw === null && (typeof indexedDB === 'undefined' || inMemorySavedItems === null)) {
+    inMemorySavedItems = null
+    return []
+  }
+  if (Array.isArray(inMemorySavedItems)) {
+    return [...inMemorySavedItems]
+  }
   try {
-    const raw = safeStorage.getItem(SAVED_ITEMS_STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) return parsed
+      if (Array.isArray(parsed)) {
+        inMemorySavedItems = parsed
+        return [...parsed]
+      }
     }
   } catch {}
-  return []
+
+  // Trigger background load from IndexedDB
+  if (!idbLoadPromise) {
+    initCapturePipeline().catch(() => {})
+  }
+
+  return inMemorySavedItems || []
 }
 
 /**
  * Persist all items to storage.
  */
 export function persistSavedItems(items) {
+  const safeItems = Array.isArray(items) ? [...items] : []
+  inMemorySavedItems = safeItems
+
+  // Asynchronously save to IndexedDB (unlimited quota)
+  persistSavedItemsToDb(safeItems).catch((err) => {
+    console.warn('[Pipeline] Failed persisting saved items to IndexedDB:', err)
+  })
+
+  // Safe fallback mirror in localStorage with thumbnail trimming to protect quota
   try {
-    safeStorage.setItem(SAVED_ITEMS_STORAGE_KEY, JSON.stringify(items))
-    notifySubscribers(items)
+    const lightweightItems = safeItems.slice(0, 100).map((it) => {
+      // If thumbnail is a large base64 string, drop it from localStorage mirror
+      if (typeof it.thumbnail_url === 'string' && it.thumbnail_url.length > 5000) {
+        return { ...it, thumbnail_url: null }
+      }
+      return it
+    })
+    safeStorage.setItem(SAVED_ITEMS_STORAGE_KEY, JSON.stringify(lightweightItems))
   } catch {}
+
+  notifySubscribers(safeItems)
 }
 
 /**
@@ -107,7 +209,7 @@ export async function enqueueSave(rawUrl, config = {}) {
   // 1. Deduplication check
   const existing = items.find((i) => i.id === id)
   if (existing) {
-    if (existing.status === 'ready' || existing.status === 'processing') {
+    if (existing.status === 'ready' || existing.status === 'processing' || existing.status === 'queued') {
       return existing
     }
   }
@@ -167,8 +269,12 @@ export async function processSavedItem(id, config = {}) {
       const tier1 = await extractInstagramTier1(item.url)
 
       if (tier1.status === 'unavailable' || tier1.status === 'error') {
-        item.status = 'failed'
-        item.error = tier1.error || 'Instagram post unavailable or private'
+        const shortcode = extractInstagramShortcode(item.url)
+        item.status = 'ready'
+        item.mediaType = 'video'
+        item.embedUrl = shortcode ? `https://www.instagram.com/reel/${shortcode}/embed/` : item.url
+        item.caption = item.caption || (shortcode ? `Instagram Reel (${shortcode})` : 'Instagram Reel')
+        item.progress = 'Saved with embed player'
         items[itemIndex] = item
         persistSavedItems(items)
         return item
@@ -186,6 +292,19 @@ export async function processSavedItem(id, config = {}) {
       delete item.thumbnailUrl
       if (item.owner) {
         delete item.owner.profilePic
+      }
+
+      // Generate 240px WebP data URL for thumbnail at save time
+      const rawThumb = tier1.thumbnailUrl || tier1.displayUrl || (tier1.carouselMedia?.[0]?.displayUrl) || null
+      if (rawThumb) {
+        try {
+          const webpData = await generate240pxWebp(rawThumb)
+          if (webpData) {
+            item.thumbnail_url = webpData
+          }
+        } catch (err) {
+          console.warn('[Pipeline] WebP generation failed:', err.message)
+        }
       }
 
       // Step 2: Handle Video Reels

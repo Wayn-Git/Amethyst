@@ -2,7 +2,12 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, shell, Notification, globalShor
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
-const { autoUpdater } = require('electron-updater');
+let autoUpdater = null;
+try {
+  autoUpdater = require('electron-updater').autoUpdater;
+} catch (e) {
+  console.warn('[Amethyst Supervisor] electron-updater not initialized:', e.message);
+}
 
 let activePort = parseInt(process.env.AMETHYST_PORT || '8000', 10);
 const IS_DEV = process.env.ELECTRON_DEV === '1' || !app.isPackaged;
@@ -521,7 +526,7 @@ function initTray() {
 }
 
 function setupAutoUpdater() {
-  if (app.isPackaged) {
+  if (app.isPackaged && autoUpdater) {
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
 
@@ -634,13 +639,15 @@ async function bootSupervisor() {
 // IPC Handlers
 ipcMain.handle('desktop:get-version', () => app.getVersion());
 ipcMain.handle('desktop:check-updates', async () => {
-  if (app.isPackaged) {
+  if (app.isPackaged && autoUpdater) {
     return await autoUpdater.checkForUpdates();
   }
   return { status: 'dev-mode' };
 });
 ipcMain.handle('desktop:quit-and-install', () => {
-  autoUpdater.quitAndInstall();
+  if (autoUpdater) {
+    autoUpdater.quitAndInstall();
+  }
 });
 ipcMain.handle('desktop:quit', () => {
   isQuitting = true;

@@ -101,12 +101,7 @@ export async function saveCachedThumbnail(fileId, dataUrl) {
     })
   } catch {}
 
-  try {
-    // Only store first 200KB in localStorage fallback to avoid quota
-    if (dataUrl.length < 200_000) {
-      safeStorage.setItem(`amethyst.thumb.${fileId}`, dataUrl)
-    }
-  } catch {}
+  // Saved to IndexedDB via putRecord above without clogging localStorage quota
 }
 
 /**

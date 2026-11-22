@@ -37,6 +37,10 @@ KINDS = (
     "paper",
     "post",
     "note",
+    "recipe",
+    "movie",
+    "game",
+    "product",
     "other",
 )
 
@@ -84,6 +88,8 @@ _UPDATABLE = frozenset(
         "remind_action",
         "reminded_at",
         "private_notes",
+        # Checklist items for note/checklist captures: JSON array of {text, done}.
+        "checklist",
         # Storage & migration fields
         "storage_provider",
         "external_id",
@@ -91,6 +97,21 @@ _UPDATABLE = frozenset(
         "sync_state",
         "checksum",
         "last_synced_at",
+        "deleted_at",
+        "latitude",
+        "longitude",
+        "extra_data",
+        "is_favorite",
+        # Phase 2: Progress, timestamps, relational links, and summary metadata
+        "last_opened_at",
+        "opened_count",
+        "position_value",
+        "position_unit",
+        "position_total",
+        "saved_at",
+        "creator_id",
+        "source_id",
+        "summary_fields",
     }
 )
 
@@ -203,6 +224,8 @@ def app_tag_for_url(url: str | None) -> str | None:
 class LibraryStore:
     def __init__(self, conn: sqlite3.Connection | None = None):
         self.conn = conn or get_connection()
+        if self.conn.row_factory is None:
+            self.conn.row_factory = sqlite3.Row
         self._ensure_columns()
 
     def _ensure_columns(self) -> None:
@@ -233,12 +256,27 @@ class LibraryStore:
             ("remind_action", "TEXT DEFAULT 'revisit'"),
             ("reminded_at", "TEXT"),
             ("private_notes", "TEXT"),
+            ("checklist", "TEXT"),
             ("storage_provider", "TEXT DEFAULT 'local'"),
             ("external_id", "TEXT"),
             ("cached_locally", "INTEGER DEFAULT 1"),
             ("sync_state", "TEXT DEFAULT 'synced'"),
             ("checksum", "TEXT"),
             ("last_synced_at", "TEXT"),
+            ("deleted_at", "TEXT"),
+            ("latitude", "REAL"),
+            ("longitude", "REAL"),
+            ("extra_data", "TEXT"),
+            ("is_favorite", "INTEGER DEFAULT 0"),
+            ("saved_at", "TEXT"),
+            ("last_opened_at", "TEXT"),
+            ("opened_count", "INTEGER DEFAULT 0"),
+            ("position_value", "REAL"),
+            ("position_unit", "TEXT"),
+            ("position_total", "REAL"),
+            ("creator_id", "INTEGER"),
+            ("source_id", "INTEGER"),
+            ("summary_fields", "TEXT"),
         ):
             try:
                 self.conn.execute(f"ALTER TABLE library_items ADD COLUMN {col} {col_type}")
@@ -250,6 +288,8 @@ class LibraryStore:
         for col, col_type in (
             ("uuid", "TEXT"),
             ("updated_hlc", "TEXT"),
+            ("rule", "TEXT DEFAULT NULL"),
+            ("is_system", "INTEGER NOT NULL DEFAULT 0"),
         ):
             try:
                 self.conn.execute(f"ALTER TABLE library_lists ADD COLUMN {col} {col_type}")
@@ -391,11 +431,12 @@ class LibraryStore:
         rating: int | None = None,
         source_ref: str | None = None,
     ) -> int:
+        now_ts = _now()
         if item_id is not None:
             cursor = self.conn.execute(
                 "INSERT OR REPLACE INTO library_items (id, kind, title, category, url, author, site, published_on,"
-                " consumed_on, notes, rating, source_ref, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " consumed_on, notes, rating, source_ref, created_at, updated_at, saved_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     item_id,
                     kind,
@@ -409,16 +450,17 @@ class LibraryStore:
                     notes,
                     rating,
                     source_ref,
-                    _now(),
-                    _now(),
+                    now_ts,
+                    now_ts,
+                    now_ts,
                 ),
             )
             created_id = item_id
         else:
             cursor = self.conn.execute(
                 "INSERT INTO library_items (kind, title, category, url, author, site, published_on,"
-                " consumed_on, notes, rating, source_ref, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " consumed_on, notes, rating, source_ref, created_at, updated_at, saved_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     kind,
                     title,
@@ -431,8 +473,9 @@ class LibraryStore:
                     notes,
                     rating,
                     source_ref,
-                    _now(),
-                    _now(),
+                    now_ts,
+                    now_ts,
+                    now_ts,
                 ),
             )
             created_id = int(cursor.lastrowid)
@@ -497,6 +540,9 @@ class LibraryStore:
         list_id: int | None = None,
         order: str = "desc",
         since: str | None = None,
+        status: str | None = None,
+        sort: str | None = None,
+        include_deleted: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> list[sqlite3.Row]:
@@ -504,6 +550,11 @@ class LibraryStore:
         joins = []
         params: list = []
         where = []
+        if not include_deleted:
+            where.append("(library_items.deleted_at IS NULL OR library_items.deleted_at = '')")
+        if status:
+            where.append("(library_items.status = ? OR library_items.progress = ?)")
+            params.extend([status, status])
         if list_id is not None:
             joins.append("JOIN library_list_members ON library_items.id = library_list_members.item_id")
             where.append("library_list_members.list_id = ?")
@@ -525,13 +576,448 @@ class LibraryStore:
             sql += " " + " ".join(joins)
         if where:
             sql += " WHERE " + " AND ".join(where)
-        if str(order).lower() == "manual":
+
+        order_lower = str(sort or order).lower()
+        if order_lower == "manual":
             sql += " ORDER BY library_items.is_pinned DESC, library_items.position ASC, library_items.consumed_on DESC, library_items.id DESC LIMIT ? OFFSET ?"
+        elif order_lower == "newest":
+            sql += " ORDER BY library_items.is_pinned DESC, library_items.created_at DESC, library_items.id DESC LIMIT ? OFFSET ?"
+        elif order_lower == "oldest":
+            sql += " ORDER BY library_items.is_pinned DESC, library_items.created_at ASC, library_items.id ASC LIMIT ? OFFSET ?"
+        elif order_lower in ("a_to_z", "az", "title"):
+            sql += " ORDER BY library_items.title COLLATE NOCASE ASC, library_items.id DESC LIMIT ? OFFSET ?"
+        elif order_lower == "last_opened":
+            sql += (
+                " ORDER BY library_items.is_pinned DESC, "
+                " (CASE WHEN library_items.last_opened_at IS NOT NULL AND TRIM(library_items.last_opened_at) != '' THEN 0 ELSE 1 END), "
+                " library_items.last_opened_at DESC, "
+                " COALESCE(library_items.saved_at, library_items.created_at) DESC, "
+                " library_items.id DESC LIMIT ? OFFSET ?"
+            )
         else:
-            order_dir = "ASC" if str(order).lower() == "asc" else "DESC"
+            order_dir = "ASC" if order_lower == "asc" else "DESC"
             sql += f" ORDER BY library_items.is_pinned DESC, library_items.consumed_on {order_dir}, library_items.id {order_dir} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return self.conn.execute(sql, params).fetchall()
+
+    def query(
+        self,
+        *,
+        kind: str | None = None,
+        category: str | None = None,
+        tag: str | None = None,
+        list_id: int | None = None,
+        state: str | None = None,
+        save_state: str | None = None,
+        saved_within: str | None = None,
+        sort: str = "newest",
+        cursor: str | None = None,
+        include_deleted: bool = False,
+        limit: int = 40,
+        offset: int = 0,
+        q: str | None = None,
+    ) -> dict[str, Any]:
+        from backend.library.query import build_library_query, encode_cursor
+
+        limit = max(1, min(limit, 100))
+        list_sql, list_params, _, _, _ = build_library_query(
+            self.conn,
+            kind=kind,
+            category=category,
+            tag=tag,
+            list_id=list_id,
+            state=state,
+            save_state=save_state,
+            saved_within=saved_within,
+            sort=sort,
+            cursor=cursor,
+            include_deleted=include_deleted,
+            limit=limit,
+            offset=offset,
+            q=q,
+        )
+        raw_rows = self.conn.execute(list_sql, list_params).fetchall()
+        has_more = len(raw_rows) > limit
+        page_rows = raw_rows[:limit]
+        next_cursor = None
+        if has_more and page_rows:
+            last = page_rows[-1]
+            last_dict = dict(last)
+            norm_sort = sort.lower().strip() if sort else "newest"
+            p = last_dict.get("is_pinned", 0)
+            iid = last_dict["id"]
+            if norm_sort in ("newest", "oldest"):
+                v = last_dict.get("saved_at") or last_dict.get("created_at") or ""
+                next_cursor = encode_cursor({"sort": norm_sort, "p": p, "v": v, "id": iid})
+            elif norm_sort == "a_to_z":
+                v = last_dict.get("title") or ""
+                next_cursor = encode_cursor({"sort": norm_sort, "p": p, "v": v, "id": iid})
+            elif norm_sort == "last_opened":
+                last_opened = (last_dict.get("last_opened_at") or "").strip()
+                ho = 0 if last_opened else 1
+                sv = last_dict.get("saved_at") or last_dict.get("created_at") or ""
+                next_cursor = encode_cursor(
+                    {"sort": norm_sort, "p": p, "ho": ho, "lo": last_opened, "sv": sv, "id": iid}
+                )
+            elif norm_sort == "manual":
+                v = last_dict.get("position", 0)
+                next_cursor = encode_cursor({"sort": norm_sort, "p": p, "v": v, "id": iid})
+
+        return {
+            "rows": page_rows,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
+
+    def count_query(
+        self,
+        *,
+        kind: str | None = None,
+        category: str | None = None,
+        tag: str | None = None,
+        list_id: int | None = None,
+        state: str | None = None,
+        save_state: str | None = None,
+        saved_within: str | None = None,
+        include_deleted: bool = False,
+        q: str | None = None,
+    ) -> int:
+        from backend.library.query import build_library_query
+
+        _, _, count_sql, count_params, _ = build_library_query(
+            self.conn,
+            kind=kind,
+            category=category,
+            tag=tag,
+            list_id=list_id,
+            state=state,
+            save_state=save_state,
+            saved_within=saved_within,
+            include_deleted=include_deleted,
+            q=q,
+        )
+        return self.conn.execute(count_sql, count_params).fetchone()[0]
+
+    def soft_delete(self, item_id: int) -> bool:
+        cursor = self.conn.execute(
+            "UPDATE library_items SET deleted_at = ?, updated_at = ? WHERE id = ?",
+            (_now(), _now(), item_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def restore(self, item_id: int) -> bool:
+        cursor = self.conn.execute(
+            "UPDATE library_items SET deleted_at = NULL, updated_at = ? WHERE id = ?",
+            (_now(), item_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def bulk_soft_delete_details(self, item_ids: list[int]) -> tuple[list[int], list[int]]:
+        if not item_ids:
+            return [], []
+        capped = [int(i) for i in item_ids[:100]]
+        placeholders = ",".join("?" * len(capped))
+        found_rows = self.conn.execute(
+            f"SELECT id FROM library_items WHERE id IN ({placeholders})", capped
+        ).fetchall()
+        found_ids = {r[0] for r in found_rows}
+        succeeded = [i for i in capped if i in found_ids]
+        failed = [i for i in capped if i not in found_ids]
+        if succeeded:
+            now_str = _now()
+            succ_placeholders = ",".join("?" * len(succeeded))
+            self.conn.execute(
+                f"UPDATE library_items SET deleted_at = ?, updated_at = ? WHERE id IN ({succ_placeholders})",
+                (now_str, now_str, *succeeded),
+            )
+            self.conn.commit()
+        return succeeded, failed
+
+    def bulk_soft_delete(self, item_ids: list[int]) -> int:
+        succeeded, _ = self.bulk_soft_delete_details(item_ids)
+        return len(succeeded)
+
+    def bulk_restore_details(self, item_ids: list[int]) -> tuple[list[int], list[int]]:
+        if not item_ids:
+            return [], []
+        capped = [int(i) for i in item_ids[:100]]
+        placeholders = ",".join("?" * len(capped))
+        found_rows = self.conn.execute(
+            f"SELECT id FROM library_items WHERE id IN ({placeholders})", capped
+        ).fetchall()
+        found_ids = {r[0] for r in found_rows}
+        succeeded = [i for i in capped if i in found_ids]
+        failed = [i for i in capped if i not in found_ids]
+        if succeeded:
+            now_str = _now()
+            succ_placeholders = ",".join("?" * len(succeeded))
+            self.conn.execute(
+                f"UPDATE library_items SET deleted_at = NULL, updated_at = ? WHERE id IN ({succ_placeholders})",
+                (now_str, *succeeded),
+            )
+            self.conn.commit()
+        return succeeded, failed
+
+    def bulk_restore(self, item_ids: list[int]) -> int:
+        succeeded, _ = self.bulk_restore_details(item_ids)
+        return len(succeeded)
+
+    def bulk_add_to_list_details(self, list_id: int, item_ids: list[int]) -> tuple[list[int], list[int]]:
+        if not item_ids:
+            return [], []
+        capped = [int(i) for i in item_ids[:100]]
+        list_exists = self.conn.execute("SELECT id FROM library_lists WHERE id = ?", (list_id,)).fetchone()
+        if not list_exists:
+            return [], list(capped)
+        placeholders = ",".join("?" * len(capped))
+        found_rows = self.conn.execute(
+            f"SELECT id FROM library_items WHERE id IN ({placeholders}) AND (deleted_at IS NULL OR deleted_at = '')",
+            capped,
+        ).fetchall()
+        valid_ids = {r[0] for r in found_rows}
+        succeeded = []
+        failed = []
+        for i in capped:
+            if i in valid_ids:
+                try:
+                    self.conn.execute(
+                        "INSERT INTO library_list_members (list_id, item_id) VALUES (?, ?) "
+                        "ON CONFLICT(list_id, item_id) DO NOTHING",
+                        (list_id, i),
+                    )
+                    succeeded.append(i)
+                except Exception:
+                    failed.append(i)
+            else:
+                failed.append(i)
+        self.conn.commit()
+        return succeeded, failed
+
+    def bulk_add_to_list(self, list_id: int, item_ids: list[int]) -> int:
+        succeeded, _ = self.bulk_add_to_list_details(list_id, item_ids)
+        return len(succeeded)
+
+    def bulk_tag_details(self, item_ids: list[int], tags: list[str]) -> tuple[list[int], list[int]]:
+        if not item_ids or not tags:
+            return [], [int(i) for i in item_ids[:100]]
+        capped = [int(i) for i in item_ids[:100]]
+        import json as _json
+
+        placeholders = ",".join("?" * len(capped))
+        found_rows = self.conn.execute(
+            f"SELECT id, tags FROM library_items WHERE id IN ({placeholders}) AND (deleted_at IS NULL OR deleted_at = '')",
+            capped,
+        ).fetchall()
+        found_map = {r["id"]: r["tags"] for r in found_rows}
+        succeeded = []
+        failed = []
+        now_str = _now()
+        for i in capped:
+            if i in found_map:
+                try:
+                    raw_tags = found_map[i]
+                    existing = []
+                    if raw_tags:
+                        try:
+                            parsed = _json.loads(raw_tags)
+                            if isinstance(parsed, list):
+                                existing = parsed
+                        except Exception:
+                            existing = []
+                    merged = list(dict.fromkeys(existing + tags))
+                    self.conn.execute(
+                        "UPDATE library_items SET tags = ?, updated_at = ? WHERE id = ?",
+                        (_json.dumps(merged), now_str, i),
+                    )
+                    succeeded.append(i)
+                except Exception:
+                    failed.append(i)
+            else:
+                failed.append(i)
+        self.conn.commit()
+        return succeeded, failed
+
+    def bulk_tag(self, item_ids: list[int], tags: list[str]) -> int:
+        succeeded, _ = self.bulk_tag_details(item_ids, tags)
+        return len(succeeded)
+
+    def get_resume_items(self, limit: int = 2) -> list[sqlite3.Row]:
+        sql = (
+            "SELECT * FROM library_items WHERE (deleted_at IS NULL OR deleted_at = '') "
+            "AND (progress IN ('in_progress', 'watching', 'reading', 'cooking', 'listening', 'playing') "
+            "     OR (checklist IS NOT NULL AND checklist != '[]' AND checklist != '')) "
+            "ORDER BY (CASE WHEN last_opened_at IS NOT NULL AND TRIM(last_opened_at) != '' THEN 0 ELSE 1 END), "
+            "last_opened_at DESC, COALESCE(saved_at, created_at) DESC, id DESC LIMIT ?"
+        )
+        return self.conn.execute(sql, (limit,)).fetchall()
+
+    def record_open(self, item_id: int) -> dict[str, Any] | None:
+        """Record open event: update last_opened_at and increment opened_count without modifying updated_at."""
+        cursor = self.conn.execute(
+            """
+            UPDATE library_items
+            SET last_opened_at = datetime('now'),
+                opened_count = COALESCE(opened_count, 0) + 1
+            WHERE id = ?
+            """,
+            (item_id,),
+        )
+        self.conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        row = self.conn.execute(
+            "SELECT last_opened_at, opened_count FROM library_items WHERE id = ?", (item_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def update_position(
+        self,
+        item_id: int,
+        value: float | None = None,
+        unit: str | None = None,
+        total: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Update reading/playback position. Safe to call often; ignores unit mismatches."""
+        allowed_units = {"percent", "seconds", "page", "step"}
+        existing = self.conn.execute(
+            "SELECT position_value, position_unit, position_total FROM library_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if not existing:
+            return None
+
+        current_val, current_unit, current_total = existing
+
+        final_unit = current_unit
+        if unit:
+            clean_unit = str(unit).strip().lower()
+            if clean_unit in allowed_units:
+                final_unit = clean_unit
+
+        final_val = value if value is not None else current_val
+        final_total = total if total is not None else current_total
+
+        self.conn.execute(
+            """
+            UPDATE library_items
+            SET position_value = ?,
+                position_unit = ?,
+                position_total = ?,
+                updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (final_val, final_unit, final_total, item_id),
+        )
+        self.conn.commit()
+        return {
+            "position_value": final_val,
+            "position_unit": final_unit,
+            "position_total": final_total,
+        }
+
+    def rename_tag(self, old_tag: str, new_tag: str) -> int:
+        norm_old = str(old_tag).strip().lstrip("#").strip().lower()
+        norm_new = str(new_tag).strip().lstrip("#").strip().lower()
+        if not norm_old or not norm_new:
+            return 0
+
+        # 1. Relational tag rename/merge
+        try:
+            existing_target = self.conn.execute(
+                "SELECT id FROM library_tags WHERE name = ? COLLATE NOCASE", (norm_new,)
+            ).fetchone()
+            existing_old = self.conn.execute(
+                "SELECT id FROM library_tags WHERE name = ? COLLATE NOCASE", (norm_old,)
+            ).fetchone()
+
+            if existing_old:
+                old_id = existing_old[0]
+                if existing_target:
+                    target_id = existing_target[0]
+                    self.conn.execute(
+                        "UPDATE OR IGNORE library_item_tags SET tag_id = ? WHERE tag_id = ?",
+                        (target_id, old_id),
+                    )
+                    self.conn.execute("DELETE FROM library_item_tags WHERE tag_id = ?", (old_id,))
+                    self.conn.execute("DELETE FROM library_tags WHERE id = ?", (old_id,))
+                else:
+                    self.conn.execute(
+                        "UPDATE library_tags SET name = ? WHERE id = ?",
+                        (norm_new, old_id),
+                    )
+        except Exception as e:
+            log.debug("Relational tag rename fallback: %s", e)
+
+        # 2. Legacy JSON column update
+        import json as _json
+        rows = self.conn.execute("SELECT id, tags FROM library_items WHERE tags IS NOT NULL").fetchall()
+        updated = 0
+        for row in rows:
+            try:
+                tags = _json.loads(row["tags"])
+                if isinstance(tags, list):
+                    matched = False
+                    new_tags = []
+                    for t in tags:
+                        t_norm = str(t).strip().lstrip("#").strip().lower()
+                        if t_norm == norm_old:
+                            matched = True
+                            new_tags.append(norm_new)
+                        else:
+                            new_tags.append(t)
+                    if matched:
+                        new_tags = list(dict.fromkeys(new_tags))
+                        self.conn.execute(
+                            "UPDATE library_items SET tags = ?, updated_at = ? WHERE id = ?",
+                            (_json.dumps(new_tags), _now(), row["id"]),
+                        )
+                        updated += 1
+            except Exception:
+                pass
+        self.conn.commit()
+        return updated
+
+    def merge_tags(self, source_tags: list[str], target_tag: str) -> int:
+        norm_target = str(target_tag).strip().lstrip("#").strip().lower()
+        if not norm_target:
+            return 0
+        total_updated = 0
+        for src in source_tags:
+            total_updated += self.rename_tag(src, norm_target)
+        return total_updated
+
+    def delete_tag(self, tag: str) -> int:
+        norm = str(tag).strip().lstrip("#").strip().lower()
+        if not norm:
+            return 0
+
+        # 1. Relational delete
+        try:
+            self.conn.execute("DELETE FROM library_tags WHERE name = ? COLLATE NOCASE", (norm,))
+        except Exception as e:
+            log.debug("Relational tag delete fallback: %s", e)
+
+        # 2. Legacy JSON column update
+        import json as _json
+        rows = self.conn.execute("SELECT id, tags FROM library_items WHERE tags IS NOT NULL").fetchall()
+        updated = 0
+        for row in rows:
+            try:
+                tags = _json.loads(row["tags"])
+                if isinstance(tags, list):
+                    clean_tags = [t for t in tags if str(t).strip().lstrip("#").strip().lower() != norm]
+                    if len(clean_tags) != len(tags):
+                        self.conn.execute(
+                            "UPDATE library_items SET tags = ?, updated_at = ? WHERE id = ?",
+                            (_json.dumps(clean_tags), _now(), row["id"]),
+                        )
+                        updated += 1
+            except Exception:
+                pass
+        self.conn.commit()
+        return updated
 
     def unsummarized(
         self, limit: int = 50, exclude_ids: tuple[int, ...] = ()
@@ -608,22 +1094,29 @@ class LibraryStore:
 
     def counts(self) -> dict[str, int]:
         rows = self.conn.execute(
-            "SELECT kind, COUNT(*) AS n FROM library_items GROUP BY kind"
+            "SELECT kind, COUNT(*) AS n FROM library_items WHERE (deleted_at IS NULL OR deleted_at = '') GROUP BY kind"
         ).fetchall()
         return {row["kind"]: row["n"] for row in rows}
 
     def category_counts(self) -> dict[str, int]:
         rows = self.conn.execute(
             "SELECT category, COUNT(*) AS n FROM library_items"
-            " WHERE category IS NOT NULL GROUP BY category"
+            " WHERE category IS NOT NULL AND (deleted_at IS NULL OR deleted_at = '') GROUP BY category"
         ).fetchall()
         return {row["category"]: row["n"] for row in rows}
 
     def delete(self, item_id: int) -> bool:
         self.conn.execute("DELETE FROM library_list_members WHERE item_id = ?", (item_id,))
+        try:
+            self.conn.execute("DELETE FROM library_extracted_links WHERE item_id = ?", (item_id,))
+        except Exception:
+            pass
         cursor = self.conn.execute("DELETE FROM library_items WHERE id = ?", (item_id,))
         self.conn.commit()
         return cursor.rowcount > 0
+
+    def hard_delete(self, item_id: int) -> bool:
+        return self.delete(item_id)
 
     def reorder(self, item_ids: list[int]) -> None:
         """Set manual sort position for a sequence of item ids."""
@@ -637,24 +1130,109 @@ class LibraryStore:
 
     def search_text(self, query: str, limit: int = 50) -> list[sqlite3.Row]:
         """Search across all text fields in library_items (titles, notes, private notes, tags, summaries)."""
-        term = f"%{query}%"
-        return self.conn.execute(
-            """
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return []
+
+        # Try FTS5 first if available
+        try:
+            tokens = [t.strip().replace('"', '""') for t in clean_q.split() if t.strip()]
+            if tokens:
+                fts_query = " ".join(f'"{t}"*' for t in tokens)
+                sql = """
+                    SELECT i.* FROM library_items_fts f
+                    JOIN library_items i ON f.rowid = i.id
+                    WHERE library_items_fts MATCH ?
+                      AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                    ORDER BY bm25(library_items_fts)
+                    LIMIT ?
+                """
+                results = self.conn.execute(sql, (fts_query, limit)).fetchall()
+                if results:
+                    return results
+        except Exception:
+            pass
+
+        # Fallback to LIKE keyword search
+        words = clean_q.split()
+        if len(words) <= 1:
+            term = f"%{clean_q}%"
+            return self.conn.execute(
+                """
+                SELECT * FROM library_items
+                WHERE (deleted_at IS NULL OR deleted_at = '')
+                  AND (title LIKE ?
+                   OR notes LIKE ?
+                   OR private_notes LIKE ?
+                   OR summary LIKE ?
+                   OR author LIKE ?
+                   OR url LIKE ?
+                   OR tags LIKE ?
+                   OR category LIKE ?
+                   OR site LIKE ?)
+                ORDER BY is_pinned DESC, position ASC, id DESC
+                LIMIT ?
+                """,
+                (term, term, term, term, term, term, term, term, term, limit),
+            ).fetchall()
+
+        clauses = []
+        params = []
+        for w in words:
+            term = f"%{w}%"
+            clauses.append(
+                "(title LIKE ? OR notes LIKE ? OR private_notes LIKE ? OR summary LIKE ? "
+                "OR author LIKE ? OR url LIKE ? OR tags LIKE ? OR category LIKE ? OR site LIKE ?)"
+            )
+            params.extend([term] * 9)
+
+        sql = f"""
             SELECT * FROM library_items
-            WHERE title LIKE ?
-               OR notes LIKE ?
-               OR private_notes LIKE ?
-               OR summary LIKE ?
-               OR author LIKE ?
-               OR url LIKE ?
-               OR tags LIKE ?
-               OR category LIKE ?
-               OR site LIKE ?
+            WHERE (deleted_at IS NULL OR deleted_at = '')
+              AND {' AND '.join(clauses)}
             ORDER BY is_pinned DESC, position ASC, id DESC
             LIMIT ?
-            """,
-            (term, term, term, term, term, term, term, term, term, limit),
-        ).fetchall()
+        """
+        params.append(limit)
+        return self.conn.execute(sql, params).fetchall()
+
+    def get_creators(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        """Fetch creators list with counts, excluding soft-deleted items."""
+        sql = """
+            SELECT c.id, c.name, c.platform, c.avatar_url,
+                   COUNT(i.id) as item_count
+            FROM library_creators c
+            JOIN library_items i ON i.creator_id = c.id
+            WHERE (i.deleted_at IS NULL OR i.deleted_at = '')
+            GROUP BY c.id
+            HAVING item_count > 0
+            ORDER BY item_count DESC, c.name ASC
+            LIMIT ? OFFSET ?
+        """
+        try:
+            rows = self.conn.execute(sql, (limit, offset)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception:
+            return []
+
+    def get_sources(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        """Fetch sources list with counts, excluding soft-deleted items."""
+        sql = """
+            SELECT s.id, s.host, s.name, s.icon_url,
+                   COUNT(i.id) as item_count
+            FROM library_sources s
+            JOIN library_items i ON i.source_id = s.id
+            WHERE (i.deleted_at IS NULL OR i.deleted_at = '')
+            GROUP BY s.id
+            HAVING item_count > 0
+            ORDER BY item_count DESC, s.host ASC
+            LIMIT ? OFFSET ?
+        """
+        try:
+            rows = self.conn.execute(sql, (limit, offset)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception:
+            return []
 
     def save_extracted_link(
         self,
@@ -715,24 +1293,27 @@ class LibraryStore:
         self.conn.commit()
         return cursor.lastrowid
 
-    def get_lists(self, include_empty: bool = False) -> list[dict]:
+    def get_lists(self, include_empty: bool = True) -> list[dict]:
         """Fetch all lists with member counts, cover thumbnail, and sample item thumbnails."""
         having_clause = "" if include_empty else "HAVING item_count > 0"
         rows = self.conn.execute(
             f"""
             SELECT l.*,
-                   COUNT(DISTINCT m.item_id) as item_count,
+                   COUNT(DISTINCT CASE WHEN i.deleted_at IS NULL OR i.deleted_at = '' THEN m.item_id END) as item_count,
                    COUNT(DISTINCT m.link_id) as link_count,
                    (
                        SELECT m2.item_id 
                        FROM library_list_members m2
                        JOIN library_items i2 ON m2.item_id = i2.id
-                       WHERE m2.list_id = l.id AND i2.thumbnail_path IS NOT NULL
+                       WHERE m2.list_id = l.id 
+                         AND (i2.deleted_at IS NULL OR i2.deleted_at = '')
+                         AND i2.thumbnail_path IS NOT NULL
                        ORDER BY m2.position ASC, m2.added_at DESC
                        LIMIT 1
                    ) as cover_item_id
             FROM library_lists l
             LEFT JOIN library_list_members m ON l.id = m.list_id
+            LEFT JOIN library_items i ON m.item_id = i.id
             GROUP BY l.id
             {having_clause}
             ORDER BY l.is_smart DESC, l.title ASC
@@ -741,31 +1322,64 @@ class LibraryStore:
         result = []
         for r in rows:
             d = dict(r)
-            if d.get("cover_item_id"):
-                d["thumbnail_url"] = f"/api/library/{d['cover_item_id']}/thumbnail"
+            if d.get("is_smart") and d.get("rule"):
+                try:
+                    from backend.library.query import compile_smart_rule
+                    r_where, r_params, r_joins = compile_smart_rule(self.conn, d["rule"])
+                    w_list = ["(library_items.deleted_at IS NULL OR library_items.deleted_at = '')"] + r_where
+                    j_str = " " + " ".join(r_joins) if r_joins else ""
+                    w_str = " WHERE " + " AND ".join(w_list)
+                    count_sql = f"SELECT COUNT(DISTINCT library_items.id) FROM library_items{j_str}{w_str}"
+                    d["item_count"] = self.conn.execute(count_sql, r_params).fetchone()[0]
 
-            # Query up to 4 sample item thumbnails for Apple-style folder collage
-            sample_rows = self.conn.execute(
-                """
-                SELECT m.item_id, i.thumbnail_path, i.url
-                FROM library_list_members m
-                JOIN library_items i ON m.item_id = i.id
-                WHERE m.list_id = ?
-                ORDER BY m.position ASC, m.added_at DESC
-                LIMIT 4
-                """,
-                (d["id"],),
-            ).fetchall()
-            sample_thumbs = []
-            for sr in sample_rows:
-                s_dict = dict(sr)
-                thumb_u = f"/api/library/{s_dict['item_id']}/thumbnail" if s_dict.get("thumbnail_path") or s_dict.get("item_id") else None
-                sample_thumbs.append({
-                    "item_id": s_dict["item_id"],
-                    "thumbnail_url": thumb_u,
-                    "url": s_dict.get("url"),
-                })
-            d["sample_thumbnails"] = sample_thumbs
+                    # Live sample thumbnails for smart collection
+                    sample_sql = (
+                        f"SELECT library_items.id, library_items.thumbnail_path, library_items.url "
+                        f"FROM library_items{j_str}{w_str} "
+                        f"ORDER BY COALESCE(library_items.saved_at, library_items.created_at) DESC LIMIT 4"
+                    )
+                    sample_rows = self.conn.execute(sample_sql, r_params).fetchall()
+                    sample_thumbs = []
+                    for sr in sample_rows:
+                        sample_thumbs.append({
+                            "item_id": sr[0],
+                            "thumbnail_url": f"/api/library/{sr[0]}/thumbnail",
+                            "url": sr[2],
+                        })
+                    d["sample_thumbnails"] = sample_thumbs
+                    d["sample_items"] = sample_thumbs
+                    if sample_thumbs:
+                        d["cover_item_id"] = sample_thumbs[0]["item_id"]
+                        d["thumbnail_url"] = sample_thumbs[0]["thumbnail_url"]
+                except Exception as e:
+                    log.warning("Could not compute live smart collection counts for list %s: %s", d.get("id"), e)
+            else:
+                if d.get("cover_item_id"):
+                    d["thumbnail_url"] = f"/api/library/{d['cover_item_id']}/thumbnail"
+
+                # Query up to 4 sample item thumbnails for Apple-style folder collage (excluding deleted items)
+                sample_rows = self.conn.execute(
+                    """
+                    SELECT m.item_id, i.thumbnail_path, i.url
+                    FROM library_list_members m
+                    JOIN library_items i ON m.item_id = i.id
+                    WHERE m.list_id = ?
+                      AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                    ORDER BY m.position ASC, m.added_at DESC
+                    LIMIT 4
+                    """,
+                    (d["id"],),
+                ).fetchall()
+                sample_thumbs = []
+                for sr in sample_rows:
+                    s_dict = dict(sr)
+                    thumb_u = f"/api/library/{s_dict['item_id']}/thumbnail" if s_dict.get("thumbnail_path") or s_dict.get("item_id") else None
+                    sample_thumbs.append({
+                        "item_id": s_dict["item_id"],
+                        "thumbnail_url": thumb_u,
+                        "url": s_dict.get("url"),
+                    })
+                d["sample_thumbnails"] = sample_thumbs
             result.append(d)
         return result
 
@@ -775,7 +1389,10 @@ class LibraryStore:
         return dict(row) if row else None
 
     def delete_list(self, list_id: int) -> bool:
-        """Delete a list and its member relations."""
+        """Delete a list and its member relations. System lists are protected."""
+        is_sys = self.conn.execute("SELECT is_system FROM library_lists WHERE id = ?", (list_id,)).fetchone()
+        if is_sys and is_sys[0]:
+            raise PermissionError("System collections cannot be deleted")
         self.conn.execute("DELETE FROM library_list_members WHERE list_id = ?", (list_id,))
         cursor = self.conn.execute("DELETE FROM library_lists WHERE id = ?", (list_id,))
         self.conn.commit()
@@ -787,6 +1404,7 @@ class LibraryStore:
         title: str | None = None,
         description: str | None = None,
         icon: str | None = None,
+        is_favorite: int | bool | None = None,
     ) -> bool:
         """Update list metadata."""
         sets = []
@@ -800,6 +1418,9 @@ class LibraryStore:
         if icon is not None:
             sets.append("icon = ?")
             params.append(icon.strip())
+        if is_favorite is not None:
+            sets.append("is_favorite = ?")
+            params.append(1 if is_favorite else 0)
         if not sets:
             return False
         sets.append("updated_at = datetime('now')")
@@ -811,19 +1432,32 @@ class LibraryStore:
         self.conn.commit()
         return cursor.rowcount > 0
 
-    def get_item_collections(self, item_id: int) -> list[dict]:
-        """Fetch all collections/lists that an item belongs to."""
+    def get_items_collections_batch(self, item_ids: list[int]) -> dict[int, list[dict]]:
+        """Fetch collections for multiple item IDs in a single query."""
+        if not item_ids:
+            return {}
+        result: dict[int, list[dict]] = {iid: [] for iid in item_ids}
+        placeholders = ",".join("?" for _ in item_ids)
         rows = self.conn.execute(
-            """
-            SELECT l.id, l.title, l.icon, l.is_smart
+            f"""
+            SELECT m.item_id, l.id, l.title, l.icon, l.is_smart
             FROM library_lists l
             JOIN library_list_members m ON l.id = m.list_id
-            WHERE m.item_id = ?
+            WHERE m.item_id IN ({placeholders})
             ORDER BY l.title ASC
             """,
-            (item_id,),
+            item_ids,
         ).fetchall()
-        return [dict(r) for r in rows]
+        for r in rows:
+            d = dict(r)
+            iid = d.pop("item_id")
+            if iid in result:
+                result[iid].append(d)
+        return result
+
+    def get_item_collections(self, item_id: int) -> list[dict]:
+        """Fetch all collections/lists that an item belongs to."""
+        return self.get_items_collections_batch([item_id]).get(item_id, [])
 
     def add_list_member(
         self,
@@ -875,6 +1509,7 @@ class LibraryStore:
             FROM library_items i
             JOIN library_list_members m ON i.id = m.item_id
             WHERE m.list_id = ?
+              AND (i.deleted_at IS NULL OR i.deleted_at = '')
             ORDER BY m.position ASC, m.added_at DESC
             """,
             (list_id,),

@@ -30,6 +30,11 @@ export default function StepAiEngine({ onNext, onBack, onSkip }) {
 
   const apiKeyProviders = [
     {
+      slug: 'gemini',
+      name: 'Google Gemini',
+      defaultModel: 'gemini-2.5-flash',
+    },
+    {
       slug: 'kilocode',
       name: 'Kilo Code',
       defaultModel: 'kilo-auto/free',

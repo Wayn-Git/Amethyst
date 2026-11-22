@@ -14,6 +14,7 @@ def capability(path: str, method: str) -> str | None:
     rules = (
         ("GET", r"/api/mobile/update(?:/apk)?", "paired"),
         ("GET", r"/api/remote/capabilities", "paired"),
+        ("GET", r"/api/(?:health|capabilities|setup/status|preferences|user/profile)", "paired"),
         ("POST", r"/api/remote/actions/[^/]+/decision", "paired"),
         ("GET", r"/api/remote/status", "paired"),
         ("GET", r"/api/remote/processes", "system"),
@@ -39,7 +40,8 @@ def capability(path: str, method: str) -> str | None:
         ("POST", r"/api/confirmations/[^/]+", "agent"),
         ("GET", r"/api/jobs(?:/[^/]+)?", "agent"),
         ("POST", r"/api/jobs/[^/]+/(?:retry|cancel|pause|resume)", "agent"),
-        ("GET|POST|PUT|PATCH|DELETE", r"/api/library(?:/[^/]+(?:/(?:thumbnail|media|slides/\d+|enrich|reindex))?)?", "library"),
+        ("GET|POST|PUT|PATCH|DELETE", r"/api/library(?:/browse/[^/]+|/lookup(?:/[^/]+)?|/providers/health|/[^/]+(?:/(?:thumbnail|media|slides/\d+|enrich|reindex|open|position))?)?", "library"),
+        ("GET|PUT", r"/api/library/settings(?:/[^/]+)?", "library"),
         ("POST", r"/api/library/sync/(?:start|detect)", "library"),
         ("GET", r"/api/library/sync/status", "library"),
         ("POST", r"/api/mobile/captures", "library"),

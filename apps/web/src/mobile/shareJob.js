@@ -26,6 +26,19 @@ const TRACKING_PARAMS = [
  */
 const VIDEO_EXTENSIONS = ['.mp4', '.webm', '.mov', '.mkv', '.m4v']
 
+export const INSTAGRAM_HOSTS = ['instagram.com', 'instagr.am']
+
+export function isInstagramUrl(urlStr) {
+  if (!urlStr || typeof urlStr !== 'string') return false
+  try {
+    const url = new URL(urlStr)
+    const host = url.hostname.toLowerCase()
+    return INSTAGRAM_HOSTS.some((h) => host === h || host.endsWith('.' + h))
+  } catch {
+    return false
+  }
+}
+
 /**
  * Exact PC runner supported hosts.
  * Mirrors backend/library/service.py, backend/media/reel.py, and backend/web/reader.py.
@@ -254,6 +267,16 @@ export function routeJob(text) {
   }
 
   const canonical = normalizeUrl(rawUrl)
+  if (isInstagramUrl(rawUrl)) {
+    return {
+      route: 'instagram',
+      kind: 'video',
+      targetUrl: rawUrl,
+      canonicalUrl: canonical,
+      rawText,
+    }
+  }
+
   if (isPcRunnerHost(rawUrl)) {
     return {
       route: 'inbox',

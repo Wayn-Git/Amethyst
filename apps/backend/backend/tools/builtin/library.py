@@ -50,6 +50,12 @@ async def log_library_item(args: dict[str, Any], _: ToolContext) -> ToolResult:
 
     if captured.already_logged:
         return ToolResult.ok(f"Already in the library: {describe(captured.item)}")
+    if captured.item.get("id") and not captured.item.get("thumbnail_path"):
+        try:
+            import asyncio
+            asyncio.create_task(_service().fetch_thumbnail_for_item(captured.item["id"]))
+        except Exception:
+            pass
     return ToolResult.ok(f"Logged: {describe(captured.item)}")
 
 
@@ -161,8 +167,179 @@ async def search_library(args: dict[str, Any], _: ToolContext) -> ToolResult:
     return ToolResult.ok(body)
 
 
+async def lookup_library_metadata(args: dict[str, Any], _: ToolContext) -> ToolResult:
+    type_name = (args.get("type") or "movie").strip().lower()
+    query = (args.get("query") or "").strip()
+    if not query:
+        return ToolResult.error("a query (title, IMDb ID, or URL) is required")
+    from backend.library.providers.registry import ProviderRegistry
+    reg = ProviderRegistry.get_instance()
+    try:
+        res = await reg.lookup(type_name, query)
+        if not res or not res.get("fields"):
+            search_items = await reg.search(type_name, query, limit=3)
+            if search_items:
+                res = await reg.lookup(type_name, search_items[0].id)
+        if not res or not res.get("fields"):
+            return ToolResult.ok(f"No {type_name} metadata found for '{query}'.")
+
+        fields = res.get("fields", {})
+        def val(k):
+            item = fields.get(k)
+            return item.get("value") if isinstance(item, dict) else item
+
+        title = val("title") or query
+        synopsis = val("synopsis") or val("notes") or ""
+        attrs = val("attributes") or {}
+        actions = val("actions") or []
+        rating = val("rating") or (attrs.get("score") if isinstance(attrs, dict) else None)
+        cover = val("cover") or val("poster")
+
+        lines = [f"**{title}**" + (f" ({attrs.get('year')})" if isinstance(attrs, dict) and attrs.get("year") else "")]
+        if isinstance(attrs, dict):
+            # Movie fields
+            if attrs.get("director"):
+                lines.append(f"- Director: {attrs['director']}")
+            if attrs.get("cast"):
+                lines.append(f"- Cast: {attrs['cast']}")
+            if attrs.get("genre"):
+                lines.append(f"- Genre: {attrs['genre']}")
+            if rating:
+                lines.append(f"- Rating: {rating}")
+            if attrs.get("runtime"):
+                lines.append(f"- Runtime: {attrs['runtime']}")
+            # Book fields
+            if attrs.get("author") or val("author"):
+                lines.append(f"- Author: {attrs.get('author') or val('author')}")
+            if attrs.get("pages") or attrs.get("page_count"):
+                lines.append(f"- Pages: {attrs.get('pages') or attrs.get('page_count')}")
+            if attrs.get("publisher"):
+                lines.append(f"- Publisher: {attrs['publisher']}")
+            if attrs.get("isbn"):
+                lines.append(f"- ISBN: {attrs['isbn']}")
+            # Game fields
+            if attrs.get("developer"):
+                lines.append(f"- Developer: {attrs['developer']}")
+            if attrs.get("platforms"):
+                lines.append(f"- Platforms: {attrs['platforms']}")
+            if attrs.get("release_date"):
+                lines.append(f"- Release date: {attrs['release_date']}")
+            # Recipe fields
+            if attrs.get("prep time") or attrs.get("prep_time"):
+                lines.append(f"- Prep time: {attrs.get('prep time') or attrs.get('prep_time')}")
+            if attrs.get("cook time") or attrs.get("cook_time"):
+                lines.append(f"- Cook time: {attrs.get('cook time') or attrs.get('cook_time')}")
+            if attrs.get("servings"):
+                lines.append(f"- Servings: {attrs['servings']}")
+            # Product fields
+            if attrs.get("price") or val("price"):
+                lines.append(f"- Price: {attrs.get('price') or val('price')}")
+            if attrs.get("brand") or val("brand"):
+                lines.append(f"- Brand: {attrs.get('brand') or val('brand')}")
+            if attrs.get("availability"):
+                lines.append(f"- Availability: {attrs['availability']}")
+
+        # Ingredients (for recipe)
+        ingredients = val("ingredients") or []
+        if ingredients:
+            lines.append("\n**Ingredients:**")
+            for ing in ingredients:
+                lines.append(f"- {ing}")
+
+        # Steps (for recipe)
+        steps = val("steps") or []
+        if steps:
+            lines.append("\n**Steps:**")
+            for idx, st in enumerate(steps, 1):
+                lines.append(f"{idx}. {st}")
+
+        # Trailers (for movie)
+        trailers = val("trailers") or [
+            {"title": a.get("label", "Official Trailer"), "url": a.get("url")}
+            for a in actions
+            if isinstance(a, dict) and a.get("kind") == "trailer"
+        ]
+        if trailers:
+            lines.append("\n**Trailers:**")
+            for tr in trailers:
+                if isinstance(tr, dict):
+                    lines.append(f"- {tr.get('title', 'Trailer')}: {tr.get('url')}")
+
+        if synopsis:
+            lines.append(f"\n{synopsis}")
+        if cover:
+            lines.append(f"\nImage/Cover: {cover}")
+        if actions:
+            lines.append("\nActions & Links:")
+            for act in actions:
+                if isinstance(act, dict):
+                    lines.append(f"- {act.get('label', 'Link')}: {act.get('url')}")
+        return ToolResult.ok("\n".join(lines))
+    except Exception as exc:
+        return ToolResult.error(f"lookup failed: {exc}")
+
+
+async def enrich_library_item_tool(args: dict[str, Any], _: ToolContext) -> ToolResult:
+    item_id = args.get("item_id")
+    if not item_id:
+        return ToolResult.error("item_id is required")
+    from backend.library.service import LibraryService
+    svc = LibraryService.get_instance()
+    try:
+        res = await svc.enrich(int(item_id))
+        return ToolResult.ok(f"Item {item_id} enriched successfully. Status: {res.get('status', 'ready')}")
+    except Exception as exc:
+        return ToolResult.error(f"Enrichment failed: {exc}")
+
+
 def tools() -> list[Tool]:
     return [
+        Tool(
+            name="lookup_library_metadata",
+            description=(
+                "Look up verified metadata, trailers, ratings, cast, director, summary,"
+                " ingredients, steps, prices, and details for an entity (movie, show, book, game, podcast, recipe, product, or place)"
+                " using authoritative external registries. Use whenever the user asks for a"
+                " movie trailer, cast, release info, where to watch, book details, game details, recipe ingredients, or product info,"
+                " instead of improvising with YouTube search."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "enum": ["movie", "game", "book", "podcast", "recipe", "product", "place"],
+                        "description": "Category of entity. Default 'movie'.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Title, IMDb ID (e.g. 'tt15239678'), or URL to look up",
+                    },
+                },
+                "required": ["query"],
+            },
+            handler=lookup_library_metadata,
+            risk=RiskLevel.LOW,
+        ),
+        Tool(
+            name="enrich_library_item",
+            description=(
+                "Trigger authoritative enrichment on a specific library save by item ID."
+                " Gathers full metadata, summaries, cast, director, trailers, ingredients, steps, and high-res art."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "integer",
+                        "description": "The ID of the library item to enrich",
+                    },
+                },
+                "required": ["item_id"],
+            },
+            handler=enrich_library_item_tool,
+            risk=RiskLevel.MEDIUM,
+        ),
         Tool(
             name="log_library_item",
             description=(

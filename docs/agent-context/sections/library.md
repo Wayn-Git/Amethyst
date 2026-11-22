@@ -65,8 +65,9 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 | Phone | `POST /api/mobile/captures` (durable job) |
 | Bookmarklet | `/library?url=...`, then capture |
 | Browser bookmarks | `amethyst bookmarks sync` |
-| Instagram | relay → `backend/library/reels.py` |
-| Agent | `log_library_item` tool |
+| Instagram | relay → `backend/library/reels.py` (falls back to embed player if age/login gated) |
+| Agent | `log_library_item`, `lookup_library_metadata` tools |
+| Movies & Entities | `backend/library/providers/movie.py` (TMDB/OMDb with Wikipedia REST & yt-dlp fallback) |
 
 Every path ends in the same service. A capture that partly fails still writes an
 item and records `capture_note`, because an item with no text and no
@@ -118,6 +119,7 @@ flowchart LR
   keyword and vector candidates.
 - `POST /api/library/{id}/reindex` rebuilds one item.
 - `POST /api/library/{id}/enrich` re-runs enrichment. Explicit model selections strictly execute against the requested model and do not fall back to random background chains.
+- Enrichment strictly defaults to Google Gemini `gemini-3.5-flash-lite` for the Library section only (chat and other tiers remain untouched). If no API key or model is configured, a clean fallback note prompts specifically for Gemini 3.5 Flash Lite in Settings.
 - `POST /api/models/test` tests a candidate model before setting it as the library's enrichment model.
 
 ## Search
@@ -149,6 +151,74 @@ Rules:
 - Do not search the filesystem per request; use the index.
 - Keep `capture_note` user-readable.
 
+## Providers, privacy, and metadata resolution
+
+- **Zero-Key First Architecture**: OpenLibrary (books), Steam (games), CheapShark (deals), Apple iTunes (podcasts/music), MusicBrainz (music), OpenStreetMap / Nominatim (places), Wikimedia Commons (place imagery), TheMealDB (recipes), GitHub API (apps), and Odesli (cross-platform music links) operate out of the box with zero keys required.
+- **Optional Keyed Providers**: TMDB (movies/series) works with bundled/default keys under burst throttling and 7-day caching. RAWG and OMDb are optional per-user overrides. Missing keys never block captures or fail saves.
+- **Provider Registry & Cache**: `backend/library/providers/registry.py` coordinates lookups and searches through `backend/library/providers/cache.py` (SQLite `provider_cache` table with configurable TTL and auto-purging).
+- **Privacy Controls**: `backend/library/privacy.py` provides `PrivacyManager` and full capability disclosures (`PROVIDER_DISCLOSURES`). Every provider can be toggled via `PATCH /api/library/privacy/{provider}` (`GET /api/library/privacy` returns the audit report). When disabled, outbound network calls are immediately blocked with safe empty fallback states.
+- **Provider Metrics**: `GET /api/library/providers/metrics` returns provider uptime, health state, and cache row statistics.
+
+## Link unshortening and outbound links resolver
+
+- `backend/library/enrichment/links_resolver.py` automatically follows redirect shortlinks (`t.co`, `bit.ly`, `tinyurl.com`, `buff.ly`, `goo.gl`, etc.) via fast HEAD/GET to resolve canonical destination project URLs (e.g. `t.co/JWsZe5XAoc` → `https://chatcn.dev/docs/icons`).
+- Outbound references filter internal media CDNs (`video.twimg.com`, `pbs.twimg.com`, `fbcdn.net`, etc.) and platform self-status links to ensure only real external project links appear in the Links tab and outbound references card.
+
+## Extractive summaries and grounding
+
+- Extractive fallback summarization in `backend/library/enrich.py` and `backend/library/enrichment/summarizer.py` eliminates synthetic `Executive Overview:` prefixes and strictly deduplicates takeaways against the summary narrative.
+- Entity grounding filters out hallucinated links against document text and `<known_links>`.
+
+## Safety, concurrency, and upkeep (Phase 9)
+
+- **Optimistic Concurrency Control**: `GET /api/library/{id}` emits an `ETag` header formatted from `updated_at`. `PATCH /api/library/{id}` inspects incoming `If-Match` headers (stripping weak prefixes `W/` and quotes) and raises `HTTP 412 Precondition Failed` if another device or session updated the item concurrently.
+- **Sliding-Window Rate Limiter**: `backend/library/rate_limiter.py` enforces sliding-window limits on `/api/library/detect` (60/min), `POST /api/library` (30/min), `/api/share/capture` (30/min), `/api/library/{item_id}/enrich` (15/min), and `/api/library/lookup` (60/min), raising `HTTP 429 Too Many Requests` with a standard `Retry-After` header.
+- **Retention Purge and File Upkeep**: `backend/library/upkeep.py` implements `purge_soft_deleted(days=30)` (`POST /api/library/purge`) to permanently remove soft-deleted records older than 30 days along with unlinking orphaned Markdown files, thumbnails, and media from disk. `hard_delete_item` handles complete filesystem unlinking.
+
+## Mobile library
+
+The mobile Library lives in `apps/web/src/mobile/` and mirrors the desktop
+section with a liquid-glass iOS-style design (background `#F2F2F7`, ink
+`#151517`, blue `#0B5FD9`/`#0A55C4`, delete red `#B3261E`, card radius 22,
+sheet radius 28; see `docs/agent-context/FRONTEND.md` for token conventions).
+
+| Piece | Path |
+|---|---|
+| List view | `apps/web/src/mobile/views/MobileLibrary.jsx` |
+| Item detail | `apps/web/src/mobile/views/MobileLibraryItem.jsx` |
+| Per-kind detail cards | `apps/web/src/mobile/views/LibraryTypeDetails.jsx` |
+| Kind→screen mapping | `apps/web/src/mobile/views/libraryPresentation.js` |
+| Shared UI primitives | `apps/web/src/mobile/components/libraryUi.jsx` |
+| Styles | `apps/web/src/mobile/companion.css` (`lb-*` classes) |
+
+Shared primitives in `libraryUi.jsx`: `CARD_EASE`, `GlassIconButton`,
+`Segmented`, `ChipRow`, `SectionHead`, `BottomSheet`, `AddToCollectionSheet`.
+The add-to-collection sheet toggles membership immediately through
+`api.addLibraryListMember` / `api.removeLibraryListMember`
+(`POST/DELETE /api/library/lists/{id}/members`). Design markup boards for this
+revamp live in `docs/widget-playground/` reference material and follow the
+"preview is the visual contract" rule.
+
+The item menu sheet rows (`.lb-act`) and the delete confirm dialog follow the
+design boards; "Archive" is intentionally not wired — `LibraryPatch` has no
+`archived` field (only conversations do).
+
+## Thumbnail Resolution & Fallback Pipeline
+
+Thumbnails across Mobile Library, Jump Back In cards, grid items, and collections follow a 4-tier authenticated pipeline (`apps/web/src/mobile/thumbnailLoader.jsx` and `linkPlatform.js`):
+1. **Direct WebP/Data URLs & Local Files**: In-memory blob cache or local filesystem path.
+2. **Platform & Media URL Extractions**: YouTube video IDs (`https://img.youtube.com/vi/{id}/hqdefault.jpg`), Instagram, and entity-level posters/backdrops.
+3. **Open Provider Fallbacks**: Backend service (`backend/library/service.py`) automatically fetches open covers on creation or on-demand: TheMealDB for recipes without URLs, Wikipedia REST API and YouTube flat trailers for movies, OpenLibrary for books, and Steam for games. Agent metadata lookup (`backend/tools/builtin/library.py:lookup_library_metadata`) provides zero-key lookup for trailers, cast, director, and summaries.
+4. **Host Thumbnail API with Token Authentication**: Remote mobile companions append `?token=...` via `appendAuthToken()` to `/api/library/{id}/thumbnail` so requests satisfy `RemoteCallerGuard`. MovieScreen and RecipeScreen feature high-res photo fallbacks and `CastAvatar` colored initial badges preventing blank placeholders.
+5. **Instagram & Video Embed Fallbacks**: Instagram reels and videos populate iframe embed resources (`https://www.instagram.com/reel/{shortcode}/embed/`) so mobile clients can play media even when direct anonymous video downloads are blocked.
+
+## Settings & Cloud Integration
+
+- Main Desktop Settings (`frontend/src/views/Settings.jsx`) integrates `LibraryCloudStorage.jsx` under the `library` section.
+- Controls Google Drive sync, remote catalog migration status, auto-clustering smart collections (`POST /api/library/lists/auto-cluster`), and data retention purge (`POST /api/library/purge`, `POST /api/library/purge-media`).
+- Mobile Companion (`frontend/src/mobile/views/MobileSettings.jsx`) exposes "Library & Saves" directly wiring to `LibrarySettingsScreen`.
+- `LibrarySettingsScreen` provides real, non-mock controls: Gemini API key setup for `gemini-3.5-flash-lite`, auto-enrich toggle (`/settings/library`), live save counts (`/api/library/counts`), real JSON library export (`/api/library?limit=1000`), and media cache purge.
+
 ## Known issues
 
 - Enrichment and indexing are asynchronous. A new item may be searchable before
@@ -170,4 +240,4 @@ Rules:
 - [systems/storage.md](../systems/storage.md)
 - [AGENT-SYSTEM.md](../AGENT-SYSTEM.md)
 
-_Last verified: 2026-11-04 · Zero video download & Smart Lists pipeline._
+_Last verified: 2026-11-12 · Mobile liquid-glass revamp; shared primitives in `apps/web/src/mobile/components/libraryUi.jsx`._

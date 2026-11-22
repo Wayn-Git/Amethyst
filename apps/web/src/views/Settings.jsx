@@ -21,6 +21,7 @@ import Integrations from './settings/Integrations.jsx'
 import Configuration from './settings/Configuration.jsx'
 import Storage from './settings/Storage.jsx'
 import Devices from './settings/Devices.jsx'
+import LibraryCloudStorage from './settings/LibraryCloudStorage.jsx'
 import ShortcutRecorder from '../components/damon/ShortcutRecorder.jsx'
 import { LiquidGlass, GlisseButton, GlisseSwitch } from '../lib/liquid-glass/index.jsx'
 
@@ -39,6 +40,7 @@ const SECTIONS = [
   { id: 'usage', label: 'Usage', icon: 'dash', group: 'Personal', desc: 'Token usage, provider telemetry, model latency metrics' },
   { id: 'activity', label: 'Activity', icon: 'logs', group: 'Personal', desc: 'Recent tasks, session turns, execution audit log' },
   { id: 'data', label: 'Data', icon: 'trash', group: 'Personal', desc: 'Local storage, database compaction, clear memories, reset preferences' },
+  { id: 'library', label: 'Library', icon: 'bookmark', group: 'Personal', desc: 'Sync provider, Google Drive, auto-clustering, retention upkeep' },
   { id: 'integrations', label: 'Integrations', icon: 'layers', group: 'Integrations', desc: 'MCP servers, connectors, third-party plugin integrations' },
   { id: 'models', label: 'Models', icon: 'cpu', group: 'Integrations', desc: 'Model providers, API keys, reasoning tiers, local Ollama' },
   { id: 'devices', label: 'Connections', icon: 'link', group: 'Integrations', desc: 'Remote device pairing, peer-to-peer sync, control this computer' },
@@ -1134,6 +1136,31 @@ function General() {
                 {launchingEditor ? 'Opening...' : 'Open'}
               </HouseButton>
             </div>
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Interface Language</span>
+              <span className="set-row-desc">Application display language and date formatting.</span>
+            </div>
+            <AnimatedSelect
+              value={safeStorage.getItem('amethyst.language') || 'en'}
+              onChange={(v) => {
+                safeStorage.setItem('amethyst.language', v)
+                toast(`Language set to ${v.toUpperCase()}`, 'ok')
+              }}
+              options={[
+                { value: 'en', label: 'English (US)' },
+                { value: 'es', label: 'Español' },
+                { value: 'fr', label: 'Français' },
+                { value: 'de', label: 'Deutsch' },
+                { value: 'ja', label: '日本語' },
+                { value: 'zh', label: '中文' },
+                { value: 'hi', label: 'हिन्दी' },
+                { value: 'ar', label: 'العربية' },
+              ]}
+              minWidth={170}
+            />
           </div>
         </div>
       </div>
@@ -3495,6 +3522,12 @@ function Models() {
         <RolesEditor providers={providers.map((p) => p.name)} />
       </div>
 
+      {/* Category: Cloud Toolkits & Composio */}
+      <div className="set-section-label">Cloud Integrations & Toolkits</div>
+      <div style={{ marginBottom: 24 }}>
+        <ComposioConfigCard />
+      </div>
+
       {/* Category: Post-turn learning */}
       <div className="set-section-label">Post-turn Learning</div>
       <div style={{ marginBottom: 24 }}>
@@ -3879,7 +3912,8 @@ function AddProviderModal({ onClose, onAdded }) {
 
 /* Cognitive Tiers / Roles Editor */
 const ROLE_META = [
-  { id: 'default', label: 'Go-to model', hint: 'The everyday default a new conversation starts on.', icon: 'star' },
+  { id: 'default', label: 'Default Chat model', hint: 'The everyday default a new conversation starts on (Kilo Code / OpenRouter recommended).', icon: 'star' },
+  { id: 'library', label: 'Library Synthesis model', hint: 'Document synthesis, key takeaways, and link resolution (Google Gemini 3.5 Flash Lite designated).', icon: 'bookmark' },
   { id: 'fast', label: 'Fast tier', hint: 'The quick, cheap model — routine tool queries and memory extraction.', icon: 'zap' },
   { id: 'heavy', label: 'Heavy reasoning', hint: 'The slow, deep reasoning model for complex architectural analysis.', icon: 'brain' },
 ]
@@ -3892,9 +3926,16 @@ const POPULAR_PROVIDER_MODELS = {
     { id: 'mistral-small-latest', label: 'Mistral Small Latest' },
   ],
   google: [
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Library Designated)' },
     { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
     { id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
     { id: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
+  ],
+  openrouter: [
+    { id: 'cohere/north-mini-code:free', label: 'Cohere North Mini Code (Free)' },
+    { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B Instruct (Free)' },
+    { id: 'deepseek/deepseek-r1:free', label: 'DeepSeek R1 (Free)' },
+    { id: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash Exp (Free)' },
   ],
   anthropic: [
     { id: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet' },
@@ -3964,7 +4005,14 @@ function RolesEditor({ providers = [] }) {
   const load = useCallback(async () => {
     try {
       const r = await api.tiers()
-      setTiers(r.tiers || {})
+      const t = { ...(r.tiers || {}) }
+      try {
+        const lib = await api.librarySettings()
+        if (lib?.enrich_provider || lib?.enrich_model) {
+          t.library = { provider: lib.enrich_provider || 'google', model: lib.enrich_model || 'gemini-3.5-flash-lite' }
+        }
+      } catch {}
+      setTiers(t)
     } catch {}
     try {
       const p = await api.providers()
@@ -3981,9 +4029,15 @@ function RolesEditor({ providers = [] }) {
     if (!provider || !model?.trim()) return
     setBusy(role)
     try {
-      await api.setTier(role, provider, model.trim())
-      await load()
-      toast(`${role} → ${provider} / ${model.trim()}`, 'ok')
+      if (role === 'library') {
+        await api.updateLibrarySettings({ enrich_provider: provider, enrich_model: model.trim() })
+        await load()
+        toast(`Library model → ${provider} / ${model.trim()}`, 'ok')
+      } else {
+        await api.setTier(role, provider, model.trim())
+        await load()
+        toast(`${role} → ${provider} / ${model.trim()}`, 'ok')
+      }
     } catch (err) {
       toast(err.message, 'bad')
     } finally {
@@ -3994,9 +4048,15 @@ function RolesEditor({ providers = [] }) {
   const handleClear = async (role) => {
     setBusy(role)
     try {
-      await api.clearTier(role)
-      await load()
-      toast(`Cleared tier assignment for ${role}`, 'ok')
+      if (role === 'library') {
+        await api.updateLibrarySettings({ enrich_provider: '', enrich_model: '' })
+        await load()
+        toast(`Cleared tier assignment for Library`, 'ok')
+      } else {
+        await api.clearTier(role)
+        await load()
+        toast(`Cleared tier assignment for ${role}`, 'ok')
+      }
     } catch (err) {
       toast(err.message, 'bad')
     } finally {
@@ -4126,6 +4186,168 @@ function LearningEditor() {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+function ComposioConfigCard() {
+  const { toast } = useApp()
+  const [status, setStatus] = useState(null)
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [showKey, setShowKey] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const st = await api.composioStatus().catch(() => null)
+      if (st) setStatus(st)
+    } catch {}
+  }, [])
+
+  useEffect(() => { load() }, [load])
+
+  const handleSave = async () => {
+    const clean = apiKeyDraft.trim()
+    if (!clean) return
+    setBusy(true)
+    try {
+      await api.saveComposioKey(clean)
+      setApiKeyDraft('')
+      setShowKey(false)
+      await load()
+      toast('Composio key verified & connected', 'ok')
+    } catch (err) {
+      toast(err.message || 'Failed to save Composio key', 'bad')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    setBusy(true)
+    try {
+      await api.deleteComposioKey()
+      await load()
+      toast('Composio key removed', 'ok')
+    } catch (err) {
+      toast(err.message || 'Failed to remove Composio key', 'bad')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const isConfigured = Boolean(status?.configured || status?.has_key)
+  const isConnected = Boolean(status?.connected || status?.active)
+
+  return (
+    <div className="set-box">
+      <div className="set-box-row" style={{ alignItems: 'flex-start' }}>
+        <div className="set-row-left" style={{ alignItems: 'flex-start' }}>
+          <div className="set-row-icon-box" style={{ background: 'var(--surface-2, var(--canvas-deep))' }}>
+            <Icon name="plug" size={16} />
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="set-row-title" style={{ fontSize: '13.5px', fontWeight: 600 }}>
+                Composio Cloud Toolkits
+              </span>
+              {isConfigured ? (
+                <span className={`mod-route-tag ${isConnected ? '' : 'mod-route-tag--warn'}`} style={{ fontSize: '10.5px', padding: '1px 6px' }}>
+                  <span className={`mod-status-dot ${isConnected ? 'mod-status-dot--live' : ''}`} />
+                  {isConnected ? 'Connected' : 'Key Configured'}
+                </span>
+              ) : (
+                <span style={{ fontSize: '10.5px', padding: '1px 6px', borderRadius: 4, background: 'var(--surface-2)', color: 'var(--text-dim)' }}>
+                  Not Configured
+                </span>
+              )}
+            </div>
+            <span className="set-row-desc" style={{ fontSize: '11.5px', marginTop: 3 }}>
+              Connects Google Drive, Gmail, Slack, and cloud services for both desktop and mobile companion.
+            </span>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {isConfigured ? (
+            <>
+              <HouseButton
+                type="button"
+                className="set-btn-sm"
+                onClick={() => setShowKey(!showKey)}
+                disabled={busy}
+              >
+                <Icon name="key" size={12} />
+                <span>{showKey ? 'Hide' : 'Update Key'}</span>
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className="set-btn-icon-subtle"
+                onClick={handleDelete}
+                disabled={busy}
+                title="Disconnect Composio"
+              >
+                <Icon name="trash" size={12} />
+              </HouseButton>
+            </>
+          ) : (
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-primary"
+              onClick={() => setShowKey(true)}
+              disabled={busy}
+            >
+              <Icon name="plus" size={12} />
+              <span>Enter API Key</span>
+            </HouseButton>
+          )}
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {(!isConfigured || showKey) && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            style={{ overflow: 'hidden', borderTop: '1px solid var(--hairline)', background: 'var(--surface-2, var(--canvas-deep))' }}
+          >
+            <div style={{ padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: '12px', color: 'var(--text-dim)' }}>
+                Enter your Composio Project or User API key from <code style={{ fontSize: '11px', color: 'var(--accent)' }}>app.composio.dev/settings</code> (starts with <code>ak_</code> or <code>uak_</code>):
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <HouseInput
+                  type="password"
+                  placeholder="Paste Composio API key…"
+                  value={apiKeyDraft}
+                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleSave() }}
+                  style={{ flex: 1, fontSize: '12.5px' }}
+                />
+                <HouseButton
+                  type="button"
+                  className="set-btn-sm is-primary"
+                  onClick={handleSave}
+                  disabled={busy || !apiKeyDraft.trim()}
+                >
+                  {busy ? 'Verifying…' : 'Save & Verify'}
+                </HouseButton>
+                {showKey && isConfigured && (
+                  <HouseButton
+                    type="button"
+                    className="set-btn-sm"
+                    onClick={() => { setShowKey(false); setApiKeyDraft('') }}
+                  >
+                    Cancel
+                  </HouseButton>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   )
 }
@@ -6090,6 +6312,7 @@ const PANELS = {
   devices: Devices,
   connections: Devices,
   data: Data,
+  library: LibraryCloudStorage,
   about: About,
 }
 
@@ -6253,7 +6476,7 @@ export default function Settings() {
         </div>
 
         <div className="set-panel-frame">
-          {section !== 'usage' && section !== 'activity' && section !== 'profile' && section !== 'notifications' && section !== 'appearance' && section !== 'storage' && section !== 'configuration' && section !== 'devices' && section !== 'connections' && (
+          {section !== 'usage' && section !== 'activity' && section !== 'profile' && section !== 'notifications' && section !== 'appearance' && section !== 'storage' && section !== 'configuration' && section !== 'devices' && section !== 'connections' && section !== 'library' && (
             <h1 className="set-panel-title">
               {SECTIONS.find((s) => s.id === section)?.label}
             </h1>

@@ -238,7 +238,8 @@ export async function writeInboxJobToDrive({
   inboxJob,
   http = httpPost,
 }) {
-  if (!driveConfig || !driveConfig.inbox_folder_id) {
+  const folderId = driveConfig?.inbox_folder_id || driveConfig?.root_folder_id || 'root'
+  if (!driveConfig || (!driveConfig.inbox_folder_id && !driveConfig.root_folder_id)) {
     throw new Error('Google Drive inbox folder ID is not configured.')
   }
 
@@ -247,7 +248,7 @@ export async function writeInboxJobToDrive({
   // 1. Idempotency check: check if <id>.json already exists in inbox/
   const existing = await checkFileExists({
     composioConfig,
-    folderId: driveConfig.inbox_folder_id,
+    folderId,
     fileName,
     http,
   })
@@ -262,7 +263,7 @@ export async function writeInboxJobToDrive({
     args: {
       file_name: fileName,
       text_content: JSON.stringify(inboxJob, null, 2),
-      parent_id: driveConfig.inbox_folder_id,
+      parent_id: folderId,
     },
     http,
   })

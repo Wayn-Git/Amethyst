@@ -113,6 +113,7 @@ export default function Devices() {
 
   // Use separate phone-only keys setting (default false)
   const [useSeparateKeys, setUseSeparateKeys] = useState(false)
+  const [autoSyncKeys, setAutoSyncKeys] = useState(true)
   const [revokedModalData, setRevokedModalData] = useState(null)
 
   const [v2Pairing, setV2Pairing] = useState(null)
@@ -144,6 +145,7 @@ export default function Devices() {
       try {
         const pairingCfg = await api.getPhonePairingSettings()
         setUseSeparateKeys(Boolean(pairingCfg?.use_separate_keys))
+        setAutoSyncKeys(pairingCfg?.auto_sync_keys !== false)
       } catch {
         // ignore
       }
@@ -188,6 +190,19 @@ export default function Devices() {
       await refresh()
     } catch (err) {
       setUseSeparateKeys(!next)
+      toast(err.message || 'Failed to update setting', 'bad')
+    }
+  }
+
+  const toggleAutoSyncKeys = async () => {
+    const next = !autoSyncKeys
+    setAutoSyncKeys(next)
+    try {
+      await api.savePhonePairingSettings({ auto_sync_keys: next })
+      toast(next ? 'Automated companion key sync enabled' : 'Automated key sync disabled', 'ok')
+      await refresh()
+    } catch (err) {
+      setAutoSyncKeys(!next)
       toast(err.message || 'Failed to update setting', 'bad')
     }
   }
@@ -830,6 +845,37 @@ export default function Devices() {
 
                     <div className="conn-card">
                       <div className="conn-card-row">
+                        <div className="conn-row-left">
+                          <div className="conn-row-icon-box" aria-hidden="true">
+                            <Icon name="refresh" size={17} />
+                          </div>
+                          <div className="conn-row-text">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span className="conn-row-title">Automated companion key sync</span>
+                              <span style={{ fontSize: '10.5px', padding: '1px 6px', borderRadius: 4, background: 'var(--accent-soft)', color: 'var(--accent)', fontWeight: 600 }}>Encrypted LAN TLS</span>
+                            </div>
+                            <span className="conn-row-desc">
+                              Automatically sync LLM, Composio, and Cloud keys when PC comes online or keys change.
+                            </span>
+                          </div>
+                        </div>
+                        <motion.button
+                          type="button"
+                          className={`conn-switch ${autoSyncKeys ? 'is-on' : ''}`}
+                          onClick={toggleAutoSyncKeys}
+                          aria-pressed={autoSyncKeys}
+                          aria-label="Automated companion key sync toggle"
+                          whileTap={{ scale: 0.94 }}
+                        >
+                          <motion.span
+                            className="conn-switch-knob"
+                            animate={{ x: autoSyncKeys ? 20 : 0 }}
+                            transition={{ type: 'spring', stiffness: 500, damping: 32 }}
+                          />
+                        </motion.button>
+                      </div>
+
+                      <div className="conn-card-row" style={{ borderTop: '1px solid var(--hairline)' }}>
                         <div className="conn-row-left">
                           <div className="conn-row-icon-box" aria-hidden="true">
                             <Icon name="shield" size={17} />

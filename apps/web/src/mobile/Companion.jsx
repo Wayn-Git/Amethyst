@@ -30,10 +30,12 @@ import MobileTerminal from './views/MobileTerminal.jsx'
 import MobileQuickCapture from './modals/MobileQuickCapture.jsx'
 import MobileSpikeHarness from './views/MobileSpikeHarness.jsx'
 import { resumePendingPipelineItems, enqueueSave, loadSavedItems } from './capturePipeline.js'
-import { getSecureKey, setSecureKey } from './secureStorage.js'
+import { getSecureKey, setSecureKey, removeSecureKey } from './secureStorage.js'
 import { reconcileDriveDuplicates } from './driveSync.js'
 import { getBundle, saveBundle, validateBundle } from './bundle.js'
 import { loadConnections, saveConnections } from './connectionStatus.js'
+import { parseRecipe } from './views/recipeParser.js'
+import { consumePendingTab } from './tabNav.js'
 import './companion.css'
 
 const AppUpdates = registerPlugin('AppUpdates')
@@ -63,6 +65,41 @@ export default function Companion({ onUnpair }) {
   const [availableUpdate, setAvailableUpdate] = useState(null)
   const [updatingMobile, setUpdatingMobile] = useState(false)
   const [updateStatus, setUpdateStatus] = useState('')
+  const [navForcedHidden, setNavForcedHidden] = useState(false)
+  const [libraryOverlay, setLibraryOverlay] = useState(false)
+
+  useEffect(() => {
+    const handleHide = () => setNavForcedHidden(true)
+    const handleShow = () => setNavForcedHidden(false)
+    window.addEventListener('amethyst:nav:hide', handleHide)
+    window.addEventListener('amethyst:nav:show', handleShow)
+    return () => {
+      window.removeEventListener('amethyst:nav:hide', handleHide)
+      window.removeEventListener('amethyst:nav:show', handleShow)
+    }
+  }, [])
+
+  useEffect(() => {
+    const handleSwitchTab = (e) => {
+      const target = typeof e.detail === 'string' ? e.detail : e.detail?.tab
+      if (target) {
+        setTab(target)
+        setLibrarySubView(null)
+        setSelectedLibraryItem(null)
+      }
+    }
+    const pending = consumePendingTab()
+    if (pending) {
+      const target = typeof pending === 'string' ? pending : pending.tab
+      if (target) {
+        setTab(target)
+        setLibrarySubView(null)
+        setSelectedLibraryItem(null)
+      }
+    }
+    window.addEventListener('amethyst:switch_tab', handleSwitchTab)
+    return () => window.removeEventListener('amethyst:switch_tab', handleSwitchTab)
+  }, [])
 
   const checkMobileUpdate = useCallback(async () => {
     if (Capacitor.getPlatform() !== 'android') return null
@@ -87,6 +124,9 @@ export default function Companion({ onUnpair }) {
   }, [])
 
   useEffect(() => {
+    try {
+      window.AndroidBridge?.onAppReady?.()
+    } catch {}
     window.__openSpikeHarness = () => setSpikeHarnessOpen(true)
     window.__enqueueSave = (url, config) => enqueueSave(url, config)
     window.__resumePipeline = (config) => resumePendingPipelineItems(config)
@@ -352,6 +392,28 @@ export default function Companion({ onUnpair }) {
           conns.googleDrive = null
         }
         await saveConnections(conns)
+
+        // Ensure keys are mirrored in native SecureStorage for mobile pipeline
+        if (fresh.composio?.api_key) {
+          await setSecureKey('COMPOSIO_API_KEY', fresh.composio.api_key)
+        } else {
+          await removeSecureKey('COMPOSIO_API_KEY')
+        }
+
+        const geminiKey =
+          fresh.llm?.providers?.find((p) => p.provider === 'google' || p.provider === 'gemini')?.api_key ||
+          (fresh.llm?.provider === 'google' || fresh.llm?.provider === 'gemini' ? fresh.llm?.api_key : '') ||
+          ''
+        if (geminiKey) {
+          await setSecureKey('GEMINI_API_KEY', geminiKey)
+        } else {
+          await removeSecureKey('GEMINI_API_KEY')
+        }
+
+        const driveFolder = fresh.drive?.root_folder_id || fresh.drive?.inbox_folder_id || ''
+        if (driveFolder) {
+          await setSecureKey('SPIKE_DRIVE_FOLDER', driveFolder)
+        }
       }
     } catch {
       // Non-blocking background credential sync
@@ -417,7 +479,7 @@ export default function Companion({ onUnpair }) {
       try {
         ws = new WebSocket(wsUrl)
         ws.onopen = () => {
-          if (!stopped) setIsOnline(true)
+          if (!stopped) setConnection((prev) => prev || { status: 'connected' })
         }
         ws.onmessage = (event) => {
           if (stopped) return
@@ -572,7 +634,7 @@ export default function Companion({ onUnpair }) {
 
       {/* Main Tab Views with Smooth View Transitions */}
       <main style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-        <AnimatePresence mode="wait">
+        <AnimatePresence initial={false}>
           {tab === 'today' && (
             <MobileToday
               key="today"
@@ -591,6 +653,7 @@ export default function Companion({ onUnpair }) {
                 }
               }}
               onOpenAddWidgets={() => setAddWidgetsOpen(true)}
+              onOpenSettings={() => setSettingsOpen(true)}
               onOpenNotifications={() => setSettingsOpen(true)}
               telemetry={telemetry}
             />
@@ -618,47 +681,165 @@ export default function Companion({ onUnpair }) {
           )}
 
           {tab === 'library' && (
-            librarySubView === 'ask' ? (
-              <MobileAskLibrary
-                key="library-ask"
-                onBack={() => setLibrarySubView(null)}
-                onSelectItem={(item) => {
-                  setSelectedLibraryItem(item)
-                  setLibrarySubView('item')
-                }}
-              />
-            ) : librarySubView === 'item' ? (
-              <MobileLibraryItem
-                key={`library-item-${selectedLibraryItem?.id || 'selected'}`}
-                item={selectedLibraryItem}
-                onBack={() => {
-                  setLibrarySubView(null)
-                  setSelectedLibraryItem(null)
-                }}
-                onDeleteItem={() => {
-                  setLibrarySubView(null)
-                  setSelectedLibraryItem(null)
-                  refresh()
-                }}
-                onAskAgent={(item) => {
-                  setActiveSession({
-                    id: `temp-${Date.now()}`,
-                    title: `Discussion: ${item?.title || 'Saved Reel'}`,
-                  })
-                  setTab('agent')
-                }}
-              />
-            ) : (
+            <motion.div
+              key="library"
+              style={{ flex: 1, height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+            >
               <MobileLibrary
-                key="library-list"
                 onSelectItem={(item) => {
                   setSelectedLibraryItem(item)
                   setLibrarySubView('item')
                 }}
                 onOpenAsk={() => setLibrarySubView('ask')}
                 onOpenCapture={() => setQuickCaptureOpen(true)}
+                onOverlayChange={setLibraryOverlay}
               />
-            )
+
+              <AnimatePresence>
+                {librarySubView === 'ask' && (
+                  <motion.div
+                    key="library-ask-overlay"
+                    style={{
+                      position: 'fixed',
+                      inset: 0,
+                      zIndex: 120,
+                      background: '#F2F2F7',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      boxShadow: '-8px 0 32px rgba(0, 0, 0, 0.12)',
+                      willChange: 'transform',
+                    }}
+                    initial={{ x: '100%' }}
+                    animate={{ x: 0 }}
+                    exit={{ x: '100%' }}
+                    transition={{ type: 'spring', damping: 32, stiffness: 360, mass: 0.8 }}
+                  >
+                    <MobileAskLibrary
+                      key="library-ask"
+                      onBack={() => setLibrarySubView(null)}
+                      onSelectItem={(item) => {
+                        setSelectedLibraryItem(item)
+                        setLibrarySubView('item')
+                      }}
+                    />
+                  </motion.div>
+                )}
+
+                {librarySubView === 'item' && (
+                  <motion.div
+                    key={`library-item-overlay-${selectedLibraryItem?.id || 'selected'}`}
+                    style={{
+                      position: 'fixed',
+                      inset: 0,
+                      zIndex: 120,
+                      background: '#F2F2F7',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      boxShadow: '0 -8px 32px rgba(0, 0, 0, 0.12)',
+                      willChange: 'transform',
+                    }}
+                    initial={{ y: '100%' }}
+                    animate={{ y: 0 }}
+                    exit={{ y: '100%' }}
+                    transition={{ type: 'spring', damping: 32, stiffness: 380, mass: 0.65 }}
+                  >
+                    <MobileLibraryItem
+                      key={`library-item-${selectedLibraryItem?.id || 'selected'}`}
+                      item={selectedLibraryItem}
+                      onBack={() => {
+                        setLibrarySubView(null)
+                        setSelectedLibraryItem(null)
+                      }}
+                      onDeleteItem={() => {
+                        setLibrarySubView(null)
+                        setSelectedLibraryItem(null)
+                        refresh()
+                      }}
+                      onAskAgent={(item) => {
+                        const isRecipe = item?.kind === 'recipe' || item?.category === 'food'
+                        let recipeDetails = ''
+                        if (isRecipe) {
+                          const parsed = parseRecipe(item?.summary || item?.text_content || '', item)
+                          if (parsed.ingredients?.length) {
+                            recipeDetails += `\n**Ingredients:**\n${parsed.ingredients.map((i) => `- ${i}`).join('\n')}`
+                          }
+                          if (parsed.steps?.length) {
+                            recipeDetails += `\n\n**Steps:**\n${parsed.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
+                          }
+                        }
+
+                        const isGame = item?.kind === 'game' || item?.category === 'gaming'
+                        let gameDetails = ''
+                        if (isGame) {
+                          const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
+                          const attrs = entity.attributes || {}
+                          const platforms = attrs.platforms || attrs.platform || 'PC, PS5, Xbox'
+                          const studio = attrs.developer || attrs.studio || entity.developer || ''
+                          const genre = attrs.genre || entity.genre || item.category || ''
+                          const release = attrs.released || attrs.release_date || entity.release_date || 'TBA'
+                          const lines = []
+                          if (studio) lines.push(`**Developer/Studio:** ${studio}`)
+                          if (genre) lines.push(`**Genre:** ${genre}`)
+                          if (platforms) lines.push(`**Platforms:** ${platforms}`)
+                          if (release) lines.push(`**Release Date:** ${release}`)
+                          if (item.progress) {
+                            const statusMap = { unstarted: 'Wishlist', in_progress: 'Playing', completed: 'Played' }
+                            lines.push(`**Status:** ${statusMap[item.progress] || item.progress}`)
+                          }
+                          if (lines.length) {
+                            gameDetails = `\n**Game Info:**\n${lines.join('\n')}`
+                          }
+                        }
+
+                        const isPodcast = item?.kind === 'podcast' || item?.category === 'podcast'
+                        let podcastDetails = ''
+                        if (isPodcast) {
+                          const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
+                          const attrs = entity.attributes || {}
+                          const show = attrs.Show || entity.subtitle || item?.author || ''
+                          const ep = attrs.Episode || entity.episode || ''
+                          const len = item?.duration || attrs.Length || ''
+                          const lines = []
+                          if (show) lines.push(`**Show:** ${show}`)
+                          if (ep) lines.push(`**Episode:** ${ep}`)
+                          if (len) lines.push(`**Length:** ${len}`)
+                          if (item.progress) {
+                            const statusMap = { unstarted: 'Queue', in_progress: 'Listening', completed: 'Done' }
+                            lines.push(`**Status:** ${statusMap[item.progress] || item.progress}`)
+                          }
+                          if (lines.length) {
+                            podcastDetails = `\n**Podcast Info:**\n${lines.join('\n')}`
+                          }
+                        }
+
+                        const parts = []
+                        if (item?.url) parts.push(`**Source:** ${item.url}`)
+                        if (item?.author) parts.push(`**Creator:** ${item.author}`)
+                        if (item?.summary) parts.push(`**Summary:** ${item.summary}`)
+                        if (recipeDetails) parts.push(recipeDetails)
+                        if (gameDetails) parts.push(gameDetails)
+                        if (podcastDetails) parts.push(podcastDetails)
+                        if (item?.notes) parts.push(`**User Notes:**\n${item.notes}`)
+
+                        setActiveSession({
+                          id: `temp-${Date.now()}`,
+                          title: `Discussion: ${item?.title || 'Saved Item'}`,
+                          item,
+                          initialMessage: parts.join('\n\n'),
+                        })
+                        setLibrarySubView(null)
+                        setSelectedLibraryItem(null)
+                        setTab('agent')
+                      }}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.div>
           )}
 
           {tab === 'devices' && (
@@ -680,129 +861,144 @@ export default function Companion({ onUnpair }) {
         </AnimatePresence>
       </main>
 
-      {/* Floating Bottom Navigation Dock (Design Flow Screens 2, 3, 5, 7, 10, 11) */}
+      {/* Bottom Gradient Fade to seamlessly blend into phone navigation bar */}
       {!librarySubView && !activeSession && !pcSubView && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 96,
+            background: 'linear-gradient(180deg, rgba(242,242,247,0) 0%, rgba(242,242,247,0.85) 50%, #F2F2F7 100%)',
+            pointerEvents: 'none',
+            zIndex: 90,
+          }}
+        />
+      )}
+
+      {/* Floating Bottom Navigation Dock (Design Flow Screens 2, 3, 5, 7, 10, 11) */}
+      {!librarySubView && !activeSession && !pcSubView && !quickCaptureOpen && !addWidgetsOpen && !settingsOpen && !diagnosticsOpen && !spikeHarnessOpen && !libraryOverlay && !navForcedHidden && (
         <nav className="m-nav" aria-label="Main navigation">
           <div className="m-pill">
-          {/* Today Tab */}
-          <button
-            type="button"
-            aria-label="Today"
-            className={tab === 'today' ? 'on' : ''}
-            onClick={() => {
-              setTab('today')
-              setLibrarySubView(null)
-              setPcSubView(null)
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect width="7" height="7" x="3" y="3" rx="1" />
-              <rect width="7" height="7" x="14" y="3" rx="1" />
-              <rect width="7" height="7" x="14" y="14" rx="1" />
-              <rect width="7" height="7" x="3" y="14" rx="1" />
-            </svg>
-            {tab === 'today' && <span>Today</span>}
-          </button>
-
-          {/* Agent Tab */}
-          <button
-            type="button"
-            aria-label="Agent"
-            className={tab === 'agent' ? 'on' : ''}
-            onClick={() => {
-              setTab('agent')
-              setLibrarySubView(null)
-              setPcSubView(null)
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
-              <path d="M20 3v4" />
-              <path d="M22 5h-4" />
-            </svg>
-            {tab === 'agent' && <span>Agent</span>}
-          </button>
-
-          {/* Library Tab */}
-          <button
-            type="button"
-            aria-label="Library"
-            className={tab === 'library' ? 'on' : ''}
-            onClick={() => {
-              if (tab === 'library' && librarySubView !== null) {
+            {/* Today Tab */}
+            <button
+              type="button"
+              aria-label="Home"
+              className={tab === 'today' ? 'on' : ''}
+              onClick={() => {
+                setTab('today')
                 setLibrarySubView(null)
-                setSelectedLibraryItem(null)
-              } else {
-                setTab('library')
-              }
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 7v14" />
-              <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
-            </svg>
-            {tab === 'library' && <span>Library</span>}
-          </button>
-
-          {/* Tasks Tab */}
-          <button
-            type="button"
-            aria-label="Tasks"
-            className={tab === 'tasks' ? 'on' : ''}
-            onClick={() => {
-              setTab('tasks')
-              setLibrarySubView(null)
-              setPcSubView(null)
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10" />
-              <path d="m9 12 2 2 4-4" />
-            </svg>
-            {tab === 'tasks' && <span>Tasks</span>}
-          </button>
-
-          {/* PC Tab */}
-          <button
-            type="button"
-            aria-label="PC"
-            className={tab === 'devices' ? 'on' : ''}
-            onClick={() => {
-              if (tab === 'devices' && pcSubView !== null) {
                 setPcSubView(null)
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" />
+                <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" />
+                <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" />
+                <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />
+              </svg>
+              {tab === 'today' && <span>Home</span>}
+            </button>
+
+            {/* Agent Tab */}
+            <button
+              type="button"
+              aria-label="Agent"
+              className={tab === 'agent' ? 'on' : ''}
+              onClick={() => {
+                setTab('agent')
+                setLibrarySubView(null)
+                setPcSubView(null)
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" />
+                <path d="M18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z" />
+              </svg>
+              {tab === 'agent' && <span>Agent</span>}
+            </button>
+
+            {/* Library Tab */}
+            <button
+              type="button"
+              aria-label="Library"
+              className={tab === 'library' ? 'on' : ''}
+              onClick={() => {
+                if (tab === 'library' && librarySubView !== null) {
+                  setLibrarySubView(null)
+                  setSelectedLibraryItem(null)
+                } else {
+                  setTab('library')
+                }
+              }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 6c-2-1.5-5-2-8-2v13c3 0 6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v13" />
+              </svg>
+              {tab === 'library' && <span>Library</span>}
+            </button>
+
+            {/* Tasks Tab */}
+            <button
+              type="button"
+              aria-label="Tasks"
+              className={tab === 'tasks' ? 'on' : ''}
+              onClick={() => {
+                setTab('tasks')
+                setLibrarySubView(null)
+                setPcSubView(null)
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M8 12.5l3 3 5-6" />
+              </svg>
+              {tab === 'tasks' && <span>Tasks</span>}
+            </button>
+
+            {/* PC Tab */}
+            <button
+              type="button"
+              aria-label="Screen"
+              className={tab === 'devices' ? 'on' : ''}
+              onClick={() => {
+                if (tab === 'devices' && pcSubView !== null) {
+                  setPcSubView(null)
+                } else {
+                  setTab('devices')
+                }
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="12" rx="2" />
+                <path d="M8 20h8M12 16v4" />
+              </svg>
+              {tab === 'devices' && <span>Screen</span>}
+            </button>
+          </div>
+
+          {/* Floating Action Button (FAB) -> Send to Amethyst / Create */}
+          <motion.button
+            type="button"
+            className="m-fab"
+            aria-label="Create"
+            whileTap={{ scale: 0.88 }}
+            transition={{ type: 'spring', stiffness: 450, damping: 25 }}
+            onClick={() => {
+              if (tab === 'library') {
+                window.dispatchEvent(new CustomEvent('amethyst:library:create'))
               } else {
-                setTab('devices')
+                setQuickCaptureOpen(true)
               }
             }}
           >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect width="20" height="14" x="2" y="3" rx="2" />
-              <line x1="8" x2="16" y1="21" y2="21" />
-              <line x1="12" x2="12" y1="17" y2="21" />
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
             </svg>
-            {tab === 'devices' && <span>PC</span>}
-          </button>
-        </div>
-
-        {/* Floating Action Button (FAB) -> Send to Amethyst */}
-        <button
-          type="button"
-          className="m-fab"
-          aria-label="Send to Amethyst"
-          onClick={() => {
-            if (tab === 'library') {
-              window.dispatchEvent(new CustomEvent('amethyst:library:create'))
-            } else {
-              setQuickCaptureOpen(true)
-            }
-          }}
-        >
-          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 5v14" />
-            <path d="M5 12h14" />
-          </svg>
-        </button>
-      </nav>
+          </motion.button>
+        </nav>
       )}
 
       {/* Add Widgets Subview Modal */}

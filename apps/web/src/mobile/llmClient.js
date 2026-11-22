@@ -1,5 +1,25 @@
 import { httpPost } from './nativeHttp.js'
 import { sanitizeErrorMessage, parseRetryAfter } from './shareJob.js'
+import { safeStorage } from '../lib/storage.js'
+import {
+  GEMINI_HEALTH_STORAGE_KEY,
+  classifyGeminiError,
+  getGeminiHealth,
+  saveGeminiHealth,
+  resetGeminiHealth,
+  recordGeminiSuccess,
+  recordGeminiFailure,
+} from './geminiHealth.js'
+
+export {
+  GEMINI_HEALTH_STORAGE_KEY,
+  classifyGeminiError,
+  getGeminiHealth,
+  saveGeminiHealth,
+  resetGeminiHealth,
+  recordGeminiSuccess,
+  recordGeminiFailure,
+}
 
 /**
  * Resolve provider config from bundle.llm.
@@ -76,11 +96,84 @@ export function resolveProviderConfig(llmConfig, targetProvider = null) {
 export function getDefaultModelForProvider(provider) {
   const p = (provider || '').toLowerCase()
   if (p === 'anthropic') return 'claude-3-5-sonnet-20241022'
-  if (p === 'google' || p === 'gemini') return 'gemini-2.0-flash'
+  if (p === 'google' || p === 'gemini') return 'gemini-3.5-flash-lite'
   if (p === 'openai') return 'gpt-4o'
   if (p === 'openrouter') return 'anthropic/claude-3.5-sonnet'
   if (p === 'groq') return 'llama-3.3-70b-versatile'
   return 'default'
+}
+
+/**
+ * Returns configured providers ordered by priority (target or default first, then all fallbacks).
+ * When forLibrary is true, strictly places Google Gemini first regardless of bundle.llm.default.
+ */
+export function getOrderedProviders(llmConfig, targetProvider = null, { forLibrary = false } = {}) {
+  if (!llmConfig || typeof llmConfig !== 'object') {
+    return []
+  }
+
+  const providers = Array.isArray(llmConfig.providers) && llmConfig.providers.length > 0
+    ? llmConfig.providers
+    : (llmConfig.provider && llmConfig.api_key ? [llmConfig] : [])
+
+  const withKeys = providers
+    .map((p, idx) => ({ ...p, providerIndex: idx }))
+    .filter((p) => (p.api_key || p.apiKey) && String(p.api_key || p.apiKey).trim())
+
+  if (withKeys.length === 0) {
+    return []
+  }
+
+  // 1. Explicit target provider requested
+  if (targetProvider !== null && targetProvider !== undefined) {
+    let targetIdx = -1
+    if (typeof targetProvider === 'number') {
+      targetIdx = withKeys.findIndex((p) => p.providerIndex === targetProvider)
+    } else if (typeof targetProvider === 'string') {
+      targetIdx = withKeys.findIndex(
+        (p) => p.provider?.toLowerCase() === targetProvider.toLowerCase() ||
+               p.id?.toLowerCase() === targetProvider.toLowerCase() ||
+               p.name?.toLowerCase() === targetProvider.toLowerCase()
+      )
+    }
+    if (targetIdx >= 0) {
+      const chosen = withKeys[targetIdx]
+      return [chosen, ...withKeys.filter((_, i) => i !== targetIdx)]
+    }
+  }
+
+  // 2. Strict Gemini Precedence for Library:
+  // Google Gemini is strictly default for Library summarization, regardless of bundle.llm.default
+  if (forLibrary) {
+    const isGemini = (p) => {
+      const name = (p.provider || p.id || p.name || '').toLowerCase()
+      return name === 'google' || name === 'gemini'
+    }
+    const geminis = withKeys.filter(isGemini)
+    const others = withKeys.filter((p) => !isGemini(p))
+    if (geminis.length > 0) {
+      return [...geminis, ...others]
+    }
+  }
+
+  // 3. Default provider requested in config
+  const def = llmConfig.default
+  let defIdx = -1
+  if (typeof def === 'number' && def >= 0) {
+    defIdx = withKeys.findIndex((p) => p.providerIndex === def)
+  } else if (typeof def === 'string') {
+    defIdx = withKeys.findIndex(
+      (p) => p.provider?.toLowerCase() === def.toLowerCase() ||
+             p.id?.toLowerCase() === def.toLowerCase() ||
+             p.name?.toLowerCase() === def.toLowerCase()
+    )
+  }
+  if (defIdx >= 0) {
+    const chosen = withKeys[defIdx]
+    return [chosen, ...withKeys.filter((_, i) => i !== defIdx)]
+  }
+
+  return withKeys
 }
 
 /**
@@ -147,36 +240,13 @@ export function getAvailableModels(llmConfig) {
 }
 
 /**
- * Call the configured LLM to generate a concise summary.
- * Conforms to provider specifications:
- * - Anthropic: Messages API v2023-06-01
- * - Google Gemini: generateContent v1beta (x-goog-api-key header ONLY, NEVER in URL)
- * - OpenAI / OpenRouter / Groq / OpenAI-compatible: Chat Completions API
- *
- * Never logs, prints, or displays API keys or URLs containing keys.
+ * Execute summarization on a single active provider configuration.
  */
-export async function summarizeWithLlm({
-  llmConfig,
-  prompt,
-  text,
-  title = '',
-  url = '',
-  http = httpPost,
-  targetProvider = null,
-}) {
-  const active = resolveProviderConfig(llmConfig, targetProvider)
-
-  if (!active || !active.api_key) {
-    const err = new Error('Re-scan QR on your PC')
-    err.authError = true
-    err.source = 'llm'
-    throw err
-  }
-
+async function executeProviderSummarize(active, { prompt, text, title, url, http }) {
   const provider = active.provider
-  const model = active.model || 'claude-3-5-sonnet-20241022'
-  const apiKey = active.api_key
-  const baseUrl = active.base_url
+  const model = active.model || getDefaultModelForProvider(provider)
+  const apiKey = active.api_key || active.apiKey
+  const baseUrl = active.base_url || active.baseUrl
   const systemPrompt = prompt || 'Summarize the input concisely with key takeaways and actionable points.'
 
   let userContent = ''
@@ -231,21 +301,33 @@ export async function summarizeWithLlm({
   // 2. Google Gemini
   // IMPORTANT: Key is passed via header 'x-goog-api-key', NEVER in query parameter.
   if (provider === 'google' || provider === 'gemini') {
+    let cleanModel = (model || 'gemini-3.5-flash-lite').trim()
+    if (cleanModel.startsWith('models/')) cleanModel = cleanModel.slice(7)
+    if (cleanModel === 'gemini-2.0-flash' || cleanModel === 'gemini-2.5-flash') {
+      cleanModel = 'gemini-3.5-flash-lite'
+    }
+
+    const geminiData = {
+      system_instruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: 'user', parts: [{ text: userContent }] }],
+    }
+    if (/json/i.test(systemPrompt)) {
+      geminiData.generationConfig = { responseMimeType: 'application/json' }
+    }
+
     const res = await http({
-      url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`,
       headers: {
         'x-goog-api-key': apiKey,
       },
-      data: {
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userContent }] }],
-      },
+      data: geminiData,
     })
 
     if (res.status === 401 || res.status === 403) {
       const err = new Error('Re-scan QR on your PC')
+      err.status = res.status
       err.authError = true
-      err.source = 'llm'
+      err.source = 'gemini'
       throw err
     }
 
@@ -253,15 +335,19 @@ export async function summarizeWithLlm({
       const retryHeader = res.headers?.['retry-after'] || res.headers?.['Retry-After']
       const delayMs = parseRetryAfter(retryHeader)
       const err = new Error('Google Gemini rate limit reached (429). Retrying soon.')
+      err.status = 429
       err.isRateLimit = true
       err.retryAfterMs = delayMs
-      err.source = 'llm'
+      err.source = 'gemini'
       throw err
     }
 
     if (res.status >= 400) {
       const rawMsg = res.data?.error?.message || `Google Gemini request failed with status ${res.status}`
-      throw new Error(sanitizeErrorMessage(rawMsg))
+      const err = new Error(sanitizeErrorMessage(rawMsg))
+      err.status = res.status
+      err.source = 'gemini'
+      throw err
     }
 
     const candidate = res.data?.candidates?.[0]
@@ -280,18 +366,23 @@ export async function summarizeWithLlm({
     endpoint = 'https://api.groq.com/openai/v1/chat/completions'
   }
 
+  const openaiPayload = {
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+  }
+  if (/json/i.test(systemPrompt) && !provider.includes('groq')) {
+    openaiPayload.response_format = { type: 'json_object' }
+  }
+
   const res = await http({
     url: endpoint,
     headers: {
       Authorization: `Bearer ${apiKey}`,
     },
-    data: {
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent },
-      ],
-    },
+    data: openaiPayload,
   })
 
   if (res.status === 401 || res.status === 403) {
@@ -317,6 +408,87 @@ export async function summarizeWithLlm({
   }
 
   return res.data?.choices?.[0]?.message?.content || ''
+}
+
+/**
+ * Call the configured LLM to generate a concise summary.
+ * Conforms to provider specifications:
+ * - Anthropic: Messages API v2023-06-01
+ * - Google Gemini: generateContent v1beta (x-goog-api-key header ONLY, NEVER in URL)
+ * - OpenAI / OpenRouter / Groq / OpenAI-compatible: Chat Completions API
+ *
+ * For Library (forLibrary = true), Google Gemini is strictly default.
+ * If Gemini fails, it records the exact diagnostic (401/429/network), tracks consecutive failures,
+ * and falls back temporarily to secondary providers for the current request without switching default.
+ * If Gemini fails >= 2 times or with auth error, needsAttention is flagged so user is asked for key.
+ */
+export async function summarizeWithLlm({
+  llmConfig,
+  prompt,
+  text,
+  title = '',
+  url = '',
+  http = httpPost,
+  targetProvider = null,
+  forLibrary = true,
+}) {
+  const ordered = getOrderedProviders(llmConfig, targetProvider, { forLibrary })
+  if (ordered.length === 0) {
+    const active = resolveProviderConfig(llmConfig, targetProvider)
+    if (!active || !active.api_key) {
+      const err = new Error('Re-scan QR on your PC')
+      err.authError = true
+      err.source = 'llm'
+      throw err
+    }
+    return executeProviderSummarize(active, { prompt, text, title, url, http })
+  }
+
+  let lastError = null
+  let geminiDiagnostic = null
+
+  for (const p of ordered) {
+    const isGemini = (p.provider || '').toLowerCase() === 'google' || (p.provider || '').toLowerCase() === 'gemini'
+    try {
+      const active = {
+        provider: (p.provider || 'anthropic').toLowerCase(),
+        model: p.model || getDefaultModelForProvider(p.provider),
+        api_key: p.api_key || p.apiKey || '',
+        base_url: p.base_url || p.baseUrl || '',
+      }
+      const result = await executeProviderSummarize(active, { prompt, text, title, url, http })
+      if (isGemini) {
+        recordGeminiSuccess()
+      }
+      return result
+    } catch (err) {
+      lastError = err
+      if (isGemini) {
+        geminiDiagnostic = recordGeminiFailure(err)
+        const health = getGeminiHealth()
+        // If Gemini failed repeatedly or failed due to invalid auth, halt fallback and prompt user for key
+        if (health.needsAttention) {
+          const geminiErr = new Error(`${geminiDiagnostic.message}. ${geminiDiagnostic.remediation}`)
+          geminiErr.geminiDiagnostic = geminiDiagnostic
+          geminiErr.authError = geminiDiagnostic.isAuthError
+          geminiErr.source = 'gemini'
+          throw geminiErr
+        }
+      }
+      console.warn(`[llmClient] Provider ${p.provider} (${p.model || 'default'}) failed (${err.message}). Trying fallback provider...`)
+    }
+  }
+
+  // If Gemini failed, report exact reason and remediation
+  if (geminiDiagnostic) {
+    const err = new Error(`${geminiDiagnostic.message}. ${geminiDiagnostic.remediation}`)
+    err.geminiDiagnostic = geminiDiagnostic
+    err.authError = geminiDiagnostic.isAuthError
+    err.source = 'gemini'
+    throw err
+  }
+
+  throw (lastError || new Error('All configured LLM providers failed.'))
 }
 
 /**
@@ -572,8 +744,9 @@ export async function chatWithLlm({
 
     if (res.status === 401 || res.status === 403) {
       const err = new Error('Re-scan QR on your PC')
+      err.status = res.status
       err.authError = true
-      err.source = 'llm'
+      err.source = 'gemini'
       throw err
     }
 
@@ -581,15 +754,19 @@ export async function chatWithLlm({
       const retryHeader = res.headers?.['retry-after'] || res.headers?.['Retry-After']
       const delayMs = parseRetryAfter(retryHeader)
       const err = new Error('Google Gemini rate limit reached (429). Retrying soon.')
+      err.status = 429
       err.isRateLimit = true
       err.retryAfterMs = delayMs
-      err.source = 'llm'
+      err.source = 'gemini'
       throw err
     }
 
     if (res.status >= 400) {
       const rawMsg = res.data?.error?.message || `Google Gemini request failed with status ${res.status}`
-      throw new Error(sanitizeErrorMessage(rawMsg))
+      const err = new Error(sanitizeErrorMessage(rawMsg))
+      err.status = res.status
+      err.source = 'gemini'
+      throw err
     }
 
     const candidate = res.data?.candidates?.[0]

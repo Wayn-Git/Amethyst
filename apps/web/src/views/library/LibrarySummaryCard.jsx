@@ -17,6 +17,10 @@ function mapErrorMessage(err) {
     }
   }
   if (
+    s.includes('no model') ||
+    s.includes('not configured') ||
+    s.includes('no provider') ||
+    s.includes('gemini api key') ||
     s.includes('api_key') ||
     s.includes('api key') ||
     s.includes('auth') ||
@@ -27,7 +31,7 @@ function mapErrorMessage(err) {
     s.includes('credit')
   ) {
     return {
-      reason: 'Invalid, missing API key, or quota exhausted on the AI provider.',
+      reason: 'No model configured for Library. Configure Gemini 3.5 Flash Lite (default for Library only) to enable automatic synthesis.',
       type: 'auth',
     }
   }
@@ -61,13 +65,13 @@ function mapErrorMessage(err) {
  * 2. details: Structured list of labeled items (Setup:, Teased moments:, etc.)
  *    rendered with bold labels, not crammed into a single blob.
  */
-export function extractSummaryTldrAndDetails(rawText) {
-  if (!rawText) return { tldr: '', detailItems: [] }
-  const text = String(rawText).trim()
+export function extractSummaryTldrAndDetails(rawText, explicitTakeaways = []) {
+  if (!rawText && (!explicitTakeaways || explicitTakeaways.length === 0)) {
+    return { tldr: '', detailItems: [] }
+  }
+  const text = String(rawText || '').trim()
 
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
-  if (lines.length === 0) return { tldr: '', detailItems: [] }
-
   let tldr = ''
   const detailItems = []
 
@@ -113,11 +117,38 @@ export function extractSummaryTldrAndDetails(rawText) {
     tldr = first.label ? `${first.label} ${first.text}` : first.text
   }
 
-  return { tldr, detailItems }
+  // Clean TL;DR of redundant prefixes
+  tldr = tldr.replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
+
+  // Incorporate explicit takeaways if passed and not already present
+  if (Array.isArray(explicitTakeaways) && explicitTakeaways.length > 0) {
+    for (const t of explicitTakeaways) {
+      const cleanT = String(t || '').trim()
+      if (cleanT && !detailItems.some((d) => (d.text || '').toLowerCase().includes(cleanT.toLowerCase()))) {
+        const labeled = cleanT.match(/^[-*•]?\s*\*\*([^*:]+:?)\*\*\s*(.*)$/)
+        if (labeled) {
+          detailItems.push({ label: labeled[1], text: labeled[2] })
+        } else {
+          detailItems.push({ label: null, text: cleanT.replace(/^[-*•]\s*/, '') })
+        }
+      }
+    }
+  }
+
+  // Deduplicate detailItems against tldr: never show the exact same sentence twice!
+  const normTldr = tldr.toLowerCase().trim()
+  const cleanDetails = detailItems.filter((item) => {
+    const itemText = (item.text || '').toLowerCase().replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
+    const fullText = (item.label ? `${item.label} ${item.text}` : item.text).toLowerCase().replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
+    return itemText !== normTldr && fullText !== normTldr
+  })
+
+  return { tldr, detailItems: cleanDetails }
 }
 
 export default function LibrarySummaryCard({
   summaryText,
+  takeaways = [],
   isEnriching = false,
   enrichError = null,
   enrichmentModel = null,
@@ -174,30 +205,22 @@ export default function LibrarySummaryCard({
   }, [showMenu, showErrorMenu])
 
   const { tldr, detailItems } = useMemo(
-    () => extractSummaryTldrAndDetails(summaryText),
-    [summaryText]
+    () => extractSummaryTldrAndDetails(summaryText, takeaways),
+    [summaryText, takeaways]
   )
 
   const errorInfo = useMemo(() => mapErrorMessage(enrichError), [enrichError])
 
-  // Working free model selection
+  // Working default model selection strictly for Library
   const workingFreeModel = useMemo(() => {
-    if (!availableModels || availableModels.length === 0) {
-      return { provider: 'openrouter', model: 'cohere/north-mini-code:free', label: 'Cohere North Mini (Free)' }
-    }
-    const cohere = availableModels.find((m) => m.model === 'cohere/north-mini-code:free')
-    if (cohere) return cohere
-    const orFree = availableModels.find((m) => m.provider === 'openrouter' && (m.model.includes('free') || m.model.includes('cohere')))
-    if (orFree) return orFree
-    const anyFree = availableModels.find((m) => m.model.includes('free'))
-    if (anyFree) return anyFree
-    return availableModels[0]
+    const geminiLite = availableModels?.find((m) => m.model === 'gemini-3.5-flash-lite')
+    if (geminiLite) return geminiLite
+    return { provider: 'google', model: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' }
   }, [availableModels])
 
   const canSwitchToFree = Boolean(
     workingFreeModel &&
-    configuredModel !== workingFreeModel.model &&
-    !String(configuredModel || '').includes('north-mini-code')
+    configuredModel !== 'gemini-3.5-flash-lite'
   )
 
   // Is configured model different from the model that generated this summary?
@@ -390,11 +413,11 @@ export default function LibrarySummaryCard({
                 onClick={() => handleSelectModel(workingFreeModel)}
                 disabled={isEnriching || Boolean(testingModel)}
                 icon={<Icon name="spark" size={13} />}
-                title={`Switch to verified free model ${formatModelDisplayName(workingFreeModel.model)}`}
+                title={`Switch to default library model ${formatModelDisplayName(workingFreeModel.model)}`}
               >
                 {testingModel === workingFreeModel.model
-                  ? 'Testing Free Model...'
-                  : `Try with ${formatModelDisplayName(workingFreeModel.model)}`}
+                  ? 'Testing Gemini 3.5 Flash Lite...'
+                  : 'Use Gemini 3.5 Flash Lite'}
               </AppButton>
             )}
 
@@ -479,7 +502,7 @@ export default function LibrarySummaryCard({
                 onClick={() => setShowDetails((v) => !v)}
                 aria-expanded={showDetails}
               >
-                <span>{showDetails ? 'Hide details' : 'Show details'}</span>
+                <span>{showDetails ? 'Hide details' : `Key takeaways (${detailItems.length})`}</span>
                 <span className="lib-summary-chevron-icon">
                   <Icon name="chevron-down" size={12} />
                 </span>

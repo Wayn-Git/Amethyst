@@ -12,14 +12,17 @@ from pydantic import BaseModel
 from backend.pairing.config import (
     clear_phone_composio_config,
     clear_phone_llm_config,
+    get_auto_sync_keys,
     get_phone_composio_config,
     get_phone_llm_config,
     get_use_separate_keys,
+    set_auto_sync_keys,
     set_phone_composio_config,
     set_phone_llm_config,
     set_use_separate_keys,
 )
 from backend.pairing.service import pairing_service
+from backend.remote.router import notify_credentials_updated
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +33,8 @@ pairing_settings_router = APIRouter(prefix="/api/settings/phone-pairing", tags=[
 
 
 class PhonePairingSettingsRequest(BaseModel):
-    use_separate_keys: bool
+    use_separate_keys: bool | None = None
+    auto_sync_keys: bool | None = None
 
 
 class PhoneLLMConfigRequest(BaseModel):
@@ -167,6 +171,7 @@ def update_phone_llm_settings(body: PhoneLLMConfigRequest) -> dict[str, Any]:
             model=body.model,
             api_key=body.api_key,
         )
+        notify_credentials_updated()
         return {
             "ok": True,
             "provider": cfg["provider"],
@@ -182,6 +187,7 @@ def update_phone_llm_settings(body: PhoneLLMConfigRequest) -> dict[str, Any]:
 def delete_phone_llm_settings() -> dict[str, Any]:
     """Clear phone-only LLM configuration and key."""
     clear_phone_llm_config()
+    notify_credentials_updated()
     return {"ok": True}
 
 
@@ -210,6 +216,7 @@ def update_phone_composio_settings(body: PhoneComposioConfigRequest) -> dict[str
             api_key=api_key,
             user_id=user_id,
         )
+        notify_credentials_updated()
         return {
             "ok": True,
             "user_id": cfg["user_id"],
@@ -226,6 +233,7 @@ def update_phone_composio_settings(body: PhoneComposioConfigRequest) -> dict[str
 def delete_phone_composio_settings() -> dict[str, Any]:
     """Clear phone-only Composio configuration and credentials."""
     clear_phone_composio_config()
+    notify_credentials_updated()
     return {"ok": True}
 
 
@@ -235,12 +243,24 @@ def delete_phone_composio_settings() -> dict[str, Any]:
 @pairing_settings_router.get("")
 def get_phone_pairing_settings() -> dict[str, Any]:
     """Get phone pairing configuration."""
-    return {"use_separate_keys": get_use_separate_keys()}
+    return {
+        "use_separate_keys": get_use_separate_keys(),
+        "auto_sync_keys": get_auto_sync_keys(),
+    }
 
 
 @pairing_settings_router.post("")
 def update_phone_pairing_settings(body: PhonePairingSettingsRequest) -> dict[str, Any]:
     """Update phone pairing configuration."""
-    val = set_use_separate_keys(body.use_separate_keys)
-    return {"ok": True, "use_separate_keys": val}
+    res = {}
+    if body.use_separate_keys is not None:
+        res["use_separate_keys"] = set_use_separate_keys(body.use_separate_keys)
+    else:
+        res["use_separate_keys"] = get_use_separate_keys()
+    if body.auto_sync_keys is not None:
+        res["auto_sync_keys"] = set_auto_sync_keys(body.auto_sync_keys)
+    else:
+        res["auto_sync_keys"] = get_auto_sync_keys()
+    notify_credentials_updated()
+    return {"ok": True, **res}
 

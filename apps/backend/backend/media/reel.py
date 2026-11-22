@@ -75,6 +75,9 @@ class Reel:
     video_path: Path | None
     slide_urls: list[str] = field(default_factory=list)
     direct_video_url: str | None = None
+    hashtags: list[str] = field(default_factory=list)
+    tagged_location: str | None = None
+    pinned_comment: str | None = None
 
     @property
     def has_text(self) -> bool:
@@ -82,7 +85,13 @@ class Reel:
 
 
 def is_reel_url(url: str | None) -> bool:
-    return bool(PERMALINK.match((url or "").strip()))
+    if not url:
+        return False
+    clean = str(url).strip()
+    if not clean.startswith("http://") and not clean.startswith("https://"):
+        clean = "https://" + clean.lstrip("/")
+    base = clean.split("?")[0].split("#")[0]
+    return bool(PERMALINK.match(base))
 
 
 def yt_dlp_missing() -> str | None:
@@ -240,6 +249,28 @@ def _to_reel(
 
     title = _title_from(caption) or raw_title or "an Instagram post"
     duration = info.get("duration") or (raw_info.get("duration") if raw_info else None)
+
+    # Extract hashtags, location and pinned comment
+    raw_tags = (info.get("tags") if info else None) or (raw_info.get("tags") if raw_info else None) or []
+    extracted_hashtags = [t.lstrip("#") for t in raw_tags if isinstance(t, str)]
+    if not extracted_hashtags and caption:
+        extracted_hashtags = re.findall(r"#([a-zA-Z0-9_\u00c0-\u017e]+)", caption)
+
+    loc = (info.get("location") if info else None) or (raw_info.get("location") if raw_info else None)
+    tagged_location = loc.get("name") if isinstance(loc, dict) else (str(loc) if loc else None)
+
+    comments = (info.get("comments") if info else None) or (raw_info.get("comments") if raw_info else None) or []
+    pinned_comment = None
+    if comments and isinstance(comments, list):
+        for c in comments:
+            if isinstance(c, dict) and (c.get("is_pinned") or c.get("pinned")):
+                pinned_comment = c.get("text") or c.get("comment")
+                break
+        if not pinned_comment and comments:
+            top = comments[0]
+            if isinstance(top, dict):
+                pinned_comment = top.get("text") or top.get("comment")
+
     return Reel(
         url=info.get("webpage_url") or (raw_info.get("webpage_url") if raw_info else None) or url,
         title=title[:400],
@@ -250,6 +281,9 @@ def _to_reel(
         video_path=video,
         slide_urls=slide_urls,
         direct_video_url=direct_video_url,
+        hashtags=extracted_hashtags,
+        tagged_location=tagged_location,
+        pinned_comment=pinned_comment,
     )
 
 
@@ -348,6 +382,111 @@ def _fetch_blocking(url: str, dest: Path | None, opts: dict[str, Any]) -> Reel:
     return _to_reel(url, picked, raw_info, video_path)
 
 
+def _fetch_embed_fallback(url: str, dest: Path | None = None) -> Reel:
+    """Fallback extractor using Instagram's public captioned embed endpoint."""
+    import html
+    import json
+    import urllib.request
+
+    clean = url.strip()
+    if not clean.startswith("http://") and not clean.startswith("https://"):
+        clean = "https://" + clean.lstrip("/")
+
+    base = clean.split("?")[0].split("#")[0]
+    m = re.search(r"/(?:reel|reels|p|tv|share)(?:/(?:reel|p|tv))?/([A-Za-z0-9_-]+)", base)
+    if not m:
+        raise ReelError("Could not parse Instagram shortcode")
+    shortcode = m.group(1)
+    embed_url = f"https://www.instagram.com/p/{shortcode}/embed/captioned/"
+
+    req = urllib.request.Request(
+        embed_url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) "
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            content = resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        raise ReelError(f"Instagram embed could not be reached: {exc}") from exc
+
+    caption = ""
+    m_cap = re.search(
+        r'"edge_media_to_caption":\s*\{"edges":\s*\[\{"node":\s*\{"text":\s*"(.*?)"\}\}\]',
+        content,
+    )
+    if m_cap:
+        try:
+            caption = json.loads('"' + m_cap.group(1) + '"')
+        except Exception:
+            caption = m_cap.group(1)
+
+    if not caption:
+        m_div = re.search(r'<div class="Caption">(.*?)</div>', content, re.DOTALL)
+        if m_div:
+            c_text = re.sub(r"<[^>]+>", " ", m_div.group(1))
+            caption = html.unescape(c_text).strip()
+
+    author = ""
+    m_user = re.search(r'class="CaptionUsername"[^>]*>([^<]+)</a>', content)
+    if m_user:
+        author = m_user.group(1).strip()
+    if not author:
+        m_owner = re.search(r'"owner":\s*\{[^}]*"username":\s*"([^"]+)"', content)
+        if m_owner:
+            author = m_owner.group(1).strip()
+
+    thumb = ""
+    m_thumb = re.search(r'"display_url":\s*"([^"]+)"', content)
+    if m_thumb:
+        thumb = m_thumb.group(1).replace(r"\u0026", "&").replace(r"\/", "/")
+    else:
+        m_img = re.search(r'<img [^>]*class="EmbeddedMediaImage"[^>]*src="([^"]+)"', content)
+        if m_img:
+            thumb = html.unescape(m_img.group(1))
+
+    video_url = ""
+    m_video = re.search(r'"video_url":\s*"([^"]+)"', content)
+    if m_video:
+        video_url = m_video.group(1).replace(r"\u0026", "&").replace(r"\/", "/")
+
+    clean_caption = caption.strip()
+    if author and clean_caption.lower().startswith(author.lower()):
+        clean_caption = clean_caption[len(author) :].strip()
+
+    first_line = clean_caption.splitlines()[0].strip() if clean_caption else f"Instagram Reel {shortcode}"
+    title = (
+        first_line[:90]
+        if len(first_line) <= 90
+        else first_line[:87].rsplit(" ", 1)[0] + "…"
+    )
+
+    if dest is not None and thumb:
+        try:
+            t_req = urllib.request.Request(thumb, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(t_req, timeout=12) as t_resp:
+                dest.write_bytes(t_resp.read())
+        except Exception as exc:
+            log.debug("downloading fallback thumbnail failed: %s", exc)
+
+    return Reel(
+        url=f"https://www.instagram.com/reel/{shortcode}/",
+        title=title or f"Instagram Reel {shortcode}",
+        caption=clean_caption,
+        author=author,
+        duration=None,
+        thumbnail_url=thumb or None,
+        video_path=None,
+        direct_video_url=video_url or None,
+        hashtags=re.findall(r"#(\w+)", clean_caption),
+    )
+
+
 async def fetch_reel(
     url: str,
     dest: Path | None = None,
@@ -358,19 +497,28 @@ async def fetch_reel(
 ) -> Reel:
     """Open a permalink. `dest` None means metadata only, no download.
 
-    yt-dlp is synchronous and does real network work, so it runs in a thread --
-    blocking the loop here would stall the drain, the reminder loop and any turn
-    that happens to be streaming.
+    Tries yt-dlp first; if yt-dlp encounters errors or is missing, seamlessly
+    falls back to Instagram's public captioned embed extraction.
     """
-    if reason := yt_dlp_missing():
-        raise ReelError(reason)
-    if not is_reel_url(url):
+    clean_url = url.strip()
+    if not clean_url.startswith("http://") and not clean_url.startswith("https://"):
+        clean_url = "https://" + clean_url.lstrip("/")
+
+    if not is_reel_url(clean_url):
         raise ReelError("that is not an Instagram post or reel link")
 
-    opts = _options(dest, cookies_from_browser, cookie_file)
+    if not yt_dlp_missing():
+        opts = _options(dest, cookies_from_browser, cookie_file)
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(_fetch_blocking, clean_url, dest, opts), timeout=timeout
+            )
+        except Exception as exc:
+            log.info("yt-dlp extraction failed for %s (%s); trying captioned embed", clean_url, exc)
+
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_fetch_blocking, url, dest, opts), timeout=timeout
+            asyncio.to_thread(_fetch_embed_fallback, clean_url, dest), timeout=timeout
         )
-    except TimeoutError as exc:
-        raise ReelError(f"Instagram did not answer within {int(timeout)} seconds") from exc
+    except Exception as exc:
+        raise ReelError(f"Instagram did not answer: {exc}") from exc

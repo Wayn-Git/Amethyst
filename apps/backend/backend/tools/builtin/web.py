@@ -225,6 +225,24 @@ async def extract_page(args: dict[str, Any], _: ToolContext) -> ToolResult:
     if not query:
         return ToolResult.error("extract_page needs a query to find relevant sections")
 
+    from backend.media.reel import fetch_reel, is_reel_url
+    if is_reel_url(url):
+        try:
+            reel = await fetch_reel(url)
+            text = f"Title: {reel.title}\nAuthor: {reel.author}\nCaption:\n{reel.caption}"
+            if reel.hashtags:
+                text += f"\nTags: {', '.join(reel.hashtags)}"
+            from backend.web.extractor import extract_relevant_passages
+            passages = extract_relevant_passages(text, query=query, max_passages=3)
+            if passages:
+                lines = [f"### Relevant passages from Instagram [{reel.title}]({url}):\n"]
+                for heading, p_text, _ in passages:
+                    lines.append(f"#### {heading}\n{p_text}\n")
+                return ToolResult.ok("\n".join(lines))
+            return ToolResult.ok(f"### Instagram Reel: {reel.title}\n{text}")
+        except Exception as exc:
+            log.debug("fetch_reel failed in extract_page: %s", exc)
+
     try:
         page = await fetch_readable(url)
     except UnsafeURL as exc:
@@ -348,6 +366,27 @@ async def fetch_url(args: dict[str, Any], _: ToolContext) -> ToolResult:
         or args.get("q")
         or ""
     ).strip()
+
+    from backend.media.reel import fetch_reel, is_reel_url
+    if is_reel_url(url):
+        try:
+            reel = await fetch_reel(url)
+            text = f"### {reel.title}\n**Author**: {reel.author or 'Unknown'}\n**URL**: {reel.url}\n\n{reel.caption}"
+            if reel.hashtags:
+                text += f"\n\n**Tags**: {', '.join('#' + h for h in reel.hashtags)}"
+            if reel.direct_video_url:
+                text += f"\n\n**Video Stream**: {reel.direct_video_url}"
+            if query:
+                from backend.web.extractor import extract_relevant_passages
+                passages = extract_relevant_passages(text, query=query, max_passages=3)
+                if passages:
+                    lines = [f"### Passages from [{url}]({url}) matching '{query}':\n"]
+                    for heading, p_text, _ in passages:
+                        lines.append(f"#### {heading}\n{p_text}\n")
+                    return ToolResult.ok("\n".join(lines))
+            return ToolResult.ok(text)
+        except Exception as exc:
+            log.debug("fetch_reel failed in fetch_url: %s", exc)
 
     # 1. Try Firecrawl REST API scrape if configured with API key
     firecrawl_rest_result = await _fetch_via_firecrawl_rest(url)

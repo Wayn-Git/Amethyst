@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {
   extractInstagramShortcode,
   parseInstagramEmbedHtml,
+  parseInstagramOgHtml,
+  decodeHtmlEntities,
   extractInstagramTier1,
 } from '../src/mobile/instagramExtractor.js'
 
@@ -126,4 +128,58 @@ test('Instagram Extractor: extractInstagramTier1 Mock HTTP', async () => {
   assert.equal(result.videoUrl, 'https://cdn.instagram.com/v/test.mp4')
   assert.equal(result.music.songName, 'Original audio')
 })
+
+test('Instagram Extractor: Parse OpenGraph HTML Fallback', () => {
+  const fakeOgHtml = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta property="og:title" content="&#x1d617;&#x1d622;&#x1d633;&#x1d62a; &#x1d634;&#x1d629;&#x1d622;&#x1d629; on Instagram: &quot;&#x1f60b;&#x1f60b; #viral&quot;" />
+        <meta property="og:image" content="https://scontent.cdninstagram.com/v/test_thumb.jpg?stp=cmp&amp;oh=123" />
+        <meta property="og:url" content="https://www.instagram.com/parishahhh__/reel/Df2Bw7zomYc/" />
+        <meta property="og:description" content="4,390 likes, 103 comments - parishahhh__ on November 17, 2026: &quot;&#x1f60b;&#x1f60b; #viral&quot;." />
+      </head>
+    </html>
+  `
+
+  const result = parseInstagramOgHtml(fakeOgHtml, 'Df2Bw7zomYc')
+  assert.equal(result.status, 'ready')
+  assert.equal(result.shortcode, 'Df2Bw7zomYc')
+  assert.equal(result.owner.username, 'parishahhh__')
+  assert.equal(result.caption, '😋😋 #viral')
+  assert.equal(result.thumbnailUrl, 'https://scontent.cdninstagram.com/v/test_thumb.jpg?stp=cmp&oh=123')
+  assert.equal(result.isVideo, true)
+})
+
+test('Instagram Extractor: extractInstagramTier1 automatically falls back to OpenGraph bot crawl', async () => {
+  const mockHttp = async ({ url, headers }) => {
+    if (url.includes('/embed/captioned/')) {
+      // Unauthenticated embed returns contextJSON: null
+      return {
+        status: 200,
+        data: `<html><script>s.handle({"require": [[["PolarisEmbedContext"], "setContext", [], [{"contextJSON": null}]]]});</script></html>`,
+      }
+    }
+    if (url.includes('/reel/Df2Bw7zomYc/')) {
+      assert.ok(headers['User-Agent'].includes('facebookexternalhit'))
+      return {
+        status: 200,
+        data: `<html>
+          <meta property="og:image" content="https://scontent.cdninstagram.com/v/fallback_thumb.jpg" />
+          <meta property="og:title" content="Creator on Instagram: &quot;Awesome Recipe&quot;" />
+          <meta property="og:url" content="https://www.instagram.com/chef_john/reel/Df2Bw7zomYc/" />
+          <meta property="og:description" content="500 likes - chef_john on Date: &quot;Awesome Recipe&quot;." />
+        </html>`,
+      }
+    }
+    throw new Error('Unexpected URL: ' + url)
+  }
+
+  const result = await extractInstagramTier1('https://www.instagram.com/reel/Df2Bw7zomYc/', { http: mockHttp })
+  assert.equal(result.status, 'ready')
+  assert.equal(result.owner.username, 'chef_john')
+  assert.equal(result.caption, 'Awesome Recipe')
+  assert.equal(result.thumbnailUrl, 'https://scontent.cdninstagram.com/v/fallback_thumb.jpg')
+})
+
 

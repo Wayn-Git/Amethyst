@@ -10,6 +10,7 @@ detection, and optional Microsoft To Do mirroring.
 | Layer | Path |
 |---|---|
 | View | `frontend/src/views/Tasks.jsx`, `frontend/src/views/tasks.css` |
+| Mobile View | `frontend/src/mobile/views/MobileTasks.jsx`, `frontend/src/mobile/views/mobileTasks.css` |
 | Client | `frontend/src/api.js` → `api.tasks`, `api.taskBuckets`, `api.createTask`, `api.updateTask`, `api.deleteTask`, `api.syncTasks` |
 | Routes | `backend/api/main.py` `/api/tasks*`, `/api/task-lists*` |
 | Service | `backend/tasks/service.py` |
@@ -68,6 +69,7 @@ flowchart LR
 
 - `my_day` — tasks explicitly added to today.
 - `important` — high priority.
+- `planned` — tasks with deadlines or scheduled dates.
 - `missed` — past due and not completed.
 - `all` — open tasks.
 - `completed` — done or cancelled, presented separately.

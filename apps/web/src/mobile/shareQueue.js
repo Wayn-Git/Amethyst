@@ -8,10 +8,18 @@ import {
   formatSummaryMarkdown,
   formatInboxJob,
   sanitizeErrorMessage,
+  isInstagramUrl,
+  normalizeUrl,
+  extractUrl,
   DEFAULT_MAX_ARTICLE_CHARS,
 } from './shareJob.js'
 import { summarizeWithLlm, resolveProviderConfig } from './llmClient.js'
 import { writeSummaryToDrive, writeInboxJobToDrive } from './composioClient.js'
+import { extractInstagramTier1, extractInstagramShortcode } from './instagramExtractor.js'
+import { generate240pxWebp, loadSavedItems, persistSavedItems } from './capturePipeline.js'
+import { syncItemsBatchToDrive, deleteItemFromDrive, computeItemHash, getTargetDriveFolder } from './driveSync.js'
+import { getSecureKey } from './secureStorage.js'
+import { isTombstoned, clearTombstone } from './tombstones.js'
 
 export const SHARE_QUEUE_STORAGE_KEY = 'amethyst.mobile.share_queue'
 
@@ -38,6 +46,34 @@ function notifySubscribers() {
   }
 }
 
+const COMPLETED_TTL_MS = 8000
+
+export function pruneCompletedJobs() {
+  const now = Date.now()
+  queueState = queueState.filter((j) => {
+    if (j.state !== 'completed') return true
+    const completedAt = j.completedAt ? new Date(j.completedAt).getTime() : new Date(j.updatedAt || 0).getTime()
+    return now - completedAt < COMPLETED_TTL_MS
+  })
+}
+
+function markJobCompleted(job, progress) {
+  job.state = 'completed'
+  job.completedAt = new Date().toISOString()
+  job.progress = progress || 'Saved to Library'
+  job.error = null
+  job.authError = false
+  job.authSource = null
+  job.updatedAt = new Date().toISOString()
+  persistQueue()
+  notifySubscribers()
+  setTimeout(() => {
+    pruneCompletedJobs()
+    persistQueue()
+    notifySubscribers()
+  }, COMPLETED_TTL_MS)
+}
+
 /**
  * Load queue from persistent storage.
  */
@@ -54,6 +90,7 @@ export function loadPersistedQueue() {
           }
           return { ...job }
         })
+        pruneCompletedJobs()
         queueLoaded = true
         return queueState
       }
@@ -125,23 +162,33 @@ export async function enqueueShare(sharedText, { autoProcess = true } = {}) {
     loadPersistedQueue()
   }
 
+  pruneCompletedJobs()
+
   const rawText = sharedText.trim()
   const id = buildJobId(rawText)
   const routed = routeJob(rawText)
+
+  clearTombstone(id, routed.targetUrl || rawText)
 
   // 1. Deduplication check
   const existingIndex = queueState.findIndex((j) => j.id === id)
   if (existingIndex >= 0) {
     const existing = queueState[existingIndex]
-    // If completed or currently active, return existing without re-triggering
-    if (existing.state === 'completed' || existing.state === 'processing') {
+    // If currently active, return existing without re-triggering
+    if (existing.state === 'processing' || existing.state === 'queued') {
       return existing
     }
-    // If previously failed, reset to queued so it can retry
+    if (existing.state === 'completed') {
+      const completedAt = existing.completedAt ? new Date(existing.completedAt).getTime() : new Date(existing.updatedAt || 0).getTime()
+      if (Date.now() - completedAt < COMPLETED_TTL_MS) {
+        return existing
+      }
+    }
+    // If previously failed or stale completed, reset to queued so it can retry/re-process
     const updated = {
       ...existing,
       state: 'queued',
-      progress: 'Retrying shared content…',
+      progress: 'Processing shared content…',
       nextRetryAt: 0,
       updatedAt: new Date().toISOString(),
     }
@@ -284,6 +331,142 @@ function updateJobProgress(id, progress) {
 }
 
 /**
+ * Summarize an Instagram item using configured LLM bundle.
+ */
+export async function summarizeInstagramItem(item, bundle, updateProgress, httpClient = httpPost) {
+  if (!bundle?.llm || !item) return item
+  const activeLlm = resolveProviderConfig(bundle.llm)
+  if (!activeLlm?.api_key) return item
+
+  updateProgress?.('Writing summary and tags…')
+
+  const musicInfo = item.music ? `Audio: ${item.music.songName || ''} by ${item.music.artistName || ''}` : ''
+  const creatorInfo = item.owner || item.author ? `Creator: @${item.owner || item.author}` : ''
+  const captionText = (item.caption || item.notes || '').trim()
+
+  const promptText = [
+    `Title: ${item.title || 'Instagram Reel'}`,
+    creatorInfo,
+    musicInfo,
+    `Post URL: ${item.url || ''}`,
+    `Caption / Description:`,
+    captionText || 'No caption provided.',
+  ].filter(Boolean).join('\n')
+
+  const systemInstruction = `You are an expert AI content curator and knowledge analyst for Amethyst Library.
+Analyze this Instagram Reel / video thoroughly from the title, creator, audio, and caption/transcript.
+Extract deep, actionable knowledge into structured JSON.
+
+CRITICAL INSTRUCTIONS FOR PRINCIPLES, RULES, STEPS, OR LAWS:
+If this video describes rules, laws, principles, steps, tools, tips, recipes, or mental models (e.g. "Laws of UX", "3 Rules for Clean Code", "Top 5 Tools"):
+1. Set "layout_type":
+   - "principles" for design laws, UX laws, cognitive biases, mental models, guidelines, dos/don'ts.
+   - "steps" for tutorials, workflows, recipes, procedures.
+   - "resources" for apps, websites, tools, books, gear recommendations.
+   - "takeaways" for general advice, observations, or reflections.
+2. Exhaustively extract ALL enumerated items into the "items" array. DO NOT cap or truncate at 3-4 items. If there are 7 or 10 laws of UX mentioned, extract all 7 or 10!
+3. For each item provide:
+   - "label": The concise name of the law, rule, step, or tool (e.g. "Jakob's Law", "Fitts's Law", "Step 1: Wireframe").
+   - "detail": A clear, informative 1-2 sentence explanation of what it is, how it works, and why it matters.
+   - "badge": Optional category or tag (e.g. "Mental Models", "Motor Skills", "01").
+
+Return ONLY valid JSON matching this exact structure:
+{
+  "title": "Precise informative title (e.g. '7 Essential Laws of UX for Designers')",
+  "layout_type": "principles" | "steps" | "resources" | "takeaways",
+  "summary": "Crisp 2-3 sentence executive overview explaining the core premise and value of the content.",
+  "items": [
+    {
+      "label": "Law / Step / Tool Name",
+      "detail": "Actionable explanation or guideline",
+      "badge": "Category or Number"
+    }
+  ],
+  "key_points": [
+    "High-impact takeaway or summary insight 1",
+    "High-impact takeaway or summary insight 2",
+    "High-impact takeaway or summary insight 3"
+  ],
+  "tags": ["#tag1", "#tag2", "#tag3"]
+}`
+
+  try {
+    const rawOutput = await summarizeWithLlm({
+      llmConfig: bundle.llm,
+      prompt: systemInstruction,
+      text: promptText,
+      title: item.title,
+      url: item.url,
+      http: httpClient,
+    })
+
+    if (rawOutput && rawOutput.trim()) {
+      let parsed = null
+      const clean = rawOutput.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim()
+      const jsonMatch = clean.match(/\{[\s\S]*\}/)
+      if (jsonMatch) {
+        try {
+          parsed = JSON.parse(jsonMatch[0])
+        } catch {}
+      }
+
+      // Safe clean summary: NEVER allow raw JSON braces or code syntax to leak into visible text
+      let summary = parsed?.summary || parsed?.tldr || ''
+      if (!summary && clean) {
+        const sumMatch = clean.match(/"summary"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/i)
+        if (sumMatch && sumMatch[1]) {
+          summary = sumMatch[1].replace(/\\"/g, '"').replace(/\\n/g, ' ')
+        } else {
+          summary = clean
+            .replace(/^\s*\{[\s\S]*?"(?:summary|description|tldr)"\s*:\s*"([^"]+)"[\s\S]*$/i, '$1')
+            .replace(/[{}"\\]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 300)
+        }
+      }
+
+      const structuredItems = Array.isArray(parsed?.items)
+        ? parsed.items.filter((it) => it && (it.label || it.name || it.detail || it.description))
+        : []
+      const keyPoints = Array.isArray(parsed?.key_points)
+        ? parsed.key_points.filter(Boolean)
+        : (Array.isArray(parsed?.takeaways) ? parsed.takeaways.filter(Boolean) : [])
+      const layoutType = parsed?.layout_type || (structuredItems.length > 0 ? 'principles' : 'takeaways')
+      const refinedTitle = parsed?.title && parsed.title.length > 5 && !item.title?.includes(parsed.title)
+        ? parsed.title
+        : item.title
+
+      const extraTags = Array.isArray(parsed?.tags)
+        ? parsed.tags.map((t) => (t.startsWith('#') ? t.toLowerCase() : `#${t.toLowerCase()}`))
+        : []
+
+      const combinedTags = Array.from(new Set([...(item.tags || ['#instagram', '#reel']), ...extraTags]))
+
+      return {
+        ...item,
+        title: refinedTitle,
+        summary: summary || item.summary || '',
+        layout_type: layoutType,
+        items: structuredItems,
+        key_points: keyPoints,
+        takeaways: keyPoints, // alias for backwards compatibility
+        tags: combinedTags,
+        notes: item.notes || summary,
+        is_enriching: false,
+      }
+    }
+  } catch (err) {
+    console.warn('[shareQueue] Instagram summarization notice:', err.message || err)
+  }
+
+  return {
+    ...item,
+    is_enriching: false,
+  }
+}
+
+/**
  * Process a single share job.
  */
 export async function processJob(job, {
@@ -295,6 +478,15 @@ export async function processJob(job, {
   job.state = 'processing'
   job.attempts += 1
   job.updatedAt = new Date().toISOString()
+
+  if (isTombstoned(job.id, job.url)) {
+    job.state = 'completed'
+    job.progress = 'Cancelled'
+    persistQueue()
+    notifySubscribers()
+    return true
+  }
+
   updateJobProgress(job.id, 'Starting share job…')
 
   try {
@@ -379,20 +571,271 @@ export async function processJob(job, {
         http: httpClientPost,
       })
 
-      job.state = 'completed'
-      job.progress = driveRes.alreadyExists
-        ? `Found existing summaries/${job.id}.md (skipped)`
-        : `Saved to summaries/${job.id}.md`
       job.summary = summaryText
-      job.error = null
-      job.authError = false
-      job.authSource = null
-      job.updatedAt = new Date().toISOString()
-      persistQueue()
-      notifySubscribers()
+      markJobCompleted(
+        job,
+        driveRes.alreadyExists
+          ? `Found existing summaries/${job.id}.md (skipped)`
+          : `Saved to summaries/${job.id}.md`
+      )
+      return true
+    } else if (job.route === 'instagram' || (job.url && isInstagramUrl(job.url))) {
+      // 3. Instagram Reel Mobile Extraction & Google Drive Sync
+      updateJobProgress(job.id, 'Reading Instagram Reel…')
+
+      let item = null
+      const shortcode = extractInstagramShortcode(job.url)
+      const canonical = job.canonicalUrl || normalizeUrl(job.url)
+
+      try {
+        const tier1 = await extractInstagramTier1(job.url)
+        if (tier1 && tier1.status !== 'unavailable' && tier1.status !== 'error') {
+          let webpData = null
+          const rawThumb =
+            tier1.thumbnailUrl || tier1.displayUrl || tier1.carouselMedia?.[0]?.displayUrl || null
+          if (rawThumb) {
+            try {
+              webpData = await generate240pxWebp(rawThumb)
+            } catch {}
+          }
+
+          const rawTitle = tier1.caption ? tier1.caption.trim().split('\n')[0] : ''
+          const displayTitle = rawTitle
+            ? (rawTitle.length > 70 ? rawTitle.slice(0, 70) + '…' : rawTitle)
+            : (shortcode ? `Instagram Reel (${shortcode})` : 'Instagram Reel')
+
+          item = {
+            id: job.id,
+            url: job.url,
+            canonicalUrl: canonical,
+            savedAt: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            status: 'ready',
+            local_only: true,
+            is_optimistic: false,
+            progress: 'unstarted',
+            route: 'instagram',
+            source: 'instagram',
+            domain: 'instagram.com',
+            kind: 'video',
+            mediaType: tier1.mediaType || 'video',
+            media_type: tier1.mediaType || 'video',
+            embedUrl: tier1.embedUrl || (shortcode ? `https://www.instagram.com/reel/${shortcode}/embed/` : job.url),
+            caption: tier1.caption || '',
+            notes: tier1.caption || '',
+            summary: '',
+            author: (typeof tier1.owner === 'object' ? tier1.owner?.username : tier1.owner) || '',
+            title: displayTitle,
+            owner: tier1.owner || null,
+            music: tier1.music || null,
+            video_url: tier1.videoUrl || null,
+            videoUrl: tier1.videoUrl || null,
+            thumbnail_url: webpData || rawThumb || tier1.thumbnailUrl,
+            thumbnailUrl: webpData || rawThumb || tier1.thumbnailUrl,
+            tags: ['#instagram', '#reel'],
+            resources: [],
+            drive_file_id: null,
+          }
+        }
+      } catch (err) {
+        console.warn('[shareQueue] Tier 1 fetch notice:', err)
+      }
+
+      // Graceful Embed Fallback if blocked/restricted
+      if (!item) {
+        item = {
+          id: job.id,
+          url: job.url,
+          canonicalUrl: canonical,
+          savedAt: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          status: 'ready',
+          local_only: true,
+          is_optimistic: false,
+          progress: 'unstarted',
+          route: 'instagram',
+          source: 'instagram',
+          domain: 'instagram.com',
+          kind: 'video',
+          mediaType: 'video',
+          media_type: 'video',
+          embedUrl: shortcode ? `https://www.instagram.com/reel/${shortcode}/embed/` : job.url,
+          caption: shortcode ? `Instagram Reel (${shortcode})` : 'Instagram Reel',
+          notes: '',
+          summary: '',
+          author: '',
+          title: shortcode ? `Instagram Reel (${shortcode})` : 'Instagram Reel',
+          owner: null,
+          music: null,
+          thumbnail_url: null,
+          thumbnailUrl: null,
+          tags: ['#instagram', '#reel'],
+          resources: [],
+          drive_file_id: null,
+        }
+      }
+
+      // In-flight cancellation/deletion guard
+      if (isTombstoned(job.id, job.url) || (item && isTombstoned(item.id, item.url))) {
+        job.state = 'completed'
+        job.progress = 'Cancelled'
+        persistQueue()
+        notifySubscribers()
+        return true
+      }
+
+      // 1. Save locally first (guaranteed zero loss) with initial is_enriching flag
+      const hasLlm = Boolean(bundle?.llm && resolveProviderConfig(bundle.llm)?.api_key)
+      item.is_enriching = hasLlm
+      const currentItems = loadSavedItems()
+      persistSavedItems([item, ...currentItems.filter((i) => i.id !== item.id && i.url !== item.url)])
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
+      }
+
+      // 2. Generate AI summary on device if LLM configured
+      if (hasLlm) {
+        updateJobProgress(job.id, 'Writing summary and tags…')
+        const enriched = await summarizeInstagramItem(
+          item,
+          bundle,
+          (msg) => updateJobProgress(job.id, msg),
+          httpClientPost
+        )
+
+        // Abort if item deleted/tombstoned while LLM was running
+        if (isTombstoned(job.id, job.url) || isTombstoned(item.id, item.url)) {
+          job.state = 'completed'
+          job.progress = 'Cancelled'
+          persistQueue()
+          notifySubscribers()
+          return true
+        }
+
+        item = { ...item, ...enriched, is_enriching: false }
+        const cur = loadSavedItems()
+        persistSavedItems(cur.map((i) => (i.id === item.id || i.url === item.url ? item : i)))
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
+        }
+      }
+
+      // 3. Sync to Google Drive
+      updateJobProgress(job.id, 'Saving to Google Drive…')
+      const composioKey =
+        (await getSecureKey('COMPOSIO_API_KEY')) || bundle?.composio?.api_key
+      const folderConfig = getTargetDriveFolder(bundle)
+      if (composioKey) {
+        try {
+          const driveResult = await syncItemsBatchToDrive({
+            items: [item],
+            folderId: folderConfig.folderId,
+            folderName: folderConfig.fallbackFolderName,
+            apiKey: composioKey,
+          })
+          const itemRes = driveResult?.results?.find(
+            (r) => r.id === item.id || r.hash === computeItemHash(item.canonicalUrl || item.url)
+          )
+          if (itemRes?.fileId) {
+            item.drive_file_id = itemRes.fileId
+            item.drive_web_url = itemRes.webUrl || `https://drive.google.com/file/d/${itemRes.fileId}/view`
+            item.drive_sync_status = 'synced'
+
+            if (isTombstoned(item.id, item.canonicalUrl || item.url)) {
+              await deleteItemFromDrive({ item, apiKey: composioKey, folderId: folderConfig.folderId, bundle })
+            } else {
+              const curSaved = loadSavedItems()
+              persistSavedItems(
+                curSaved.map((i) =>
+                  (i.id === item.id || i.url === item.url)
+                    ? {
+                        ...i,
+                        drive_file_id: item.drive_file_id,
+                        drive_web_url: item.drive_web_url,
+                        drive_sync_status: 'synced',
+                      }
+                    : i
+                )
+              )
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('amethyst:library:item-updated', { detail: item })
+                )
+              }
+            }
+          }
+        } catch (driveErr) {
+          console.warn('[shareQueue] Google Drive sync deferred:', driveErr)
+        }
+      }
+
+      // 3. Best-effort PC backend sync (non-blocking if offline)
+      try {
+        const { api } = await import('../api.js')
+        if (api && typeof api.createLibraryItem === 'function') {
+          const res = await api.createLibraryItem({
+            url: item.url,
+            title: item.title,
+            notes: item.caption,
+            force: true,
+          })
+          if (res?.id) {
+            item.backend_id = res.id
+            job.backendId = res.id
+          }
+        }
+      } catch (pcErr) {
+        console.info('[shareQueue] PC offline; reel saved locally and to Google Drive.')
+      }
+
+      markJobCompleted(job, 'Saved to Library')
       return true
     } else if (job.route === 'inbox') {
-      // 3. PC Inbox route (Instagram, YouTube, Reddit, Twitter, Threads, etc.)
+      // 4. PC Inbox route (YouTube, Reddit, Twitter, Threads, etc.)
+      updateJobProgress(job.id, 'Saving link…')
+
+      try {
+        const { api } = await import('../api.js')
+        if (api && typeof api.createLibraryItem === 'function') {
+          const itemUrl = job.url || extractUrl(job.rawText)
+          const res = await api.createLibraryItem({
+            url: itemUrl,
+            title: job.title || undefined,
+            notes: (job.rawText && job.rawText !== itemUrl) ? job.rawText : undefined,
+            force: true,
+          })
+          if (res && res.id) {
+            job.backendId = res.id
+            markJobCompleted(job, 'Saved to Library')
+            return true
+          }
+        }
+      } catch {
+        // Fall back to Drive inbox or local item when backend not reachable
+      }
+
+      if (!bundle?.composio && !bundle?.drive?.folder_id) {
+        const itemUrl = job.url || extractUrl(job.rawText) || ''
+        const hash = computeItemHash(itemUrl || String(job.id))
+        const item = {
+          id: hash,
+          url: itemUrl,
+          canonicalUrl: job.canonicalUrl || itemUrl,
+          title: job.title || cleanDisplayUrl(itemUrl || job.rawText),
+          kind: job.kind || 'video',
+          status: 'ready',
+          savedAt: new Date().toISOString(),
+          tags: ['#saved'],
+        }
+        const currentItems = loadSavedItems()
+        persistSavedItems([item, ...currentItems.filter((i) => i.id !== hash && i.url !== item.url)])
+
+        markJobCompleted(job, 'Saved locally')
+        return true
+      }
+
       updateJobProgress(job.id, 'Uploading to PC inbox…')
 
       const inboxJob = formatInboxJob({
@@ -410,16 +853,12 @@ export async function processJob(job, {
         http: httpClientPost,
       })
 
-      job.state = 'completed'
-      job.progress = driveRes.alreadyExists
-        ? `Found existing inbox/${job.id}.json (skipped)`
-        : 'Sent to PC inbox for video processing'
-      job.error = null
-      job.authError = false
-      job.authSource = null
-      job.updatedAt = new Date().toISOString()
-      persistQueue()
-      notifySubscribers()
+      markJobCompleted(
+        job,
+        driveRes.alreadyExists
+          ? `Found existing inbox/${job.id}.json (skipped)`
+          : 'Sent to PC inbox for video processing'
+      )
       return true
     } else {
       throw new Error(job.error || 'Unsupported job route')

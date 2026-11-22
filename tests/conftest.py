@@ -85,6 +85,31 @@ async def reset_search_clients():
     await reset_clients()
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limiter_and_privacy():
+    try:
+        from backend.library.rate_limiter import get_rate_limiter
+        get_rate_limiter().clear()
+    except Exception:
+        pass
+    try:
+        from backend.library.privacy import get_privacy_manager
+        get_privacy_manager().clear()
+    except Exception:
+        pass
+    yield
+    try:
+        from backend.library.rate_limiter import get_rate_limiter
+        get_rate_limiter().clear()
+    except Exception:
+        pass
+    try:
+        from backend.library.privacy import get_privacy_manager
+        get_privacy_manager().clear()
+    except Exception:
+        pass
+
+
 @pytest.fixture
 def db(amethyst_home):
     return connection.get_connection()

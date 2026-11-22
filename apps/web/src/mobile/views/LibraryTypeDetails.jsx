@@ -35,6 +35,7 @@ export default function LibraryTypeDetails({
   screen,
   resources = [],
   sourceText = '',
+  isEnriching = false,
   onUpdate,
   onOpenLink,
   onReEnrich,
@@ -47,6 +48,7 @@ export default function LibraryTypeDetails({
       screen={screen}
       resources={resources}
       sourceText={sourceText}
+      isEnriching={isEnriching}
       onUpdate={onUpdate}
       onOpenLink={onOpenLink}
       onReEnrich={onReEnrich}

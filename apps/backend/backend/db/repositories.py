@@ -1289,6 +1289,7 @@ class TaskRepository:
     _MY_DAY = f"{_MY_DAY_IN} AND status != 'cancelled'"
     _MISSED = "due_at IS NOT NULL AND due_at < :today"
     _IMPORTANT = "important = 1"
+    _PLANNED = "(due_at IS NOT NULL OR scheduled_at IS NOT NULL)"
     #: Everything nobody has scheduled or claimed for today. `:my_day_list` is
     #: null when no such list exists, and `IS NOT` against null would then hide
     #: every unfiled task, so the comparison is guarded rather than written bare.
@@ -1334,6 +1335,8 @@ class TaskRepository:
             return f"{self.OPEN} AND {self._MISSED}", params
         if bucket == "important":
             return f"{self.OPEN} AND {self._IMPORTANT}", params
+        if bucket == "planned":
+            return f"{self.OPEN} AND {self._PLANNED}", params
         if bucket == "general":
             return f"{self.OPEN} AND {self._GENERAL}", params
         if bucket == "completed":
@@ -1374,6 +1377,8 @@ class TaskRepository:
             order = "ORDER BY (completed_at IS NULL), completed_at DESC, id DESC"
         elif name == "my_day":
             order = self._MY_DAY_ORDER
+        elif name == "planned":
+            order = "ORDER BY (status = 'done'), (due_at IS NULL), due_at, id"
         elif name == "list":
             order = (
                 "ORDER BY (status = 'done'), important DESC, (due_at IS NULL), due_at, "
@@ -1393,7 +1398,7 @@ class TaskRepository:
         """
         my_day = self.my_day_list_id()
         out: dict[str, int] = {}
-        for name in ("my_day", "missed", "important", "general", "completed", "all"):
+        for name in ("my_day", "missed", "important", "planned", "general", "completed", "all"):
             where, params = self._bucket_where(name, my_day_list=my_day)
             row = self.conn.execute(
                 f"SELECT count(*) FROM tasks WHERE {where}", params

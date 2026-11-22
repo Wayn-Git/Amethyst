@@ -4,6 +4,7 @@ import {
   computeItemHash,
   pickDeterministicWinner,
   formatDriveItemPayload,
+  getTargetDriveFolder,
 } from '../src/mobile/driveSync.js'
 
 test('Drive Sync: 16-hex Item Hash Generation', () => {
@@ -53,5 +54,22 @@ test('Drive Sync: formatDriveItemPayload Combines Metadata and Markdown Note', (
   assert.equal(parsed.summary, item.summary)
   assert.match(parsed.markdownNote, /# A brief guide to software principles\./)
   assert.match(parsed.markdownNote, /### Caption/)
+})
+
+test('Drive Sync: getTargetDriveFolder extracts inbox_folder_id or root_folder_id with fallback', () => {
+  // Case 1: inbox_folder_id preferred
+  const b1 = { drive: { inbox_folder_id: 'inbox_123', root_folder_id: 'root_456' } }
+  assert.deepEqual(getTargetDriveFolder(b1), { folderId: 'inbox_123', fallbackFolderName: null })
+
+  // Case 2: root_folder_id when inbox not present
+  const b2 = { drive: { root_folder_id: 'root_456' } }
+  assert.deepEqual(getTargetDriveFolder(b2), { folderId: 'root_456', fallbackFolderName: null })
+
+  // Case 3: fallback when drive object has no ID
+  const b3 = { drive: {} }
+  assert.deepEqual(getTargetDriveFolder(b3), { folderId: null, fallbackFolderName: 'amethyst-spike' })
+
+  // Case 4: null bundle
+  assert.deepEqual(getTargetDriveFolder(null), { folderId: null, fallbackFolderName: 'amethyst-spike' })
 })
 

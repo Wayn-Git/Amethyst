@@ -35,7 +35,6 @@ import MobileNav from './components/MobileNav.jsx'
 import { isNativeMobile, storedIdentity, saveIdentity, removeIdentity } from './lib/credentials.js'
 import { ToastStack } from './components/arc/toast-stack/toast-stack'
 import { useLiquidGlassManager } from './lib/liquid-glass/index.jsx'
-import MobileSplash from './mobile/views/MobileSplash.jsx'
 import MobileOnboarding from './mobile/views/MobileOnboarding.jsx'
 import MobileEnterCode from './mobile/views/MobileEnterCode.jsx'
 import MobileSkipConfirm from './mobile/views/MobileSkipConfirm.jsx'
@@ -380,7 +379,7 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
   const [flow, setFlow] = useState(() => {
     if (paired) return 'companion'
     if (safeStorage.getItem('amethyst.onboarding_seen')) return 'companion'
-    return 'splash'
+    return 'onboarding'
   })
   const [direction, setDirection] = useState(1)
 
@@ -468,14 +467,12 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
   return (
     <>
       <AnimatePresence mode="wait" custom={direction}>
-        {flow === 'splash' && (
-          <MobileSplash key="splash" />
-        )}
-
         {flow === 'onboarding' && (
           <MobileOnboarding
             key="onboarding"
             direction={direction}
+            onComplete={handlePaired}
+            onPaired={handlePaired}
             onGetStarted={() => {
               setDirection(1)
               setFlow('pair')

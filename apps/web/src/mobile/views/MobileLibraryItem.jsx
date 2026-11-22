@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { api } from '../../api.js'
+import { api, openUrl } from '../../api.js'
+import { safeStorage } from '../../lib/storage.js'
+import { deleteLibraryItemEverywhere } from '../deleteLibraryItem.js'
+import { getBundle } from '../bundle.js'
+import { getSecureKey } from '../secureStorage.js'
+import { syncItemsBatchToDrive, getTargetDriveFolder } from '../driveSync.js'
+import { summarizeInstagramItem } from '../shareQueue.js'
+import { loadSavedItems, persistSavedItems } from '../capturePipeline.js'
+import { isInstagramUrl } from '../shareJob.js'
+import { extractInstagramTier1 } from '../instagramExtractor.js'
 import { GlassIconButton } from '../components/libraryUi.jsx'
 import { getLibraryDetailScreen } from './libraryPresentation.js'
 import LibraryTypeDetails from './LibraryTypeDetails.jsx'
@@ -18,6 +27,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
+  const [isEnriching, setIsEnriching] = useState(false)
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '' })
 
   const showToast = (message, status = 'success') => {
@@ -52,10 +62,13 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const isFavorite = item.is_favorite || item.favorite
 
-  const handleUpdate = async (id, patch) => {
+  const handleUpdate = async (idOrPatch, maybePatch) => {
+    const patch = maybePatch !== undefined ? maybePatch : idOrPatch
+    const targetId = maybePatch !== undefined ? idOrPatch : item.id
     setItem((prev) => ({ ...prev, ...patch }))
     try {
-      await api.updateLibraryItem(id, patch)
+      await api.updateLibraryItem(targetId, patch)
+      window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...patch } }))
     } catch (err) {
       showToast('Could not save changes', 'error')
       throw err
@@ -70,10 +83,11 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleDelete = async () => {
     setDeleteModalOpen(false)
+    onDeleteItem?.(item.id)
+    onBack?.()
+    showToast('Deleted from library')
     try {
-      await api.deleteLibraryItem(item.id)
-      onDeleteItem?.(item.id)
-      onBack?.()
+      await deleteLibraryItemEverywhere(item)
     } catch {
       showToast('Could not delete item', 'error')
     }
@@ -81,7 +95,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleOpenLink = (url) => {
     if (!url) return
-    window.open(url, '_blank')
+    openUrl(url)
   }
 
   const handleShare = () => {
@@ -93,72 +107,281 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   }
 
   const handleReEnrich = async () => {
-    showToast('Enriching in background…')
-    try {
-      await api.enrichLibraryItem?.(item.id)
-    } catch {}
+    if (isEnriching || !item?.id) return
+    setIsEnriching(true)
+    const enrichingState = { ...item, is_enriching: true, status: 'ready' }
+    setItem(enrichingState)
+    window.dispatchEvent(
+      new CustomEvent('amethyst:library:item-updated', { detail: enrichingState })
+    )
+    showToast('Writing summary and tags…')
+
+    let working = { ...item }
+
+    // 1. If missing thumbnail, caption, or has generic title, extract Tier 1 metadata first
+    const isReel = isInstagramUrl(working.url)
+    const isGenericTitle = !working.title || working.title === 'Plain link' || working.title.startsWith('Instagram Reel')
+    if (isReel && (!working.thumbnail_url || !working.caption || isGenericTitle)) {
+      try {
+        const tier1 = await extractInstagramTier1(working.url)
+        if (tier1 && tier1.status !== 'unavailable' && tier1.status !== 'error') {
+          const thumb = tier1.thumbnailUrl || tier1.displayUrl
+          const rawTitle = tier1.caption ? tier1.caption.trim().split('\n')[0] : ''
+          const displayTitle = rawTitle
+            ? (rawTitle.length > 70 ? rawTitle.slice(0, 70) + '…' : rawTitle)
+            : working.title
+
+          working = {
+            ...working,
+            kind: 'video',
+            mediaType: 'video',
+            media_type: 'video',
+            thumbnail_url: thumb || working.thumbnail_url,
+            thumbnailUrl: thumb || working.thumbnail_url,
+            video_url: tier1.videoUrl || working.video_url || working.videoUrl || null,
+            videoUrl: tier1.videoUrl || working.videoUrl || working.video_url || null,
+            caption: tier1.caption || working.caption,
+            notes: tier1.caption || working.notes,
+            title: displayTitle || working.title,
+            author: (typeof tier1.owner === 'object' ? tier1.owner?.username : tier1.owner) || working.author,
+            embedUrl: tier1.embedUrl || working.embedUrl,
+          }
+          setItem(working)
+          window.dispatchEvent(
+            new CustomEvent('amethyst:library:item-updated', { detail: working })
+          )
+        }
+      } catch (t1Err) {
+        console.warn('[ReEnrich] Tier 1 fetch notice:', t1Err)
+      }
+    }
+
+    let finalItem = null
+
+    // 2. If not local-only and PC backend might be available, try PC with 3.5s timeout
+    if (!working.local_only) {
+      try {
+        const pcPromise = api.enrichLibraryItem?.(working.id)
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('PC timeout')), 3500)
+        )
+        const updated = await Promise.race([pcPromise, timeoutPromise])
+        if (updated && updated.id) {
+          finalItem = updated
+        }
+      } catch (pcErr) {
+        // Fall back to on-device LLM
+      }
+    }
+
+    // 3. Fall back to on-device LLM summarization
+    if (!finalItem) {
+      try {
+        const bundle = await getBundle().catch(() => null)
+        if (bundle?.llm) {
+          const enriched = await summarizeInstagramItem(working, bundle)
+          finalItem = { ...working, ...enriched, status: 'ready', is_enriching: false }
+
+          // Sync updated summary to Google Drive
+          const composioKey =
+            (await getSecureKey('COMPOSIO_API_KEY')) || bundle?.composio?.api_key
+          const folderConfig = getTargetDriveFolder(bundle)
+          if (composioKey) {
+            syncItemsBatchToDrive({
+              items: [finalItem],
+              folderId: folderConfig.folderId,
+              folderName: folderConfig.fallbackFolderName,
+              apiKey: composioKey,
+            }).catch(() => {})
+          }
+        } else {
+          throw new Error('Configure mobile AI engine in Settings to summarize offline.')
+        }
+      } catch (err) {
+        showToast(err.message || 'Enrichment failed', 'error')
+        const reverted = { ...working, is_enriching: false, status: 'ready' }
+        setItem(reverted)
+        window.dispatchEvent(
+          new CustomEvent('amethyst:library:item-updated', { detail: reverted })
+        )
+        setIsEnriching(false)
+        return
+      }
+    }
+
+    if (finalItem) {
+      finalItem.is_enriching = false
+      finalItem.status = 'ready'
+      setItem(finalItem)
+      if (Array.isArray(finalItem.resources)) {
+        setResources(finalItem.resources)
+      }
+      try {
+        const saved = loadSavedItems()
+        const idx = saved.findIndex((i) => i.id === finalItem.id || (finalItem.url && i.url === finalItem.url))
+        if (idx >= 0) {
+          saved[idx] = { ...saved[idx], ...finalItem }
+        } else {
+          saved.unshift(finalItem)
+        }
+        persistSavedItems(saved)
+      } catch {}
+      try {
+        const cached = JSON.parse(safeStorage.getItem('amethyst.cached_library') || '[]')
+        if (Array.isArray(cached)) {
+          const idx = cached.findIndex((i) => i.id === finalItem.id)
+          if (idx >= 0) {
+            cached[idx] = { ...cached[idx], ...finalItem }
+          } else {
+            cached.unshift(finalItem)
+          }
+          safeStorage.setItem('amethyst.cached_library', JSON.stringify(cached.slice(0, 200)))
+        }
+      } catch {}
+      window.dispatchEvent(
+        new CustomEvent('amethyst:library:item-updated', { detail: finalItem })
+      )
+      showToast('Enriched successfully')
+    }
+    setIsEnriching(false)
   }
 
   return (
-    <div style={{ minHeight: '100vh', background: '#F2F2F7', color: INK, position: 'relative' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', background: '#F2F2F7', color: INK, position: 'relative', overflow: 'hidden' }}>
       {/* Pinned Top Bar */}
       <div
         style={{
-          position: 'sticky',
-          top: 0,
-          background: 'rgba(242,242,247,0.92)',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
+          flexShrink: 0,
+          background: '#F2F2F7',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: 'calc(env(safe-area-inset-top, 0px) + 10px) 16px 10px',
+          padding: 'calc(env(safe-area-inset-top, 0px) + 12px) 16px 8px',
           zIndex: 50,
-          borderBottom: '1px solid #ECECF0',
         }}
       >
-        <GlassIconButton label="Back" width={44} onClick={onBack}>
+        <button
+          type="button"
+          aria-label="Back"
+          className="libi-glass"
+          onClick={onBack}
+          style={{
+            width: 46,
+            height: 46,
+            borderRadius: 23,
+            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#151517',
+            cursor: 'pointer',
+          }}
+        >
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
             <path d="M15 5l-7 7 7 7" />
           </svg>
-        </GlassIconButton>
+        </button>
 
-        <span
-          style={{
-            fontSize: 15,
-            fontWeight: 700,
-            textTransform: 'uppercase',
-            letterSpacing: '0.06em',
-            color: MUTED,
-          }}
-        >
-          {screen}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {(item.drive_web_url || item.drive_file_id) && (
+            <button
+              type="button"
+              aria-label="Open in Google Drive"
+              title="Open in Google Drive"
+              className="libi-glass"
+              onClick={() => {
+                const driveUrl =
+                  item.drive_web_url ||
+                  `https://drive.google.com/file/d/${item.drive_file_id}/view`
+                handleOpenLink(driveUrl)
+              }}
+              style={{
+                width: 46,
+                height: 46,
+                borderRadius: 23,
+                border: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#151517',
+                cursor: 'pointer',
+              }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z" />
+              </svg>
+            </button>
+          )}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <GlassIconButton label="Share" width={44} onClick={handleShare}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <button
+            type="button"
+            aria-label="Share"
+            className="libi-glass"
+            onClick={handleShare}
+            style={{
+              width: 46,
+              height: 46,
+              borderRadius: 23,
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#151517',
+              cursor: 'pointer',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 3v12M8 7l4-4 4 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7" />
             </svg>
-          </GlassIconButton>
+          </button>
 
-          <GlassIconButton label="More actions" width={44} onClick={() => setActionMenuOpen(true)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="12" cy="5" r="2" />
-              <circle cx="12" cy="12" r="2" />
-              <circle cx="12" cy="19" r="2" />
+          <button
+            type="button"
+            aria-label="More actions"
+            className="libi-glass"
+            onClick={() => setActionMenuOpen(true)}
+            style={{
+              width: 46,
+              height: 46,
+              borderRadius: 23,
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#151517',
+              cursor: 'pointer',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="5.5" cy="12" r="1.8" />
+              <circle cx="12" cy="12" r="1.8" />
+              <circle cx="18.5" cy="12" r="1.8" />
             </svg>
-          </GlassIconButton>
+          </button>
         </div>
       </div>
 
       {/* Main Content Area */}
-      <main style={{ padding: '16px 16px 110px' }}>
+      <main
+        className="libi-scroll"
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          WebkitOverflowScrolling: 'touch',
+          scrollbarWidth: 'none',
+          msOverflowStyle: 'none',
+          padding: '4px 16px 130px',
+          boxSizing: 'border-box',
+          width: '100%',
+        }}
+      >
         <LibraryTypeDetails
           item={item}
           screen={screen}
           resources={resources}
           sourceText={item.text_content || item.notes || ''}
+          isEnriching={isEnriching}
           onUpdate={handleUpdate}
           onOpenLink={handleOpenLink}
           onReEnrich={handleReEnrich}
@@ -166,51 +389,50 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         />
       </main>
 
-      {/* Pinned Bottom Bar (Spec §1.9) */}
+      {/* Floating Bottom Bar */}
       <div
         style={{
-          position: 'fixed',
-          bottom: 0,
+          position: 'absolute',
           left: 0,
           right: 0,
-          height: 'calc(env(safe-area-inset-bottom, 0px) + 68px)',
-          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-          background: 'rgba(255,255,255,0.85)',
-          backdropFilter: 'blur(28px) saturate(200%)',
-          WebkitBackdropFilter: 'blur(28px) saturate(200%)',
-          borderTop: '1px solid #ECECF0',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
+          bottom: 0,
           paddingLeft: 16,
           paddingRight: 16,
+          paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 16px), 24px)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
           zIndex: 40,
+          pointerEvents: 'none',
         }}
       >
         <button
           type="button"
           aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+          className="libi-glass"
           onClick={handleToggleFavorite}
           style={{
-            width: 50,
-            height: 50,
-            borderRadius: 25,
-            border: '1px solid #D8D8DE',
-            background: '#fff',
+            flex: 'none',
+            width: 58,
+            height: 58,
+            borderRadius: 29,
+            border: 0,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            flexShrink: 0,
+            pointerEvents: 'auto',
+            color: '#151517',
           }}
         >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke={isFavorite ? '#F5A524' : '#151517'} strokeWidth="2" strokeLinejoin="round">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke={isFavorite ? '#F5A524' : 'currentColor'} strokeWidth="2" strokeLinejoin="round">
             <path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" />
           </svg>
         </button>
 
         <button
           type="button"
+          className="libi-glass-dark"
           onClick={() => {
             if (onAskAgent) {
               onAskAgent(item)
@@ -222,23 +444,23 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           }}
           style={{
             flex: 1,
-            height: 50,
-            borderRadius: 14,
+            height: 58,
+            borderRadius: 29,
             border: 0,
-            background: '#0B5FD9',
             color: '#fff',
-            fontSize: 16,
-            fontWeight: 700,
+            fontSize: 17,
+            fontWeight: 600,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 8,
+            gap: 10,
             cursor: 'pointer',
-            boxShadow: '0 8px 24px rgba(11,95,217,0.3)',
+            pointerEvents: 'auto',
           }}
         >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" />
+            <path d="M18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z" />
           </svg>
           Discuss with Agent
         </button>
@@ -254,6 +476,12 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         onToggleFavorite={handleToggleFavorite}
         onReEnrich={handleReEnrich}
         onOpenOriginal={() => handleOpenLink(item.url)}
+        onOpenDrive={() => {
+          const driveUrl =
+            item.drive_web_url ||
+            (item.drive_file_id ? `https://drive.google.com/file/d/${item.drive_file_id}/view` : null)
+          if (driveUrl) handleOpenLink(driveUrl)
+        }}
         onDelete={() => setDeleteModalOpen(true)}
       />
 

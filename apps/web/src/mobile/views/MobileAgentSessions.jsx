@@ -98,10 +98,10 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
   return (
     <motion.div
       className="b"
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.16, ease: 'easeOut' }}
     >
       {/* Header */}
       <div className="r sp">
@@ -109,17 +109,19 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
           <div className="gl">Agent</div>
           <h1 className="h">Sessions</h1>
         </div>
-        <button
+        <motion.button
           type="button"
           className="ib k"
           aria-label="New session"
           onClick={handleNewSession}
+          whileTap={{ scale: 0.92 }}
+          transition={{ type: 'spring', stiffness: 450, damping: 28 }}
         >
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M5 12h14" />
             <path d="M12 5v14" />
           </svg>
-        </button>
+        </motion.button>
       </div>
 
       {/* Search Input Bar */}
@@ -265,9 +267,11 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
       <div className="c" style={{ padding: '4px 16px' }}>
         {displayToday.map((conv, idx) => (
           <div key={conv.id || idx}>
-            <div
+            <motion.div
               className="r"
-              style={{ padding: '12px 0', gap: 12, cursor: 'pointer' }}
+              whileTap={{ scale: 0.98 }}
+              transition={{ type: 'spring', stiffness: 450, damping: 28 }}
+              style={{ padding: '12px 0', gap: 12, cursor: 'pointer', willChange: 'transform' }}
               onClick={() => onSelectSession(conv)}
             >
               <span className="it" style={{ background: '#E3F5E8', color: '#1E7A3D' }}>
@@ -292,7 +296,7 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
                   </svg>
                 </span>
               </div>
-            </div>
+            </motion.div>
             {idx < displayToday.length - 1 && <div className="hr" />}
           </div>
         ))}
@@ -313,9 +317,11 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
           <div className="c" style={{ padding: '4px 16px' }}>
             {displayEarlier.map((conv, idx) => (
               <div key={conv.id || idx}>
-                <div
+                <motion.div
                   className="r"
-                  style={{ padding: '12px 0', gap: 12, cursor: 'pointer' }}
+                  whileTap={{ scale: 0.98 }}
+                  transition={{ type: 'spring', stiffness: 450, damping: 28 }}
+                  style={{ padding: '12px 0', gap: 12, cursor: 'pointer', willChange: 'transform' }}
                   onClick={() => onSelectSession(conv)}
                 >
                   <span className="it" style={{ background: '#F2F2F7', color: '#1D1D1F' }}>
@@ -341,7 +347,7 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
                       <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
                     </svg>
                   </button>
-                </div>
+                </motion.div>
                 {idx < displayEarlier.length - 1 && <div className="hr" />}
               </div>
             ))}
