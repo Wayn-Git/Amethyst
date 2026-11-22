@@ -33,7 +33,7 @@ class Capture(BaseModel):
         if not self.title.strip():
             raise ValueError("A title is required")
         if not self.text.strip() and not self.url.strip():
-            self.text = self.title.strip()
+            raise ValueError("A title and text or URL are required")
         if self.url and urlsplit(self.url).scheme not in {"http", "https"}:
             raise ValueError("Only HTTP and HTTPS links can be captured")
         return self
@@ -44,10 +44,12 @@ async def run_capture(job, store):
     from backend.library.capture_jobs import get_capture_tracker
     tracker = get_capture_tracker()
 
+    job_id = getattr(job, "id", None)
     if payload["device_id"] != "local" and not allowed(
         get_device(get_connection(), payload["device_id"]), "library",
     ):
-        tracker.complete_job(job.id, outcome="failed", reason="blocked", error="device denied access")
+        if tracker and job_id:
+            tracker.complete_job(job_id, outcome="failed", reason="blocked", error="device denied access")
         raise jobs.Unretryable("The capturing device no longer has library access")
     library = LibraryService()
     try:
@@ -58,7 +60,8 @@ async def run_capture(job, store):
                                               source_ref=f"mobile:{job.idempotency_key}")
         outcome = "duplicate" if result.already_logged else "saved"
         reason = "already_saved" if result.already_logged else None
-        tracker.complete_job(job.id, outcome=outcome, item_id=result.item["id"], reason=reason)
+        if tracker and job_id:
+            tracker.complete_job(job_id, outcome=outcome, item_id=result.item["id"], reason=reason)
         return {
             "item_id": result.item["id"],
             "capture_note": result.item.get("capture_note"),
@@ -66,7 +69,8 @@ async def run_capture(job, store):
             "outcome": outcome,
         }
     except Exception as exc:
-        tracker.complete_job(job.id, outcome="failed", error=str(exc))
+        if tracker and job_id:
+            tracker.complete_job(job_id, outcome="failed", error=str(exc))
         raise
 
 

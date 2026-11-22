@@ -32,6 +32,7 @@ from backend.pairing.config import (
     get_phone_composio_config,
     get_phone_llm_config,
     get_use_separate_keys,
+    get_auto_sync_keys,
     has_phone_llm_key,
 )
 from backend.pairing.network import get_lan_ipv4_addresses
@@ -115,9 +116,13 @@ def build_credentials_bundle(
         default_idx = 0
         providers_list = []
         for idx, (name, cfg) in enumerate(configured.items()):
+            p_key = resolve_api_key(ref=cfg.api_key_ref, env=cfg.api_key_env) or ""
+            if not p_key:
+                p_key = get_secret(f"amethyst/{name}") or ""
             if name == default_provider_name:
                 default_idx = idx
-            p_key = resolve_api_key(ref=cfg.api_key_ref, env=cfg.api_key_env) or ""
+                if not default_api_key:
+                    default_api_key = p_key
             p_model = (
                 default_tier.model
                 if (default_tier and default_tier.provider == name and default_tier.model)
@@ -142,14 +147,23 @@ def build_credentials_bundle(
         if gemini_key and not has_google:
             providers_list.append({
                 "provider": "google",
-                "model": "gemini-2.0-flash",
+                "model": "gemini-3.5-flash-lite",
                 "api_key": gemini_key,
             })
             if not default_api_key:
                 default_provider_name = "google"
-                default_model = "gemini-2.0-flash"
+                default_model = "gemini-3.5-flash-lite"
                 default_api_key = gemini_key
                 default_idx = len(providers_list) - 1
+
+        if not default_api_key:
+            for idx, p in enumerate(providers_list):
+                if p.get("api_key"):
+                    default_idx = idx
+                    default_provider_name = p["provider"]
+                    default_model = p["model"]
+                    default_api_key = p["api_key"]
+                    break
 
         llm_bundle = {
             "providers": providers_list,
@@ -182,6 +196,14 @@ def build_credentials_bundle(
         if main_composio_key:
             shared_providers_list.append("composio")
 
+    auto_sync = get_auto_sync_keys()
+    if not auto_sync and not get_use_separate_keys():
+        # User opted out of automated key sync from PC: omit sensitive credentials
+        for p in llm_bundle.get("providers", []):
+            p["api_key"] = ""
+        llm_bundle["api_key"] = ""
+        composio_bundle["api_key"] = ""
+
     drive_cfg = load_drive_inbox_settings()
     root_id = drive_cfg.root_folder_id or ""
     inbox_id = drive_cfg.inbox_folder_id or ""
@@ -200,6 +222,7 @@ def build_credentials_bundle(
         "token": token,
         "hosts": hosts or [],
         "api_port": main_port,
+        "auto_sync_keys": auto_sync,
         "llm": llm_bundle,
         "composio": composio_bundle,
         "drive": {
@@ -310,6 +333,30 @@ class PairingService:
             server.start()
             self._server = server
             self._last_port = server.port
+
+            # Auto-reverse ports over ADB if an Android device is connected via USB
+            try:
+                import shutil
+                import subprocess
+
+                adb = shutil.which("adb")
+                if adb:
+                    r_pair = subprocess.run(
+                        [adb, "reverse", f"tcp:{server.port}", f"tcp:{server.port}"],
+                        capture_output=True,
+                        timeout=0.8,
+                    )
+                    main_port = int(os.environ.get("AMETHYST_BIND_PORT", "8000").strip() or "8000")
+                    subprocess.run(
+                        [adb, "reverse", f"tcp:{main_port}", f"tcp:{main_port}"],
+                        capture_output=True,
+                        timeout=0.8,
+                    )
+                    if r_pair.returncode == 0 and "127.0.0.1" not in hosts:
+                        hosts = list(hosts) + ["127.0.0.1"]
+                        self._last_hosts = hosts
+            except Exception as adb_exc:
+                log.debug("ADB auto-reverse skipped: %s", adb_exc)
 
             # 6. QR payload (JSON base64url, NO keys)
             payload = {

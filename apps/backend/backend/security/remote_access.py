@@ -14,6 +14,7 @@ def capability(path: str, method: str) -> str | None:
     rules = (
         ("GET", r"/api/mobile/update(?:/apk)?", "paired"),
         ("GET", r"/api/remote/capabilities", "paired"),
+        ("GET", r"/api/(?:health|capabilities|setup/status|preferences|user/profile)", "paired"),
         ("POST", r"/api/remote/actions/[^/]+/decision", "paired"),
         ("GET", r"/api/remote/status", "paired"),
         ("GET", r"/api/remote/processes", "system"),

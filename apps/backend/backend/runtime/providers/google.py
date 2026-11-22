@@ -113,13 +113,18 @@ def sanitize_schema(schema: Any) -> Any:
 def _to_contents(messages: list[dict[str, Any]]) -> tuple[str | None, list[dict]]:
     from backend.runtime.history_sanitizer import sanitize_conversation_history
 
+    system_parts = [
+        str(m["content"]).strip()
+        for m in (messages or [])
+        if isinstance(m, dict) and m.get("role") == "system" and m.get("content")
+    ]
+    system: str | None = "\n\n".join(system_parts) if system_parts else None
+
     sanitized = sanitize_conversation_history(messages, provider="google")
-    system: str | None = None
     contents: list[dict] = []
     for m in sanitized:
         role = m.get("role")
         if role == "system":
-            system = m.get("content") or system
             continue
         if role == "tool":
             contents.append(

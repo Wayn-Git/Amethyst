@@ -57,6 +57,13 @@ def hard_delete_item(item_id: int, store: LibraryStore | None = None) -> bool:
     except Exception:
         pass
 
+    try:
+        from backend.library.storage.drive_cleanup import schedule_drive_cleanup
+
+        schedule_drive_cleanup(item_id, row["external_id"])
+    except Exception:
+        pass
+
     # 2. Hard delete row from database
     return st.hard_delete(item_id)
 

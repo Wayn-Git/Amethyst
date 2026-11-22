@@ -372,12 +372,29 @@ def load_providers(path: Path | None = None) -> dict[str, ProviderConfig]:
             "strengths",
             "timeout",
         }
+        ref = entry.get("api_key_ref")
+        env = entry.get("api_key_env")
+        if not ref and not env:
+            try:
+                from backend.provider_catalogue import preset as find_preset
+
+                p_preset = find_preset(entry["name"])
+                if p_preset and not p_preset.local:
+                    ref = p_preset.api_key_ref
+                    env = p_preset.api_key_env
+                elif entry.get("base_url") and not any(
+                    h in str(entry.get("base_url")).lower() for h in ("localhost", "127.0.0.1")
+                ):
+                    ref = f"amethyst/{entry['name']}"
+            except Exception:
+                pass
+
         cfg = ProviderConfig(
             name=entry["name"],
             provider=entry.get("provider"),
             base_url=entry.get("base_url"),
-            api_key_ref=entry.get("api_key_ref"),
-            api_key_env=entry.get("api_key_env"),
+            api_key_ref=ref,
+            api_key_env=env,
             default_model=entry.get("default_model"),
             context_window=_positive_int(entry.get("context_window")),
             max_tools=_positive_int(entry.get("max_tools")),
@@ -1254,33 +1271,11 @@ class LibrarySettings:
 
 
 def get_default_library_model() -> tuple[str, str]:
-    """Find the default high-tier provider & model for the library section.
+    """Find the default provider & model for the library section.
 
-    Strictly defaults to a high-capability model (e.g. Groq LLaMA 3.3 70B,
-    OpenCode Zen MiMo, Google Gemini 2.5 Flash, or Nvidia Nemotron)
-    rather than Ministral 8B.
+    Strictly defaults to Gemini 3.5 Flash Lite for Library only.
     """
-    try:
-        from backend.config import configured_providers
-        cfgs = configured_providers()
-        if "groq" in cfgs:
-            return "groq", "llama-3.3-70b-versatile"
-        if "opencode-zen" in cfgs:
-            return "opencode-zen", "mimo-v2.6-flash-free"
-        if "google" in cfgs:
-            return "google", "gemini-2.5-flash"
-        if "nvidia" in cfgs:
-            return "nvidia", "nvidia/nemotron-3-super-120b-a12b"
-        from backend.config import load_tiers
-        tiers = load_tiers()
-        if "default" in tiers and tiers["default"].provider != "mistral":
-            return tiers["default"].provider, tiers["default"].model
-        for p, cfg in cfgs.items():
-            if p != "mistral" and cfg.model:
-                return p, cfg.model
-    except Exception:
-        pass
-    return "groq", "llama-3.3-70b-versatile"
+    return "google", "gemini-3.5-flash-lite"
 
 
 def load_library() -> LibrarySettings:
@@ -1304,6 +1299,9 @@ def load_library() -> LibrarySettings:
     def_prov, def_model = get_default_library_model()
     provider = str(raw_provider).strip() if (raw_provider and str(raw_provider).strip()) else def_prov
     model = str(raw_model).strip() if (raw_model and str(raw_model).strip()) else def_model
+    if model in ("cohere/north-mini-code:free", "openrouter/free"):
+        provider = def_prov
+        model = def_model
 
     return LibrarySettings(
         auto_enrich=(raw_auto != "0") if raw_auto is not None else True,

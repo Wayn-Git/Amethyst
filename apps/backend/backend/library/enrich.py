@@ -437,7 +437,7 @@ def _clean_tag(value: object) -> str | None:
 
 
 URL_PATTERN = re.compile(
-    r'(?i)\b(?:https?://[^\s<>"\'\)\]]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|app|co|dev|me|tt|tv|so|xyz|tech|info|biz|site|online|cloud|design|store|link|gl|it|to|is|gg|ly|fm)(?:/[^\s<>"\'\)\]]*)?)'
+    r'(?i)\b(?:https?://[^\s<>"\'\)\]`]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|app|co|dev|me|tt|tv|so|xyz|tech|info|biz|site|online|cloud|design|store|link|gl|it|to|is|gg|ly|fm|one|blog|news|live|page|space|world|pro|guide|cc|sh|run|in|uk|de|fr|eu|jp|ca|au)(?:/[^\s<>"\'\)\]`]*)?)'
 )
 
 
@@ -555,7 +555,7 @@ def normalize_url(raw: str) -> str:
         return ""
     url = raw.strip()
     url = re.sub(r'^[<(\["\']+', "", url)
-    url = re.sub(r'[>)"\'\].,;:!?]+$', "", url)
+    url = re.sub(r'[>)"\'\].,;:!?`]+$', "", url)
     if not url:
         return ""
     if " " in url:
@@ -563,8 +563,8 @@ def normalize_url(raw: str) -> str:
         match = URL_PATTERN.search(url)
         if match:
             url = match.group(0)
-            url = re.sub(r'^[<(\["\']+', "", url)
-            url = re.sub(r'[>)"\'\].,;:!?]+$', "", url)
+            url = re.sub(r'^[<(\["\'`]+', "", url)
+            url = re.sub(r'[>)"\'\].,;:!?`]+$', "", url)
         else:
             return ""
     if not re.match(r"^https?://", url, re.I):
@@ -1221,8 +1221,23 @@ async def enrich_text(
 
     lib_settings = load_library()
     is_explicit = bool(provider or model)
-    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None)
-    target_model = model or (lib_settings.enrich_model if lib_settings else None)
+    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
+    target_model = model or (lib_settings.enrich_model if lib_settings else None) or "gemini-3.5-flash-lite"
+
+    if target_provider in ("google", "gemini"):
+        from backend import secrets
+        gem_key = secrets.get_secret("amethyst/google") or os.environ.get("GEMINI_API_KEY", "").strip()
+        if not gem_key:
+            extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+            return Enrichment(
+                category=extractive.category if extractive else "general",
+                summary=extractive.summary if extractive else None,
+                tags=extractive.tags if extractive else [],
+                resources=extractive.resources if extractive else [],
+                provider="google",
+                model="gemini-3.5-flash-lite",
+                note="No model configured for Library. Please configure your Gemini API Key for Gemini 3.5 Flash Lite in Settings.",
+            )
 
     if target_provider and not target_model:
         cfgs = load_providers()
@@ -1574,7 +1589,7 @@ def body_of(markdown: str) -> tuple[str, str]:
         return body.strip(), match.group(1)
 
     # Never enriched or non-standard format: the file is a title and then the text.
-    lines = text.splitlines()
+    lines = (text or "").splitlines()
     if lines and lines[0].startswith("# "):
         lines = lines[1:]
     body = "\n".join(lines).strip()

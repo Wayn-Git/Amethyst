@@ -965,21 +965,13 @@ class RemoteCallerGuard:
         client_ip = client[0] if client else None
         path = scope.get("path", "")
         # When not bound wide (the default), OS loopback already protects the server.
-        # So the guard stands down.
-        if not _bound_wide():
+        # However, proxy requests from external networks or requests bearing companion tokens
+        # must still be inspected so companion credentials never inherit unrestricted desktop trust.
+        if not _bound_wide() and not forwarded and not token:
             return await self.app(scope, receive, send)
 
-        # Local caller on loopback is always permitted on their own machine.
-        # Proxy requests from external networks cannot inherit local trust.
-        if not forwarded and _is_local(client_ip):
-            if token:
-                from backend.db.connection import get_connection
-                from backend.sync import devices as sync_devices
-
-                conn = get_connection()
-                device = sync_devices.authenticate(conn, token)
-                if device and device.revoked_at is None:
-                    scope["device"] = device
+        # Local caller on loopback without a companion token is always permitted on their own machine.
+        if not forwarded and _is_local(client_ip) and not token:
             return await self.app(scope, receive, send)
         if not path.startswith("/api/") or path in _PUBLIC_PATHS:
             return await self.app(scope, receive, send)
@@ -2214,6 +2206,8 @@ def set_tier_route(tier: str, body: TierAssignment) -> dict[str, Any]:
 
     try:
         set_tier(tier, body.provider, body.model)
+        from backend.remote.router import notify_credentials_updated
+        notify_credentials_updated()
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"status": "set", "tier": tier, "provider": body.provider, "model": body.model}
@@ -2226,6 +2220,8 @@ def clear_tier_route(tier: str) -> dict[str, str]:
 
     try:
         clear_tier(tier)
+        from backend.remote.router import notify_credentials_updated
+        notify_credentials_updated()
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"status": "cleared", "tier": tier}
@@ -2760,13 +2756,6 @@ async def openrouter_callback_route(code: str, state: str) -> Response:
         entry["default_model"] = entry.get("default_model") or "cohere/north-mini-code:free"
         add_provider(entry)
         set_primary_provider("openrouter")
-
-        from backend.config import load_library, save_library
-        lib_cfg = load_library() or {}
-        if not lib_cfg.get("enrich_provider"):
-            lib_cfg["enrich_provider"] = "openrouter"
-            lib_cfg["enrich_model"] = "cohere/north-mini-code:free"
-            save_library(lib_cfg)
 
         html_content = """<!doctype html>
 <html>
@@ -6080,6 +6069,9 @@ async def save_composio_key(payload: dict[str, Any]) -> dict[str, Any]:
         status["error"] = live_result["error"]
         status["active"] = False
 
+    from backend.remote.router import notify_credentials_updated
+    notify_credentials_updated()
+
     return {"ok": True, "status": status, "live": live_result}
 
 
@@ -6091,6 +6083,8 @@ async def delete_composio_key() -> dict[str, Any]:
     composio_service.delete_api_key()
     CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
     await _apply_connector("composio", False)
+    from backend.remote.router import notify_credentials_updated
+    notify_credentials_updated()
     return {"ok": True}
 
 
@@ -7135,7 +7129,7 @@ class RenameList(BaseModel):
     name: str
 
 
-TASK_BUCKETS = ("my_day", "missed", "important", "general", "completed", "all")
+TASK_BUCKETS = ("my_day", "missed", "important", "planned", "general", "completed", "all")
 
 
 def _task_row(row: Any) -> dict[str, Any]:
@@ -8641,6 +8635,7 @@ class LibraryBody(BaseModel):
 class LibraryPatch(BaseModel):
     title: str | None = None
     kind: str | None = None
+    status: str | None = None
     category: str | None = None
     author: str | None = None
     notes: str | None = None
@@ -9279,10 +9274,44 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         "page": "article",
     }
     normalized_kind = KIND_ALIASES.get(body.kind, body.kind)
+
+    # Extract URL if candidate is in url, title, or text
+    from backend.media.reel import is_reel_url
+    if not body.url:
+        for cand in (body.title, body.text):
+            if not cand:
+                continue
+            cand_str = str(cand).strip()
+            # General URL extraction
+            url_match = re.search(r"https?://[^\s()<>\"\']+", cand_str)
+            if url_match:
+                body.url = url_match.group(0).strip()
+                if body.text and body.text.strip() == url_match.group(0).strip():
+                    body.text = None
+                break
+
+    # Normalize Instagram reel or video links across url, title, and text
+    for cand in (body.url, body.title, body.text):
+        if not cand:
+            continue
+        c_str = str(cand).strip()
+        m = re.search(r"https?://(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
+        if not m:
+            m = re.search(r"(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
+        if m:
+            ig_url = m.group(0).strip()
+            if not ig_url.startswith("http://") and not ig_url.startswith("https://"):
+                ig_url = "https://" + ig_url.lstrip("/")
+            body.url = ig_url
+            normalized_kind = "video"
+            if body.text and (body.text.strip() == c_str or is_reel_url(body.text.strip())):
+                body.text = None
+            break
+
     if not normalized_kind:
         # Text the user wrote is a note unless it asks to be something else;
         # URLs classify themselves inside capture_url.
-        normalized_kind = "note" if (body.text or "").strip() else None
+        normalized_kind = "note" if (body.text or "").strip() and not body.url else None
     if not body.checklist and body.text:
         # "- [ ] buy milk" lines are a checklist even when the caller sent plain text.
         parsed = []
@@ -9293,41 +9322,41 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         if parsed:
             body.checklist = parsed
     try:
-        if body.text and body.text.strip():
-            text_content = body.text.strip()
-            if body.url and not text_content.startswith(">"):
-                text_content = f"> {text_content}\n\nSource: [{body.title or body.url}]({body.url})"
-            captured = await service.log_manual(
-                title=body.title or "",
-                kind=normalized_kind or "note",
-                category=body.category,
-                text=text_content,
-                author=body.author,
-                notes=body.notes or (f"Captured from {body.url}" if body.url else None),
-                consumed_on=body.consumed_on,
-                rating=body.rating,
-            )
-        elif body.url and body.url.strip():
+        # When a URL is present, ALWAYS run URL capture/skeleton pipeline
+        if body.url and body.url.strip():
+            notes_val = body.notes or (body.text.strip() if body.text and body.text.strip() != body.url.strip() else None)
             if body.fast:
                 captured = await service.stage_skeleton(
-                    body.url,
+                    body.url.strip(),
                     kind=normalized_kind,
                     category=body.category,
-                    notes=body.notes,
+                    notes=notes_val,
                     title=body.title,
                     tags=body.tags,
                     force=bool(body.force),
                 )
             else:
                 captured = await service.capture_url(
-                    body.url,
+                    body.url.strip(),
                     kind=normalized_kind,
                     category=body.category,
                     consumed_on=body.consumed_on,
-                    notes=body.notes,
+                    notes=notes_val,
                     title=body.title,
                     force=bool(body.force),
                 )
+        elif body.text and body.text.strip():
+            text_content = body.text.strip()
+            captured = await service.log_manual(
+                title=body.title or "",
+                kind=normalized_kind or "note",
+                category=body.category,
+                text=text_content,
+                author=body.author,
+                notes=body.notes,
+                consumed_on=body.consumed_on,
+                rating=body.rating,
+            )
         elif body.media_path and Path(body.media_path).is_file():
             captured = await service.capture_media_file(
                 body.media_path,
@@ -9562,7 +9591,7 @@ async def retry_library_capture(job_id: str) -> dict[str, Any]:
     """Retry a failed capture job by job_id or item_id."""
     from backend.library.capture_jobs import get_capture_tracker, classify_failure_reason
     from backend.library.service import LibraryService
-    from backend.jobs import store as jobs_store
+    from backend.jobs.store import JobStore
 
     tracker = get_capture_tracker()
     rec = tracker._jobs.get(job_id)
@@ -9571,17 +9600,28 @@ async def retry_library_capture(job_id: str) -> dict[str, Any]:
     item_id = rec.item_id if rec else None
 
     if not url:
-        job = jobs_store.get(job_id)
-        if job:
-            url = job.payload.get("url")
-            title = job.payload.get("title")
+        with contextlib.suppress(Exception):
+            job = JobStore().get(job_id)
+            if job and isinstance(job.payload, dict):
+                url = job.payload.get("url")
+                title = job.payload.get("title")
 
     if not url and job_id.isdigit():
         item_id = int(job_id)
-        row = LibraryService().store.get(item_id)
-        if row:
-            url = row["url"]
-            title = row["title"]
+        raw_row = LibraryService().store.get(item_id)
+        if raw_row:
+            row = dict(raw_row)
+            url = row.get("url")
+            title = row.get("title")
+            if not url:
+                search_text = f"{row.get('notes') or ''} {row.get('title') or ''}"
+                if row.get("text_path") and Path(row["text_path"]).is_file():
+                    with contextlib.suppress(Exception):
+                        search_text += " " + Path(row["text_path"]).read_text(encoding="utf-8")
+                m = re.search(r"https?://[^\s()<>\"']+", search_text)
+                if m:
+                    url = m.group(0).rstrip('.,;)"\'')
+                    LibraryService().store.update(item_id, url=url)
 
     if not url:
         raise HTTPException(404, f"cannot retry capture {job_id}: no URL found")
@@ -9782,7 +9822,10 @@ def get_library_settings() -> dict[str, Any]:
 def update_library_settings(body: dict[str, Any]) -> dict[str, Any]:
     """Update library settings."""
     from backend.config import save_library
-    return save_library(body).as_dict()
+    from backend.remote.router import notify_credentials_updated
+    res = save_library(body).as_dict()
+    notify_credentials_updated()
+    return res
 
 
 class StorageConfigPatch(BaseModel):
@@ -9983,7 +10026,7 @@ def _get_library_keys_status() -> dict[str, Any]:
     model_name = (
         (getattr(google_cfg, "default_model", None) if google_cfg else None)
         or (google_preset.default_model if google_preset else None)
-        or "gemini-2.0-flash"
+        or "gemini-3.5-flash-lite"
     )
 
     return {
@@ -10190,7 +10233,7 @@ async def enrich_library_item(
         res = await LibraryService().enrich(item_id, provider=provider, model=model)
         if res and not res.get("summary") and res.get("enrichment_note"):
             note = str(res["enrichment_note"])
-            if any(k in note.lower() for k in ("failed", "could not", "timed out", "error", "refused", "rate limit", "not configured")):
+            if any(k in note.lower() for k in ("deadline", "timed out", "timeout", "503", "504")):
                 raise HTTPException(502, note)
         return res
     except LibraryError as exc:
@@ -10250,10 +10293,10 @@ async def library_thumbnail(item_id: int) -> FileResponse:
                 path = cache_thumb
 
     # If missing or not yet downloaded, try on-demand fetch once with a short timeout
-    if not path and row["url"] and not any(d in (row["url"] or "") for d in ("drive.google.com", "127.0.0.1", "localhost")):
+    if not path and not any(d in (row.get("url") or "") for d in ("drive.google.com", "127.0.0.1", "localhost")):
         service = LibraryService(store)
         try:
-            fetched = await asyncio.wait_for(service.fetch_thumbnail_for_item(item_id), timeout=3.0)
+            fetched = await asyncio.wait_for(service.fetch_thumbnail_for_item(item_id), timeout=4.0)
             if fetched:
                 row = store.get(item_id)
                 if row and row["thumbnail_path"]:
@@ -10264,6 +10307,33 @@ async def library_thumbnail(item_id: int) -> FileResponse:
             pass
 
     if not path or not path.is_file():
+        if row and row.get("thumbnail_url") and isinstance(row["thumbnail_url"], str) and row["thumbnail_url"].startswith("http"):
+            from fastapi.responses import RedirectResponse
+            return RedirectResponse(row["thumbnail_url"], status_code=307)
+        # Check resources list for any image/slide/poster
+        if row and row.get("resources"):
+            res = row["resources"]
+            if isinstance(res, str):
+                try:
+                    import json
+                    res = json.loads(res)
+                except Exception:
+                    res = []
+            if isinstance(res, list):
+                for r in res:
+                    if isinstance(r, dict):
+                        u = r.get("remote_url") or r.get("url")
+                        if u and isinstance(u, str) and u.startswith("http") and (r.get("type") in ("slide", "image", "poster", "cover") or any(ext in u.lower() for ext in (".jpg", ".jpeg", ".png", ".webp"))):
+                            from fastapi.responses import RedirectResponse
+                            return RedirectResponse(u, status_code=307)
+        # Check if URL is YouTube
+        raw_url = (row.get("url") or "") if row else ""
+        if "youtube.com" in raw_url or "youtu.be" in raw_url:
+            import re
+            m = re.search(r"(?:watch\?v=|shorts/|youtu\.be/)([\w-]{11})", raw_url)
+            if m:
+                from fastapi.responses import RedirectResponse
+                return RedirectResponse(f"https://img.youtube.com/vi/{m.group(1)}/hqdefault.jpg", status_code=307)
         raise HTTPException(404, "there is no thumbnail for that item")
 
     # Compress and cache on the fly
@@ -10307,6 +10377,21 @@ async def library_slide(item_id: int, index: int) -> FileResponse:
 
     if spath.is_file() and spath.stat().st_size > 500:
         return FileResponse(spath, media_type="image/jpeg")
+
+    # Fallback to direct remote slide URL from resources
+    res_val = row["resources"] if (row and hasattr(row, "keys") and "resources" in row.keys()) else (row.get("resources") if isinstance(row, dict) else None)
+    if res_val:
+        try:
+            import json as _json
+            res_list = _json.loads(res_val) if isinstance(res_val, str) else (res_val or [])
+            slide_res = [r for r in res_list if isinstance(r, dict) and r.get("type") in ("slide", "image")]
+            if 0 <= index < len(slide_res):
+                r_url = slide_res[index].get("remote_url") or slide_res[index].get("url")
+                if r_url and isinstance(r_url, str) and r_url.startswith("http"):
+                    from fastapi.responses import RedirectResponse
+                    return RedirectResponse(r_url, status_code=307)
+        except Exception:
+            pass
 
     raise HTTPException(404, f"slide {index} not found for item {item_id}")
 

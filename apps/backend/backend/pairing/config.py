@@ -22,6 +22,7 @@ MODEL_SETTING = "phone_llm.model"
 PHONE_COMPOSIO_KEY_REF = "amethyst/phone_composio_api_key"
 PHONE_COMPOSIO_USER_ID_REF = "amethyst/phone_composio_user_id"
 USE_SEPARATE_KEYS_SETTING = "phone_pairing.use_separate_keys"
+AUTO_SYNC_KEYS_SETTING = "phone_pairing.auto_sync_keys"
 
 DEFAULT_PHONE_PROVIDER = "anthropic"
 DEFAULT_PHONE_MODEL = "claude-3-5-haiku-20241022"
@@ -186,5 +187,30 @@ def set_use_separate_keys(enabled: bool) -> bool:
     )
     conn.commit()
     return enabled
+
+
+def get_auto_sync_keys() -> bool:
+    """Check if automatic encrypted key synchronization with paired phone is enabled (default True)."""
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?",
+        (AUTO_SYNC_KEYS_SETTING,),
+    ).fetchone()
+    if not row:
+        return True
+    return str(row["value"]).strip().lower() in ("1", "true", "yes", "on")
+
+
+def set_auto_sync_keys(enabled: bool) -> bool:
+    """Toggle automated key synchronization with paired companion devices."""
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        (AUTO_SYNC_KEYS_SETTING, "1" if enabled else "0"),
+    )
+    conn.commit()
+    return enabled
+
 
 

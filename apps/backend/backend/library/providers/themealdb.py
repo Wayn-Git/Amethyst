@@ -15,6 +15,7 @@ from backend.library.providers.http import http_client
 log = logging.getLogger(__name__)
 
 THEMEALDB_SEARCH_URL = "https://www.themealdb.com/api/json/v1/1/search.php"
+THEMEALDB_LOOKUP_URL = "https://www.themealdb.com/api/json/v1/1/lookup.php"
 
 
 class TheMealDBProvider(BaseProvider):
@@ -30,17 +31,37 @@ class TheMealDBProvider(BaseProvider):
         clean_id = (identifier or "").strip()
         result = ProviderResult(id=clean_id, type="recipe", provider=self.name)
 
+        if clean_id.isdigit():
+            target_url = THEMEALDB_LOOKUP_URL
+            target_params = {"i": clean_id}
+        else:
+            target_url = THEMEALDB_SEARCH_URL
+            target_params = {"s": clean_id}
+
         resp = await http_client.get(
-            THEMEALDB_SEARCH_URL,
+            target_url,
             provider=self.name,
             rate_limit=self.rate_limit_per_second,
-            params={"s": clean_id},
+            params=target_params,
         )
 
         if not resp or resp.status_code != 200:
             return result
 
         meals = resp.json().get("meals") or []
+        if not meals and not clean_id.isdigit():
+            # If multi-word search failed, try searching with last word or main keyword
+            words = clean_id.split()
+            if len(words) > 1:
+                resp2 = await http_client.get(
+                    THEMEALDB_SEARCH_URL,
+                    provider=self.name,
+                    rate_limit=self.rate_limit_per_second,
+                    params={"s": words[-1]},
+                )
+                if resp2 and resp2.status_code == 200:
+                    meals = resp2.json().get("meals") or []
+
         if not meals:
             return result
 
