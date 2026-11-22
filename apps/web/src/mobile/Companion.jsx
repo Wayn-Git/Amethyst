@@ -34,6 +34,8 @@ import { getSecureKey, setSecureKey, removeSecureKey } from './secureStorage.js'
 import { reconcileDriveDuplicates } from './driveSync.js'
 import { getBundle, saveBundle, validateBundle } from './bundle.js'
 import { loadConnections, saveConnections } from './connectionStatus.js'
+import { parseRecipe } from './views/recipeParser.js'
+import { consumePendingTab } from './tabNav.js'
 import './companion.css'
 
 const AppUpdates = registerPlugin('AppUpdates')
@@ -75,6 +77,28 @@ export default function Companion({ onUnpair }) {
       window.removeEventListener('amethyst:nav:hide', handleHide)
       window.removeEventListener('amethyst:nav:show', handleShow)
     }
+  }, [])
+
+  useEffect(() => {
+    const handleSwitchTab = (e) => {
+      const target = typeof e.detail === 'string' ? e.detail : e.detail?.tab
+      if (target) {
+        setTab(target)
+        setLibrarySubView(null)
+        setSelectedLibraryItem(null)
+      }
+    }
+    const pending = consumePendingTab()
+    if (pending) {
+      const target = typeof pending === 'string' ? pending : pending.tab
+      if (target) {
+        setTab(target)
+        setLibrarySubView(null)
+        setSelectedLibraryItem(null)
+      }
+    }
+    window.addEventListener('amethyst:switch_tab', handleSwitchTab)
+    return () => window.removeEventListener('amethyst:switch_tab', handleSwitchTab)
   }, [])
 
   const checkMobileUpdate = useCallback(async () => {
@@ -629,6 +653,7 @@ export default function Companion({ onUnpair }) {
                 }
               }}
               onOpenAddWidgets={() => setAddWidgetsOpen(true)}
+              onOpenSettings={() => setSettingsOpen(true)}
               onOpenNotifications={() => setSettingsOpen(true)}
               telemetry={telemetry}
             />
@@ -735,10 +760,79 @@ export default function Companion({ onUnpair }) {
                         refresh()
                       }}
                       onAskAgent={(item) => {
+                        const isRecipe = item?.kind === 'recipe' || item?.category === 'food'
+                        let recipeDetails = ''
+                        if (isRecipe) {
+                          const parsed = parseRecipe(item?.summary || item?.text_content || '', item)
+                          if (parsed.ingredients?.length) {
+                            recipeDetails += `\n**Ingredients:**\n${parsed.ingredients.map((i) => `- ${i}`).join('\n')}`
+                          }
+                          if (parsed.steps?.length) {
+                            recipeDetails += `\n\n**Steps:**\n${parsed.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
+                          }
+                        }
+
+                        const isGame = item?.kind === 'game' || item?.category === 'gaming'
+                        let gameDetails = ''
+                        if (isGame) {
+                          const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
+                          const attrs = entity.attributes || {}
+                          const platforms = attrs.platforms || attrs.platform || 'PC, PS5, Xbox'
+                          const studio = attrs.developer || attrs.studio || entity.developer || ''
+                          const genre = attrs.genre || entity.genre || item.category || ''
+                          const release = attrs.released || attrs.release_date || entity.release_date || 'TBA'
+                          const lines = []
+                          if (studio) lines.push(`**Developer/Studio:** ${studio}`)
+                          if (genre) lines.push(`**Genre:** ${genre}`)
+                          if (platforms) lines.push(`**Platforms:** ${platforms}`)
+                          if (release) lines.push(`**Release Date:** ${release}`)
+                          if (item.progress) {
+                            const statusMap = { unstarted: 'Wishlist', in_progress: 'Playing', completed: 'Played' }
+                            lines.push(`**Status:** ${statusMap[item.progress] || item.progress}`)
+                          }
+                          if (lines.length) {
+                            gameDetails = `\n**Game Info:**\n${lines.join('\n')}`
+                          }
+                        }
+
+                        const isPodcast = item?.kind === 'podcast' || item?.category === 'podcast'
+                        let podcastDetails = ''
+                        if (isPodcast) {
+                          const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
+                          const attrs = entity.attributes || {}
+                          const show = attrs.Show || entity.subtitle || item?.author || ''
+                          const ep = attrs.Episode || entity.episode || ''
+                          const len = item?.duration || attrs.Length || ''
+                          const lines = []
+                          if (show) lines.push(`**Show:** ${show}`)
+                          if (ep) lines.push(`**Episode:** ${ep}`)
+                          if (len) lines.push(`**Length:** ${len}`)
+                          if (item.progress) {
+                            const statusMap = { unstarted: 'Queue', in_progress: 'Listening', completed: 'Done' }
+                            lines.push(`**Status:** ${statusMap[item.progress] || item.progress}`)
+                          }
+                          if (lines.length) {
+                            podcastDetails = `\n**Podcast Info:**\n${lines.join('\n')}`
+                          }
+                        }
+
+                        const parts = []
+                        if (item?.url) parts.push(`**Source:** ${item.url}`)
+                        if (item?.author) parts.push(`**Creator:** ${item.author}`)
+                        if (item?.summary) parts.push(`**Summary:** ${item.summary}`)
+                        if (recipeDetails) parts.push(recipeDetails)
+                        if (gameDetails) parts.push(gameDetails)
+                        if (podcastDetails) parts.push(podcastDetails)
+                        if (item?.notes) parts.push(`**User Notes:**\n${item.notes}`)
+
                         setActiveSession({
                           id: `temp-${Date.now()}`,
-                          title: `Discussion: ${item?.title || 'Saved Reel'}`,
+                          title: `Discussion: ${item?.title || 'Saved Item'}`,
+                          item,
+                          initialMessage: parts.join('\n\n'),
                         })
+                        setLibrarySubView(null)
+                        setSelectedLibraryItem(null)
                         setTab('agent')
                       }}
                     />

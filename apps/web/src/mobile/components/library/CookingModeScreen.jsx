@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { getIngredientEmoji } from '../../views/recipeParser.js'
 import { BLUE, BLUE_SOFT, INK, MUTED, CANVAS } from './tokens.js'
 
 export default function CookingModeScreen({ recipe, onClose }) {
@@ -9,12 +10,7 @@ export default function CookingModeScreen({ recipe, onClose }) {
   const [checkedIngredients, setCheckedIngredients] = useState({})
   const timerRef = useRef(null)
 
-  const steps = recipe?.steps || [
-    { title: 'Prep the ingredients', desc: 'Dice shallots, mince garlic cloves, measure heavy cream.', time: 180, ingredients: [{ name: 'Garlic cloves', qty: '4' }, { name: 'Butter', qty: '2 tbsp' }] },
-    { title: 'Sauté the garlic', desc: 'In butter, on medium heat.', time: 120, ingredients: [{ name: 'Garlic cloves', qty: '4' }, { name: 'Butter', qty: '2 tbsp' }] },
-    { title: 'Boil pasta & simmer sauce', desc: 'Cook fettuccine al dente. Stir heavy cream into garlic.', time: 480, ingredients: [{ name: 'Fettuccine', qty: '250g' }, { name: 'Heavy cream', qty: '1 cup' }] },
-    { title: 'Toss & finish with parmesan', desc: 'Grate freshly over warm pasta with cracked pepper.', time: 90, ingredients: [{ name: 'Parmesan', qty: '50g' }, { name: 'Black pepper', qty: 'to taste' }] },
-  ]
+  const steps = Array.isArray(recipe?.steps) && recipe.steps.length > 0 ? recipe.steps : []
 
   const totalSteps = steps.length
   const currentStep = steps[currentStepIdx] || steps[0]
@@ -133,59 +129,64 @@ export default function CookingModeScreen({ recipe, onClose }) {
 
           <div style={{ textAlign: 'center' }}>
             <div style={{ fontSize: 15, fontWeight: 700 }}>{recipe?.title || 'Recipe'}</div>
-            <div style={{ fontSize: 13, color: MUTED }}>
-              Step {currentStepIdx + 1} of {totalSteps}
-            </div>
+            {totalSteps > 0 && (
+              <div style={{ fontSize: 13, color: MUTED }}>
+                Step {currentStepIdx + 1} of {totalSteps}
+              </div>
+            )}
           </div>
 
           <div style={{ width: 44 }} />
         </div>
 
         {/* Step progress pills */}
-        <div style={{ display: 'flex', gap: 6, marginTop: 14 }}>
-          {steps.map((_, i) => (
-            <div
-              key={i}
-              style={{
-                flex: 1,
-                height: 5,
-                borderRadius: 3,
-                background: i <= currentStepIdx ? BLUE : '#D1D1D6',
-                transition: 'background 0.25s',
-              }}
-            />
-          ))}
-        </div>
+        {totalSteps > 0 && (
+          <div style={{ display: 'flex', gap: 6, marginTop: 14 }}>
+            {steps.map((_, i) => (
+              <div
+                key={i}
+                style={{
+                  flex: 1,
+                  height: 5,
+                  borderRadius: 3,
+                  background: i <= currentStepIdx ? BLUE : '#D1D1D6',
+                  transition: 'background 0.25s',
+                }}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Main Step Body */}
-      <div style={{ padding: '0 20px', flex: 1, paddingBottom: 120 }}>
-        {/* Step number badge */}
-        <div
-          style={{
-            marginTop: 32,
-            width: 44,
-            height: 44,
-            borderRadius: 22,
-            background: BLUE_SOFT,
-            color: '#0A55C4',
-            fontSize: 20,
-            fontWeight: 800,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          {currentStepIdx + 1}
-        </div>
+      {currentStep ? (
+        <div style={{ padding: '0 20px', flex: 1, paddingBottom: 120 }}>
+          {/* Step number badge */}
+          <div
+            style={{
+              marginTop: 32,
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              background: BLUE_SOFT,
+              color: '#0A55C4',
+              fontSize: 20,
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            {currentStepIdx + 1}
+          </div>
 
-        <h1 style={{ margin: '14px 0 0', fontSize: 36, lineHeight: '42px', fontWeight: 800, letterSpacing: '-0.035em' }}>
-          {currentStep.title}
-        </h1>
+          <h1 style={{ margin: '14px 0 0', fontSize: 36, lineHeight: '42px', fontWeight: 800, letterSpacing: '-0.035em' }}>
+            {currentStep.title}
+          </h1>
 
-        <p style={{ margin: '10px 0 0', fontSize: 20, lineHeight: '28px', color: '#3A3A3C' }}>
-          {currentStep.desc}
-        </p>
+          <p style={{ margin: '10px 0 0', fontSize: 20, lineHeight: '28px', color: '#3A3A3C' }}>
+            {currentStep.desc}
+          </p>
 
         {/* You need */}
         {currentStep.ingredients && currentStep.ingredients.length > 0 && (
@@ -232,8 +233,11 @@ export default function CookingModeScreen({ recipe, onClose }) {
                         </svg>
                       )}
                     </span>
-                    <span style={{ flex: 1, fontSize: 15, fontWeight: 600, textDecoration: checked ? 'line-through' : 'none', color: checked ? MUTED : INK }}>
-                      {ing.name}
+                    <span style={{ flex: 1, fontSize: 15, fontWeight: 600, textDecoration: checked ? 'line-through' : 'none', color: checked ? MUTED : INK, display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 20, userSelect: 'none', lineHeight: 1, opacity: checked ? 0.5 : 1 }} aria-hidden="true">
+                        {getIngredientEmoji(ing.name)}
+                      </span>
+                      <span>{ing.name}</span>
                     </span>
                     <span style={{ fontSize: 15, color: MUTED }}>{ing.qty}</span>
                   </div>
@@ -343,6 +347,11 @@ export default function CookingModeScreen({ recipe, onClose }) {
           </span>
         </div>
       </div>
+      ) : (
+        <div style={{ padding: '60px 20px', textAlign: 'center', color: MUTED, flex: 1 }}>
+          <p style={{ fontSize: 17, fontWeight: 600 }}>No cooking steps found for this recipe.</p>
+        </div>
+      )}
 
       {/* Pinned Bottom Controls */}
       <div
@@ -387,7 +396,7 @@ export default function CookingModeScreen({ recipe, onClose }) {
         )}
 
         <button
-          onClick={nextStep}
+          onClick={totalSteps === 0 ? onClose : nextStep}
           style={{
             flex: 1,
             height: 58,
@@ -401,9 +410,11 @@ export default function CookingModeScreen({ recipe, onClose }) {
             boxShadow: '0 8px 24px rgba(11,95,217,0.3)',
           }}
         >
-          {currentStepIdx < totalSteps - 1
-            ? `Next: ${steps[currentStepIdx + 1]?.title || 'Continue'}`
-            : 'Finish cooking'}
+          {totalSteps === 0
+            ? 'Close'
+            : (currentStepIdx < totalSteps - 1
+                ? `Next: ${steps[currentStepIdx + 1]?.title || 'Continue'}`
+                : 'Finish cooking')}
         </button>
       </div>
     </div>

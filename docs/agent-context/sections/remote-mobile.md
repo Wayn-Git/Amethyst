@@ -188,6 +188,7 @@ allowlists. The short version:
 | Add a permission | `DEFAULT_PERMISSIONS`, `remote_access`, the remote route, Settings UI |
 | Add a remote action | `backend/remote/`, router, permission check, phone view |
 | Change pairing | `backend/sync/devices.py`, `relay/src/pairing.ts`, `client.js`, `Pair.jsx` |
+| Change mobile onboarding | `apps/web/src/mobile/onboarding/`, `QrScanner.jsx`, `MobileOnboarding.jsx` |
 | Change the phone frame | `RemoteOnly.jsx`, `Companion.jsx` |
 | Change capture queue | `mobile/captures.js`, `backend/remote/captures.py` |
 | Change mobile build | `capacitor.config.json`, `package.json` scripts |

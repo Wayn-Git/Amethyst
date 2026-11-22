@@ -65,10 +65,18 @@ function resolveHighlightThumbnail(item) {
 
 export default function MobileToday({
   onSelectTab,
+  onOpenSettings,
   onOpenNotifications,
   telemetry,
 }) {
-  const [profile, setProfile] = useState(null)
+  const [profile, setProfile] = useState(() => {
+    try {
+      const cached = safeStorage.getItem('amethyst_user_profile')
+      return cached ? JSON.parse(cached) : null
+    } catch {
+      return null
+    }
+  })
   const [tasks, setTasks] = useState([])
   const [weather, setWeather] = useState(null)
   const [jobs, setJobs] = useState([])
@@ -149,6 +157,14 @@ export default function MobileToday({
     return () => clearInterval(timer)
   }, [loadData])
 
+  useEffect(() => {
+    const handleProfileUpdate = (e) => {
+      if (e?.detail) setProfile((prev) => ({ ...(prev || {}), ...e.detail }))
+    }
+    window.addEventListener('amethyst:profile-updated', handleProfileUpdate)
+    return () => window.removeEventListener('amethyst:profile-updated', handleProfileUpdate)
+  }, [])
+
   const userName = profile?.name || profile?.user_name || 'Bilal'
   const userInitial = userName.charAt(0).toUpperCase() || 'B'
 
@@ -185,7 +201,12 @@ export default function MobileToday({
     >
       {/* Top Profile / Greeting Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <motion.div
+          style={{ display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}
+          whileTap={{ scale: 0.98 }}
+          onClick={onOpenSettings || onOpenNotifications}
+          title="Open settings & profile"
+        >
           <div
             style={{
               width: 48,
@@ -209,13 +230,13 @@ export default function MobileToday({
               {greetingTime()}
             </div>
           </div>
-        </div>
+        </motion.div>
 
-        {/* Notifications Button */}
+        {/* Settings Button */}
         <motion.button
           type="button"
-          aria-label={`Notifications${unreadMails.length ? `, ${unreadMails.length} unread` : ''}`}
-          onClick={onOpenNotifications}
+          aria-label="Settings"
+          onClick={onOpenSettings || onOpenNotifications}
           style={{
             position: 'relative',
             width: 48,
@@ -234,23 +255,9 @@ export default function MobileToday({
           whileTap={{ scale: 0.94 }}
         >
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0F0F12" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6 9a6 6 0 1 1 12 0c0 6 2 7.5 2 7.5H4S6 15 6 9z" />
-            <path d="M10 20a2 2 0 0 0 4 0" />
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-          {unreadMails.length > 0 && (
-            <span
-              style={{
-                position: 'absolute',
-                top: 11,
-                right: 12,
-                width: 9,
-                height: 9,
-                borderRadius: 999,
-                background: '#1570EF',
-                border: '2px solid #fff',
-              }}
-            />
-          )}
         </motion.button>
       </div>
 

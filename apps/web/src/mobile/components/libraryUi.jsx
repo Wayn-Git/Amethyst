@@ -430,16 +430,31 @@ export function formatCardSubtitle(item, kind, meta) {
     }
     return `Note · ${item.author || 'Personal'}`
   }
+  const extractDomain = (u) => {
+    if (!u) return ''
+    try {
+      const match = u.match(/^(?:https?:\/\/)?(?:www\.)?([^\/\?#]+)/i)
+      return match ? match[1] : ''
+    } catch {
+      return ''
+    }
+  }
+  const urlDomain = extractDomain(item.url || item.title)
   if (kind === 'video') {
-    const source = (item.site || item.author || 'youtu.be').replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '')
+    const raw = item.site || item.author || (urlDomain.includes('instagram') ? 'instagram.com' : urlDomain || 'Video')
+    const source = raw.replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '')
     return `Video · ${source}`
   }
   if (kind === 'article') {
-    const source = (item.site || item.author || 'tikvib.com').replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '')
-    return `Article · ${source}`
+    const raw = item.site || item.author || urlDomain
+    if (raw) {
+      const source = raw.replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '')
+      return `Article · ${source}`
+    }
+    return 'Article'
   }
   if (kind === 'game') {
-    return `Game · ${item.publisher || item.author || 'Capcom'}`
+    return item.publisher || item.author ? `Game · ${item.publisher || item.author}` : 'Game'
   }
   if (kind === 'post') {
     return item.author || item.site ? `Post · ${item.author || item.site}` : 'Post'
@@ -723,8 +738,74 @@ export function ListRowCard({
         )}
 
         {/* Tags or Status chips */}
-        {(tags.length > 0 || (item.progress && item.progress !== 'unstarted') || item.is_favorite || item.favorite) && (
+        {(tags.length > 0 || (item.progress && item.progress !== 'unstarted') || item.is_favorite || item.favorite || item.drive_file_id || item.drive_web_url || item.is_enriching || item.is_deleting) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
+            {item.is_enriching && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 8px',
+                  borderRadius: 10,
+                  background: '#FFF8E1',
+                  color: '#B78103',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    border: '1.5px solid #B78103',
+                    borderTopColor: 'transparent',
+                    animation: 'spin 0.8s linear infinite',
+                  }}
+                />
+                Enriching…
+              </span>
+            )}
+            {item.is_deleting && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 8px',
+                  borderRadius: 10,
+                  background: '#FFEBEE',
+                  color: '#C62828',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                Deleting…
+              </span>
+            )}
+            {(item.drive_file_id || item.drive_web_url || item.drive_sync_status === 'synced') && (
+              <span
+                title="Synced to Google Drive"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 8px',
+                  borderRadius: 10,
+                  background: '#E8F5E9',
+                  color: '#1B5E20',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z" />
+                </svg>
+                Drive
+              </span>
+            )}
             {tags.slice(0, 2).map((tag) => (
               <span
                 key={tag}

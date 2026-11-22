@@ -1,0 +1,461 @@
+/* Note and checklist screen styles — library-revamp-design.md & Note.dc.html reference.
+   All classes prefixed nt-. */
+
+.nt-root {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 24px;
+}
+
+/* Glass token primitives */
+.nt-glass {
+  background: rgba(255, 255, 255, 0.42);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  backdrop-filter: blur(28px) saturate(200%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+              0 0 0 0.5px rgba(0, 0, 0, 0.10),
+              0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.nt-glass-dark {
+  background: rgba(28, 28, 30, 0.72);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+              0 8px 24px rgba(0, 0, 0, 0.25);
+}
+
+/* Card surface */
+.nt-card {
+  background: #fff;
+  border-radius: 22px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
+}
+
+/* Title & header */
+.nt-header {
+  padding: 8px 4px 0;
+}
+
+.nt-edited-badge {
+  font-size: 14px;
+  color: #636366;
+  margin-bottom: 6px;
+  display: block;
+}
+
+.nt-title {
+  margin: 0;
+  font-size: 34px;
+  line-height: 38px;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  color: #151517;
+  overflow-wrap: break-word;
+}
+
+.nt-tags {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.nt-tag {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background: #e4edfc;
+  color: #0a55c4;
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+}
+
+/* Note body card */
+.nt-body-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  min-height: 110px;
+  box-sizing: border-box;
+}
+
+.nt-body-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 18px;
+  line-height: 28px;
+  color: #2c2c2e;
+  font-family: inherit;
+  outline: none;
+  resize: none;
+  background: transparent;
+  min-height: 84px;
+}
+
+.nt-body-textarea::placeholder {
+  color: #8e8e93;
+}
+
+.nt-saving-indicator {
+  font-size: 12px;
+  color: #636366;
+  text-align: right;
+  margin-top: 6px;
+}
+
+/* Section labels */
+.nt-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 26px 4px 12px;
+}
+
+.nt-label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #636366;
+}
+
+.nt-counter {
+  font-size: 14px;
+  font-weight: 600;
+  color: #636366;
+}
+
+/* Progress bar */
+.nt-progress-track {
+  margin: 0 4px 12px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(118, 118, 128, 0.16);
+  overflow: hidden;
+}
+
+.nt-progress-bar {
+  height: 100%;
+  border-radius: 3px;
+  background: #0b5fd9;
+  transition: width 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Checklist card */
+.nt-checklist-card {
+  padding: 2px 18px;
+}
+
+.nt-check-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  border-bottom: 1px solid #ececf0;
+  cursor: pointer;
+}
+
+.nt-check-item:last-child {
+  border-bottom: 0;
+}
+
+.nt-checkbox {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 16px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.14s ease-out, background 0.16s ease, border-color 0.16s ease;
+}
+
+.nt-checkbox.unchecked {
+  border: 2px solid #c7c7cc;
+  background: transparent;
+}
+
+.nt-checkbox.checked {
+  border: 0;
+  background: #0b5fd9;
+  color: #fff;
+}
+
+.nt-checkbox:active {
+  transform: scale(0.88);
+}
+
+.nt-check-text {
+  flex: 1;
+  font-size: 18px;
+  line-height: 24px;
+  transition: color 0.16s ease;
+  word-break: break-word;
+}
+
+.nt-check-text.unchecked {
+  font-weight: 500;
+  color: #151517;
+}
+
+.nt-check-text.checked {
+  color: #6e6e73;
+  text-decoration: line-through;
+}
+
+.nt-check-delete {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: #c7c7cc;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16px;
+  transition: color 0.14s ease;
+}
+
+.nt-check-delete:hover,
+.nt-check-delete:active {
+  color: #ff3b30;
+}
+
+/* Add item button & inline input */
+.nt-add-btn {
+  width: 100%;
+  min-height: 50px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #0a55c4;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+
+.nt-add-btn:active {
+  opacity: 0.7;
+}
+
+.nt-add-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 4px 0;
+  border-top: 1px solid #ececf0;
+}
+
+.nt-add-input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  font-family: inherit;
+  font-size: 18px;
+  color: #151517;
+  background: transparent;
+}
+
+.nt-add-input::placeholder {
+  color: #8e8e93;
+}
+
+.nt-add-confirm-btn {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 18px;
+  border: 0;
+  background: #0b5fd9;
+  color: #fff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease-out;
+}
+
+.nt-add-confirm-btn:active {
+  transform: scale(0.96);
+}
+
+/* Reminder card */
+.nt-reminder-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.nt-reminder-icon {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  background: #e4edfc;
+  color: #0a55c4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nt-reminder-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.nt-reminder-title {
+  font-size: 16px;
+  font-weight: 650;
+  color: #151517;
+}
+
+.nt-reminder-sub {
+  font-size: 14px;
+  color: #636366;
+  margin-top: 2px;
+}
+
+.nt-reminder-action {
+  flex: none;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+  border: 0;
+  background: #e4edfc;
+  color: #0a55c4;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease-out;
+}
+
+.nt-reminder-action:active {
+  transform: scale(0.96);
+}
+
+/* Linked saves */
+.nt-linked-card {
+  padding: 2px 16px;
+}
+
+.nt-linked-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid #ececf0;
+  cursor: pointer;
+  text-decoration: none;
+  color: inherit;
+}
+
+.nt-linked-item:last-child {
+  border-bottom: 0;
+}
+
+.nt-linked-thumb {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: #4c5a8a;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.nt-linked-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.nt-linked-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.nt-linked-title {
+  font-size: 16px;
+  font-weight: 650;
+  color: #151517;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nt-linked-kind {
+  font-size: 14px;
+  color: #636366;
+  margin-top: 2px;
+  text-transform: capitalize;
+}
+
+.nt-linked-arrow {
+  flex: none;
+  display: flex;
+  color: #636366;
+}
+
+/* Link a save dashed button */
+.nt-link-btn {
+  margin-top: 12px;
+  width: 100%;
+  height: 52px;
+  border-radius: 26px;
+  border: 1.5px dashed #aeaeb8;
+  background: rgba(255, 255, 255, 0.55);
+  color: #0a55c4;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: transform 0.14s ease-out, background 0.16s ease;
+}
+
+.nt-link-btn:active {
+  transform: scale(0.985);
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.nt-root button:focus-visible,
+.nt-root textarea:focus-visible,
+.nt-root input:focus-visible {
+  outline: 2px solid #0b5fd9;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-root *,
+  .nt-root *::before,
+  .nt-root *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

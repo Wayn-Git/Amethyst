@@ -34,7 +34,7 @@ export function getApiOrigin() {
       if (!u.includes('localhost') && !u.includes('127.0.0.1')) {
         return u
       }
-      if (typeof window !== 'undefined' && window.location.origin !== u) {
+      if (!isNativeMobile() && typeof window !== 'undefined' && window.location.origin !== u) {
         return u
       }
     }
@@ -52,10 +52,11 @@ export function getApiOrigin() {
     if (rawBundle) {
       try {
         const b = JSON.parse(rawBundle)
-        const host = b?.hosts?.[0] || b?.host
+        const hostList = Array.isArray(b?.hosts) ? b.hosts : (b?.host ? [b.host] : [])
+        const validHost = hostList.find((h) => h && !h.includes('localhost') && !h.includes('127.0.0.1')) || hostList[0]
         const port = b?.api_port || 8000
-        if (host && !host.includes('localhost') && !host.includes('127.0.0.1')) {
-          return host.startsWith('http') ? host : `http://${host}:${port}`
+        if (validHost) {
+          return validHost.startsWith('http') ? validHost : `http://${validHost}:${port}`
         }
       } catch {}
     }
@@ -116,6 +117,13 @@ export function appendAuthToken(url) {
   if (!url) return ''
   const token = getAuthToken()
   if (!token || url.includes('token=')) return url
+  // Only append auth tokens to local/internal API endpoints, never to external CDNs (YouTube, Unsplash, Twitter, etc.)
+  if (/^https?:\/\//i.test(url)) {
+    const origin = getApiOrigin() || API_ORIGIN
+    if (!url.startsWith(origin) && !url.includes('/api/library/')) {
+      return url
+    }
+  }
   const sep = url.includes('?') ? '&' : '?'
   return `${url}${sep}token=${encodeURIComponent(token)}`
 }
@@ -265,7 +273,7 @@ if (API_ORIGIN && typeof document !== 'undefined') {
 
 /** Started here rather than from a component, so the container is already
  *  booting while React is still parsing. */
-export const backendReady = wakeBackend()
+export const backendReady = typeof window !== 'undefined' ? wakeBackend() : Promise.resolve(true)
 
 let probing = false
 async function verifyOrWake() {
@@ -1076,6 +1084,8 @@ export const api = {
   libraryMergeTags: (sourceTags, targetTag) => j('/library/tags/merge', json('POST', { source_tags: sourceTags, target_tag: targetTag })),
   libraryDeleteTag: (tag) => j(`/library/tags/${encodeURIComponent(tag)}`, json('DELETE')),
   libraryJobStatus: (id) => j(`/library/${id}/job-status`),
+  retryLibraryCapture: (jobId) => j(`/library/captures/${jobId}/retry`, json('POST')),
+  retryLibraryItem: (id) => j(`/library/${id}/retry`, json('POST')),
   restoreLibraryItem: (id) => j(`/library/${id}/restore`, json('POST')),
   libraryItem: (id) => j(`/library/${id}`),
   addLibraryItem: (body) => j('/library', json('POST', body)),
@@ -1152,6 +1162,8 @@ export const api = {
   libraryKeys: () => j('/library/keys'),
   updateLibraryKeys: (body) => j('/library/keys', json('POST', body)),
   deleteLibraryKey: (keyName) => j(`/library/keys/${encodeURIComponent(keyName)}`, json('DELETE')),
+  purgeLibrary: (days = 30) => j('/library/purge', json('POST', { days })),
+  purgeLibraryMedia: () => j('/library/purge-media', json('POST', {})),
 
   // Instagram capture. Credentials go one way only — set and delete; the status
   // reports whether each is present, never what it is.

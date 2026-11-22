@@ -31,13 +31,14 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void onReceive(Context context, Intent intent) {
             String testId = intent.getStringExtra("test");
-            Log.d(TAG, "Received broadcast to run spike: " + testId);
+            String evalJs = intent.getStringExtra("eval");
+            Log.i(TAG, "Received broadcast spike: " + testId + ", eval: " + evalJs);
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
                 webView.post(() -> {
-                    String js = "window.__runSpikeTest && window.__runSpikeTest('" + (testId != null ? testId : "ALL") + "');";
+                    String js = evalJs != null ? evalJs : ("window.__runSpikeTest && window.__runSpikeTest('" + (testId != null ? testId : "ALL") + "');");
                     webView.evaluateJavascript(js, value -> {
-                        Log.d(TAG, "evaluateJavascript returned: " + value);
+                        Log.i(TAG, "evaluateJavascript returned: " + value);
                     });
                 });
             }
@@ -64,7 +65,13 @@ public class MainActivity extends BridgeActivity {
         }
 
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().setBackgroundColor(screenBg);
+            WebView wv = getBridge().getWebView();
+            wv.setBackgroundColor(screenBg);
+            WebSettings settings = wv.getSettings();
+            if (settings != null) {
+                settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                settings.setDomStorageEnabled(true);
+            }
         }
     }
 

@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { SectionLabel, Skeleton, BottomSheet } from '../libraryUi.jsx'
 import { INK, MUTED, BLUE, BLUE_SOFT, DEEP_BLUE, CARD_SHADOW, LINE, KIND_COLORS } from './tokens.js'
-import { api } from '../../../api.js'
+import { api, appendAuthToken } from '../../../api.js'
 import { useItemThumbnail } from '../../thumbnailLoader.jsx'
 
 /* Page 18: Empty collections state */
@@ -89,15 +89,56 @@ export function EmptyCollectionsState({ onNewCollection }) {
 }
 
 function SingleThumb({ item }) {
-  const thumb = useItemThumbnail(item)
-  if (thumb) {
+  const thumbFromHook = useItemThumbnail(item)
+  const [imgError, setImgError] = useState(false)
+
+  if (item?.status === 'enriching' || item?.status === 'processing') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          background: 'linear-gradient(90deg, #E2E8F0 0%, #CBD5E1 50%, #E2E8F0 100%)',
+          backgroundSize: '200% 100%',
+          animation: 'shimmer 1.5s infinite',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <span style={{ width: 14, height: 14, borderRadius: '50%', border: '2px solid #0A55C4', borderTopColor: 'transparent', animation: 'spin 0.8s linear infinite' }} />
+      </div>
+    )
+  }
+
+  const directThumb = useMemo(() => {
+    if (!item) return null
+    if (typeof item.thumbnail_url === 'string' && item.thumbnail_url) {
+      return appendAuthToken(item.thumbnail_url)
+    }
+    if (typeof item.thumbnail === 'string' && item.thumbnail) {
+      return appendAuthToken(item.thumbnail)
+    }
+    if (item.id) {
+      try {
+        const u = api?.thumbnailUrl?.(item.id)
+        if (u) return u
+      } catch {}
+      return appendAuthToken(`/api/library/${item.id}/thumbnail`)
+    }
+    return null
+  }, [item?.id, item?.thumbnail_url, item?.thumbnail])
+
+  const src = !imgError ? (thumbFromHook || directThumb) : null
+
+  if (src) {
     return (
       <img
-        src={thumb}
+        src={src}
         alt=""
         style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
         loading="lazy"
-        onError={(e) => { e.currentTarget.style.display = 'none' }}
+        onError={() => setImgError(true)}
       />
     )
   }
@@ -158,7 +199,13 @@ export function CollectionCover({ collection, items = [], allItems = [] }) {
     return []
   }, [collection, items, allItems])
 
-  if (resolvedItems.length >= 4) {
+  if (resolvedItems.length >= 2) {
+    const slots = [
+      resolvedItems[0],
+      resolvedItems[1],
+      resolvedItems[2] || null,
+      resolvedItems[3] || null,
+    ]
     return (
       <div
         style={{
@@ -173,16 +220,26 @@ export function CollectionCover({ collection, items = [], allItems = [] }) {
           background: '#E5E5EA',
         }}
       >
-        {resolvedItems.slice(0, 4).map((it, idx) => (
-          <div key={it.id || idx} style={{ width: '100%', height: '100%', overflow: 'hidden', position: 'relative' }}>
-            <SingleThumb item={it} />
+        {slots.map((it, idx) => (
+          <div key={it?.id || idx} style={{ width: '100%', height: '100%', overflow: 'hidden', position: 'relative', background: '#DCDCE2' }}>
+            {it ? (
+              <SingleThumb item={it} />
+            ) : (
+              <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#8E8E93' }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" opacity={0.35}>
+                  <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                  <circle cx="8.5" cy="8.5" r="1.5" />
+                  <polyline points="21 15 16 10 5 21" />
+                </svg>
+              </div>
+            )}
           </div>
         ))}
       </div>
     )
   }
 
-  if (resolvedItems.length >= 1) {
+  if (resolvedItems.length === 1) {
     return (
       <div style={{ width: '100%', aspectRatio: '1 / 1', borderRadius: 18, overflow: 'hidden', position: 'relative', background: '#2B3040' }}>
         <SingleThumb item={resolvedItems[0]} />
@@ -364,9 +421,11 @@ export default function LibraryCollectionsView({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(2, 1fr)',
+          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
           gap: 14,
           marginBottom: 28,
+          width: '100%',
+          boxSizing: 'border-box',
         }}
       >
         {safeCollections.map((col) => {
@@ -395,9 +454,12 @@ export default function LibraryCollectionsView({
                 gap: 8,
                 willChange: 'transform',
                 transform: 'translateZ(0)',
+                minWidth: 0,
+                width: '100%',
+                boxSizing: 'border-box',
               }}
             >
-              <div style={{ position: 'relative' }}>
+              <div style={{ position: 'relative', width: '100%', minWidth: 0 }}>
                 <CollectionCover collection={col} items={col.items || []} allItems={items} />
                 {(col.is_favorite || col.favorite) && (
                   <div
@@ -422,7 +484,7 @@ export default function LibraryCollectionsView({
                   </div>
                 )}
               </div>
-              <div>
+              <div style={{ minWidth: 0, width: '100%' }}>
                 <div style={{ fontSize: 16, fontWeight: 700, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {col.title || 'Untitled collection'}
                 </div>

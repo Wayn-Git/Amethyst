@@ -23,6 +23,12 @@ export default function SavingToast({
             bottom: 'calc(env(safe-area-inset-bottom, 0px) + 96px)',
             height: 52,
             borderRadius: 26,
+            background: 'rgba(28, 28, 30, 0.76)',
+            WebkitBackdropFilter: 'blur(28px) saturate(180%)',
+            backdropFilter: 'blur(28px) saturate(180%)',
+            boxShadow:
+              'inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.25)',
+            border: '0.5px solid rgba(255, 255, 255, 0.12)',
             display: 'flex',
             alignItems: 'center',
             gap: 10,

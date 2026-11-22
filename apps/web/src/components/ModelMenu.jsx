@@ -86,6 +86,7 @@ const FALLBACK_MODELS = {
     { id: 'Hermes-3-Llama-3.1-8B', context_length: 131072 },
   ],
   google: [
+    { id: 'gemini-3.5-flash-lite', context_length: 1048576 },
     { id: 'gemini-2.5-pro', context_length: 1048576 },
     { id: 'gemini-2.5-flash', context_length: 1048576 },
     { id: 'gemini-flash-latest', context_length: 1048576 },
@@ -120,7 +121,7 @@ export default function ModelMenu({
   placement = 'down',
   ignore = '.composer-model-pill, .hero-composer-model-pill, .ldm-model-pill, .lib-model-select-btn, [data-model-trigger]',
 }) {
-  const { health } = useApp()
+  const { health, toast } = useApp()
   const ref = useRef(null)
   const [selectedProvider, setSelectedProvider] = useState('all')
   const [query, setQuery] = useState('')
@@ -289,6 +290,13 @@ export default function ModelMenu({
   const selectModel = (selection) => {
     rememberModel(selection)
     setRecentModels((prev) => [selection, ...prev.filter((x) => !(x.provider === selection.provider && x.model === selection.model))].slice(0, RECENT_MODELS_LIMIT))
+    const isGemini =
+      (selection?.provider || '').toLowerCase() === 'google' ||
+      (selection?.provider || '').toLowerCase() === 'gemini' ||
+      (selection?.model || '').toLowerCase().includes('gemini')
+    if (isGemini) {
+      toast?.('Notice: Google Gemini is designated for Library synthesis. Kilo Code (Free) or OpenRouter recommended for chat.', 'warn')
+    }
     onChange(selection)
     onClose()
   }
@@ -298,6 +306,10 @@ export default function ModelMenu({
     if (!clean) return
     // If selected provider is not all, assign to that provider; else keep current provider
     const targetProvider = selectedProvider !== 'all' ? selectedProvider : (provider || providers[0] || 'cloudflare')
+    const isGemini = targetProvider === 'google' || clean.toLowerCase().includes('gemini')
+    if (isGemini) {
+      toast?.('Notice: Google Gemini is designated for Library synthesis. Kilo Code (Free) or OpenRouter recommended for chat.', 'warn')
+    }
     onChange({ provider: targetProvider, model: clean })
     onClose()
   }
@@ -520,6 +532,22 @@ export default function ModelMenu({
                               }}
                             >
                               Free
+                            </span>
+                          )}
+                          {(group.provider === 'google' || m.id.toLowerCase().includes('gemini')) && (
+                            <span
+                              style={{
+                                marginLeft: 6,
+                                padding: '1px 5px',
+                                borderRadius: 4,
+                                fontSize: 9.5,
+                                fontWeight: 600,
+                                background: 'rgba(59, 130, 246, 0.12)',
+                                color: 'var(--accent, #3b82f6)',
+                                letterSpacing: '0.02em',
+                              }}
+                            >
+                              Library
                             </span>
                           )}
                         </span>

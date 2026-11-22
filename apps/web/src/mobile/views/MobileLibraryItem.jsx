@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { api } from '../../api.js'
+import { api, openUrl } from '../../api.js'
+import { safeStorage } from '../../lib/storage.js'
+import { deleteLibraryItemEverywhere } from '../deleteLibraryItem.js'
+import { getBundle } from '../bundle.js'
+import { getSecureKey } from '../secureStorage.js'
+import { syncItemsBatchToDrive, getTargetDriveFolder } from '../driveSync.js'
+import { summarizeInstagramItem } from '../shareQueue.js'
+import { loadSavedItems, persistSavedItems } from '../capturePipeline.js'
+import { isInstagramUrl } from '../shareJob.js'
+import { extractInstagramTier1 } from '../instagramExtractor.js'
 import { GlassIconButton } from '../components/libraryUi.jsx'
 import { getLibraryDetailScreen } from './libraryPresentation.js'
 import LibraryTypeDetails from './LibraryTypeDetails.jsx'
@@ -59,6 +68,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     setItem((prev) => ({ ...prev, ...patch }))
     try {
       await api.updateLibraryItem(targetId, patch)
+      window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...patch } }))
     } catch (err) {
       showToast('Could not save changes', 'error')
       throw err
@@ -73,10 +83,11 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleDelete = async () => {
     setDeleteModalOpen(false)
+    onDeleteItem?.(item.id)
+    onBack?.()
+    showToast('Deleted from library')
     try {
-      await api.deleteLibraryItem(item.id)
-      onDeleteItem?.(item.id)
-      onBack?.()
+      await deleteLibraryItemEverywhere(item)
     } catch {
       showToast('Could not delete item', 'error')
     }
@@ -84,7 +95,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleOpenLink = (url) => {
     if (!url) return
-    window.open(url, '_blank')
+    openUrl(url)
   }
 
   const handleShare = () => {
@@ -98,30 +109,141 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   const handleReEnrich = async () => {
     if (isEnriching || !item?.id) return
     setIsEnriching(true)
-    showToast('Enriching item…')
-    try {
-      const updated = await api.enrichLibraryItem?.(item.id)
-      if (updated && updated.id) {
-        setItem(updated)
-        if (Array.isArray(updated.resources)) {
-          setResources(updated.resources)
-        }
-        showToast('Enriched successfully')
-      } else {
-        const fullItem = await api.libraryItem?.(item.id)
-        if (fullItem) {
-          setItem(fullItem)
-          if (Array.isArray(fullItem.resources)) {
-            setResources(fullItem.resources)
+    const enrichingState = { ...item, is_enriching: true, status: 'ready' }
+    setItem(enrichingState)
+    window.dispatchEvent(
+      new CustomEvent('amethyst:library:item-updated', { detail: enrichingState })
+    )
+    showToast('Writing summary and tags…')
+
+    let working = { ...item }
+
+    // 1. If missing thumbnail, caption, or has generic title, extract Tier 1 metadata first
+    const isReel = isInstagramUrl(working.url)
+    const isGenericTitle = !working.title || working.title === 'Plain link' || working.title.startsWith('Instagram Reel')
+    if (isReel && (!working.thumbnail_url || !working.caption || isGenericTitle)) {
+      try {
+        const tier1 = await extractInstagramTier1(working.url)
+        if (tier1 && tier1.status !== 'unavailable' && tier1.status !== 'error') {
+          const thumb = tier1.thumbnailUrl || tier1.displayUrl
+          const rawTitle = tier1.caption ? tier1.caption.trim().split('\n')[0] : ''
+          const displayTitle = rawTitle
+            ? (rawTitle.length > 70 ? rawTitle.slice(0, 70) + '…' : rawTitle)
+            : working.title
+
+          working = {
+            ...working,
+            kind: 'video',
+            mediaType: 'video',
+            media_type: 'video',
+            thumbnail_url: thumb || working.thumbnail_url,
+            thumbnailUrl: thumb || working.thumbnail_url,
+            video_url: tier1.videoUrl || working.video_url || working.videoUrl || null,
+            videoUrl: tier1.videoUrl || working.videoUrl || working.video_url || null,
+            caption: tier1.caption || working.caption,
+            notes: tier1.caption || working.notes,
+            title: displayTitle || working.title,
+            author: (typeof tier1.owner === 'object' ? tier1.owner?.username : tier1.owner) || working.author,
+            embedUrl: tier1.embedUrl || working.embedUrl,
           }
+          setItem(working)
+          window.dispatchEvent(
+            new CustomEvent('amethyst:library:item-updated', { detail: working })
+          )
         }
-        showToast('Enriched')
+      } catch (t1Err) {
+        console.warn('[ReEnrich] Tier 1 fetch notice:', t1Err)
       }
-    } catch (err) {
-      showToast(`Enrichment failed: ${err.message || 'Error'}`, 'error')
-    } finally {
-      setIsEnriching(false)
     }
+
+    let finalItem = null
+
+    // 2. If not local-only and PC backend might be available, try PC with 3.5s timeout
+    if (!working.local_only) {
+      try {
+        const pcPromise = api.enrichLibraryItem?.(working.id)
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('PC timeout')), 3500)
+        )
+        const updated = await Promise.race([pcPromise, timeoutPromise])
+        if (updated && updated.id) {
+          finalItem = updated
+        }
+      } catch (pcErr) {
+        // Fall back to on-device LLM
+      }
+    }
+
+    // 3. Fall back to on-device LLM summarization
+    if (!finalItem) {
+      try {
+        const bundle = await getBundle().catch(() => null)
+        if (bundle?.llm) {
+          const enriched = await summarizeInstagramItem(working, bundle)
+          finalItem = { ...working, ...enriched, status: 'ready', is_enriching: false }
+
+          // Sync updated summary to Google Drive
+          const composioKey =
+            (await getSecureKey('COMPOSIO_API_KEY')) || bundle?.composio?.api_key
+          const folderConfig = getTargetDriveFolder(bundle)
+          if (composioKey) {
+            syncItemsBatchToDrive({
+              items: [finalItem],
+              folderId: folderConfig.folderId,
+              folderName: folderConfig.fallbackFolderName,
+              apiKey: composioKey,
+            }).catch(() => {})
+          }
+        } else {
+          throw new Error('Configure mobile AI engine in Settings to summarize offline.')
+        }
+      } catch (err) {
+        showToast(err.message || 'Enrichment failed', 'error')
+        const reverted = { ...working, is_enriching: false, status: 'ready' }
+        setItem(reverted)
+        window.dispatchEvent(
+          new CustomEvent('amethyst:library:item-updated', { detail: reverted })
+        )
+        setIsEnriching(false)
+        return
+      }
+    }
+
+    if (finalItem) {
+      finalItem.is_enriching = false
+      finalItem.status = 'ready'
+      setItem(finalItem)
+      if (Array.isArray(finalItem.resources)) {
+        setResources(finalItem.resources)
+      }
+      try {
+        const saved = loadSavedItems()
+        const idx = saved.findIndex((i) => i.id === finalItem.id || (finalItem.url && i.url === finalItem.url))
+        if (idx >= 0) {
+          saved[idx] = { ...saved[idx], ...finalItem }
+        } else {
+          saved.unshift(finalItem)
+        }
+        persistSavedItems(saved)
+      } catch {}
+      try {
+        const cached = JSON.parse(safeStorage.getItem('amethyst.cached_library') || '[]')
+        if (Array.isArray(cached)) {
+          const idx = cached.findIndex((i) => i.id === finalItem.id)
+          if (idx >= 0) {
+            cached[idx] = { ...cached[idx], ...finalItem }
+          } else {
+            cached.unshift(finalItem)
+          }
+          safeStorage.setItem('amethyst.cached_library', JSON.stringify(cached.slice(0, 200)))
+        }
+      } catch {}
+      window.dispatchEvent(
+        new CustomEvent('amethyst:library:item-updated', { detail: finalItem })
+      )
+      showToast('Enriched successfully')
+    }
+    setIsEnriching(false)
   }
 
   return (
@@ -161,6 +283,36 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {(item.drive_web_url || item.drive_file_id) && (
+            <button
+              type="button"
+              aria-label="Open in Google Drive"
+              title="Open in Google Drive"
+              className="libi-glass"
+              onClick={() => {
+                const driveUrl =
+                  item.drive_web_url ||
+                  `https://drive.google.com/file/d/${item.drive_file_id}/view`
+                handleOpenLink(driveUrl)
+              }}
+              style={{
+                width: 46,
+                height: 46,
+                borderRadius: 23,
+                border: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#151517',
+                cursor: 'pointer',
+              }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z" />
+              </svg>
+            </button>
+          )}
+
           <button
             type="button"
             aria-label="Share"
@@ -324,6 +476,12 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         onToggleFavorite={handleToggleFavorite}
         onReEnrich={handleReEnrich}
         onOpenOriginal={() => handleOpenLink(item.url)}
+        onOpenDrive={() => {
+          const driveUrl =
+            item.drive_web_url ||
+            (item.drive_file_id ? `https://drive.google.com/file/d/${item.drive_file_id}/view` : null)
+          if (driveUrl) handleOpenLink(driveUrl)
+        }}
         onDelete={() => setDeleteModalOpen(true)}
       />
 

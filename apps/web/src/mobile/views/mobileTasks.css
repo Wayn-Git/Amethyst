@@ -1,0 +1,448 @@
+/* ==========================================================================
+   Amethyst Cloud Relay Tasks — Mobile View Styles
+   Directly matching docs/UI/Cloud Relay Tasks.html and Reference Design
+   ========================================================================== */
+
+.crt-scr {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: #F3F3F7;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  color: #111114;
+  box-sizing: border-box;
+}
+
+.crt-pg {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 16px 120px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.crt-pg::-webkit-scrollbar {
+  display: none;
+}
+
+/* Header & Top Bar */
+.crt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+}
+
+.crt-pill {
+  height: 40px;
+  padding: 0 16px 0 14px;
+  border-radius: 20px;
+  background: #111114;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+}
+
+.crt-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3D9BFF;
+  animation: crt-pulse 2s infinite ease-in-out;
+}
+
+@keyframes crt-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(0.85); }
+}
+
+.crt-ibtn {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px #E6E6EC;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  cursor: pointer;
+  color: #111114;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.crt-ibtn:active {
+  background: #F0F0F4;
+  transform: scale(0.96);
+}
+
+.crt-h1 {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.crt-sub {
+  font-size: 14px;
+  font-weight: 500;
+  color: #6B6B73;
+}
+
+/* Bento Cards & Tiles */
+.crt-card {
+  background: #fff;
+  border-radius: 24px;
+  box-shadow: 0 0 0 1px #EDEDF1;
+  overflow: hidden;
+}
+
+.crt-tile {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crt-tile-lg {
+  width: 52px;
+  height: 52px;
+  border-radius: 18px;
+}
+
+.crt-num {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.crt-lbl {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.crt-cnt {
+  font-size: 14px;
+  font-weight: 500;
+  color: #6B6B73;
+}
+
+.crt-cap {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #6B6B73;
+}
+
+.crt-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 0 16px;
+  border-top: 1px solid #EEEEF2;
+  width: 100%;
+  background: transparent;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.crt-row:first-child {
+  border-top: 0;
+}
+.crt-row:active {
+  background: #F7F7FA;
+}
+
+/* Floating Action Button (FAB) */
+.crt-fab {
+  position: absolute;
+  right: 18px;
+  bottom: 24px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #0B6BDB;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 24px rgba(11, 107, 219, 0.35);
+  border: 0;
+  cursor: pointer;
+  z-index: 50;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.crt-fab:active {
+  transform: scale(0.92);
+  background: #0858b5;
+}
+
+/* Filter Chips */
+.crt-chip {
+  height: 44px;
+  padding: 0 16px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1.5px #D9D9E1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 0;
+  cursor: pointer;
+  color: #111114;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.crt-chip.on {
+  background: #111114;
+  color: #fff;
+  box-shadow: none;
+}
+.crt-chip:active {
+  transform: scale(0.96);
+}
+
+/* Modals & Bottom Sheets */
+.crt-dim {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(17, 17, 20, 0.5);
+  z-index: 100;
+}
+
+.crt-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #fff;
+  border-radius: 28px 28px 0 0;
+  box-shadow: 0 -8px 32px rgba(17, 17, 20, 0.18);
+  display: flex;
+  flex-direction: column;
+  z-index: 101;
+  max-height: 88vh;
+  overflow: hidden;
+}
+
+.crt-grab {
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: #D9D9E1;
+  margin: 10px auto 4px;
+  flex: none;
+}
+
+/* Buttons */
+.crt-btnp {
+  height: 52px;
+  border-radius: 26px;
+  background: #0B6BDB;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  border: 0;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.crt-btnp:active {
+  background: #0858b5;
+  transform: scale(0.98);
+}
+.crt-btnp:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.crt-btns {
+  height: 52px;
+  border-radius: 26px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1.5px #D9D9E1;
+  color: #111114;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  border: 0;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.crt-btns:active {
+  background: #F4F4F7;
+  transform: scale(0.98);
+}
+
+/* Task Row */
+.crt-tr {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px 12px 8px;
+  border-top: 1px solid #EEEEF2;
+  transition: background 0.12s ease;
+}
+.crt-tr:first-child {
+  border-top: 0;
+}
+.crt-tr:active {
+  background: #F9F9FC;
+}
+
+.crt-chk {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: #8A8A94;
+}
+
+.crt-chk-ring {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid #8A8A94;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.crt-chk.is-done .crt-chk-ring {
+  background: #0B6BDB;
+  border-color: #0B6BDB;
+  color: #fff;
+}
+
+.crt-star-btn {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: #8A8A94;
+  transition: transform 0.12s ease;
+}
+.crt-star-btn:active {
+  transform: scale(0.85);
+}
+.crt-star-btn.is-active {
+  color: #B47500;
+}
+
+/* Calendar Cells */
+.crt-cell {
+  width: 100%;
+  height: 44px;
+  border-radius: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: #111114;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.crt-cell.t {
+  color: #0B6BDB;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1.5px #0B6BDB;
+}
+.crt-cell.s {
+  background: #0B6BDB;
+  color: #fff;
+  font-weight: 800;
+}
+.crt-cell:disabled {
+  color: #C0C0C8;
+  cursor: default;
+}
+
+/* Steps and checklist */
+.crt-st {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 14px;
+  border-top: 1px solid #EEEEF2;
+  min-height: 48px;
+}
+.crt-st:first-child {
+  border-top: 0;
+}
+.crt-sb {
+  flex: none;
+  width: 36px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.crt-x {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6B6B73;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* Horizontal scroll utility */
+.crt-hs {
+  scrollbar-width: none;
+}
+.crt-hs::-webkit-scrollbar {
+  display: none;
+}

@@ -171,8 +171,16 @@ export default function MobileAgentChat({ session, onBack }) {
   useEffect(() => {
     if (conversationId) {
       loadLocalMessages(conversationId)
+    } else if (session?.initialMessage && messages.length === 0) {
+      const initialAssistantGreeting = {
+        id: `init_greet_${Date.now()}`,
+        role: 'assistant',
+        content: `I'm ready to discuss **${session.item?.title || session.title || 'this item'}**!\n\n${session.initialMessage}\n\nWhat would you like to know or adjust?`,
+        timestamp: new Date().toISOString(),
+      }
+      setMessages([initialAssistantGreeting])
     }
-  }, [conversationId, loadLocalMessages])
+  }, [conversationId, loadLocalMessages, session])
 
   useEffect(() => {
     scrollToBottom()

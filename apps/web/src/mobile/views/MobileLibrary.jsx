@@ -15,6 +15,16 @@ import {
   subscribeCollections,
 } from '../collectionsSync.js'
 import { mergeOptimisticItems } from '../libraryMerge.js'
+import { loadSavedItems, persistSavedItems, subscribePipeline, enqueueSave, initCapturePipeline } from '../capturePipeline.js'
+import { resolveWebOrFallbackThumbnail, preloadThumbnails } from '../thumbnailLoader.jsx'
+import { deleteLibraryItemEverywhere, flushPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
+import { resolveItemDate } from '../driveSync.js'
+import {
+  migrateLegacyLocalStorageToIdb,
+  loadCachedLibraryFromDb,
+  persistCachedLibraryToDb,
+  loadSavedItemsFromDb,
+} from '../storageDb.js'
 import { GlassIconButton, Segmented } from '../components/libraryUi.jsx'
 import { INK, MUTED, BLUE, BLUE_SOFT, ALL_11_TYPES, GLASS_STYLE } from '../components/library/tokens.js'
 
@@ -36,29 +46,46 @@ import TagManagerSheet from '../components/library/TagManagerSheet.jsx'
 import MultiSelectBar from '../components/library/MultiSelectBar.jsx'
 import SavingToast from '../components/library/SavingToast.jsx'
 import SavingBanners from '../components/library/SavingBanners.jsx'
+import GeminiHealthBanner from '../components/library/GeminiHealthBanner.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 
 import './libraryList.css'
 
 export function getResolvedBase() {
+  const origin = api.getApiOrigin?.()
+  if (origin) {
+    return origin.replace(/\/+$/, '')
+  }
   const tm = getTransportManager?.()
   const tmHost = tm?.getState?.()?.hostUrl
-  if (tmHost && !tmHost.includes('localhost') && !tmHost.includes('127.0.0.1')) {
+  if (tmHost) {
     return tmHost.replace(/\/+$/, '')
   }
+  try {
+    const rawBundle = safeStorage.getItem('amethyst.v2.bundle')
+    if (rawBundle) {
+      const b = JSON.parse(rawBundle)
+      const hostList = Array.isArray(b?.hosts) ? b.hosts : (b?.host ? [b.host] : [])
+      const validHost = hostList[0]
+      const port = b?.api_port || 8000
+      if (validHost) {
+        return validHost.startsWith('http') ? validHost : `http://${validHost}:${port}`
+      }
+    }
+  } catch {}
   const id = storedIdentity()
-  if (id?.hostUrl && !id.hostUrl.includes('localhost') && !id.hostUrl.includes('127.0.0.1')) {
+  if (id?.hostUrl) {
     return id.hostUrl.replace(/\/+$/, '')
   }
-  const base = api.getBase?.()?.replace?.(/\/api$/, '') || ''
-  if (base && !base.includes('localhost') && !base.includes('127.0.0.1')) return base
   try {
     const pcHost = safeStorage.getItem('amethyst.pc_host')
-    if (pcHost && !pcHost.includes('localhost')) {
+    if (pcHost) {
       return pcHost.replace(/\/+$/, '')
     }
   } catch {}
-  return base || 'http://localhost:8000'
+  const base = api.getBase?.()?.replace?.(/\/api$/, '') || ''
+  if (base) return base.replace(/\/+$/, '')
+  return ''
 }
 
 export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
@@ -102,16 +129,74 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     onOverlayChange?.(hasOverlay)
   }, [hasOverlay, onOverlayChange])
 
+  // Format pipeline items (saved offline/on-device) to Library schema
+  const formatPipelineItem = useCallback((p) => {
+    if (!p || isTombstoned(p.id, p.canonicalUrl || p.url)) return null
+    return {
+      id: p.id,
+      url: p.canonicalUrl || p.url,
+      title: p.title ? p.title : (p.caption ? p.caption.slice(0, 80) : (p.url || 'Saved item')),
+      kind: p.mediaType === 'video' ? 'video' : (p.kind || 'article'),
+      mediaType: p.mediaType || (p.kind === 'video' ? 'video' : 'article'),
+      thumbnail_url: p.thumbnail_url || resolveWebOrFallbackThumbnail(p),
+      created_at: resolveItemDate(p),
+      status: p.status || 'ready',
+      notes: p.summary || p.caption || '',
+      caption: p.caption || '',
+      tags: p.tags || [],
+      resources: p.resources || p.slides || [],
+      progress: p.status === 'processing' ? 'in_progress' : (p.progress || 'unstarted'),
+      is_optimistic: p.status === 'processing' || p.status === 'queued',
+      local_only: Boolean(!p.backend_id),
+      embedUrl: p.embedUrl || '',
+      drive_file_id: p.drive_file_id || null,
+      drive_web_url: p.drive_web_url || null,
+      drive_sync_status: p.drive_sync_status || null,
+      is_enriching: Boolean(p.is_enriching),
+      is_deleting: Boolean(p.is_deleting),
+    }
+  }, [])
+
   // Data & Toast
   const [items, setItems] = useState(() => {
+    let baseList = []
     try {
       const cached = safeStorage.getItem('amethyst.cached_library')
       if (cached) {
         const parsed = JSON.parse(cached)
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed
+        if (Array.isArray(parsed) && parsed.length > 0) baseList = parsed
       }
     } catch {}
-    return []
+    try {
+      const saved = loadSavedItems()
+      if (Array.isArray(saved) && saved.length > 0) {
+        const mapped = saved.map((p) => ({
+          id: p.id,
+          url: p.canonicalUrl || p.url,
+          title: p.title ? p.title : (p.caption ? p.caption.slice(0, 80) : (p.url || 'Saved item')),
+          kind: p.mediaType === 'video' ? 'video' : (p.kind || 'article'),
+          mediaType: p.mediaType || (p.kind === 'video' ? 'video' : 'article'),
+          thumbnail_url: p.thumbnail_url || resolveWebOrFallbackThumbnail(p),
+          created_at: resolveItemDate(p),
+          status: p.status || 'ready',
+          notes: p.summary || p.caption || '',
+          caption: p.caption || '',
+          tags: p.tags || [],
+          resources: p.resources || p.slides || [],
+          progress: p.status === 'processing' ? 'in_progress' : (p.progress || 'unstarted'),
+          is_optimistic: p.status === 'processing' || p.status === 'queued',
+          local_only: Boolean(!p.backend_id),
+          embedUrl: p.embedUrl || '',
+          drive_file_id: p.drive_file_id || null,
+          drive_web_url: p.drive_web_url || null,
+          drive_sync_status: p.drive_sync_status || null,
+          is_enriching: Boolean(p.is_enriching),
+          is_deleting: Boolean(p.is_deleting),
+        }))
+        baseList = mergeOptimisticItems(mapped, baseList)
+      }
+    } catch {}
+    return baseList.filter((it) => !isTombstoned(it.id, it.url))
   })
   const [resumeItems, setResumeItems] = useState([])
   const [collections, setCollections] = useState(() => {
@@ -121,6 +206,7 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     return []
   })
   const [loading, setLoading] = useState(true)
+  const [syncingCount, setSyncingCount] = useState(0)
   const [lastSynced, setLastSynced] = useState(() => formatLastSyncedTime(getLastSyncedTime()))
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '', actionLabel: null, onAction: null })
   const scrollContainerRef = useRef(null)
@@ -158,11 +244,9 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
       ])
 
       if (libRes.status === 'fulfilled' && libRes.value?.items) {
-        const fresh = libRes.value.items
-        setItems((prev) => mergeOptimisticItems(prev, fresh))
-        try {
-          safeStorage.setItem('amethyst.cached_library', JSON.stringify(fresh.slice(0, 200)))
-        } catch {}
+        const fresh = libRes.value.items.filter((it) => !isTombstoned(it.id, it.url))
+        setItems((prev) => mergeOptimisticItems(prev, fresh).filter((it) => !isTombstoned(it.id, it.url)))
+        persistCachedLibraryToDb(fresh).catch(() => {})
       }
 
       if (resumeRes.status === 'fulfilled' && Array.isArray(resumeRes.value?.items)) {
@@ -189,8 +273,72 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
         setCollections(cols.lists)
       }
     })
-    return () => unsub?.()
-  }, [loadData])
+    const unsubPipeline = subscribePipeline((saved) => {
+      if (Array.isArray(saved)) {
+        const mapped = saved.map(formatPipelineItem).filter(Boolean)
+        setItems((prev) => mergeOptimisticItems(mapped, prev).filter((it) => !isTombstoned(it.id, it.url)))
+      }
+    })
+    return () => {
+      unsub?.()
+      unsubPipeline?.()
+    }
+  }, [loadData, formatPipelineItem])
+
+  // One-time IndexedDB migration & boot hydration
+  useEffect(() => {
+    let cancelled = false
+    migrateLegacyLocalStorageToIdb().then(async () => {
+      if (cancelled) return
+      await Promise.all([initCapturePipeline(), preloadThumbnails()])
+      const [idbSaved, idbCached] = await Promise.all([
+        loadSavedItemsFromDb(),
+        loadCachedLibraryFromDb(),
+      ])
+      if (cancelled) return
+      if (idbSaved.length > 0 || idbCached.length > 0) {
+        const mappedSaved = idbSaved.map(formatPipelineItem).filter(Boolean)
+        setItems((prev) => {
+          const merged = mergeOptimisticItems(mappedSaved, idbCached.length ? idbCached : prev)
+          return merged.filter((it) => !isTombstoned(it.id, it.url))
+        })
+      }
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [formatPipelineItem])
+
+  // Sanitize transient flags on mount & trigger pending deletes flush
+  useEffect(() => {
+    try {
+      const saved = loadSavedItems()
+      if (Array.isArray(saved) && saved.length > 0) {
+        let changed = false
+        const cleaned = saved.map((i) => {
+          let itemChanged = false
+          const copy = { ...i }
+          if (copy.is_enriching) {
+            copy.is_enriching = false
+            itemChanged = true
+          }
+          if (copy.is_deleting) {
+            copy.is_deleting = false
+            itemChanged = true
+          }
+          if (copy.status === 'enriching') {
+            copy.status = 'ready'
+            itemChanged = true
+          }
+          if (itemChanged) changed = true
+          return copy
+        })
+        if (changed) {
+          persistSavedItems(cleaned)
+        }
+      }
+    } catch {}
+
+    flushPendingDeletes().catch(() => {})
+  }, [])
 
   // Periodic last-synced display refresh
   useEffect(() => {
@@ -200,17 +348,58 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     return () => clearInterval(timer)
   }, [])
 
-  // Listen for global create or share events
+  // Listen for global create, share, or item update events
   useEffect(() => {
     const handleOpenCreate = () => setCreateOpen(true)
     const handleShareReceived = (e) => {
       if (e.detail) setShareSheetData(e.detail)
     }
+    const handleItemUpdated = (e) => {
+      const updatedItem = e.detail
+      if (!updatedItem?.id) return
+      setItems((prev) => prev.map((item) => (item.id === updatedItem.id ? { ...item, ...updatedItem } : item)))
+    }
+    const handleItemDeleted = (e) => {
+      const deletedId = e.detail?.id != null ? String(e.detail.id) : null
+      const deletedUrl = e.detail?.url || ''
+      if (!deletedId && !deletedUrl) return
+      setItems((prev) =>
+        prev.filter((item) => {
+          if (deletedId && String(item.id) === deletedId) return false
+          if (deletedUrl && (item.url === deletedUrl || item.canonicalUrl === deletedUrl)) return false
+          return true
+        })
+      )
+    }
+    const handleResetFilters = () => {
+      setActiveFilter('all')
+      setStatusFilter('all')
+      setSelectedTag(null)
+      try {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = 0
+        }
+      } catch {}
+    }
+    const handleSwitchTab = (e) => {
+      const target = typeof e.detail === 'string' ? e.detail : e.detail?.tab
+      if (target === 'library') {
+        handleResetFilters()
+      }
+    }
     window.addEventListener('amethyst:library:create', handleOpenCreate)
     window.addEventListener('amethyst:library:share', handleShareReceived)
+    window.addEventListener('amethyst:library:item-updated', handleItemUpdated)
+    window.addEventListener('amethyst:library:item-deleted', handleItemDeleted)
+    window.addEventListener('amethyst:library:reset_filters', handleResetFilters)
+    window.addEventListener('amethyst:switch_tab', handleSwitchTab)
     return () => {
       window.removeEventListener('amethyst:library:create', handleOpenCreate)
       window.removeEventListener('amethyst:library:share', handleShareReceived)
+      window.removeEventListener('amethyst:library:item-updated', handleItemUpdated)
+      window.removeEventListener('amethyst:library:item-deleted', handleItemDeleted)
+      window.removeEventListener('amethyst:library:reset_filters', handleResetFilters)
+      window.removeEventListener('amethyst:switch_tab', handleSwitchTab)
     }
   }, [])
 
@@ -228,9 +417,11 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     return Array.from(set).sort()
   }, [items])
 
-  // Processed Items (filtered & sorted)
+  // Processed Items (filtered & sorted) - exclude in-flight/failed saves handled by SavingBanners
   const processedItems = useMemo(() => {
-    let list = [...items]
+    let list = items.filter(
+      (it) => it.status !== 'received' && it.status !== 'processing' && it.status !== 'enriching' && it.status !== 'failed'
+    )
 
     // Type filter
     if (activeFilter !== 'all') {
@@ -307,9 +498,15 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
   // CRUD Actions
   const handleSaveItem = async (payload) => {
     const tempId = payload.id || `optimistic-${Date.now()}`
+    let initialThumb = payload.thumbnail_url || payload.thumbnail || null
+    if (!initialThumb && payload.url) {
+      initialThumb = resolveWebOrFallbackThumbnail(payload)
+    }
+
     const optItem = {
       ...payload,
       id: tempId,
+      thumbnail_url: initialThumb,
       created_at: payload.created_at || new Date().toISOString(),
       status: 'ready',
       is_optimistic: true,
@@ -321,16 +518,24 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
       } catch {}
       return next
     })
-    showToast('Saved to Library', 'success')
+    showToast('Saved to Library', 'success', 'Undo', async () => {
+      setItems((prev) => prev.filter((it) => it.id !== tempId && (!optItem.id || it.id !== optItem.id)))
+      try {
+        await deleteLibraryItemEverywhere(optItem)
+      } catch (err) {
+        console.warn('Undo item deletion failed:', err)
+      }
+      showToast('Save undone', 'success')
+    })
 
-    // Background sync to server
+    // 1. Try background sync to PC server if connected
     try {
       const serverPayload = {
         url: optItem.url || undefined,
         title: optItem.title,
         kind: optItem.kind,
-        notes: optItem.notes || optItem.text || optItem.title,
-        text: optItem.text || optItem.notes || optItem.title,
+        notes: optItem.notes || undefined,
+        text: optItem.url ? undefined : (optItem.text || optItem.notes || optItem.title),
         collection: optItem.collection,
         tags: optItem.tags,
       }
@@ -343,9 +548,26 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
           } catch {}
           return updated
         })
+        api.enrichLibraryItem?.(saved.id).catch(() => {})
+        return
       }
     } catch (err) {
-      console.warn('Backend item sync deferred (offline/unreachable):', err)
+      console.warn('Backend item sync deferred (offline/unreachable):', err.message || err)
+    }
+
+    // 2. Offline / Standalone mobile pipeline
+    if (optItem.url) {
+      try {
+        enqueueSave(optItem.url).catch((e) => console.warn('[MobilePipeline] enqueueSave notice:', e))
+      } catch {}
+
+      const hasKey = Boolean(
+        safeStorage.getItem('amethyst.gemini_api_key') ||
+        safeStorage.getItem('GEMINI_API_KEY')
+      )
+      if (!hasKey) {
+        showToast('Enrichment requires Google Gemini (gemini-3.5-flash-lite)', 'info', 'Configure', () => setSettingsOpen(true))
+      }
     }
   }
 
@@ -367,42 +589,59 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     setDeleteModal({ open: false, item: null, count: 1 })
 
     if (itemToDelete) {
-      // Soft delete single item
+      // 1. Mark is_deleting in UI so list/grid row shows animated Deleting state
+      setItems((prev) =>
+        prev.map((it) => (it.id === itemToDelete.id ? { ...it, is_deleting: true } : it))
+      )
+      await new Promise((r) => setTimeout(r, 450))
+
+      // 2. Remove from active list
       setItems((prev) => prev.filter((it) => it.id !== itemToDelete.id))
       showToast('Item deleted', 'success', 'Undo', async () => {
         try {
+          clearTombstone(itemToDelete.id, itemToDelete.url)
           await api.restoreLibraryItem(itemToDelete.id)
-          setItems((prev) => [itemToDelete, ...prev])
+          setItems((prev) => [{ ...itemToDelete, is_deleting: false }, ...prev])
           showToast('Item restored')
         } catch {
           showToast('Could not restore item', 'error')
         }
       })
       try {
-        await api.deleteLibraryItem(itemToDelete.id, true)
-      } catch {
+        await deleteLibraryItemEverywhere(itemToDelete)
+      } catch (err) {
+        console.warn('Delete failed:', err)
         showToast('Could not delete item', 'error')
       }
     } else if (selectMode && selectedIds.size > 0) {
-      // Bulk delete
+      // Bulk delete: mark all selected as is_deleting
       const ids = Array.from(selectedIds)
       const removedItems = items.filter((it) => selectedIds.has(it.id))
+      setItems((prev) =>
+        prev.map((it) => (selectedIds.has(it.id) ? { ...it, is_deleting: true } : it))
+      )
+      await new Promise((r) => setTimeout(r, 450))
+
       setItems((prev) => prev.filter((it) => !selectedIds.has(it.id)))
       setSelectedIds(new Set())
       setSelectMode(false)
 
       showToast(`Deleted ${ids.length} items`, 'success', 'Undo', async () => {
         try {
+          for (const it of removedItems) {
+            clearTombstone(it.id, it.url)
+          }
           await api.libraryBulkRestore(ids)
-          setItems((prev) => [...removedItems, ...prev])
+          setItems((prev) => [...removedItems.map((it) => ({ ...it, is_deleting: false })), ...prev])
           showToast('Items restored')
         } catch {
           showToast('Could not restore items', 'error')
         }
       })
       try {
-        await api.libraryBulkDelete(ids)
-      } catch {
+        await Promise.all(removedItems.map((it) => deleteLibraryItemEverywhere(it)))
+      } catch (err) {
+        console.warn('Bulk delete failed:', err)
         showToast('Could not delete items', 'error')
       }
     }
@@ -448,12 +687,32 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
             <h1 style={{ margin: 0, fontSize: 40, lineHeight: '44px', fontWeight: 800, letterSpacing: '-0.035em', color: INK }}>
               Library
             </h1>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 14, color: MUTED }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
-              </svg>
-              Synced {lastSynced}
-            </div>
+            {syncingCount > 0 ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 14, color: '#0A55C4', fontWeight: 600 }}>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  style={{ animation: 'spin 1.2s linear infinite' }}
+                >
+                  <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
+                </svg>
+                Syncing {syncingCount} save{syncingCount > 1 ? 's' : ''}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 14, color: MUTED }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
+                </svg>
+                Synced {lastSynced}
+              </div>
+            )}
           </div>
 
           {/* Top-Right Circular Glass Buttons */}
@@ -474,7 +733,10 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
             </GlassIconButton>
 
             <GlassIconButton label="Settings" width={46} height={46} onClick={() => setSettingsOpen(true)}>
-              <span style={{ fontSize: 16, fontWeight: 800 }}>A</span>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
             </GlassIconButton>
           </div>
         </div>
@@ -836,7 +1098,20 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
         )}
 
         {/* Real Active Saving & Attention Banners (§5.3) */}
-        {mainTab === 'library' && <SavingBanners onRefresh={loadData} />}
+        {mainTab === 'library' && (
+          <>
+            <SavingBanners
+              items={items}
+              onRefresh={loadData}
+              showToast={showToast}
+              onSyncingChange={setSyncingCount}
+            />
+            <GeminiHealthBanner
+              onOpenSettings={() => setSettingsOpen(true)}
+              onRescanQr={() => setSettingsOpen(true)}
+            />
+          </>
+        )}
 
         {/* Collections Tab */}
         <div style={{ display: mainTab === 'collections' ? 'block' : 'none' }}>
@@ -965,8 +1240,19 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
         onToggleFavorite={handleToggleFavorite}
         onEditTags={() => setTagManagerOpen(true)}
         onReEnrich={(it) => {
-          showToast('Enriching in background…')
-          api.enrichLibraryItem?.(it.id).catch(() => {})
+          showToast('Enriching item with AI…')
+          setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'enriching' } : item))
+          api.enrichLibraryItem?.(it.id).then((res) => {
+            if (res && res.id) {
+              setItems((prev) => prev.map((item) => item.id === res.id ? { ...item, ...res, status: 'ready' } : item))
+            } else {
+              api.libraryItem?.(it.id).then((latest) => {
+                if (latest) setItems((prev) => prev.map((item) => item.id === latest.id ? { ...item, ...latest, status: 'ready' } : item))
+              }).catch(() => {})
+            }
+          }).catch(() => {
+            setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'ready' } : item))
+          })
         }}
         onOpenOriginal={(it) => {
           if (it.url) window.open(it.url, '_blank')

@@ -1,6 +1,9 @@
 import { useState, useMemo } from 'react'
-import { LibraryThumbnail } from '../../thumbnailLoader.jsx'
+import { api } from '../../../api.js'
+import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
+import { getLinkPlatform, RealLinkIcon } from '../../linkIcons.jsx'
+import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 
 function formatDate(dateVal) {
   if (!dateVal) return 'Yesterday'
@@ -129,12 +132,60 @@ export default function PostArticleScreen({
   showToast,
 }) {
   const [activeTab, setActiveTab] = useState('overview')
+  const [activeSlide, setActiveSlide] = useState(0)
   const [isRead, setIsRead] = useState(Boolean(item.is_read || item.read_at))
   const [userNote, setUserNote] = useState(item.notes || '')
   const [savingNote, setSavingNote] = useState(false)
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [isAddingTag, setIsAddingTag] = useState(false)
   const [newTagText, setNewTagText] = useState('')
+
+  // Multi-image slides / carousel extraction
+  const slides = useMemo(() => {
+    let resList = item.resources
+    if (typeof resList === 'string') {
+      try { resList = JSON.parse(resList) } catch {}
+    }
+    const slideRes = (Array.isArray(resList) ? resList : []).filter(
+      (r) => r && typeof r === 'object' && (r.type === 'slide' || r.type === 'image' || (typeof r.url === 'string' && /\.(jpg|jpeg|png|webp)(\?|$)/i.test(r.url)))
+    )
+    return slideRes.map((s, idx) => {
+      const slideIdx = s.index !== undefined ? s.index : idx
+      let sUrl = s.url
+      if (!sUrl || (!sUrl.startsWith('http') && !sUrl.startsWith('/api/'))) {
+        sUrl = api?.slideUrl ? api.slideUrl(item.id, slideIdx) : s.url
+      }
+      return {
+        url: sUrl,
+        remoteUrl: s.remote_url || (s.url && s.url.startsWith('http') ? s.url : null),
+        index: slideIdx,
+      }
+    })
+  }, [item.id, item.resources])
+
+  const isVertical = useMemo(() => {
+    if (item.is_vertical || item.kind === 'reel' || item.type === 'reel') return true
+    const u = (item.url || '').toLowerCase()
+    const ar = (item.aspect_ratio || item.metadata?.aspect_ratio || item.meta?.aspect_ratio || '').toLowerCase()
+    if (ar === 'portrait' || ar === 'vertical' || ar === '9:16' || ar === '4:5' || ar === '9/16' || ar === '4/5') return true
+    if (u.includes('pinterest.com') || u.includes('pin.it') || u.includes('/reel/') || u.includes('/reels/') || u.includes('/shorts/') || u.includes('tiktok.com')) return true
+    const w = item.width || item.meta?.width || item.metadata?.width
+    const h = item.height || item.meta?.height || item.metadata?.height
+    if (w && h && Number(h) > Number(w)) return true
+    return false
+  }, [item])
+
+  const isSquare = useMemo(() => {
+    const ar = (item.aspect_ratio || item.metadata?.aspect_ratio || item.meta?.aspect_ratio || '').toLowerCase()
+    if (ar === '1:1' || ar === '1/1' || ar === 'square') return true
+    const w = item.width || item.meta?.width || item.metadata?.width
+    const h = item.height || item.meta?.height || item.metadata?.height
+    if (w && h && Number(w) === Number(h)) return true
+    return Boolean(
+      (item.url && item.url.includes('instagram.com') && !isVertical) ||
+      slides.length > 1
+    )
+  }, [item, isVertical, slides.length])
 
   const summaryParagraphs = useMemo(() => {
     const raw = item.summary || item.executive_summary || ''
@@ -151,10 +202,11 @@ export default function PostArticleScreen({
   const takeaways = useMemo(() => {
     const normSummary = (summaryText || '').toLowerCase().trim()
     let rawList = []
-    if (Array.isArray(item.takeaways) && item.takeaways.length > 0) {
-      rawList = item.takeaways
-    } else if (typeof item.takeaways === 'string' && item.takeaways.trim()) {
-      rawList = item.takeaways
+    const sourceTakeaways = item.takeaways || item.extra_data?.overview_block?.takeaways
+    if (Array.isArray(sourceTakeaways) && sourceTakeaways.length > 0) {
+      rawList = sourceTakeaways
+    } else if (typeof sourceTakeaways === 'string' && sourceTakeaways.trim()) {
+      rawList = sourceTakeaways
         .split('\n')
         .map((s) => s.replace(/^[-•*]\s*|\d+\.\s*/, '').trim())
         .filter(Boolean)
@@ -185,7 +237,7 @@ export default function PostArticleScreen({
       'Key arguments, takeaways, and referenced tools are extracted automatically.',
       'Audio synthesis and reader views are available.',
     ]
-  }, [item.takeaways, item.summary, summaryText])
+  }, [item.takeaways, item.extra_data, item.summary, summaryText])
 
   const tagList = useMemo(() => {
     if (Array.isArray(item.tags)) return item.tags.filter(Boolean)
@@ -196,14 +248,14 @@ export default function PostArticleScreen({
   }, [item.tags])
 
   const domain = useMemo(() => {
-    if (item.domain || item.site_name) return item.domain || item.site_name
-    if (!item.url) return 'tikvib.com'
+    if (item.domain || item.site_name || item.site) return item.domain || item.site_name || item.site
+    if (!item.url) return item.author || 'Article'
     try {
       return new URL(item.url).hostname.replace(/^www\./, '')
     } catch {
-      return 'tikvib.com'
+      return item.author || 'Article'
     }
-  }, [item.domain, item.site_name, item.url])
+  }, [item.domain, item.site_name, item.site, item.url, item.author])
 
   const savedDate = useMemo(() => {
     return item.time_ago || formatDate(item.consumed_on || item.created_at)
@@ -255,21 +307,217 @@ export default function PostArticleScreen({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', boxSizing: 'border-box' }}>
-      {/* Hero Banner with ARTICLE badge */}
+      {/* Dynamic Sized Post / Article Hero Banner */}
       <div
         style={{
           position: 'relative',
           width: '100%',
-          height: 190,
-          borderRadius: 32,
+          maxWidth: (isVertical || isSquare) ? 440 : '100%',
+          aspectRatio: isVertical ? '4 / 5' : isSquare ? '1 / 1' : '16 / 9',
+          maxHeight: isVertical ? 'min(68vh, 520px)' : isSquare ? 'min(58vh, 440px)' : 'none',
+          margin: (isVertical || isSquare) ? '0 auto' : '0',
+          borderRadius: 28,
           overflow: 'hidden',
-          background: '#3D4663',
+          background: '#1F2433',
           boxShadow: CARD_SHADOW,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
         }}
       >
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <LibraryThumbnail item={item} />
-        </div>
+        {slides.length > 1 ? (
+          <>
+            <img
+              src={slides[activeSlide]?.url}
+              alt={item.title || 'Slide'}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+              }}
+              onError={(e) => {
+                const rem = slides[activeSlide]?.remoteUrl
+                if (rem && e.currentTarget.src !== rem) {
+                  e.currentTarget.src = rem
+                }
+              }}
+            />
+
+            {/* Slide Navigation Buttons */}
+            {activeSlide > 0 && (
+              <button
+                type="button"
+                aria-label="Previous slide"
+                className="libi-glass-dark"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setActiveSlide((prev) => Math.max(0, prev - 1))
+                }}
+                style={{
+                  position: 'absolute',
+                  left: 12,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 38,
+                  height: 38,
+                  borderRadius: 19,
+                  border: 0,
+                  color: '#fff',
+                  fontSize: 22,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  zIndex: 3,
+                }}
+              >
+                ‹
+              </button>
+            )}
+
+            {activeSlide < slides.length - 1 && (
+              <button
+                type="button"
+                aria-label="Next slide"
+                className="libi-glass-dark"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setActiveSlide((prev) => Math.min(slides.length - 1, prev + 1))
+                }}
+                style={{
+                  position: 'absolute',
+                  right: 12,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 38,
+                  height: 38,
+                  borderRadius: 19,
+                  border: 0,
+                  color: '#fff',
+                  fontSize: 22,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  zIndex: 3,
+                }}
+              >
+                ›
+              </button>
+            )}
+
+            {/* Slide Counter Pill */}
+            <span
+              className="libi-glass-dark"
+              style={{
+                position: 'absolute',
+                right: 14,
+                top: 14,
+                padding: '4px 10px',
+                borderRadius: 12,
+                color: '#fff',
+                fontSize: 12,
+                fontWeight: 700,
+                zIndex: 3,
+              }}
+            >
+              {activeSlide + 1} / {slides.length}
+            </span>
+
+            {/* Dot Indicators */}
+            <div
+              style={{
+                position: 'absolute',
+                bottom: 14,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                display: 'flex',
+                gap: 5,
+                zIndex: 3,
+              }}
+            >
+              {slides.map((_, i) => (
+                <span
+                  key={i}
+                  style={{
+                    width: i === activeSlide ? 16 : 6,
+                    height: 6,
+                    borderRadius: 3,
+                    background: i === activeSlide ? '#fff' : 'rgba(255,255,255,0.4)',
+                    transition: 'all 0.2s ease',
+                  }}
+                />
+              ))}
+            </div>
+          </>
+        ) : slides.length === 1 ? (
+          <>
+            <img
+              src={slides[0].url}
+              alt={item.title || 'Image'}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                zIndex: 1,
+              }}
+              onError={(e) => {
+                const rem = slides[0].remoteUrl
+                if (rem && e.currentTarget.src !== rem) {
+                  e.currentTarget.src = rem
+                }
+              }}
+            />
+          </>
+        ) : (
+          <>
+            {/* Standard Single Thumbnail with Centering */}
+            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1 }}>
+              <LibraryThumbnail item={item} />
+            </div>
+
+            {/* Non-blank fallback surface */}
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 24,
+                textAlign: 'center',
+                gap: 8,
+                zIndex: 0,
+                background: 'linear-gradient(180deg, #242c3d 0%, #151a24 100%)',
+              }}
+            >
+              <div
+                style={{
+                  width: 54,
+                  height: 54,
+                  borderRadius: 18,
+                  background: 'rgba(255,255,255,0.08)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#fff',
+                }}
+              >
+                <RealLinkIcon url={item.url} explicitType={item.kind} size={28} />
+              </div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: '#fff', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {item.title || domain}
+              </div>
+            </div>
+          </>
+        )}
 
         <span
           className="libi-glass-tint"
@@ -277,18 +525,19 @@ export default function PostArticleScreen({
             position: 'absolute',
             left: 16,
             bottom: 16,
-            height: 36,
-            padding: '0 14px',
-            borderRadius: 18,
+            height: 34,
+            padding: '0 13px',
+            borderRadius: 17,
             color: '#fff',
-            fontSize: 13,
+            fontSize: 12,
             fontWeight: 700,
             letterSpacing: '.08em',
             display: 'flex',
             alignItems: 'center',
+            zIndex: 3,
           }}
         >
-          {item.kind === 'post' ? 'POST' : 'ARTICLE'}
+          {item.kind === 'post' ? 'POST' : isVertical ? 'PORTRAIT' : 'ARTICLE'}
         </span>
       </div>
 
@@ -428,254 +677,13 @@ export default function PostArticleScreen({
       {/* TAB: OVERVIEW */}
       {activeTab === 'overview' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Quick Summary Card */}
-          <div
-            className="libi-card"
-            style={{
-              padding: '14px 16px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              boxSizing: 'border-box',
-              minWidth: 0,
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 13,
-                  fontWeight: 700,
-                  letterSpacing: '.07em',
-                  textTransform: 'uppercase',
-                  color: '#0A55C4',
-                }}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className={isEnriching ? 'libi-spin' : ''}
-                >
-                  <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" />
-                </svg>
-                {isEnriching ? 'Synthesizing with AI…' : 'Quick summary'}
-              </div>
-              {isEnriching && (
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#0A55C4' }}>
-                  Updating…
-                </span>
-              )}
-            </div>
-
-            {isEnriching ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '4px 0 6px' }}>
-                <div className="libi-shimmer" style={{ height: 16, width: '92%', borderRadius: 8 }} />
-                <div className="libi-shimmer" style={{ height: 16, width: '100%', borderRadius: 8 }} />
-                <div className="libi-shimmer" style={{ height: 16, width: '74%', borderRadius: 8 }} />
-              </div>
-            ) : (
-              <>
-                {summaryExpanded ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {summaryParagraphs.map((para, idx) => (
-                      <p
-                        key={idx}
-                        style={{
-                          margin: 0,
-                          fontSize: 17,
-                          lineHeight: '26px',
-                          color: '#2C2C2E',
-                          wordBreak: 'break-word',
-                          overflowWrap: 'anywhere',
-                        }}
-                      >
-                        {formatInlineMarkdown(para)}
-                      </p>
-                    ))}
-                  </div>
-                ) : (
-                  <p
-                    style={{
-                      margin: 0,
-                      fontSize: 17,
-                      lineHeight: '26px',
-                      color: '#2C2C2E',
-                      display: '-webkit-box',
-                      WebkitLineClamp: 3,
-                      WebkitBoxOrient: 'vertical',
-                      overflow: 'hidden',
-                      wordBreak: 'break-word',
-                      overflowWrap: 'anywhere',
-                    }}
-                  >
-                    {summaryParagraphs.length > 0
-                      ? formatInlineMarkdown(summaryParagraphs.join(' '))
-                      : '[A two or three sentence summary of the article appears here once it has been enriched.]'}
-                  </p>
-                )}
-
-                {(summaryText.length > 130 || summaryParagraphs.length > 1) && (
-                  <button
-                    type="button"
-                    onClick={() => setSummaryExpanded((prev) => !prev)}
-                    style={{
-                      alignSelf: 'flex-start',
-                      marginTop: 6,
-                      height: 40,
-                      padding: 0,
-                      border: 0,
-                      background: 'transparent',
-                      color: '#0A55C4',
-                      fontSize: 16,
-                      fontWeight: 600,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {summaryExpanded ? 'Show less' : 'Show more'}
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d={summaryExpanded ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'} />
-                    </svg>
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-
-          {/* Key Takeaways Section */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              margin: '10px 0 2px',
-            }}
-          >
-            <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
-              Key takeaways
-            </h2>
-            {onReEnrich && (
-              <button
-                type="button"
-                onClick={onReEnrich}
-                disabled={isEnriching}
-                style={{
-                  height: 40,
-                  padding: '0 16px',
-                  borderRadius: 20,
-                  border: 0,
-                  background: isEnriching ? '#D3E3FD' : '#E4EDFC',
-                  color: '#0A55C4',
-                  fontSize: 14,
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  cursor: isEnriching ? 'default' : 'pointer',
-                  opacity: isEnriching ? 0.8 : 1,
-                }}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className={isEnriching ? 'libi-spin' : ''}
-                >
-                  <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
-                </svg>
-                {isEnriching ? 'Enriching…' : 'Re-enrich'}
-              </button>
-            )}
-          </div>
-
-          <div
-            className="libi-card"
-            style={{
-              padding: '6px 16px',
-              display: 'flex',
-              flexDirection: 'column',
-              boxSizing: 'border-box',
-              minWidth: 0,
-            }}
-          >
-            {isEnriching ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '12px 0' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 4, background: '#0B5FD9', opacity: 0.6 }} />
-                  <div className="libi-shimmer" style={{ height: 16, width: '85%', borderRadius: 8 }} />
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 4, background: '#0B5FD9', opacity: 0.6 }} />
-                  <div className="libi-shimmer" style={{ height: 16, width: '92%', borderRadius: 8 }} />
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 4, background: '#0B5FD9', opacity: 0.6 }} />
-                  <div className="libi-shimmer" style={{ height: 16, width: '68%', borderRadius: 8 }} />
-                </div>
-              </div>
-            ) : (
-              takeaways.map((point, i) => {
-                const isLast = i === takeaways.length - 1
-                return (
-                  <div
-                    key={i}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 12,
-                      padding: '10px 0',
-                      borderBottom: isLast ? 'none' : '1px solid #ECECF0',
-                    }}
-                  >
-                    <span
-                      style={{
-                        flex: 'none',
-                        marginTop: 9,
-                        width: 8,
-                        height: 8,
-                        borderRadius: 4,
-                        background: '#0B5FD9',
-                      }}
-                    />
-                    <span style={{ fontSize: 16, lineHeight: '25px', color: '#2C2C2E', flex: 1, minWidth: 0, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
-                      {formatInlineMarkdown(point)}
-                    </span>
-                  </div>
-                )
-              })
-            )}
-          </div>
+          {/* Generative Summary & Structured Concept Cards with One-Tap Copy */}
+          <GenerativeSummaryCard
+            item={item}
+            isEnriching={isEnriching}
+            onReEnrich={onReEnrich}
+            showToast={showToast}
+          />
 
           {/* Details Table */}
           <div style={{ margin: '10px 0 2px' }}>
@@ -718,33 +726,35 @@ export default function PostArticleScreen({
               <h2 style={{ margin: '8px 0 12px', fontSize: 13, fontWeight: 700, letterSpacing: '.07em', textTransform: 'uppercase', color: '#636366' }}>
                 Source link
               </h2>
-              <div
-                className="libi-card"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  padding: '12px 16px',
-                  cursor: 'pointer',
-                  boxSizing: 'border-box',
-                  minWidth: 0,
-                }}
-                onClick={() => onOpenLink?.(item.url)}
-              >
-                <div style={{ width: 52, height: 52, borderRadius: 16, background: '#E4EDFC', color: '#0A55C4', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}>
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
-                  </svg>
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 16, fontWeight: 650, color: INK }} className="libi-clip">{item.title || 'Original source'}</div>
-                  <div style={{ fontSize: 14, color: '#636366', marginTop: 2 }} className="libi-clip">{domain || item.url}</div>
-                </div>
-                <span style={{ padding: '5px 11px', borderRadius: 12, background: '#E3F3E9', color: '#12663A', fontSize: 12, fontWeight: 700, flex: 'none' }}>
-                  Original
-                </span>
-              </div>
+              {(() => {
+                const plat = getLinkPlatform(item.url, item.kind)
+                return (
+                  <div
+                    className="libi-card"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      padding: '12px 16px',
+                      cursor: 'pointer',
+                      boxSizing: 'border-box',
+                      minWidth: 0,
+                    }}
+                    onClick={() => onOpenLink?.(item.url)}
+                  >
+                    <div style={{ width: 52, height: 52, borderRadius: 16, background: plat.iconBg, color: plat.iconColor, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}>
+                      <RealLinkIcon url={item.url} explicitType={item.kind} size={26} />
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 16, fontWeight: 650, color: INK }} className="libi-clip">{item.title || 'Original source'}</div>
+                      <div style={{ fontSize: 14, color: '#636366', marginTop: 2 }} className="libi-clip">{domain || item.url}</div>
+                    </div>
+                    <span style={{ padding: '5px 11px', borderRadius: 12, background: plat.badgeBg, color: plat.badgeColor, fontSize: 12, fontWeight: 700, flex: 'none' }}>
+                      {plat.badgeText}
+                    </span>
+                  </div>
+                )
+              })()}
             </div>
           )}
 
@@ -768,7 +778,7 @@ export default function PostArticleScreen({
               >
                 {resources.map((res, i) => {
                   const isLast = i === resources.length - 1
-                  const meta = getResourceMeta(res, item.url)
+                  const plat = getLinkPlatform(res.url, res.type)
                   const title = res.title || res.name || res.url
                   const detail = res.detail || res.description || (res.url && !res.url.includes(title) ? res.url : '')
                   return (
@@ -787,30 +797,15 @@ export default function PostArticleScreen({
                       }}
                       onClick={() => res.url && onOpenLink?.(res.url)}
                     >
-                      <div style={{ width: 48, height: 48, borderRadius: 15, background: meta.iconBg, color: meta.iconColor, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}>
-                        {meta.isVideo ? (
-                          <svg width="26" height="20" viewBox="0 0 26 20" aria-hidden="true">
-                            <rect width="26" height="20" rx="6" fill="#E32D2D" />
-                            <path d="M10.5 6l6 4-6 4z" fill="#fff" />
-                          </svg>
-                        ) : meta.isGame ? (
-                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <rect x="3" y="7" width="18" height="11" rx="5" />
-                            <path d="M8 10v4M6 12h4M15.5 11h.01M18 13.5h.01" />
-                          </svg>
-                        ) : (
-                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="12" cy="12" r="9" />
-                            <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
-                          </svg>
-                        )}
+                      <div style={{ width: 48, height: 48, borderRadius: 15, background: plat.iconBg, color: plat.iconColor, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}>
+                        <RealLinkIcon url={res.url} explicitType={res.type} size={24} />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontSize: 16, fontWeight: 650, color: INK }} className="libi-clip">{title}</div>
                         {detail ? <div style={{ fontSize: 13, color: '#636366', marginTop: 2 }} className="libi-clip">{detail}</div> : null}
                       </div>
-                      <span style={{ flex: 'none', padding: '4px 10px', borderRadius: 11, background: meta.badgeBg, color: meta.badgeColor, fontSize: 12, fontWeight: 700 }}>
-                        {meta.badgeText}
+                      <span style={{ flex: 'none', padding: '4px 10px', borderRadius: 11, background: plat.badgeBg, color: plat.badgeColor, fontSize: 12, fontWeight: 700 }}>
+                        {plat.badgeText}
                       </span>
                     </div>
                   )

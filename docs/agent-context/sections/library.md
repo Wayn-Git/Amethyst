@@ -65,8 +65,9 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 | Phone | `POST /api/mobile/captures` (durable job) |
 | Bookmarklet | `/library?url=...`, then capture |
 | Browser bookmarks | `amethyst bookmarks sync` |
-| Instagram | relay → `backend/library/reels.py` |
-| Agent | `log_library_item` tool |
+| Instagram | relay → `backend/library/reels.py` (falls back to embed player if age/login gated) |
+| Agent | `log_library_item`, `lookup_library_metadata` tools |
+| Movies & Entities | `backend/library/providers/movie.py` (TMDB/OMDb with Wikipedia REST & yt-dlp fallback) |
 
 Every path ends in the same service. A capture that partly fails still writes an
 item and records `capture_note`, because an item with no text and no
@@ -118,6 +119,7 @@ flowchart LR
   keyword and vector candidates.
 - `POST /api/library/{id}/reindex` rebuilds one item.
 - `POST /api/library/{id}/enrich` re-runs enrichment. Explicit model selections strictly execute against the requested model and do not fall back to random background chains.
+- Enrichment strictly defaults to Google Gemini `gemini-3.5-flash-lite` for the Library section only (chat and other tiers remain untouched). If no API key or model is configured, a clean fallback note prompts specifically for Gemini 3.5 Flash Lite in Settings.
 - `POST /api/models/test` tests a candidate model before setting it as the library's enrichment model.
 
 ## Search
@@ -200,6 +202,22 @@ revamp live in `docs/widget-playground/` reference material and follow the
 The item menu sheet rows (`.lb-act`) and the delete confirm dialog follow the
 design boards; "Archive" is intentionally not wired — `LibraryPatch` has no
 `archived` field (only conversations do).
+
+## Thumbnail Resolution & Fallback Pipeline
+
+Thumbnails across Mobile Library, Jump Back In cards, grid items, and collections follow a 4-tier authenticated pipeline (`apps/web/src/mobile/thumbnailLoader.jsx` and `linkPlatform.js`):
+1. **Direct WebP/Data URLs & Local Files**: In-memory blob cache or local filesystem path.
+2. **Platform & Media URL Extractions**: YouTube video IDs (`https://img.youtube.com/vi/{id}/hqdefault.jpg`), Instagram, and entity-level posters/backdrops.
+3. **Open Provider Fallbacks**: Backend service (`backend/library/service.py`) automatically fetches open covers on creation or on-demand: TheMealDB for recipes without URLs, Wikipedia REST API and YouTube flat trailers for movies, OpenLibrary for books, and Steam for games. Agent metadata lookup (`backend/tools/builtin/library.py:lookup_library_metadata`) provides zero-key lookup for trailers, cast, director, and summaries.
+4. **Host Thumbnail API with Token Authentication**: Remote mobile companions append `?token=...` via `appendAuthToken()` to `/api/library/{id}/thumbnail` so requests satisfy `RemoteCallerGuard`. MovieScreen and RecipeScreen feature high-res photo fallbacks and `CastAvatar` colored initial badges preventing blank placeholders.
+5. **Instagram & Video Embed Fallbacks**: Instagram reels and videos populate iframe embed resources (`https://www.instagram.com/reel/{shortcode}/embed/`) so mobile clients can play media even when direct anonymous video downloads are blocked.
+
+## Settings & Cloud Integration
+
+- Main Desktop Settings (`frontend/src/views/Settings.jsx`) integrates `LibraryCloudStorage.jsx` under the `library` section.
+- Controls Google Drive sync, remote catalog migration status, auto-clustering smart collections (`POST /api/library/lists/auto-cluster`), and data retention purge (`POST /api/library/purge`, `POST /api/library/purge-media`).
+- Mobile Companion (`frontend/src/mobile/views/MobileSettings.jsx`) exposes "Library & Saves" directly wiring to `LibrarySettingsScreen`.
+- `LibrarySettingsScreen` provides real, non-mock controls: Gemini API key setup for `gemini-3.5-flash-lite`, auto-enrich toggle (`/settings/library`), live save counts (`/api/library/counts`), real JSON library export (`/api/library?limit=1000`), and media cache purge.
 
 ## Known issues
 

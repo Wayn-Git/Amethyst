@@ -1,6 +1,16 @@
 import { useState, useMemo } from 'react'
-import { LibraryThumbnail } from '../../thumbnailLoader.jsx'
+import { api, openUrl } from '../../../api.js'
+import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
+import NativeReelPlayer from './NativeReelPlayer.jsx'
+import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
+import {
+  extractYoutubeId,
+  extractInstagramShortcode,
+  extractTikTokId,
+  getLinkPlatform,
+  RealLinkIcon,
+} from '../../linkIcons.jsx'
 
 function formatDuration(val) {
   if (!val) return null
@@ -283,6 +293,48 @@ export default function VideoDetailScreen({
   const [isAddingTag, setIsAddingTag] = useState(false)
   const [newTagText, setNewTagText] = useState('')
 
+  const [isPlaying, setIsPlaying] = useState(false)
+
+  // Dynamic aspect ratio calculation: 9:16 for reels/shorts/tiktok, 16:9 for landscape
+  const isVertical = useMemo(() => {
+    if (item.is_reel || item.kind === 'reel' || item.type === 'reel') return true
+    const u = (item.url || '').toLowerCase()
+    if (u.includes('/reel/') || u.includes('/reels/') || u.includes('/shorts/') || u.includes('tiktok.com')) return true
+    const ar = (item.aspect_ratio || item.metadata?.aspect_ratio || item.meta?.aspect_ratio || '').toLowerCase()
+    if (ar === '9:16' || ar === '9/16' || ar === 'vertical' || ar === 'portrait') return true
+    const w = item.width || item.meta?.width || item.metadata?.width
+    const h = item.height || item.meta?.height || item.metadata?.height
+    if (w && h && Number(h) > Number(w)) return true
+    return false
+  }, [item])
+
+  // Direct video URL / inline embed extraction
+  const ytId = useMemo(() => extractYoutubeId(item.url), [item.url])
+  const igShortcode = useMemo(() => extractInstagramShortcode(item.url), [item.url])
+  const tiktokId = useMemo(() => extractTikTokId(item.url), [item.url])
+
+  const directVideoUrl = useMemo(() => {
+    if (item.video_url) return item.video_url
+    if (item.videoUrl) return item.videoUrl
+    if (item.media_url) return item.media_url
+    if (item.mediaUrl) return item.mediaUrl
+    if (item.media_path && /\.(mp4|webm|mov)(\?|$)/i.test(item.media_path)) {
+      return api?.mediaUrl ? api.mediaUrl(item.id) : item.media_path
+    }
+    let resList = item.resources
+    if (typeof resList === 'string') {
+      try { resList = JSON.parse(resList) } catch {}
+    }
+    const directRes = (Array.isArray(resList) ? resList : []).find(
+      (r) => r && (r.type === 'video' || r.type === 'mp4' || (typeof (r.url || r.remote_url) === 'string' && /\.(mp4|webm|mov)(\?|$)/i.test(r.url || r.remote_url)))
+    )
+    if (directRes) return directRes.remote_url || directRes.url
+    if (item.url && /\.(mp4|webm|mov)(\?|$)/i.test(item.url)) return item.url
+    return null
+  }, [item.id, item.media_path, item.resources, item.url, item.video_url, item.videoUrl, item.media_url, item.mediaUrl])
+
+  const canPlayInline = Boolean(ytId || directVideoUrl || igShortcode || tiktokId)
+
   // Duration: formatted only from real duration_seconds or duration string
   const durationFormatted = useMemo(() => {
     return formatDuration(item.duration_seconds || item.duration)
@@ -323,21 +375,23 @@ export default function VideoDetailScreen({
   }, [item.published_on, item.published_at, item.consumed_on, item.created_at])
 
   // Parsed Summary narrative and key takeaways from real item data
+  const explicitTakeaways = item.takeaways || item.extra_data?.overview_block?.takeaways
   const { paragraph: summaryText, paragraphs: summaryParagraphs = [], takeaways = [] } = useMemo(() => {
-    return parseSummaryAndTakeaways(item.summary || item.executive_summary || '', item.takeaways)
-  }, [item.summary, item.executive_summary, item.takeaways])
+    return parseSummaryAndTakeaways(item.summary || item.executive_summary || '', explicitTakeaways)
+  }, [item.summary, item.executive_summary, explicitTakeaways])
 
   // Real resources array
   const realResources = useMemo(() => {
-    if (Array.isArray(resources) && resources.length > 0) return resources
-    if (Array.isArray(item.resources) && item.resources.length > 0) return item.resources
-    if (typeof item.resources === 'string' && item.resources.trim()) {
+    let list = []
+    if (Array.isArray(resources) && resources.length > 0) list = resources
+    else if (Array.isArray(item.resources) && item.resources.length > 0) list = item.resources
+    else if (typeof item.resources === 'string' && item.resources.trim()) {
       try {
         const parsed = JSON.parse(item.resources)
-        if (Array.isArray(parsed)) return parsed
+        if (Array.isArray(parsed)) list = parsed
       } catch {}
     }
-    return []
+    return list.filter((r) => r && r.url && !r.url.startsWith('/api/library/'))
   }, [resources, item.resources])
 
   // Real mentioned entities (only real items, no fake games)
@@ -443,68 +497,239 @@ export default function VideoDetailScreen({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', boxSizing: 'border-box' }}>
-      {/* Video Player / Thumbnail Hero Banner */}
+      {/* Video Player / Thumbnail Hero Banner with Dynamic Aspect Ratio */}
       <div
         style={{
           position: 'relative',
           width: '100%',
-          height: 190,
-          borderRadius: 30,
+          maxWidth: isVertical ? 420 : '100%',
+          aspectRatio: isVertical ? '9 / 16' : '16 / 9',
+          maxHeight: isVertical ? 'min(72vh, 560px)' : 'none',
+          margin: isVertical ? '0 auto' : '0',
+          borderRadius: isVertical ? 28 : 24,
           overflow: 'hidden',
-          background: '#2B3040',
+          background: '#151517',
           boxShadow: CARD_SHADOW,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
         }}
       >
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <LibraryThumbnail item={item} />
-        </div>
+        {isPlaying ? (
+          <div style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', background: '#000' }}>
+            {directVideoUrl ? (
+              <NativeReelPlayer
+                src={directVideoUrl}
+                poster={item.thumbnail_url || item.thumbnailUrl}
+                isVertical={isVertical}
+                url={item.url}
+                title={item.title}
+                onExit={() => setIsPlaying(false)}
+              />
+            ) : ytId ? (
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&playsinline=1`}
+                title={item.title || 'YouTube video'}
+                style={{ width: '100%', height: '100%', border: 0 }}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            ) : igShortcode ? (
+              <div style={{ position: 'relative', width: '100%', height: '100%', background: '#000', overflow: 'hidden' }}>
+                <iframe
+                  src={`https://www.instagram.com/reel/${igShortcode}/embed/`}
+                  title={item.title || 'Instagram reel'}
+                  style={{ width: '100%', height: '100%', border: 0, background: '#000' }}
+                  allowFullScreen
+                />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    openUrl(item.url || `https://www.instagram.com/reel/${igShortcode}/`)
+                  }}
+                  style={{
+                    position: 'absolute',
+                    top: 12,
+                    left: 12,
+                    height: 32,
+                    padding: '0 12px',
+                    borderRadius: 16,
+                    border: '1px solid rgba(255, 255, 255, 0.25)',
+                    background: 'rgba(0, 0, 0, 0.65)',
+                    backdropFilter: 'blur(10px)',
+                    WebkitBackdropFilter: 'blur(10px)',
+                    color: '#FFF',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    cursor: 'pointer',
+                    zIndex: 20,
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z" />
+                  </svg>
+                  <span>Instagram</span>
+                </button>
+              </div>
+            ) : tiktokId ? (
+              <iframe
+                src={`https://www.tiktok.com/embed/v2/${tiktokId}`}
+                title={item.title || 'TikTok video'}
+                style={{ width: '100%', height: '100%', border: 0 }}
+                allowFullScreen
+              />
+            ) : null}
 
-        {/* Play Button */}
-        {item.url && (
-          <button
-            type="button"
-            aria-label="Play video"
-            className="libi-glass"
-            onClick={() => onOpenLink?.(item.url)}
-            style={{
-              position: 'absolute',
-              left: '50%',
-              top: '52%',
-              transform: 'translate(-50%, -50%)',
-              width: 76,
-              height: 76,
-              borderRadius: 38,
-              border: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#fff',
-              cursor: 'pointer',
-            }}
-          >
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" style={{ marginLeft: 3 }}>
-              <path d="M8 5.5v13l11-6.5z" />
-            </svg>
-          </button>
-        )}
+            {/* Exit inline player button (for iframes, NativeReelPlayer handles its own) */}
+            {!directVideoUrl && (
+              <button
+                type="button"
+                aria-label="Exit video player"
+                className="libi-glass-dark"
+                onClick={() => setIsPlaying(false)}
+                style={{
+                  position: 'absolute',
+                  top: 12,
+                  right: 12,
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  border: 0,
+                  color: '#fff',
+                  fontSize: 18,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  zIndex: 25,
+                }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Thumbnail Image Container */}
+            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1 }}>
+              <LibraryThumbnail item={item} />
+            </div>
 
-        {/* Real Video Duration Badge (only if available) */}
-        {durationFormatted && (
-          <span
-            className="libi-glass-dark"
-            style={{
-              position: 'absolute',
-              right: 16,
-              bottom: 16,
-              padding: '5px 12px',
-              borderRadius: 14,
-              fontSize: 14,
-              fontWeight: 600,
-              color: '#fff',
-            }}
-          >
-            {durationFormatted}
-          </span>
+            {/* Fallback surface if thumbnail image is not available so it is never completely blank */}
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 24,
+                textAlign: 'center',
+                gap: 8,
+                zIndex: 0,
+                background: 'linear-gradient(180deg, #1f2330 0%, #11141c 100%)',
+              }}
+            >
+              <div
+                style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: 20,
+                  background: 'rgba(255,255,255,0.08)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#fff',
+                }}
+              >
+                <RealLinkIcon url={item.url} explicitType="video" size={30} />
+              </div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: '#fff', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {item.title || sourceName}
+              </div>
+            </div>
+
+            {/* Play Button */}
+            {(item.url || directVideoUrl) && (
+              <button
+                type="button"
+                aria-label="Play video"
+                className="libi-glass"
+                onClick={() => {
+                  if (canPlayInline) {
+                    setIsPlaying(true)
+                  } else if (item.url) {
+                    onOpenLink?.(item.url)
+                  }
+                }}
+                style={{
+                  position: 'absolute',
+                  left: '50%',
+                  top: '50%',
+                  transform: 'translate(-50%, -50%)',
+                  width: 76,
+                  height: 76,
+                  borderRadius: 38,
+                  border: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#fff',
+                  cursor: 'pointer',
+                  zIndex: 2,
+                }}
+              >
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" style={{ marginLeft: 3 }}>
+                  <path d="M8 5.5v13l11-6.5z" />
+                </svg>
+              </button>
+            )}
+
+            {/* Video Format Badge */}
+            <span
+              className="libi-glass-dark"
+              style={{
+                position: 'absolute',
+                left: 16,
+                bottom: 16,
+                padding: '4px 10px',
+                borderRadius: 12,
+                fontSize: 12,
+                fontWeight: 700,
+                letterSpacing: '.06em',
+                color: '#fff',
+                zIndex: 2,
+              }}
+            >
+              {isVertical ? (item.url?.includes('/shorts/') ? 'SHORTS' : item.url?.includes('tiktok') ? 'TIKTOK' : 'REEL') : '16:9'}
+            </span>
+
+            {/* Real Video Duration Badge */}
+            {durationFormatted && (
+              <span
+                className="libi-glass-dark"
+                style={{
+                  position: 'absolute',
+                  right: 16,
+                  bottom: 16,
+                  padding: '5px 12px',
+                  borderRadius: 14,
+                  fontSize: 14,
+                  fontWeight: 600,
+                  color: '#fff',
+                  zIndex: 2,
+                }}
+              >
+                {durationFormatted}
+              </span>
+            )}
+          </>
         )}
       </div>
 
@@ -648,271 +873,13 @@ export default function VideoDetailScreen({
       {/* TAB: OVERVIEW */}
       {activeTab === 'overview' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
-          {/* Card 1: SUMMARY */}
-          {(summaryText || isEnriching) ? (
-            <div
-              className="libi-card"
-              style={{
-                padding: '14px 16px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-                boxSizing: 'border-box',
-                minWidth: 0,
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    fontSize: 13,
-                    fontWeight: 700,
-                    letterSpacing: '.07em',
-                    textTransform: 'uppercase',
-                    color: '#0A55C4',
-                  }}
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className={isEnriching ? 'libi-spin' : ''}
-                  >
-                    <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" />
-                  </svg>
-                  {isEnriching ? 'Synthesizing with AI…' : 'Summary'}
-                </div>
-                {isEnriching && (
-                  <span style={{ fontSize: 12, fontWeight: 700, color: '#0A55C4' }}>
-                    Updating…
-                  </span>
-                )}
-              </div>
-
-              {isEnriching ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '4px 0 6px' }}>
-                  <div className="libi-shimmer" style={{ height: 16, width: '92%', borderRadius: 8 }} />
-                  <div className="libi-shimmer" style={{ height: 16, width: '100%', borderRadius: 8 }} />
-                  <div className="libi-shimmer" style={{ height: 16, width: '74%', borderRadius: 8 }} />
-                </div>
-              ) : (
-                <>
-                  {summaryExpanded ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      {summaryParagraphs.map((para, idx) => (
-                        <p
-                          key={idx}
-                          style={{
-                            margin: 0,
-                            fontSize: 17,
-                            lineHeight: '26px',
-                            color: '#2C2C2E',
-                            wordBreak: 'break-word',
-                            overflowWrap: 'anywhere',
-                          }}
-                        >
-                          {formatInlineMarkdown(para)}
-                        </p>
-                      ))}
-                    </div>
-                  ) : (
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: 17,
-                        lineHeight: '26px',
-                        color: '#2C2C2E',
-                        display: '-webkit-box',
-                        WebkitLineClamp: 3,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden',
-                        wordBreak: 'break-word',
-                        overflowWrap: 'anywhere',
-                      }}
-                    >
-                      {summaryParagraphs.length > 0
-                        ? formatInlineMarkdown(summaryParagraphs.join(' '))
-                        : ''}
-                    </p>
-                  )}
-
-                  {(summaryText.length > 110 || summaryParagraphs.length > 1) && (
-                    <button
-                      type="button"
-                      onClick={() => setSummaryExpanded((prev) => !prev)}
-                      style={{
-                        alignSelf: 'flex-start',
-                        marginTop: 6,
-                        height: 40,
-                        padding: 0,
-                        border: 0,
-                        background: 'transparent',
-                        color: '#0A55C4',
-                        fontSize: 16,
-                        fontWeight: 600,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {summaryExpanded ? 'Show less' : 'Show more'}
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d={summaryExpanded ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'} />
-                      </svg>
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          ) : null}
-
-          {/* Card 2: KEY TAKEAWAYS */}
-          {(takeaways.length > 0 || isEnriching) && (
-            <>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  margin: '8px 0 2px',
-                }}
-              >
-                <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
-                  Key takeaways
-                </h2>
-                {onReEnrich && (
-                  <button
-                    type="button"
-                    onClick={onReEnrich}
-                    disabled={isEnriching}
-                    style={{
-                      height: 40,
-                      padding: '0 16px',
-                      borderRadius: 20,
-                      border: 0,
-                      background: isEnriching ? '#D3E3FD' : '#E4EDFC',
-                      color: '#0A55C4',
-                      fontSize: 14,
-                      fontWeight: 700,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      cursor: isEnriching ? 'default' : 'pointer',
-                      opacity: isEnriching ? 0.8 : 1,
-                    }}
-                  >
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className={isEnriching ? 'libi-spin' : ''}
-                    >
-                      <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
-                    </svg>
-                    {isEnriching ? 'Enriching…' : 'Re-enrich'}
-                  </button>
-                )}
-              </div>
-
-              <div
-                className="libi-card"
-                style={{
-                  padding: '6px 16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  boxSizing: 'border-box',
-                  minWidth: 0,
-                }}
-              >
-                {isEnriching ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '12px 0' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <span style={{ width: 8, height: 8, borderRadius: 4, background: '#0B5FD9', opacity: 0.6 }} />
-                      <div className="libi-shimmer" style={{ height: 16, width: '85%', borderRadius: 8 }} />
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <span style={{ width: 8, height: 8, borderRadius: 4, background: '#0B5FD9', opacity: 0.6 }} />
-                      <div className="libi-shimmer" style={{ height: 16, width: '92%', borderRadius: 8 }} />
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <span style={{ width: 8, height: 8, borderRadius: 4, background: '#0B5FD9', opacity: 0.6 }} />
-                      <div className="libi-shimmer" style={{ height: 16, width: '68%', borderRadius: 8 }} />
-                    </div>
-                  </div>
-                ) : (
-                  takeaways.map((point, i) => {
-                    const isLast = i === takeaways.length - 1
-                    return (
-                      <div
-                        key={i}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'flex-start',
-                          gap: 12,
-                          padding: '10px 0',
-                          borderBottom: isLast ? 'none' : '1px solid #ECECF0',
-                          minWidth: 0,
-                        }}
-                      >
-                        <span
-                          style={{
-                            flex: 'none',
-                            marginTop: 9,
-                            width: 8,
-                            height: 8,
-                            borderRadius: 4,
-                            background: '#0B5FD9',
-                          }}
-                        />
-                        <span
-                          style={{
-                            fontSize: 16,
-                            lineHeight: '25px',
-                            color: '#2C2C2E',
-                            flex: 1,
-                            minWidth: 0,
-                            wordBreak: 'break-word',
-                            overflowWrap: 'anywhere',
-                          }}
-                        >
-                          {formatInlineMarkdown(point)}
-                        </span>
-                      </div>
-                    )
-                  })
-                )}
-              </div>
-            </>
-          )}
+          {/* Generative Summary & Structured Concept Cards with One-Tap Copy */}
+          <GenerativeSummaryCard
+            item={item}
+            isEnriching={isEnriching}
+            onReEnrich={onReEnrich}
+            showToast={showToast}
+          />
 
           {/* Card 3: MENTIONED IN THIS VIDEO (real entities only) */}
           {mentionedEntities.length > 0 && (
@@ -1070,73 +1037,62 @@ export default function VideoDetailScreen({
       {/* TAB: LINKS */}
       {activeTab === 'links' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
-          {/* Source Link Section */}
+          {/* Source Link Section with Real Website Icon */}
           {item.url && (
             <div>
               <h2 style={{ margin: '8px 0 12px', fontSize: 13, fontWeight: 700, letterSpacing: '.07em', textTransform: 'uppercase', color: '#636366' }}>
                 Source link
               </h2>
-              <div
-                className="libi-card"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  padding: '12px 16px',
-                  cursor: 'pointer',
-                  boxSizing: 'border-box',
-                  minWidth: 0,
-                }}
-                onClick={() => onOpenLink?.(item.url)}
-              >
-                <div
-                  style={{
-                    flex: 'none',
-                    width: 52,
-                    height: 52,
-                    borderRadius: 16,
-                    background: sourceMeta.iconBg,
-                    color: sourceMeta.iconColor,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {sourceMeta.isVideo ? (
-                    <svg width="28" height="20" viewBox="0 0 26 20" aria-hidden="true">
-                      <rect width="26" height="20" rx="6" fill="#E32D2D" />
-                      <path d="M10.5 6l6 4-6 4z" fill="#fff" />
-                    </svg>
-                  ) : sourceMeta.isGame ? (
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="3" y="7" width="18" height="11" rx="5" />
-                      <path d="M8 10v4M6 12h4M15.5 11h.01M18 13.5h.01" />
-                    </svg>
-                  ) : (
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <circle cx="12" cy="12" r="9" />
-                      <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
-                    </svg>
-                  )}
-                </div>
+              {(() => {
+                const plat = getLinkPlatform(item.url, item.kind)
+                return (
+                  <div
+                    className="libi-card"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      padding: '12px 16px',
+                      cursor: 'pointer',
+                      boxSizing: 'border-box',
+                      minWidth: 0,
+                    }}
+                    onClick={() => onOpenLink?.(item.url)}
+                  >
+                    <div
+                      style={{
+                        flex: 'none',
+                        width: 52,
+                        height: 52,
+                        borderRadius: 16,
+                        background: plat.iconBg,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <RealLinkIcon url={item.url} explicitType={item.kind} size={26} />
+                    </div>
 
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 16, fontWeight: 650, color: INK }} className="libi-clip">
-                    {item.title || 'Original video'}
-                  </div>
-                  <div style={{ fontSize: 14, color: '#636366', marginTop: 2 }} className="libi-clip">
-                    {item.site || sourceName}
-                  </div>
-                </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 16, fontWeight: 650, color: INK }} className="libi-clip">
+                        {item.title || 'Original video'}
+                      </div>
+                      <div style={{ fontSize: 14, color: '#636366', marginTop: 2 }} className="libi-clip">
+                        {item.site || plat.domain}
+                      </div>
+                    </div>
 
-                <span style={{ flex: 'none', padding: '5px 11px', borderRadius: 12, background: '#E3F3E9', color: '#12663A', fontSize: 12, fontWeight: 700 }}>
-                  Original
-                </span>
-              </div>
+                    <span style={{ flex: 'none', padding: '5px 11px', borderRadius: 12, background: plat.badgeBg, color: plat.badgeColor, fontSize: 12, fontWeight: 700 }}>
+                      {plat.badgeText}
+                    </span>
+                  </div>
+                )
+              })()}
             </div>
           )}
 
-          {/* Referenced Resources Section */}
+          {/* Referenced Resources Section with Real Platform & Website Icons */}
           <div>
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', margin: '8px 0 12px' }}>
               <h2 style={{ margin: 0, fontSize: 13, fontWeight: 700, letterSpacing: '.07em', textTransform: 'uppercase', color: '#636366' }}>
@@ -1160,7 +1116,7 @@ export default function VideoDetailScreen({
               >
                 {realResources.map((res, i) => {
                   const isLast = i === realResources.length - 1
-                  const meta = getResourceMeta(res, item.url)
+                  const plat = getLinkPlatform(res.url, res.type)
                   const title = res.name || res.title || res.url
                   const detail = res.detail || res.description || (res.url && !res.url.includes(title) ? res.url : '')
 
@@ -1186,39 +1142,13 @@ export default function VideoDetailScreen({
                           width: 48,
                           height: 48,
                           borderRadius: 15,
-                          background: meta.iconBg,
-                          color: meta.iconColor,
+                          background: plat.iconBg,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                         }}
                       >
-                        {meta.isVideo ? (
-                          <svg width="26" height="20" viewBox="0 0 26 20" aria-hidden="true">
-                            <rect width="26" height="20" rx="6" fill="#E32D2D" />
-                            <path d="M10.5 6l6 4-6 4z" fill="#fff" />
-                          </svg>
-                        ) : meta.isGame ? (
-                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <rect x="3" y="7" width="18" height="11" rx="5" />
-                            <path d="M8 10v4M6 12h4M15.5 11h.01M18 13.5h.01" />
-                          </svg>
-                        ) : meta.isPerson ? (
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="12" cy="8" r="4" />
-                            <path d="M6 20v-2a6 6 0 0 1 12 0v2" />
-                          </svg>
-                        ) : meta.isMovie ? (
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18" />
-                            <path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5" />
-                          </svg>
-                        ) : (
-                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="12" cy="12" r="9" />
-                            <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
-                          </svg>
-                        )}
+                        <RealLinkIcon url={res.url} explicitType={res.type} size={24} />
                       </div>
 
                       <div style={{ flex: 1, minWidth: 0 }}>
@@ -1232,8 +1162,8 @@ export default function VideoDetailScreen({
                         ) : null}
                       </div>
 
-                      <span style={{ flex: 'none', padding: '4px 10px', borderRadius: 11, background: meta.badgeBg, color: meta.badgeColor, fontSize: 12, fontWeight: 700 }}>
-                        {meta.badgeText}
+                      <span style={{ flex: 'none', padding: '4px 10px', borderRadius: 11, background: plat.badgeBg, color: plat.badgeColor, fontSize: 12, fontWeight: 700 }}>
+                        {plat.badgeText}
                       </span>
                     </div>
                   )

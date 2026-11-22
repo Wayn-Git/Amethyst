@@ -275,7 +275,7 @@ export default function LibraryToolbar({
             className={`lib-search-wrap ${capturing ? 'lib-search-wrap--capturing' : ''}`}
             onSubmit={(e) => {
               e.preventDefault()
-              if (capturing) onQuickCaptureSubmit?.(e)
+              if (capturing || rawValue.trim()) onQuickCaptureSubmit?.(e)
             }}
             role="search"
           >

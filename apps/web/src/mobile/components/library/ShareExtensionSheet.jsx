@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { BottomSheet } from '../libraryUi.jsx'
 import { api } from '../../../api.js'
+import { deleteLibraryItemEverywhere } from '../../deleteLibraryItem.js'
 import { BLUE, BLUE_SOFT, CANVAS, INK, MUTED, KIND_COLORS } from './tokens.js'
 
 export default function ShareExtensionSheet({
@@ -24,14 +25,19 @@ export default function ShareExtensionSheet({
 
   useEffect(() => {
     if (open && shareData) {
-      const incomingUrl = shareData.text || shareData.url || ''
-      setUrl(incomingUrl)
-      setTitle(shareData.title || incomingUrl)
+      const rawIncoming = (shareData.url || shareData.text || '').trim()
+      const urlMatch = rawIncoming.match(/https?:\/\/[^\s()<>"\']+/i)
+      const cleanUrl = urlMatch ? urlMatch[0] : (rawIncoming.startsWith('http') ? rawIncoming : '')
+      const surroundingText = urlMatch ? rawIncoming.replace(urlMatch[0], '').trim() : ''
+
+      setUrl(cleanUrl || rawIncoming)
+      setTitle(shareData.title && shareData.title !== rawIncoming ? shareData.title : (surroundingText || cleanUrl || rawIncoming))
       setPhase('save')
       setSavedItem(null)
 
-      if (incomingUrl) {
-        api.libraryDetect(incomingUrl)
+      const detectTarget = cleanUrl || rawIncoming
+      if (detectTarget && detectTarget.startsWith('http')) {
+        api.libraryDetect(detectTarget)
           .then((det) => {
             if (det.title) setTitle(det.title)
             if (det.detected_kind) setKind(det.detected_kind)
@@ -81,7 +87,7 @@ export default function ShareExtensionSheet({
     }
   }, [phase, savedItem?.id, kind, collection])
 
-  const handleSave = async (forceDuplicate = false) => {
+  const handleSave = async (forceDuplicate = false, fallbackFast = false) => {
     if (saving) return
     setSaving(true)
     try {
@@ -93,9 +99,18 @@ export default function ShareExtensionSheet({
         tags,
         notes: note,
         force: forceDuplicate,
+        fast: fallbackFast,
       }
       const res = await api.createLibraryItem(payload)
+      if (res?.already_logged && !forceDuplicate) {
+        setSavedItem(res)
+        setPhase('duplicate')
+        return
+      }
       setSavedItem(res)
+      if (res?.id) {
+        api.enrichLibraryItem?.(res.id).catch(() => {})
+      }
       setPhase('saved')
     } catch (err) {
       if (err.status === 409 || err.message?.includes('duplicate')) {
@@ -109,9 +124,9 @@ export default function ShareExtensionSheet({
   }
 
   const handleUndo = async () => {
-    if (savedItem?.id) {
+    if (savedItem) {
       try {
-        await api.deleteLibraryItem(savedItem.id, true)
+        await deleteLibraryItemEverywhere(savedItem)
         showToast?.('Save undone')
         onUndo?.(savedItem.id)
       } catch {
@@ -427,10 +442,11 @@ export default function ShareExtensionSheet({
                 Keep as link
               </button>
               <button
-                onClick={() => handleSave(true)}
+                onClick={() => handleSave(true, true)}
+                disabled={saving}
                 style={{ flex: 2, height: 56, borderRadius: 16, border: 0, background: BLUE, color: '#fff', fontSize: 17, fontWeight: 700, cursor: 'pointer' }}
               >
-                Try again
+                {saving ? 'Retrying...' : 'Try again'}
               </button>
             </div>
           </div>

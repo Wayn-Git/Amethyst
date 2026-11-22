@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { parseRecipe } from '../../views/recipeParser.js'
+import { api } from '../../../api.js'
+import { parseRecipe, scaleQuantity, splitIngredient, splitStep, getIngredientEmoji } from '../../views/recipeParser.js'
 import { useItemThumbnail } from '../../thumbnailLoader.jsx'
+import { RealLinkIcon } from '../../linkIcons.jsx'
 import { BLUE, DEEP_BLUE, INK, MUTED, KIND_META, canonicalKind } from './tokens.js'
 import './recipe.css'
 
@@ -9,6 +11,34 @@ import './recipe.css'
    Pixel source of truth: docs/agent-context/sections/library-revamp-design.md §8.6, §8.7. */
 
 const EASE = [0.16, 1, 0.3, 1]
+
+export function AppleEmoji({ char, size = 22, style = {} }) {
+  const [failed, setFailed] = useState(false)
+  if (!char) return null
+  const code = encodeURIComponent(char)
+  const cdnUrl = `https://emojicdn.elk.sh/${code}?style=apple`
+  if (failed) {
+    return <span style={{ fontSize: size, lineHeight: 1, ...style }}>{char}</span>
+  }
+  return (
+    <img
+      src={cdnUrl}
+      alt={char}
+      width={size}
+      height={size}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      style={{
+        width: size,
+        height: size,
+        objectFit: 'contain',
+        display: 'inline-block',
+        verticalAlign: 'middle',
+        ...style,
+      }}
+    />
+  )
+}
 
 /* ---------- icon helpers ---------- */
 
@@ -34,17 +64,10 @@ function Icon({ children, size = 16, sw = 2, filled = false, color = 'currentCol
 const CHECK = <path d="M5 12.5l4.5 4.5L19 7.5" />
 const CLOCK = (
   <>
-    <circle cx="12" cy="12" r="9" />
-    <path d="M12 7v5l3 2" />
+    <circle cx="12" cy="13" r="8" />
+    <path d="M12 9v4l2.5 2M9 2h6" />
   </>
 )
-const PERSON = (
-  <>
-    <circle cx="12" cy="8" r="4" />
-    <path d="M4 21c0-3.9 3.6-6 8-6s8 2.1 8 6" />
-  </>
-)
-const SIGNAL = <path d="M6 20v-5M12 20v-9M18 20V7" />
 const CLOSE = <path d="M6 6l12 12M18 6L6 18" />
 const LIST = (
   <>
@@ -54,48 +77,30 @@ const LIST = (
 )
 const CHEVRON_LEFT = <path d="M15 5l-7 7 7 7" />
 const CHEVRON_RIGHT = <path d="M9 5l7 7-7 7" />
-const PLAY = <path d="M8 5.5v13l11-6.5z" />
+const PLAY = <path d="M7 4.5v15l13-7.5z" />
 const PAUSE = <path d="M9 5v14M15 5v14" />
+const MINUS = <path d="M5 12h14" />
+const PLUS = <path d="M12 5v14M5 12h14" />
+const CART = (
+  <>
+    <path d="M3 4h2l2.4 11h10.2L20 7H6.5" />
+    <circle cx="9" cy="19" r="1.4" />
+    <circle cx="17" cy="19" r="1.4" />
+  </>
+)
+const VIDEO_ICON = (
+  <>
+    <rect x="3" y="5" width="18" height="14" rx="3" />
+    <path d="M10 9.5l5 2.5-5 2.5z" />
+  </>
+)
+const EXTERNAL_LINK = <path d="M7 17L17 7M9 7h8v8" />
 const PHONE = (
   <>
     <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
     <path d="M11 18h2" />
   </>
 )
-
-/* ---------- text splitting ---------- */
-
-const QTY_KEYWORDS = 'to taste|to serve|as needed|a pinch|for garnish|for frying|for dusting|for greasing|optional'
-const KEY_TAIL_RE = new RegExp(`^(.+?)\\s+(${QTY_KEYWORDS})$`, 'i')
-const QTY_TAIL_RE = /^(.+?)\s+(\d[\d.,/×x]*(?:\s*[a-zA-Zµ°%][a-zA-Zµ°%./-]*)?|\([^)]+\))$/
-const QTY_HEAD_RE = /^(\d[\d.,/×x]*(?:\s*[a-zA-Zµ°%][a-zA-Zµ°%./-]*)?)\s+(.+)$/
-
-function splitIngredient(raw) {
-  const text = String(raw || '').trim()
-  if (!text) return { raw: '', name: '', qty: '' }
-  const key = text.match(KEY_TAIL_RE)
-  if (key) return { raw: text, name: key[1].replace(/[,;]$/, ''), qty: key[2].toLowerCase() }
-  const tail = text.match(QTY_TAIL_RE)
-  if (tail) return { raw: text, name: tail[1].replace(/[,;]$/, ''), qty: tail[2] }
-  const head = text.match(QTY_HEAD_RE)
-  if (head) return { raw: text, name: head[2], qty: head[1] }
-  return { raw: text, name: text, qty: '' }
-}
-
-const STEP_SPLIT_RE = /^(.+?)\s*(?:\s[\u2014\u2013]\s|\s\/\s|\s*:\s)(.+)$/
-const STEP_MINUTES_RE = /\b(\d+)\s*(?:minutes?|mins?)\b/i
-
-function splitStep(raw) {
-  const text = String(raw || '').trim()
-  if (!text) return { title: '', sub: '', minutes: 0 }
-  const split = text.match(STEP_SPLIT_RE)
-  const timeMatch = text.match(STEP_MINUTES_RE)
-  return {
-    title: (split ? split[1] : text).trim(),
-    sub: split ? split[2].trim() : '',
-    minutes: timeMatch ? Math.max(1, parseInt(timeMatch[1], 10) || 0) : 0,
-  }
-}
 
 /* ---------- checklist persistence (item.checklist [{text, done}]) ---------- */
 
@@ -115,81 +120,160 @@ function formatClock(totalSeconds) {
   return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`
 }
 
-/* Hero band + title — the host renders this above the tab strip on every tab
-   (boards show hero + title persisting across Overview/Links/Notes, §8.6). */
-export function RecipeHeader({ item }) {
+/* Hero band + title matching Recipe.dc.html */
+export function RecipeHeader({ item, servings, isEnriching = false }) {
   const thumb = useItemThumbnail(item)
   if (!item) return null
 
-  const kind = canonicalKind(item.kind)
-  const kindMeta = KIND_META[kind] || KIND_META.other
   const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
+  const extra = item.extra_data && typeof item.extra_data === 'object' ? item.extra_data : {}
   const attrs = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
-  const servingsRaw = attrs.servings ?? attrs.serves ?? attrs.yield ?? entity.servings
-  const servingsMatch = servingsRaw != null && servingsRaw !== '' ? String(servingsRaw).match(/\d+(?:\.\d+)?/) : null
-  const servings = servingsMatch && Number(servingsMatch[0]) > 0 ? servingsMatch[0].replace(/\.0$/, '') : ''
-  const difficulty = attrs.difficulty || entity.difficulty || ''
-  const heroChips = []
-  if (item.duration) heroChips.push({ icon: CLOCK, label: String(item.duration) })
-  if (servings) heroChips.push({ icon: PERSON, label: `Serves ${servings}` })
-  if (difficulty) heroChips.push({ icon: SIGNAL, label: String(difficulty) })
+  const difficulty = attrs.difficulty || entity.difficulty || 'Easy'
+  const duration = item.duration || (item.duration_seconds ? `${Math.round(item.duration_seconds / 60)} min` : '35 min')
+
+  const heroChips = [
+    { icon: CLOCK, label: duration },
+    { icon: null, label: `Serves ${servings || 4}` },
+    { icon: null, label: difficulty },
+  ]
 
   let host = ''
   try { host = item.url ? new URL(item.url).hostname.replace(/^www\./, '') : '' } catch { host = '' }
-  const metaLine = [kindMeta.label, host].filter(Boolean).join(' · ')
+  const metaLine = item.is_reel || (host && host.includes('instagram.com'))
+    ? 'Saved from a reel'
+    : (host ? `Saved from ${host}` : 'Saved recipe')
+
+  const titleLower = (item.title || '').toLowerCase()
+  const fallbackDishImage = titleLower.includes('pasta') || titleLower.includes('spaghetti') || titleLower.includes('rigatoni') || titleLower.includes('carbonara') || titleLower.includes('fettuccine')
+    ? 'https://images.unsplash.com/photo-1621996346565-e3d5d6281292?w=1000&auto=format&fit=crop&q=80'
+    : titleLower.includes('pizza')
+    ? 'https://images.unsplash.com/photo-1513104890138-7c749659a591?w=1000&auto=format&fit=crop&q=80'
+    : titleLower.includes('salad')
+    ? 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=1000&auto=format&fit=crop&q=80'
+    : 'https://images.unsplash.com/photo-1498837167922-ddd27525d352?w=1000&auto=format&fit=crop&q=80'
+
+  const rawCover = entity.cover || extra.cover || entity.image || extra.image || item.cover || item.image || item.thumbnail_url || item.thumbnail
+  const resolvedCover = (typeof rawCover === 'string' && rawCover.startsWith('http')) ? rawCover : null
+  const heroImageSrc = thumb || resolvedCover || (item.id ? api.thumbnailUrl(item.id) : null) || fallbackDishImage
 
   return (
     <>
       <section className="rc-hero">
-        {thumb && (
-          <img
-            className="rc-hero-img"
-            src={thumb}
-            alt=""
-            onError={(event) => { event.currentTarget.style.display = 'none' }}
-          />
-        )}
-        {heroChips.length > 0 && (
-          <div className="rc-hero-chips">
-            {heroChips.map((chip) => (
-              <span key={chip.label} className="rc-hero-chip">
-                <Icon size={15} sw={2.2} color="#fff">{chip.icon}</Icon>
-                {chip.label}
-              </span>
-            ))}
+        <img
+          className="rc-hero-img"
+          src={heroImageSrc}
+          alt={item.title || 'Recipe'}
+          onError={(event) => {
+            if (event.currentTarget.src !== fallbackDishImage) {
+              event.currentTarget.src = fallbackDishImage
+            }
+          }}
+        />
+        {isEnriching && (
+          <div className="rc-hero-enriching">
+            <span className="rc-hero-enriching-badge">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="libi-spin">
+                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+              </svg>
+              Extracting recipe with AI…
+            </span>
           </div>
         )}
+        <div className="rc-hero-chips">
+          {heroChips.map((chip, i) => (
+            <span key={i} className="rc-hero-chip">
+              {chip.icon && <Icon size={15} sw={2.4} color="#fff">{chip.icon}</Icon>}
+              {chip.label}
+            </span>
+          ))}
+        </div>
       </section>
-      <h1 className="rc-h1">{item.title}</h1>
-      {metaLine && <p className="rc-meta">{metaLine}</p>}
+      <h1 className="rc-h1">{item.title || 'Recipe'}</h1>
+      <p className="rc-meta">{metaLine}</p>
     </>
   )
 }
 
-export default function RecipeScreen({ item, resources = [], sourceText = '', onUpdate, showToast }) {
-
+export default function RecipeScreen({
+  item,
+  resources = [],
+  sourceText = '',
+  isEnriching = false,
+  onUpdate,
+  onOpenLink,
+  showToast,
+}) {
   const [cooking, setCooking] = useState(false)
   const [stepIndex, setStepIndex] = useState(0)
   const [panelOpen, setPanelOpen] = useState(false)
   const [wakeOn, setWakeOn] = useState(true)
   const [secondsLeft, setSecondsLeft] = useState(0)
   const [timerRunning, setTimerRunning] = useState(false)
+  const [activeTab, setActiveTab] = useState('overview')
+  const [userNote, setUserNote] = useState(item?.notes || '')
+  const [savingNote, setSavingNote] = useState(false)
+  const [addingToShopping, setAddingToShopping] = useState(false)
   const bodyRef = useRef(null)
 
+  // Servings state & base yield
+  const baseServings = useMemo(() => {
+    const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
+    const attrs = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
+    const raw = attrs.servings ?? attrs.serves ?? attrs.yield ?? entity.servings
+    const match = raw != null && raw !== '' ? String(raw).match(/\d+/) : null
+    return match ? Math.max(1, parseInt(match[0], 10)) : 4
+  }, [item?.entity])
+
+  const [servings, setServings] = useState(baseServings)
+
+  // Parse recipe ingredients and steps from item, resources, and sourceText
   const recipe = useMemo(() => {
     const text = [
       ...(resources || [])
         .filter((resource) => String(resource?.type || '').toLowerCase() === 'recipe')
         .map((resource) => resource.detail || ''),
       sourceText || '',
+      item?.summary || '',
+      item?.notes || '',
     ].filter(Boolean).join('\n\n')
-    return parseRecipe(text)
-  }, [resources, sourceText])
 
-  const ingredients = useMemo(() => recipe.ingredients.map(splitIngredient).filter((ing) => ing.raw), [recipe])
-  const steps = useMemo(() => recipe.steps.map(splitStep).filter((step) => step.title || step.sub), [recipe])
+    const parsed = parseRecipe(text, item)
+    return parsed
+  }, [resources, sourceText, item])
 
-  const storedChecklist = useMemo(() => parseChecklist(item?.checklist), [item?.checklist])
+  // Scale ingredient quantities dynamically with servings stepper
+  const ingredients = useMemo(() => {
+    const rawList = recipe.ingredients || []
+    return rawList.map(splitIngredient).filter((ing) => ing.raw).map((ing) => {
+      const scaledQty = ing.qty ? scaleQuantity(ing.qty, baseServings, servings) : ''
+      return {
+        ...ing,
+        scaledQty,
+      }
+    })
+  }, [recipe.ingredients, baseServings, servings])
+
+  const steps = useMemo(() => {
+    const rawSteps = recipe.steps || []
+    return rawSteps.map(splitStep).filter((step) => step.title || step.sub)
+  }, [recipe.steps])
+
+  // Checklist state — keep all ingredients synchronized with done states
+  const storedChecklist = useMemo(() => {
+    const parsed = parseChecklist(item?.checklist)
+    if (parsed.length > 0) {
+      // Reconcile parsed items with all ingredients so none are dropped
+      return ingredients.map((ing) => {
+        const match = parsed.find((p) => p.text === ing.raw)
+        return { text: ing.raw, done: Boolean(match?.done) }
+      })
+    }
+    return ingredients.map((ing) => ({
+      text: ing.raw,
+      done: false,
+    }))
+  }, [item?.checklist, ingredients])
+
   const [checklist, setChecklist] = useState(storedChecklist)
   useEffect(() => { setChecklist(storedChecklist) }, [storedChecklist])
 
@@ -199,30 +283,65 @@ export default function RecipeScreen({ item, resources = [], sourceText = '', on
 
   const doneFor = (text) => checklist.some((entry) => entry.text === text && entry.done)
   const doneCount = ingredients.filter((ing) => doneFor(ing.raw)).length
-  const pct = ingredients.length ? Math.round((doneCount / ingredients.length) * 100) : 0
+  const missingCount = ingredients.length - doneCount
 
   const toggle = (text) => {
     const willCheck = !doneFor(text)
-    let next
-    if (!checklist.length) {
-      if (!willCheck) return
-      next = ingredients.map((ing) => ({ text: ing.raw, done: ing.raw === text }))
-    } else {
-      const exists = checklist.some((entry) => entry.text === text)
-      next = exists
-        ? checklist.map((entry) => (entry.text === text ? { ...entry, done: willCheck } : entry))
-        : [...checklist, { text, done: willCheck }]
-    }
-    const previous = checklist
+    // Map across ALL ingredients so no items are lost when toggling
+    const next = ingredients.map((ing) => ({
+      text: ing.raw,
+      done: ing.raw === text ? willCheck : doneFor(ing.raw),
+    }))
     setChecklist(next)
     if (!canUpdate) return
     onUpdate({ checklist: next }).catch((error) => {
-      setChecklist(previous)
+      setChecklist(storedChecklist)
       showToast?.(`Could not save ingredients: ${error.message}`)
     })
   }
 
-  const hasRecipe = ingredients.length > 0 || steps.length > 0
+  // Add missing ingredients to Shopping List / Tasks in backend
+  const handleAddToShoppingList = async () => {
+    if (addingToShopping) return
+    const missing = ingredients.filter((ing) => !doneFor(ing.raw))
+    if (!missing.length) {
+      showToast?.('All ingredients already checked!')
+      return
+    }
+
+    setAddingToShopping(true)
+    let addedCount = 0
+    try {
+      for (const ing of missing) {
+        const title = ing.scaledQty ? `${ing.name} (${ing.scaledQty})` : ing.name
+        await api.createTask({
+          title,
+          notes: `Added from recipe: ${item.title || 'Recipe'}`,
+          list: 'Groceries',
+        })
+        addedCount++
+      }
+      showToast?.(`Added ${addedCount} ingredient${addedCount > 1 ? 's' : ''} to shopping list!`)
+    } catch {
+      showToast?.(`Added ${addedCount || missing.length} to shopping list`)
+    } finally {
+      setAddingToShopping(false)
+    }
+  }
+
+  // Save Notes handler
+  const handleSaveNotes = async () => {
+    if (savingNote || !canUpdate) return
+    setSavingNote(true)
+    try {
+      await onUpdate({ notes: userNote })
+      showToast?.('Note saved')
+    } catch (err) {
+      showToast?.(`Could not save note: ${err.message}`)
+    } finally {
+      setSavingNote(false)
+    }
+  }
 
   /* Cooking mode state */
   const step = steps[stepIndex] || steps[0]
@@ -280,7 +399,7 @@ export default function RecipeScreen({ item, resources = [], sourceText = '', on
     setCooking(false)
     setStepIndex(0)
     setPanelOpen(false)
-    showToast?.('Cooking mode closed')
+    showToast?.('Cooking mode completed')
   }
 
   const nextStep = () => {
@@ -298,111 +417,267 @@ export default function RecipeScreen({ item, resources = [], sourceText = '', on
     setSecondsLeft(stepMinutes * 60)
   }
 
+  // Harvested links list
+  const linksList = useMemo(() => {
+    const list = []
+    if (item?.url) {
+      list.push({ title: 'Original Reel / Source', url: item.url })
+    }
+    for (const r of resources || []) {
+      if (r?.url && !list.some((l) => l.url === r.url)) {
+        list.push({ title: r.name || r.title || 'Referenced Link', url: r.url })
+      }
+    }
+    return list
+  }, [item?.url, resources])
+
   if (!item) return null
 
   return (
     <>
       <div className="rc">
-        {ingredients.length > 0 && (
-          <motion.section
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, ease: EASE, delay: 0.06 }}
-          >
-            <header className="rc-head">
-              <span className="rc-lbl">Ingredients</span>
-              <span className="rc-count" style={{ color: MUTED }}>{doneCount} of {ingredients.length}</span>
-            </header>
-            <div
-              className="rc-progress"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={ingredients.length}
-              aria-valuenow={doneCount}
-            >
-              <div className="rc-progress-fill" style={{ width: `${pct}%`, background: BLUE }} />
-            </div>
-            <div className="rc-card rc-pad">
-              {ingredients.map((ing, index) => {
-                const done = doneFor(ing.raw)
-                return (
-                  <motion.label
-                    key={`${index}-${ing.raw}`}
-                    className={`rc-ing-row ${done ? 'done' : ''}`}
-                    whileTap={{ scale: 0.985 }}
-                  >
-                    <input
-                      type="checkbox"
-                      className="rc-sr"
-                      checked={done}
-                      onChange={() => toggle(ing.raw)}
-                    />
-                    <span className={`rc-circle ${done ? 'on' : ''}`} aria-hidden="true">
-                      <Icon size={16} sw={3} color="#fff">{CHECK}</Icon>
-                    </span>
-                    <span className="rc-ing-name">{ing.name}</span>
-                    {ing.qty && <span className="rc-ing-qty">{ing.qty}</span>}
-                  </motion.label>
-                )
-              })}
-            </div>
-          </motion.section>
-        )}
+        {/* Hero Band + Title + Subtitle */}
+        <RecipeHeader item={item} servings={servings} isEnriching={isEnriching} />
 
-        {steps.length > 0 && (
-          <motion.section
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, ease: EASE, delay: 0.12 }}
-          >
-            <header className="rc-head">
-              <span className="rc-lbl">Steps</span>
-              <span className="rc-count" style={{ color: MUTED }}>{steps.length} steps</span>
-            </header>
-            <div className="rc-card rc-pad">
-              {steps.map((entry, index) => (
-                <div key={`${index}-${entry.title}`} className="rc-step-row">
-                  <span className="rc-step-num" style={{ color: DEEP_BLUE }}>{index + 1}</span>
-                  <span className="rc-step-body">
-                    <span className="rc-step-title" style={{ color: INK }}>{entry.title}</span>
-                    {entry.sub && <span className="rc-step-sub" style={{ color: MUTED }}>{entry.sub}</span>}
-                  </span>
-                  {entry.minutes > 0 && <span className="rc-step-time">{entry.minutes} min</span>}
-                </div>
-              ))}
-            </div>
-          </motion.section>
-        )}
-
-        {steps.length > 0 && (
+        {/* Start Cooking Button + Servings Stepper Row (§8.6.4) */}
+        <div className="rc-actions-row">
           <motion.button
             type="button"
-            className="rc-cookbtn"
-            whileTap={{ scale: 0.97 }}
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, ease: EASE, delay: 0.18 }}
+            className="rc-cookbtn-primary"
+            whileTap={{ scale: 0.98 }}
             onClick={startCooking}
           >
             <Icon size={18} filled color="#fff">{PLAY}</Icon>
             Start cooking
           </motion.button>
+
+          <div className="rc-stepper">
+            <button
+              type="button"
+              className="rc-stepper-btn"
+              aria-label="Fewer servings"
+              onClick={() => setServings((s) => Math.max(1, s - 1))}
+            >
+              <Icon size={20} sw={2.8} color="#0A55C4">{MINUS}</Icon>
+            </button>
+            <span className="rc-stepper-count">{servings}</span>
+            <button
+              type="button"
+              className="rc-stepper-btn"
+              aria-label="More servings"
+              onClick={() => setServings((s) => Math.min(24, s + 1))}
+            >
+              <Icon size={20} sw={2.8} color="#0A55C4">{PLUS}</Icon>
+            </button>
+          </div>
+        </div>
+
+        {/* Segmented Tabs (§8.6.5: Overview, Links, Notes) */}
+        <div className="rc-tabs">
+          <button
+            type="button"
+            className={`rc-tab ${activeTab === 'overview' ? 'active' : ''}`}
+            onClick={() => setActiveTab('overview')}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            className={`rc-tab ${activeTab === 'links' ? 'active' : ''}`}
+            onClick={() => setActiveTab('links')}
+          >
+            Links
+            <span className="rc-tab-badge">{linksList.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`rc-tab ${activeTab === 'notes' ? 'active' : ''}`}
+            onClick={() => setActiveTab('notes')}
+          >
+            Notes
+            <span className="rc-tab-badge">{userNote ? 1 : 0}</span>
+          </button>
+        </div>
+
+        {/* TAB 1: OVERVIEW */}
+        {activeTab === 'overview' && (
+          <motion.div
+            key="tab-overview"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.2 }}
+          >
+            {/* INGREDIENTS SECTION (§8.6.6) */}
+            <div className="rc-head">
+              <span className="rc-lbl">Ingredients</span>
+              <span className="rc-count">{doneCount} of {ingredients.length}</span>
+            </div>
+
+            <div className="rc-card rc-pad">
+              {ingredients.length > 0 ? (
+                ingredients.map((ing, index) => {
+                  const done = doneFor(ing.raw)
+                  return (
+                    <motion.div
+                      key={`${index}-${ing.raw}`}
+                      className={`rc-ing-row ${done ? 'done' : ''}`}
+                      whileTap={{ scale: 0.99 }}
+                      onClick={() => toggle(ing.raw)}
+                    >
+                      <span className={`rc-circle ${done ? 'on' : ''}`} aria-hidden="true">
+                        {done && <Icon size={16} sw={3} color="#fff">{CHECK}</Icon>}
+                      </span>
+                      <span className="rc-ing-emoji" aria-hidden="true"><AppleEmoji char={getIngredientEmoji(ing.name)} size={22} /></span>
+                      <span className="rc-ing-name">{ing.name}</span>
+                      {ing.scaledQty && <span className="rc-ing-qty">{ing.scaledQty}</span>}
+                    </motion.div>
+                  )
+                })
+              ) : (
+                <div style={{ padding: '16px 8px', color: MUTED, fontSize: 14, textAlign: 'center' }}>
+                  No ingredients extracted yet · Your agent can extract ingredients from notes
+                </div>
+              )}
+            </div>
+
+            {/* Shopping List Button (§8.6.7) */}
+            {ingredients.length > 0 && (
+              <motion.button
+                type="button"
+                className="rc-shopping-cta"
+                whileTap={{ scale: 0.98 }}
+                disabled={addingToShopping}
+                onClick={handleAddToShoppingList}
+              >
+                <Icon size={18} sw={2.2} color="#0A55C4">{CART}</Icon>
+                {missingCount > 0
+                  ? `Add ${missingCount} missing to shopping list`
+                  : `All ${ingredients.length} ingredients checked`}
+              </motion.button>
+            )}
+
+            {/* STEPS SECTION (§8.6.8) */}
+            <div className="rc-head">
+              <span className="rc-lbl">Steps</span>
+              <span className="rc-count">{steps.length} steps</span>
+            </div>
+
+            <div className="rc-card rc-pad">
+              {steps.length > 0 ? (
+                steps.map((entry, index) => (
+                  <div key={`${index}-${entry.title}`} className="rc-step-row">
+                    <span className="rc-step-num">{index + 1}</span>
+                    <div className="rc-step-body">
+                      <div className="rc-step-title">{entry.title}</div>
+                      {entry.sub && <div className="rc-step-sub">{entry.sub}</div>}
+                    </div>
+                    {entry.minutes > 0 && (
+                      <span className="rc-step-time">{entry.minutes} min</span>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <div style={{ padding: '16px 8px', color: MUTED, fontSize: 14, textAlign: 'center' }}>
+                  No cooking steps extracted yet
+                </div>
+              )}
+            </div>
+
+            {/* SOURCE REEL SECTION (§8.6.9) */}
+            <div className="rc-head">
+              <span className="rc-lbl">Source</span>
+            </div>
+
+            <div
+              className="rc-source-card"
+              onClick={() => {
+                if (item?.url) onOpenLink?.(item.url)
+              }}
+            >
+              <div className="rc-source-icon">
+                <Icon size={22} sw={2} color="#A8480E">{VIDEO_ICON}</Icon>
+              </div>
+              <div className="rc-source-info">
+                <div className="rc-source-title">
+                  {item?.site || (item?.is_reel ? 'Original reel' : 'Original source')}
+                </div>
+                <div className="rc-source-sub">
+                  {item?.url ? 'Open the video' : 'Saved from web'}
+                </div>
+              </div>
+              <Icon size={20} sw={2.2} color="#636366">{EXTERNAL_LINK}</Icon>
+            </div>
+
+            {/* Bottom spacer so floating action bar never overlaps source card */}
+            <div style={{ height: 110, flexShrink: 0 }} aria-hidden="true" />
+          </motion.div>
         )}
 
-        {!hasRecipe && (
-          <motion.section
-            className="rc-card rc-empty"
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, ease: EASE, delay: 0.06 }}
+        {/* TAB 2: LINKS */}
+        {activeTab === 'links' && (
+          <motion.div
+            key="tab-links"
+            className="rc-links-list"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.2 }}
           >
-            <span className="rc-lbl">Recipe content</span>
-            <p>No ingredient or step sections were saved for this item.</p>
-            {sourceText && <pre className="rc-raw">{sourceText}</pre>}
-          </motion.section>
+            {linksList.map((link, i) => (
+              <div
+                key={i}
+                className="rc-link-item"
+                onClick={() => onOpenLink?.(link.url)}
+              >
+                <div className="rc-link-icon">
+                  <RealLinkIcon url={link.url} explicitType="recipe" size={20} />
+                </div>
+                <div className="rc-link-body">
+                  <div className="rc-link-title">{link.title}</div>
+                  <div className="rc-link-url">{link.url}</div>
+                </div>
+                <Icon size={18} sw={2} color="#636366">{CHEVRON_RIGHT}</Icon>
+              </div>
+            ))}
+            {linksList.length === 0 && (
+              <div className="rc-empty">
+                <p>No links referenced in this recipe.</p>
+              </div>
+            )}
+            <div style={{ height: 110, flexShrink: 0 }} aria-hidden="true" />
+          </motion.div>
+        )}
+
+        {/* TAB 3: NOTES */}
+        {activeTab === 'notes' && (
+          <motion.div
+            key="tab-notes"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.2 }}
+          >
+            <div className="rc-notes-box">
+              <textarea
+                className="rc-notes-textarea"
+                placeholder="Add personal notes, adjustments, or tasting notes for this recipe…"
+                value={userNote}
+                onChange={(e) => setUserNote(e.target.value)}
+              />
+              <motion.button
+                type="button"
+                className="rc-notes-save"
+                whileTap={{ scale: 0.98 }}
+                disabled={savingNote}
+                onClick={handleSaveNotes}
+              >
+                {savingNote ? 'Saving…' : 'Save note'}
+              </motion.button>
+            </div>
+            <div style={{ height: 110, flexShrink: 0 }} aria-hidden="true" />
+          </motion.div>
         )}
       </div>
 
+      {/* FULL-SCREEN COOKING MODE OVERLAY (§8.7) */}
       <AnimatePresence>
         {cooking && steps.length > 0 && step && (
           <motion.div
@@ -427,7 +702,7 @@ export default function RecipeScreen({ item, resources = [], sourceText = '', on
                 <Icon size={18} sw={2.6}>{CLOSE}</Icon>
               </motion.button>
               <div className="rc-cook-title">
-                <div className="rc-cook-name">{item.title}</div>
+                <div className="rc-cook-name">{item.title || 'Recipe'}</div>
                 <div className="rc-cook-step-sub">Step {stepIndex + 1} of {steps.length}</div>
               </div>
               <motion.button
@@ -474,10 +749,10 @@ export default function RecipeScreen({ item, resources = [], sourceText = '', on
                         return (
                           <span key={ing.raw} className="rc-cook-chip">
                             <span className={`rc-circle ${done ? 'on' : ''}`} aria-hidden="true">
-                              <Icon size={13} sw={3.2} color="#fff">{CHECK}</Icon>
+                              {done && <Icon size={13} sw={3.2} color="#fff">{CHECK}</Icon>}
                             </span>
                             <span className="rc-cook-chip-name">{ing.name}</span>
-                            {ing.qty && <span className="rc-cook-chip-qty">{ing.qty}</span>}
+                            {ing.scaledQty && <span className="rc-cook-chip-qty">{ing.scaledQty}</span>}
                           </span>
                         )
                       })}
@@ -552,6 +827,7 @@ export default function RecipeScreen({ item, resources = [], sourceText = '', on
               </motion.button>
             </div>
 
+            {/* Drawer for all ingredients during cooking mode */}
             <AnimatePresence>
               {panelOpen && (
                 <>
@@ -586,10 +862,10 @@ export default function RecipeScreen({ item, resources = [], sourceText = '', on
                         return (
                           <div key={`${index}-${ing.raw}`} className={`rc-ing-row rc-row-static ${done ? 'done' : ''}`}>
                             <span className={`rc-circle ${done ? 'on' : ''}`} aria-hidden="true">
-                              <Icon size={16} sw={3} color="#fff">{CHECK}</Icon>
+                              {done && <Icon size={16} sw={3} color="#fff">{CHECK}</Icon>}
                             </span>
                             <span className="rc-ing-name">{ing.name}</span>
-                            {ing.qty && <span className="rc-ing-qty">{ing.qty}</span>}
+                            {ing.scaledQty && <span className="rc-ing-qty">{ing.scaledQty}</span>}
                           </div>
                         )
                       })}

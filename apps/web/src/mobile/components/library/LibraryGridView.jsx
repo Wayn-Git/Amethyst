@@ -2,6 +2,7 @@ import { motion } from 'framer-motion'
 import { KIND_META, canonicalKind, INK, MUTED, BLUE } from './tokens.js'
 import { EmptyLibraryState } from './LibraryListView.jsx'
 import { Skeleton } from '../libraryUi.jsx'
+import { LibraryThumbnail } from '../../thumbnailLoader.jsx'
 
 export default function LibraryGridView({
   items = [],
@@ -92,14 +93,92 @@ export default function LibraryGridView({
               <span style={{ fontSize: 28, opacity: 0.6, color: meta.darkText ? INK : '#FFFFFF' }}>
                 {kind === 'video' ? '▶' : kind === 'recipe' ? '🍳' : kind === 'book' ? '📖' : kind === 'movie' ? '🎬' : '📄'}
               </span>
-              {item.thumbnail_url && (
-                <img
-                  src={item.thumbnail_url}
-                  alt=""
-                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
-                  loading="lazy"
-                  onError={(e) => { e.currentTarget.style.display = 'none' }}
-                />
+              <LibraryThumbnail item={item} />
+
+              {(item.is_enriching || item.status === 'enriching' || item.status === 'processing') && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: 'rgba(10, 85, 196, 0.28)',
+                    backdropFilter: 'blur(3px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    zIndex: 5,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: '50%',
+                      border: '2.5px solid #FFFFFF',
+                      borderTopColor: 'transparent',
+                      animation: 'spin 0.8s linear infinite',
+                    }}
+                  />
+                  <span style={{ fontSize: 11, fontWeight: 700, color: '#FFFFFF', letterSpacing: '-0.01em' }}>
+                    Enriching…
+                  </span>
+                </div>
+              )}
+
+              {item.is_deleting && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: 'rgba(220, 38, 38, 0.75)',
+                    backdropFilter: 'blur(3px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    zIndex: 6,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: '50%',
+                      border: '2.5px solid #FFFFFF',
+                      borderTopColor: 'transparent',
+                      animation: 'spin 0.8s linear infinite',
+                    }}
+                  />
+                  <span style={{ fontSize: 11, fontWeight: 700, color: '#FFFFFF', letterSpacing: '-0.01em' }}>
+                    Deleting…
+                  </span>
+                </div>
+              )}
+
+              {(item.drive_file_id || item.drive_web_url) && (
+                <span
+                  title="Synced to Google Drive"
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    right: 6,
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    background: 'rgba(0,0,0,0.55)',
+                    color: '#81C784',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    zIndex: 2,
+                  }}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z" />
+                  </svg>
+                </span>
               )}
 
               {selectMode && (

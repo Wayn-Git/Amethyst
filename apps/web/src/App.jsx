@@ -471,6 +471,8 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
           <MobileOnboarding
             key="onboarding"
             direction={direction}
+            onComplete={handlePaired}
+            onPaired={handlePaired}
             onGetStarted={() => {
               setDirection(1)
               setFlow('pair')

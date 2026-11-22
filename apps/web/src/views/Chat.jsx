@@ -1224,6 +1224,12 @@ export default function Chat() {
   const draftModel =
     draft.model || defaults[draftProvider] || ''
 
+  const isGeminiChat = useMemo(() => {
+    const p = (active?.provider ?? draftProvider ?? '').toLowerCase()
+    const m = (active?.model ?? draftModel ?? '').toLowerCase()
+    return p === 'google' || p === 'gemini' || m.includes('gemini')
+  }, [active?.provider, active?.model, draftProvider, draftModel])
+
   const setBuffer = useCallback((t) => { liveRef.current.buffer = t; setLiveBuffer(t) }, [])
   const setTool = useCallback((t) => { liveRef.current.tool = t; setLiveTool(t) }, [])
   const setStatus = useCallback((next) => { liveRef.current.status = next; setLiveStatus(next) }, [])
@@ -2327,6 +2333,14 @@ export default function Chat() {
   useEffect(() => { stopRef.current = stop }, [stop])
 
   const applyModel = useCallback((patch) => {
+    const isGemini =
+      (patch.provider || '').toLowerCase() === 'google' ||
+      (patch.provider || '').toLowerCase() === 'gemini' ||
+      (patch.model || '').toLowerCase().includes('gemini')
+    if (isGemini) {
+      toast('Notice: Google Gemini is designated for Library synthesis. Kilo Code (Free) or OpenRouter recommended for chat.', 'warn')
+    }
+
     const caps = patch.capabilities || {}
     if (patch.context_length) caps.context_length = patch.context_length
     setModelCaps(caps)
@@ -3044,6 +3058,46 @@ export default function Chat() {
       )}
 
       {/* Clean Composer Card (Image 1 & 2) */}
+      {isGeminiChat && (
+        <div
+          className="composer-gemini-warning"
+          style={{
+            margin: '0 auto 8px',
+            maxWidth: isEmpty ? 680 : '100%',
+            padding: '7px 12px',
+            borderRadius: '8px',
+            background: 'var(--raised)',
+            border: '1px solid var(--hairline)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            fontSize: '11.5px',
+            color: 'var(--text-dim)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <Icon name="info" size={13} style={{ color: 'var(--warn, #eab308)', flexShrink: 0 }} />
+            <span>
+              <strong style={{ color: 'var(--text)' }}>Google Gemini</strong> is reserved for Library synthesis. Chat turns work best on Kilo Code or OpenRouter.
+            </span>
+          </div>
+          <HouseButton
+            type="button"
+            className="set-btn-sm"
+            style={{
+              padding: '2px 8px',
+              fontSize: '11px',
+              fontWeight: 500,
+              background: 'var(--surface-2, var(--canvas-deep))',
+              flexShrink: 0,
+            }}
+            onClick={() => applyModel({ provider: 'kilocode', model: 'kilo-auto/free' })}
+          >
+            Switch to Kilo Code (Free)
+          </HouseButton>
+        </div>
+      )}
       <div className={`composer-card${isEmpty ? ' composer-card--hero' : ''}`}>
         <DocumentCardsTray
           attachments={attachments}

@@ -28,7 +28,39 @@ export default function LibraryCloudStorage() {
   const [savingComposio, setSavingComposio] = useState(false)
   const [savingGemini, setSavingGemini] = useState(false)
   const [deletingKey, setDeletingKey] = useState(null)
+  const [clustering, setClustering] = useState(false)
+  const [purging, setPurging] = useState(false)
   const pollTimerRef = useRef(null)
+
+  const handleAutoCluster = async () => {
+    setClustering(true)
+    try {
+      const res = await api.autoClusterLibraryLists()
+      toast(res?.created_or_updated ? `Grouped library into ${res.created_or_updated} smart collections` : 'Smart collections are up to date', 'ok')
+    } catch (err) {
+      toast(err.message || 'Auto-clustering failed', 'bad')
+    } finally {
+      setClustering(false)
+    }
+  }
+
+  const handlePurgeLibrary = async () => {
+    if (!window.confirm('Permanently purge soft-deleted library items older than 30 days and clean temporary media cache?')) {
+      return
+    }
+    setPurging(true)
+    try {
+      const [pRes, mRes] = await Promise.allSettled([
+        api.purgeLibrary(30),
+        api.purgeLibraryMedia(),
+      ])
+      toast('Library retention purge completed', 'ok')
+    } catch (err) {
+      toast(err.message || 'Purge failed', 'bad')
+    } finally {
+      setPurging(false)
+    }
+  }
 
   const loadData = useCallback(async () => {
     try {
@@ -855,6 +887,44 @@ export default function LibraryCloudStorage() {
             )}
           </div>
         )}
+
+        {/* Library Curation & Organization */}
+        <div style={{ marginTop: 24, paddingTop: 18, borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.08))' }}>
+          <div className="set-section-label" style={{ marginBottom: 10 }}>Curation &amp; Smart Collections</div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--text)' }}>Auto-Cluster Smart Collections</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
+                Synthesize collections from semantic tags, themes, and shared topics.
+              </div>
+            </div>
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-primary"
+              onClick={handleAutoCluster}
+              disabled={clustering}
+            >
+              {clustering ? 'Clustering…' : 'Run Auto-Cluster'}
+            </HouseButton>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginTop: 14 }}>
+            <div>
+              <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--text)' }}>Purge Retention &amp; Legacy Media</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
+                Permanently remove soft-deleted items older than 30 days and clean video cache.
+              </div>
+            </div>
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-danger"
+              onClick={handlePurgeLibrary}
+              disabled={purging}
+            >
+              {purging ? 'Purging…' : 'Purge Old Files'}
+            </HouseButton>
+          </div>
+        </div>
       </div>
     </div>
   </div>

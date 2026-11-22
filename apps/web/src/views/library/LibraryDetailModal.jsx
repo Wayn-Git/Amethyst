@@ -23,6 +23,7 @@ import './library-detail.css'
 export function formatModelDisplayName(modelStr) {
   if (!modelStr) return 'AI Synthesis'
   const clean = String(modelStr).trim()
+  if (clean.includes('gemini-3.5-flash-lite') || clean.includes('gemini-3.5')) return 'Gemini 3.5 Flash Lite'
   if (clean.includes('north-mini-code')) return 'Cohere North Mini (Free)'
   if (clean.includes('openrouter/free')) return 'OpenRouter Free'
   if (clean.includes('gemini-2.5-pro')) return 'Gemini 2.5 Pro'
@@ -374,7 +375,7 @@ export default function LibraryDetailModal({
 
   // Configured enrichment models
   const [configuredProvider, setConfiguredProvider] = useState('google')
-  const [configuredModel, setConfiguredModel] = useState('gemini-2.5-flash')
+  const [configuredModel, setConfiguredModel] = useState('gemini-3.5-flash-lite')
   const [availableModels, setAvailableModels] = useState([])
 
   // Internal export playlist modal
@@ -470,7 +471,7 @@ export default function LibraryDetailModal({
       nvidia: ['meta/llama-3.1-70b-instruct', 'deepseek-ai/deepseek-v4.1-flash'],
       mistral: ['mistral-large-latest', 'codestral-latest'],
       groq: ['llama-3.3-70b-versatile', 'mixtral-8x7b-32768'],
-      google: ['gemini-2.5-flash', 'gemini-2.0-flash'],
+      google: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
     }
 
     api.health?.()
@@ -488,7 +489,7 @@ export default function LibraryDetailModal({
           }
 
           for (const p of h.providers) {
-            const defModel = h.provider_defaults?.[p] || (p === 'google' ? 'gemini-2.5-flash' : p === 'groq' ? 'llama-3.3-70b-versatile' : null)
+            const defModel = h.provider_defaults?.[p] || (p === 'google' ? 'gemini-3.5-flash-lite' : p === 'groq' ? 'llama-3.3-70b-versatile' : null)
             if (defModel) addEntry(p, defModel)
             if (PRESET_LIBRARY_MODELS[p]) {
               for (const pm of PRESET_LIBRARY_MODELS[p]) {
@@ -2052,9 +2053,10 @@ export default function LibraryDetailModal({
                       {/* Summary Card */}
                       <LibrarySummaryCard
                         summaryText={summaryText}
+                        takeaways={item.takeaways || item.extra_data?.overview_block?.takeaways || []}
                         isEnriching={isEnriching}
                         enrichError={enrichError}
-                        enrichmentModel={item.enrichment_model}
+                        enrichmentModel={item.enrichment_model || item.summary_model}
                         enrichedAt={item.enriched_at || item.updated_at}
                         configuredModel={configuredModel}
                         configuredProvider={configuredProvider}

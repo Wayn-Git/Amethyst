@@ -7,6 +7,7 @@ const KIND_SCREENS = {
   video: 'video',
   reel: 'video',
   podcast: 'podcast',
+  audio: 'podcast',
   music: 'podcast',
   movie: 'movie',
   film: 'movie',
@@ -31,6 +32,8 @@ const RESOURCE_SCREENS = {
   movie: 'movie',
   show: 'movie',
   film: 'movie',
+  podcast: 'podcast',
+  audio: 'podcast',
   book: 'book',
   place: 'place',
   destination: 'place',
@@ -43,6 +46,13 @@ export function getLibraryDetailScreen(item, resources = []) {
   if (!Array.isArray(resources)) {
     try { resources = JSON.parse(resources || '[]') } catch { resources = [] }
   }
+
+  const kind = String(item?.kind || '').toLowerCase()
+  if (kind === 'recipe') return 'recipe'
+  if (kind === 'movie' || kind === 'film' || kind === 'show' || kind === 'series') return 'movie'
+  if (kind === 'game') return 'game'
+  if (kind === 'book' || kind === 'novel' || kind === 'reading') return 'book'
+  if (kind === 'podcast' || kind === 'audio' || kind === 'music') return 'podcast'
 
   // 1. Entity attributes (e.g. Cuisine / Hours => place, Price / Merchant => product)
   let entity = item?.entity
@@ -63,14 +73,15 @@ export function getLibraryDetailScreen(item, resources = []) {
   // 3. Category overrides
   const category = String(item?.category || '').toLowerCase()
   if (category === 'movie' || category === 'book') return category
+  if (category === 'game' || category === 'gaming') return 'game'
+  if (category === 'podcast' || category === 'audio') return 'podcast'
   if (category === 'travel') return 'place'
   if (category === 'food') return 'recipe'
   if (category === 'product' || category === 'shopping') return 'product'
-  if (category === 'podcast') return 'podcast'
 
   // 4. Exact kind screen
-  const kind = String(item?.kind || '').toLowerCase()
   if (KIND_SCREENS[kind]) return KIND_SCREENS[kind]
 
-  return item?.is_reel ? 'video' : 'article'
+  const isIgReel = /instagram\.com\/(?:p|reel|reels|tv)\//i.test(item?.url || item?.title || '')
+  return (item?.is_reel || isIgReel) ? 'video' : 'article'
 }
