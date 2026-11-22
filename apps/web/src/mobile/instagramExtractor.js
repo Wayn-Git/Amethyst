@@ -6,7 +6,7 @@ import { httpGet } from './nativeHttp.js'
  */
 export function extractInstagramShortcode(url) {
   if (!url || typeof url !== 'string') return null
-  const match = url.match(/(?:instagram\.com|instagr\.am)\/(?:p|reel|tv|reels)\/([A-Za-z0-9_-]+)/i)
+  const match = url.match(/(?:instagram\.com|instagr\.am)\/(?:(?:share\/)?(?:p|reel|tv|reels))\/([A-Za-z0-9_-]+)/i)
   return match ? match[1] : null
 }
 
@@ -169,8 +169,111 @@ export function parseInstagramEmbedHtml(html, shortcode) {
 }
 
 /**
+ * Decode common HTML and numeric/hex entities without external dependencies.
+ */
+export function decodeHtmlEntities(str) {
+  if (!str || typeof str !== 'string') return ''
+  return str
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      try {
+        return String.fromCodePoint(parseInt(hex, 16))
+      } catch {
+        return _
+      }
+    })
+    .replace(/&#([0-9]+);/g, (_, dec) => {
+      try {
+        return String.fromCodePoint(parseInt(dec, 10))
+      } catch {
+        return _
+      }
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&#064;/g, '@')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+/**
+ * Extract OpenGraph metadata from Instagram post/reel HTML.
+ * Meta provides OpenGraph previews to bot crawlers (facebookexternalhit, WhatsApp, Twitterbot).
+ */
+export function parseInstagramOgHtml(html, shortcode) {
+  if (!html || typeof html !== 'string') return null
+
+  const getMeta = (prop) => {
+    const match =
+      html.match(new RegExp(`<meta\\s+(?:property|name)=["'](?:og:|twitter:)?${prop}["']\\s+content=(["'])([\\s\\S]*?)\\1`, 'i')) ||
+      html.match(new RegExp(`content=(["'])([\\s\\S]*?)\\1\\s+(?:property|name)=["'](?:og:|twitter:)?${prop}["']`, 'i'))
+    return match ? decodeHtmlEntities(match[2].trim()) : null
+  }
+
+  const image = getMeta('image')
+  const video = getMeta('video') || getMeta('video:secure_url') || getMeta('video:url') || getMeta('twitter:player:stream')
+  const title = getMeta('title')
+  const description = getMeta('description')
+  const canonical = getMeta('url')
+
+  if (!image && !title && !description) return null
+
+  // Extract author username from og:url or og:description
+  let username = null
+  if (canonical) {
+    const uMatch = canonical.match(/instagram\.com\/([a-zA-Z0-9._]+)\/(?:reel|p)\//i)
+    if (uMatch && uMatch[1] && uMatch[1] !== 'reel' && uMatch[1] !== 'p') {
+      username = uMatch[1]
+    }
+  }
+  if (!username && description) {
+    const dMatch = description.match(/-\s*([a-zA-Z0-9._]+)\s+on\s+/i)
+    if (dMatch && dMatch[1]) {
+      username = dMatch[1]
+    }
+  }
+
+  // Extract caption: prefer quoted content in description, then title
+  let caption = ''
+  if (description) {
+    const dMatch = description.match(/:\s*["“]([\s\S]*?)["”]?\s*\.?\s*$/i)
+    if (dMatch && dMatch[1]) {
+      caption = dMatch[1].trim()
+    }
+  }
+  if (!caption && title) {
+    const cMatch = title.match(/on\s+Instagram:\s*["“]([\s\S]*?)["”]?\s*$/i)
+    if (cMatch && cMatch[1]) {
+      caption = cMatch[1].trim()
+    } else {
+      caption = title
+    }
+  }
+
+  return {
+    status: 'ready',
+    shortcode,
+    mediaType: 'video',
+    isVideo: true,
+    caption,
+    owner: {
+      username: username || null,
+      id: null,
+      fullName: null,
+      profilePic: null,
+    },
+    music: null,
+    videoUrl: video || null,
+    thumbnailUrl: image ? image.replace(/&amp;/g, '&') : null,
+    sidecarChildren: [],
+  }
+}
+
+/**
  * Tier 1 Instagram Extractor:
  * Native HTTP GET request to /p/{code}/embed/captioned/ using CapacitorHttp.
+ * Automatically falls back to OpenGraph bot crawler if embed returns unavailable or missing thumbnail.
  */
 export async function extractInstagramTier1(url, { http = httpGet } = {}) {
   const shortcode = extractInstagramShortcode(url)
@@ -189,6 +292,8 @@ export async function extractInstagramTier1(url, { http = httpGet } = {}) {
     'Accept-Language': 'en-US,en;q=0.9',
   }
 
+  let result = null
+
   try {
     const res = await http({
       url: embedUrl,
@@ -196,24 +301,57 @@ export async function extractInstagramTier1(url, { http = httpGet } = {}) {
     })
 
     if (res.status === 404) {
-      return {
+      result = {
         status: 'unavailable',
         shortcode,
         error: 'Instagram post not found (404)',
       }
+    } else {
+      const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data)
+      result = parseInstagramEmbedHtml(html, shortcode)
     }
+  } catch (err) {
+    // Initial fetch failed, proceed to OpenGraph fallback
+  }
 
-    const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data)
-    const result = parseInstagramEmbedHtml(html, shortcode)
+  // Fallback: If unauthenticated embed returned contextJSON: null or lacks thumbnail, fetch OpenGraph
+  if (!result || result.status === 'unavailable' || !result.thumbnailUrl) {
+    try {
+      const ogRes = await http({
+        url: `https://www.instagram.com/reel/${shortcode}/`,
+        headers: {
+          'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      })
+      if (ogRes && ogRes.data) {
+        const ogHtml = typeof ogRes.data === 'string' ? ogRes.data : JSON.stringify(ogRes.data)
+        const ogParsed = parseInstagramOgHtml(ogHtml, shortcode)
+        if (ogParsed && (ogParsed.thumbnailUrl || ogParsed.caption)) {
+          result = {
+            ...(result || {}),
+            ...ogParsed,
+            status: 'ready',
+          }
+        }
+      }
+    } catch (ogErr) {
+      console.warn('[instagramExtractor] OpenGraph fallback notice:', ogErr.message || ogErr)
+    }
+  }
+
+  if (result) {
     result.embedUrl = embedUrl
     result.originalUrl = url
     return result
-  } catch (err) {
-    return {
-      status: 'error',
-      shortcode,
-      error: `Tier 1 HTTP fetch failed: ${err.message}`,
-    }
+  }
+
+  return {
+    status: 'error',
+    shortcode,
+    error: 'Failed to extract Instagram metadata',
+    embedUrl,
+    originalUrl: url,
   }
 }
 

@@ -1,41 +1,79 @@
 import React, { useState, useEffect } from 'react'
 import { initializeCredentials } from '../lib/credentials.js'
-import { getAuthToken } from '../api.js'
+import { api, getAuthToken, appendAuthToken } from '../api.js'
+import { safeStorage } from '../lib/storage.js'
 import { getResolvedBase } from './views/MobileLibrary.jsx'
+import { getThumbnailFromDb, saveThumbnailToDb, loadAllThumbnailsFromDb } from './storageDb.js'
+import {
+  extractYoutubeId,
+  thumbnailBlobCache,
+  resolveInstantThumbnail,
+  resolveWebOrFallbackThumbnail,
+  getCleanDomain,
+} from './linkPlatform.js'
 
-export const thumbnailBlobCache = new Map()
-const MAX_BLOB_CACHE = 150
+export { thumbnailBlobCache, resolveInstantThumbnail, resolveWebOrFallbackThumbnail }
+
+const MAX_BLOB_CACHE = 300
 let hasLoggedFirstThumbnail = false
-let hasLoggedColdStartToken = false
+let thumbnailsPreloaded = false
+
+/**
+ * Preload all thumbnails from IndexedDB into memory cache on boot.
+ */
+export async function preloadThumbnails() {
+  if (thumbnailsPreloaded) return
+  try {
+    const list = await loadAllThumbnailsFromDb()
+    for (const t of list) {
+      if (t?.id && t?.data) {
+        thumbnailBlobCache.set(t.id, t.data)
+        thumbnailBlobCache.set(String(t.id), t.data)
+        const num = Number(t.id)
+        if (!isNaN(num)) thumbnailBlobCache.set(num, t.data)
+      }
+    }
+    thumbnailsPreloaded = true
+  } catch {}
+}
 
 /**
  * Fetch thumbnail from PC host with Authorization header, converting blob to an object URL.
- * Never renders raw <img src="http://...">.
+ * Also persists WebP data URL to safeStorage so companion operates completely without PC.
  */
 export async function fetchHostThumbnail(itemId, hostBase) {
-  if (!itemId || !hostBase) return null
+  if (!itemId) return null
   if (thumbnailBlobCache.has(itemId)) {
     return thumbnailBlobCache.get(itemId)
   }
+  if (thumbnailBlobCache.has(String(itemId))) {
+    return thumbnailBlobCache.get(String(itemId))
+  }
+  try {
+    const idbData = await getThumbnailFromDb(itemId)
+    if (idbData && (idbData.startsWith('data:') || idbData.startsWith('http'))) {
+      thumbnailBlobCache.set(itemId, idbData)
+      return idbData
+    }
+  } catch {}
+  if (!hostBase) return null
+
   try {
     await initializeCredentials()
     const token = getAuthToken()
     if (!hasLoggedFirstThumbnail) {
       hasLoggedFirstThumbnail = true
-      console.log(`[thumbnail] host thumbnail request for item ${itemId}, token present: ${Boolean(token)} (len: ${token ? token.length : 0})`)
-    }
-    if (!token) {
-      return null
+      console.log(`[thumbnail] host thumbnail request for item ${itemId}, token present: ${Boolean(token)}`)
     }
 
     const cleanHost = hostBase.replace(/\/+$/, '')
-    const url = `${cleanHost}/api/library/${itemId}/thumbnail`
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'X-Amethyst-Device-Token': token,
-      },
-    })
+    const url = appendAuthToken(`${cleanHost}/api/library/${itemId}/thumbnail`)
+    const headers = {}
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+      headers['X-Amethyst-Device-Token'] = token
+    }
+    const res = await fetch(url, { headers })
     if (!res.ok) return null
 
     const blob = await res.blob()
@@ -45,11 +83,25 @@ export async function fetchHostThumbnail(itemId, hostBase) {
     if (thumbnailBlobCache.size >= MAX_BLOB_CACHE) {
       const firstEntry = thumbnailBlobCache.entries().next().value
       if (firstEntry) {
-        URL.revokeObjectURL(firstEntry[1])
+        if (firstEntry[1]?.startsWith('blob:')) {
+          URL.revokeObjectURL(firstEntry[1])
+        }
         thumbnailBlobCache.delete(firstEntry[0])
       }
     }
     thumbnailBlobCache.set(itemId, blobUrl)
+
+    // Persist to IndexedDB for offline operation without exhausting localStorage quota
+    try {
+      const reader = new FileReader()
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+          saveThumbnailToDb(itemId, reader.result).catch(() => {})
+        }
+      }
+      reader.readAsDataURL(blob)
+    } catch {}
+
     return blobUrl
   } catch (err) {
     return null
@@ -57,42 +109,26 @@ export async function fetchHostThumbnail(itemId, hostBase) {
 }
 
 /**
- * Hook to resolve thumbnail according to the 4-tier order:
- * 1. data: URL (240px WebP, 8-15KB)
- * 2. Local file
- * 3. PC host (only if paired): fetch with Auth header -> blob object URL
- * 4. Placeholder (returns null)
+ * Hook to resolve thumbnail according to the order:
+ * 1. data: or blob: URL (in-memory or persistent cache)
+ * 2. Web / offline fallbacks (Steam, YouTube, Entity posters, Dune, resources)
+ * 3. PC host (only if paired): fetch with Auth header -> blob object URL + persist
+ * 4. High-resolution domain favicon
+ * 5. Placeholder (returns null)
  */
 export function useItemThumbnail(item) {
-  if (!hasLoggedColdStartToken && item) {
-    hasLoggedColdStartToken = true
-    initializeCredentials().then(() => {
-      const token = getAuthToken()
-      console.log(`[thumbnail] cold-start thumbnail request for item ${item.id || item.title || 'item'}, token present: ${Boolean(token)} (len: ${token ? token.length : 0})`)
-    })
-  }
-
+  const hostBase = getResolvedBase?.() || ''
   const [thumbSrc, setThumbSrc] = useState(() => {
     if (!item) return null
-    // 1. data: URL
-    if (item.thumbnail_url?.startsWith('data:')) return item.thumbnail_url
-    // 2. Local file
-    if (item.local_thumbnail) return item.local_thumbnail
-    if (item.thumbnail_path?.startsWith('file:')) return item.thumbnail_path
-    // Check blob cache
-    if (item.id && thumbnailBlobCache.has(item.id)) return thumbnailBlobCache.get(item.id)
-    // Remote absolute URL
-    if (item.thumbnail_url && (item.thumbnail_url.startsWith('http://') || item.thumbnail_url.startsWith('https://')) && !item.thumbnail_url.includes('localhost') && !item.thumbnail_url.includes('127.0.0.1')) {
-      return item.thumbnail_url
+    if (item.id && thumbnailBlobCache.has(item.id)) {
+      return thumbnailBlobCache.get(item.id)
     }
-    // Host thumbnail URL fallback
-    if (item.id && (item.has_thumbnail || item.thumbnail_path || item.thumbnail_url)) {
-      try {
-        const u = api?.thumbnailUrl?.(item.id)
-        if (u) return u
-      } catch {}
+    if (item.id && thumbnailBlobCache.has(String(item.id))) {
+      return thumbnailBlobCache.get(String(item.id))
     }
-    return null
+    const web = resolveWebOrFallbackThumbnail(item)
+    if (web) return web
+    return resolveInstantThumbnail(item, hostBase)
   })
 
   useEffect(() => {
@@ -101,71 +137,108 @@ export function useItemThumbnail(item) {
       return
     }
 
-    // 1. data: URL
-    if (item.thumbnail_url?.startsWith('data:')) {
-      setThumbSrc(item.thumbnail_url)
+    let isMounted = true
+    const host = getResolvedBase?.() || ''
+
+    if (item.id && (thumbnailBlobCache.has(item.id) || thumbnailBlobCache.has(String(item.id)))) {
+      setThumbSrc(thumbnailBlobCache.get(item.id) || thumbnailBlobCache.get(String(item.id)))
       return
     }
 
-    // 2. Local file
-    if (item.local_thumbnail) {
-      setThumbSrc(item.local_thumbnail)
-      return
+    // Load from IndexedDB if available
+    if (item.id) {
+      getThumbnailFromDb(item.id).then((idbThumb) => {
+        if (!isMounted) return
+        if (idbThumb) {
+          thumbnailBlobCache.set(item.id, idbThumb)
+          thumbnailBlobCache.set(String(item.id), idbThumb)
+          setThumbSrc(idbThumb)
+        }
+      }).catch(() => {})
     }
-    if (item.thumbnail_path?.startsWith('file:')) {
-      setThumbSrc(item.thumbnail_path)
+
+    const instant = resolveInstantThumbnail(item, host)
+
+    // If instant is already a data: URL or blob: URL, use it directly
+    if (instant && (instant.startsWith('data:') || instant.startsWith('blob:'))) {
+      setThumbSrc(instant)
       return
     }
 
-    // Remote absolute URL
-    if (item.thumbnail_url && (item.thumbnail_url.startsWith('http://') || item.thumbnail_url.startsWith('https://')) && !item.thumbnail_url.includes('localhost') && !item.thumbnail_url.includes('127.0.0.1')) {
-      setThumbSrc(item.thumbnail_url)
-      return
-    }
+    const fallbackUrl = resolveWebOrFallbackThumbnail(item)
 
-    // 3. PC host (only if paired)
-    let active = true
-    const hostBase = getResolvedBase?.() || ''
-    if (hostBase && item.id) {
-      if (thumbnailBlobCache.has(item.id)) {
-        setThumbSrc(thumbnailBlobCache.get(item.id))
-        return
+    // If paired with a PC host, fetch blob URL asynchronously
+    if (item.id && host) {
+      if (fallbackUrl) {
+        setThumbSrc(fallbackUrl)
+      } else if (instant && !instant.startsWith('/api') && !instant.startsWith('http://')) {
+        setThumbSrc(instant)
       }
-      fetchHostThumbnail(item.id, hostBase).then((url) => {
-        if (active && url) {
-          setThumbSrc(url)
+
+      fetchHostThumbnail(item.id, host).then((blobUrl) => {
+        if (!isMounted) return
+        if (blobUrl) {
+          setThumbSrc(blobUrl)
+        } else if (fallbackUrl) {
+          setThumbSrc(fallbackUrl)
+        } else if (instant && !instant.includes('/api/library/')) {
+          setThumbSrc(instant)
         }
       })
-    } else if (item.id && (item.has_thumbnail || item.thumbnail_path || item.thumbnail_url)) {
-      try {
-        const u = api?.thumbnailUrl?.(item.id)
-        if (u && active) setThumbSrc(u)
-      } catch {}
+      return () => { isMounted = false }
     }
 
-    return () => {
-      active = false
+    if (fallbackUrl) {
+      setThumbSrc(fallbackUrl)
+    } else if (instant) {
+      if (instant.startsWith('/api') && host) {
+        setThumbSrc(appendAuthToken(`${host.replace(/\/+$/, '')}${instant}`))
+      } else {
+        setThumbSrc(instant)
+      }
     }
-  }, [item?.id, item?.thumbnail_url, item?.local_thumbnail, item?.thumbnail_path])
+  }, [item?.id, item?.thumbnail_url, item?.thumbnail, item?.local_thumbnail, item?.thumbnail_path, item?.url, hostBase])
 
   return thumbSrc
 }
 
 /**
- * Thumbnail renderer component enforcing the 4-tier resolution and safe rendering.
+ * Thumbnail renderer component enforcing safe rendering with multi-tier web & offline fallbacks.
  */
 export function LibraryThumbnail({ item, alt, style, className }) {
-  const src = useItemThumbnail(item)
+  const resolvedSrc = useItemThumbnail(item)
+  const [overrideSrc, setOverrideSrc] = useState(null)
   const [error, setError] = useState(false)
 
-  useEffect(() => {
-    setError(false)
-  }, [src])
+  const activeSrc = overrideSrc || resolvedSrc
 
-  if (!src || error) return null
+  useEffect(() => {
+    setOverrideSrc(null)
+    setError(false)
+  }, [resolvedSrc])
+
+  const handleImageError = () => {
+    // Cascade through fallbacks: web/offline fallback -> domain favicon -> done
+    const fallback = resolveWebOrFallbackThumbnail(item)
+    if (fallback && activeSrc !== fallback) {
+      setOverrideSrc(fallback)
+      return
+    }
+    const domain = getCleanDomain(item?.url)
+    if (domain) {
+      const favicon = `https://www.google.com/s2/favicons?domain=${domain}&sz=128`
+      if (activeSrc !== favicon) {
+        setOverrideSrc(favicon)
+        return
+      }
+    }
+    setError(true)
+  }
+
+  if (!activeSrc || error) return null
 
   return React.createElement('img', {
-    src,
+    src: activeSrc,
     alt: alt || item?.title || '',
     loading: 'lazy',
     className,
@@ -175,11 +248,10 @@ export function LibraryThumbnail({ item, alt, style, className }) {
       width: '100%',
       height: '100%',
       objectFit: 'cover',
+      borderRadius: 'inherit',
       zIndex: 1,
       ...style,
     },
-    onError: () => {
-      setError(true)
-    },
+    onError: handleImageError,
   })
 }

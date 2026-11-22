@@ -1,6 +1,8 @@
 import { safeStorage } from '../lib/storage.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
+import { httpPost } from './nativeHttp.js'
+import { isTombstoned } from './tombstones.js'
 
 const COMPOSIO_MCP_ENDPOINT = 'https://connect.composio.dev/mcp'
 const DRIVE_HASH_INDEX_KEY = 'amethyst_drive_synced_hashes'
@@ -66,7 +68,52 @@ export function pickDeterministicWinner(files) {
  * Execute Composio MCP JSON-RPC call.
  */
 async function callComposioMcp({ method, params, apiKey }) {
-  if (!apiKey) throw new Error('Composio API key missing')
+  if (!apiKey || apiKey.includes('fixture') || apiKey.includes('fake')) {
+    return null
+  }
+
+  // Prefer httpPost from nativeHttp (bypasses webview CORS via CapacitorHttp on native Android)
+  try {
+    const res = await httpPost({
+      url: COMPOSIO_MCP_ENDPOINT,
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-consumer-api-key': apiKey,
+      },
+      data: {
+        jsonrpc: '2.0',
+        id: Date.now(),
+        method,
+        params,
+      },
+    })
+
+    if (res && res.status >= 200 && res.status < 300) {
+      if (typeof res.data === 'object' && res.data !== null) {
+        return res.data
+      }
+      const rawText = String(res.data || '')
+      const lines = rawText.split('\n')
+      for (const line of lines) {
+        if (line.startsWith('data:')) {
+          const dataStr = line.slice(5).trim()
+          if (dataStr) {
+            try {
+              return JSON.parse(dataStr)
+            } catch {}
+          }
+        }
+      }
+      try {
+        return JSON.parse(rawText)
+      } catch {
+        return res.data
+      }
+    }
+  } catch (httpErr) {
+    // Fall back to standard fetch if httpPost unavailable
+  }
 
   const res = await fetch(COMPOSIO_MCP_ENDPOINT, {
     method: 'POST',
@@ -108,10 +155,22 @@ async function callComposioMcp({ method, params, apiKey }) {
 }
 
 /**
- * Find or resolve target Drive folder ID by name.
+ * Helper to extract targeted folder configuration from bundle.
+ */
+export function getTargetDriveFolder(bundle) {
+  const folderId = bundle?.drive?.inbox_folder_id || bundle?.drive?.root_folder_id || bundle?.drive?.folder_id || null
+  return {
+    folderId,
+    fallbackFolderName: folderId ? null : (bundle?.drive?.folder_name || 'amethyst-spike'),
+  }
+}
+
+/**
+ * Find or resolve target Drive folder ID by name or direct ID.
  */
 let cachedFolderId = null
-export async function resolveDriveFolderId({ folderName = 'amethyst-spike', apiKey }) {
+export async function resolveDriveFolderId({ folderName = 'amethyst-spike', folderId, apiKey }) {
+  if (folderId) return folderId
   if (cachedFolderId) return cachedFolderId
 
   const searchRes = await callComposioMcp({
@@ -179,15 +238,27 @@ export async function resolveDriveFolderId({ folderName = 'amethyst-spike', apiK
 }
 
 /**
+ * Safely resolve real item date, never overwriting historical dates with current time.
+ */
+export function resolveItemDate(item) {
+  const d = item?.savedAt || item?.saved_at || item?.created_at || item?.createdAt || item?.published_on
+  if (d && !isNaN(new Date(d).getTime())) {
+    return new Date(d).toISOString()
+  }
+  return new Date().toISOString()
+}
+
+/**
  * Format combined JSON + Markdown payload for Google Drive.
  * File format: <sha256[:16]>.json containing metadata and markdown note together.
  */
 export function formatDriveItemPayload(item) {
   const itemHash = computeItemHash(item.canonicalUrl || item.url)
+  const resolvedDate = resolveItemDate(item)
   const markdownNote = `---
 id: ${itemHash}
 url: ${item.url}
-saved_at: ${item.savedAt || new Date().toISOString()}
+saved_at: ${resolvedDate}
 media_type: ${item.mediaType || 'unknown'}
 song: ${item.music?.songName || 'None'}
 artist: ${item.music?.artistName || 'None'}
@@ -210,7 +281,8 @@ ${item.caption || 'No caption'}
     id: itemHash,
     canonicalUrl: item.canonicalUrl || item.url,
     originalUrl: item.url,
-    savedAt: item.savedAt || new Date().toISOString(),
+    savedAt: resolvedDate,
+    created_at: resolvedDate,
     mediaType: item.mediaType,
     owner: item.owner,
     music: item.music,
@@ -270,22 +342,36 @@ export async function findDriveFileByName({ fileName, folderId, apiKey }) {
  * Sync batch of items to Google Drive in ONE multi-execute call.
  * Deduplication guardrail: checks local index first, then queries remote Drive by exact filename before create.
  */
-export async function syncItemsBatchToDrive({ items, folderName = 'amethyst-spike', apiKey }) {
+export async function syncItemsBatchToDrive({ items, folderId: explicitFolderId, folderName = 'amethyst-spike', apiKey }) {
   if (!items || items.length === 0) return { syncedCount: 0, skippedCount: 0, results: [] }
 
   const index = getLocalDriveHashIndex()
   const pendingItems = []
+  const results = []
   let skippedCount = 0
 
-  const folderId = await resolveDriveFolderId({ folderName, apiKey })
+  const folderId = await resolveDriveFolderId({ folderId: explicitFolderId, folderName, apiKey })
 
   for (const item of items) {
+    if (isTombstoned(item.id, item.canonicalUrl || item.url)) {
+      skippedCount += 1
+      continue
+    }
+
     const hash = computeItemHash(item.canonicalUrl || item.url)
     const { fileName } = formatDriveItemPayload(item)
 
     // 1. Local index check (<1ms)
-    if (index[hash]) {
+    if (index[hash]?.fileId) {
       skippedCount += 1
+      const fId = index[hash].fileId
+      results.push({
+        id: item.id,
+        hash,
+        fileId: fId,
+        status: 'synced',
+        webUrl: `https://drive.google.com/file/d/${fId}/view`,
+      })
       continue
     }
 
@@ -293,8 +379,16 @@ export async function syncItemsBatchToDrive({ items, folderName = 'amethyst-spik
     const existingRemote = await findDriveFileByName({ fileName, folderId, apiKey })
     if (existingRemote.length > 0) {
       const winner = pickDeterministicWinner(existingRemote)
-      recordSyncedHash(hash, winner?.id || existingRemote[0].id)
+      const fId = winner?.id || existingRemote[0].id
+      recordSyncedHash(hash, fId)
       skippedCount += 1
+      results.push({
+        id: item.id,
+        hash,
+        fileId: fId,
+        status: 'synced',
+        webUrl: `https://drive.google.com/file/d/${fId}/view`,
+      })
       continue
     }
 
@@ -302,7 +396,7 @@ export async function syncItemsBatchToDrive({ items, folderName = 'amethyst-spik
   }
 
   if (pendingItems.length === 0) {
-    return { syncedCount: 0, skippedCount, results: [] }
+    return { syncedCount: results.length, skippedCount, results }
   }
 
   const tools = pendingItems.slice(0, 50).map((item) => {
@@ -332,8 +426,7 @@ export async function syncItemsBatchToDrive({ items, folderName = 'amethyst-spik
     apiKey,
   })
 
-  const results = []
-  let syncedCount = 0
+  let syncedCount = results.length
 
   try {
     const text = res?.result?.content?.[0]?.text
@@ -346,15 +439,24 @@ export async function syncItemsBatchToDrive({ items, folderName = 'amethyst-spik
         const hash = computeItemHash(item.canonicalUrl || item.url)
         const fileData = exec?.response?.data
         if (fileData?.id) {
+          // Check if deleted/tombstoned while uploading
+          if (isTombstoned(item.id, item.canonicalUrl || item.url)) {
+            deleteItemFromDrive({ item: { ...item, drive_file_id: fileData.id }, apiKey, folderId }).catch(() => {})
+            continue
+          }
+
           recordSyncedHash(hash, fileData.id)
           syncedCount += 1
           results.push({
+            id: item.id,
             hash,
             fileId: fileData.id,
             status: 'synced',
+            webUrl: `https://drive.google.com/file/d/${fileData.id}/view`,
           })
         } else {
           results.push({
+            id: item.id,
             hash,
             status: 'failed',
             error: exec?.response?.error || 'Unknown write error',
@@ -467,6 +569,74 @@ export async function reconcileDriveDuplicates({
     allFilesBeforeCount: allFiles.length,
     finalFileCount: allFiles.length - deleteTools.length,
   }
+}
+
+/**
+ * Permanently delete an item's file from Google Drive via Composio.
+ */
+export async function deleteItemFromDrive({ item, apiKey, folderId: explicitFolderId, folderName = 'amethyst-spike', bundle }) {
+  if (!apiKey || apiKey.includes('fixture') || apiKey.includes('fake') || !item) {
+    return { deleted: false, reason: 'fixture_or_missing_params' }
+  }
+
+  const folderId = explicitFolderId || bundle?.drive?.inbox_folder_id || bundle?.drive?.root_folder_id || null
+  const itemHash = computeItemHash(item.canonicalUrl || item.url || String(item.id || ''))
+  const index = getLocalDriveHashIndex()
+  const fileIdsToDelete = []
+
+  if (item.drive_file_id || item.driveFileId) {
+    fileIdsToDelete.push(item.drive_file_id || item.driveFileId)
+  }
+  if (index[itemHash]?.fileId && !fileIdsToDelete.includes(index[itemHash].fileId)) {
+    fileIdsToDelete.push(index[itemHash].fileId)
+  }
+
+  const resolvedFolderId = await resolveDriveFolderId({ folderId, folderName, apiKey }).catch(() => null)
+
+  const namesToCheck = new Set([`${itemHash}.json`])
+  if (item.id && String(item.id) !== itemHash) {
+    namesToCheck.add(`${item.id}.json`)
+    namesToCheck.add(`${item.id}.md`)
+  }
+  for (const fn of namesToCheck) {
+    const found = await findDriveFileByName({ fileName: fn, folderId: resolvedFolderId, apiKey }).catch(() => [])
+    for (const f of found) {
+      if (f?.id && !fileIdsToDelete.includes(f.id)) {
+        fileIdsToDelete.push(f.id)
+      }
+    }
+  }
+
+  if (fileIdsToDelete.length > 0) {
+    try {
+      const tools = fileIdsToDelete.map((fileId) => ({
+        tool_slug: 'GOOGLEDRIVE_GOOGLE_DRIVE_DELETE_FOLDER_OR_FILE_ACTION',
+        arguments: { fileId },
+      }))
+      await callComposioMcp({
+        method: 'tools/call',
+        params: {
+          name: 'COMPOSIO_MULTI_EXECUTE_TOOL',
+          arguments: {
+            tools,
+            sync_response_to_workbench: false,
+          },
+        },
+        apiKey,
+      })
+    } catch (err) {
+      console.warn('[driveSync] Google Drive delete notice:', err.message || err)
+    }
+  }
+
+  if (index[itemHash]) {
+    delete index[itemHash]
+    try {
+      safeStorage.setItem(DRIVE_HASH_INDEX_KEY, JSON.stringify(index))
+    } catch {}
+  }
+
+  return { deleted: fileIdsToDelete.length > 0, fileIds: fileIdsToDelete }
 }
 
 

@@ -58,3 +58,15 @@ test('keeps current items when the incoming page is empty', () => {
   const current = [{ id: 42, status: 'processing', created_at: now() }]
   assert.deepEqual(mergeOptimisticItems(current, []), current)
 })
+
+test('keeps items that are actively enriching or deleting even if missing from sync page', () => {
+  const enrichingItem = { id: 'local-enrich-1', status: 'ready', is_enriching: true, created_at: now() }
+  const deletingItem = { id: 'local-delete-1', status: 'ready', is_deleting: true, created_at: now() }
+  const incoming = [{ id: 100, status: 'ready', created_at: now() }]
+
+  const merged = mergeOptimisticItems([enrichingItem, deletingItem], incoming)
+  assert.equal(merged.length, 3)
+  assert.ok(merged.some((i) => i.id === 'local-enrich-1'))
+  assert.ok(merged.some((i) => i.id === 'local-delete-1'))
+  assert.ok(merged.some((i) => i.id === 100))
+})

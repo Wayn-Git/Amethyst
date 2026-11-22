@@ -53,10 +53,11 @@ export class TransportManager {
     // 1. Try Direct LAN if hostUrl is configured
     if (hostUrl) {
       const start = Date.now()
-      try {
-        const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), 1500)
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 1500)
+      if (typeof timeout?.unref === 'function') timeout.unref()
 
+      try {
         const headers = {
           'Content-Type': 'application/json',
         }
@@ -70,7 +71,6 @@ export class TransportManager {
           headers,
           signal: controller.signal,
         })
-        clearTimeout(timeout)
 
         if (res.ok) {
           this._state.latency = Date.now() - start
@@ -83,6 +83,8 @@ export class TransportManager {
         }
       } catch (err) {
         this._state.error = err.message
+      } finally {
+        clearTimeout(timeout)
       }
     }
 
@@ -141,6 +143,9 @@ export class TransportManager {
       }
       this.probe().catch(() => {})
     }, intervalMs)
+    if (typeof this._probeTimer?.unref === 'function') {
+      this._probeTimer.unref()
+    }
 
     if (typeof window !== 'undefined') {
       this._onOnline = () => this.probe().catch(() => {})

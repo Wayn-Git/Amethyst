@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "dev:desktop": "cross-env ELECTRON_DEV=1 electron .",
+    "dev:desktop": "cross-env ELECTRON_DEV=1 ELECTRON_RUN_AS_NODE= electron .",
     "package:desktop": "electron-builder --config apps/desktop/electron-builder.yml",
     "build:frontend": "npm run build --prefix apps/web",
     "build:backend": "python scripts/build_backend_binary.py",
