@@ -42,12 +42,12 @@ Your outputs must be strictly grounded in the provided source text.
 NEVER invent entities, names, ingredients, or places not mentioned in the source.
 
 Rules:
-- summary: Write a high-quality, authoritative narrative synthesis of the core topic, value, and context (2-4 sentences). Do NOT copy-paste the raw tweet, title, or post verbatim. Never start with meta-phrases like "The tweet announces" or "In this video". State the facts and concepts directly as established knowledge.
-- overview_block: Must extract structured details from the text. For general topics, tech, software, tools, or posts, provide 3-5 distinct, concrete, high-information bullet points in `takeaways`. Each takeaway must be an informative point (metrics, core features, key steps, or capabilities).
+- summary: Write a high-quality, comprehensive, and engaging narrative synthesis (3-5 rich, detailed sentences or 1-2 informative paragraphs). Fully explain the core topic, the background, what happens or what is discussed, key insights, and context. Do NOT write a 1-sentence or overly concise blurb. Do NOT copy-paste the raw tweet, title, or post verbatim. Never start with meta-phrases like "The tweet announces" or "In this video". State the facts, insights, and concepts directly as established knowledge.
+- overview_block: Must extract structured details from the text. For general topics, tech, software, tools, humor, or posts, provide 3-5 distinct, concrete, high-information bullet points in `takeaways`. Each takeaway must be an informative point (metrics, core features, key steps, comedic premise, or capabilities).
 
 Respond with valid JSON only, using this schema:
 {
-  "summary": "2-3 concise informative sentences synthesizing the core topic and insights.",
+  "summary": "3-5 rich, detailed, informative sentences synthesizing the core topic, insights, and context.",
   "category": "movie|travel|food|tool|book|music|general",
   "tags": ["3-5 lowercase relevant tags"],
   "entities": [

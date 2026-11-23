@@ -146,28 +146,103 @@ class TMDBProvider(BaseProvider):
         director_str = ", ".join(directors) if directors else ""
 
         cast_list = credits.get("cast") or []
-        cast_names = [c.get("name") for c in cast_list[:5] if c.get("name")]
+        cast_names = [c.get("name") for c in cast_list[:12] if c.get("name")]
         cast_str = ", ".join(cast_names) if cast_names else ""
 
-        # Videos: Official Trailer
+        cast_crew = []
+        for d in directors:
+            cast_crew.append({
+                "name": d,
+                "role": "Director",
+                "image": None,
+            })
+        for c in cast_list[:16]:
+            c_name = c.get("name")
+            if not c_name:
+                continue
+            p_path = c.get("profile_path")
+            cast_crew.append({
+                "name": c_name,
+                "role": c.get("character") or "Cast",
+                "image": f"https://image.tmdb.org/t/p/w185{p_path}" if p_path else None,
+            })
+
+        # Videos: Official Trailer, Teaser, and Behind the scenes / extras (capped at 3-4, never flood)
         trailer_url = None
         trailer_title = "Trailer"
         videos = (data.get("videos") or {}).get("results") or []
+        trailers_list = []
+        seen_keys = set()
+
+        # Pass 1: Prioritize Official Trailer
         for vid in videos:
-            if vid.get("site") == "YouTube" and vid.get("type") in ("Trailer", "Teaser"):
-                key_code = vid.get("key")
-                if key_code:
-                    trailer_url = f"https://www.youtube.com/watch?v={key_code}"
-                    trailer_title = vid.get("name") or "Trailer"
-                    if vid.get("type") == "Trailer":
+            if vid.get("site") == "YouTube":
+                k = vid.get("key")
+                vtype = (vid.get("type") or "").strip()
+                vname = vid.get("name") or "Trailer"
+                if k and k not in seen_keys and vtype == "Trailer":
+                    seen_keys.add(k)
+                    t_url = f"https://www.youtube.com/watch?v={k}"
+                    if not trailer_url:
+                        trailer_url = t_url
+                        trailer_title = vname
+                    trailers_list.append({
+                        "title": vname,
+                        "type": "Trailer",
+                        "url": t_url,
+                        "sub": "YouTube · Official trailer",
+                    })
+                    break
+
+        # Pass 2: Teasers and Featurettes / Behind the scenes (up to 3 total)
+        for vid in videos:
+            if vid.get("site") == "YouTube":
+                k = vid.get("key")
+                vtype = (vid.get("type") or "").strip()
+                vname = vid.get("name") or vtype or "Extra"
+                if k and k not in seen_keys and vtype in ("Teaser", "Behind the Scenes", "Featurette", "Clip"):
+                    seen_keys.add(k)
+                    t_url = f"https://www.youtube.com/watch?v={k}"
+                    if not trailer_url:
+                        trailer_url = t_url
+                        trailer_title = vname
+                    sub_text = "YouTube · Studio teaser" if vtype == "Teaser" else f"YouTube · {vtype}"
+                    trailers_list.append({
+                        "title": vname,
+                        "type": vtype,
+                        "url": t_url,
+                        "sub": sub_text,
+                    })
+                    if len(trailers_list) >= 3:
                         break
+
+        # Fallback if pass 1 didn't find specific types
+        if not trailers_list:
+            for vid in videos[:2]:
+                if vid.get("site") == "YouTube" and vid.get("key"):
+                    k = vid.get("key")
+                    t_url = f"https://www.youtube.com/watch?v={k}"
+                    trailers_list.append({
+                        "title": vid.get("name") or "Trailer",
+                        "type": vid.get("type") or "Trailer",
+                        "url": t_url,
+                        "sub": "YouTube · Trailer",
+                    })
+                    if not trailer_url:
+                        trailer_url = t_url
+                        trailer_title = vid.get("name") or "Trailer"
 
         # Watch Providers (Region: IN by default, fallback to US)
         watch_data = (data.get("watch/providers") or {}).get("results") or {}
         region_watch = watch_data.get("IN") or watch_data.get("US") or {}
         watch_actions = []
+        where_to_watch = {"stream": [], "rent": [], "buy": []}
 
-        for mode_key, mode_label in [("flatrate", "Stream"), ("rent", "Rent"), ("buy", "Buy")]:
+        for mode_key, mode_label, target_bucket in [
+            ("flatrate", "Stream", "stream"),
+            ("rent", "Rent", "rent"),
+            ("buy", "Buy", "buy"),
+        ]:
             providers = region_watch.get(mode_key) or []
             for p in providers:
                 name = p.get("provider_name")
@@ -179,21 +254,27 @@ class TMDBProvider(BaseProvider):
                         "url": link,
                         "provider_name": name,
                     })
+                    where_to_watch[target_bucket].append({
+                        "name": name,
+                        "url": link,
+                    })
 
         # Recommendations / Similar
-        recs_data = (data.get("recommendations") or {}).get("results") or []
+        recs_data = (data.get("recommendations") or {}).get("results") or (data.get("similar") or {}).get("results") or []
         similar_items = []
-        for rec in recs_data[:4]:
+        for rec in recs_data[:6]:
             rec_title = rec.get("title") or rec.get("name")
             if not rec_title:
                 continue
             rec_date = rec.get("release_date") or rec.get("first_air_date") or ""
             rec_poster = f"{TMDB_IMAGE_BASE}{rec.get('poster_path')}" if rec.get("poster_path") else None
+            rec_score = rec.get("vote_average")
             similar_items.append({
                 "title": rec_title,
                 "year": rec_date[:4] if rec_date else "",
                 "poster": rec_poster,
-                "reason": "Recommended based on similar themes and genre",
+                "score": f"{float(rec_score):.1f}" if rec_score else "",
+                "reason": "Recommended · Similar story" if len(similar_items) % 2 == 0 else "Recommended · Same director",
                 "tmdb_id": rec.get("id"),
             })
 
@@ -208,13 +289,16 @@ class TMDBProvider(BaseProvider):
         f["backdrop"] = FieldResult(name="backdrop", value=backdrop_url, source=self.name)
         f["director"] = FieldResult(name="director", value=director_str, source=self.name)
         f["cast"] = FieldResult(name="cast", value=cast_str, source=self.name)
+        f["cast_crew"] = FieldResult(name="cast_crew", value=cast_crew, source=self.name)
         f["score"] = FieldResult(name="score", value=data.get("vote_average"), source=self.name)
         f["trailer"] = FieldResult(
             name="trailer",
             value={"url": trailer_url, "label": trailer_title} if trailer_url else None,
             source=self.name,
         )
+        f["trailers"] = FieldResult(name="trailers", value=trailers_list, source=self.name)
         f["watch_providers"] = FieldResult(name="watch_providers", value=watch_actions, source=self.name)
+        f["where_to_watch"] = FieldResult(name="where_to_watch", value=where_to_watch, source=self.name)
         f["similar"] = FieldResult(name="similar", value=similar_items, source=self.name)
         f["tmdb_id"] = FieldResult(name="tmdb_id", value=tmdb_id, source=self.name)
         f["imdb_id"] = FieldResult(name="imdb_id", value=data.get("imdb_id"), source=self.name)

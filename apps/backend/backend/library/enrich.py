@@ -328,9 +328,9 @@ Rules:
     - For book/reading: Author, Genre, Publisher, Pages/Length, Published.
     - For food/travel: Location, Cuisine/Category, Best For, Hours/Season.
     - For general/article: Author, Publication, Topic, Read Time.
-- summary: Exhaustive, high-density, descriptive synthesis capturing EVERYTHING significant mentioned in the content.
+- summary: Exhaustive, high-density, multi-paragraph synthesis capturing EVERYTHING significant mentioned in the content.
   * Structure:
-    1. Executive Overview: 1-2 punchy, authoritative sentences establishing the central thesis, core subject, and context.
+    1. Executive Overview: 2-3 substantive, detailed paragraphs establishing the comprehensive context, full narrative background, core thesis, key insights, and significance. Never provide a brief 1-line or superficial blurb.
     2. Comprehensive Analysis: Exhaustive breakdown of EVERY single technique, concept, tool, argument, step, or rule mentioned. If the video covers multiple items or steps, enumerate every single one as bold bullet points with thorough, concrete explanations. Do NOT summarize generally or skip items; capture everything taught or discussed.
     3. Practical Takeaways & Recommendations: Concrete instructions, commands, decisions, or workflows specified in the content.
   * Tone & Quality:
@@ -510,9 +510,16 @@ def infer_kind(url: str | None = None, title: str = "", text: str = "") -> str:
                 return kind
 
     haystack_title = f" {title.lower()} "
-    if any(w in haystack_title for w in (" recipe ", " how to cook ", " how to make ", " ingredients:")):
+    RECIPE_TITLE_WORDS = (
+        " recipe ", " recipes ", " how to cook ", " how to make ", " ingredients:", " ingredients ",
+        " pasta ", " spaghetti ", " rigatoni ", " carbonara ", " fettuccine ", " salad ",
+        " curry ", " roast ", " soup ", " cookies ", " baking ", " bake ", " creamy ",
+        " dinner idea", " lunch idea", " breakfast idea", " stir fry ", " casserole ",
+        " cheesecake ", " skillet ", " prep time ", " cook time ", " meal prep "
+    )
+    if any(w in haystack_title for w in RECIPE_TITLE_WORDS):
         return "recipe"
-    if any(w in haystack_title for w in (" movie ", " film ", " review —")):
+    if any(w in haystack_title for w in (" movie ", " film ", " review —", " trailer ")):
         return "movie"
     if any(w in haystack_title for w in (" game ", " gameplay ", " review —")):
         return "game"
@@ -521,9 +528,10 @@ def infer_kind(url: str | None = None, title: str = "", text: str = "") -> str:
     if body:
         ingredient_lines = sum(
             1 for line in body.splitlines()
-            if line.strip().startswith(("-", "•")) and any(u in line for u in ("tbsp", "tsp", "cup", "g ", "kg ", "oz", "ml", "cloves"))
+            if any(u in line for u in ("tbsp", "tsp", "tablespoon", "teaspoon", "cup", "cups", "g ", "kg ", "oz", "ml", "cloves", "pinch"))
         )
-        if ingredient_lines >= 3 or "step 1" in body and "ingredients" in body:
+        has_recipe_terms = any(term in body for term in ("ingredients", "ingredient", "instructions", "prep time", "cook time", "preheat", "servings", "serves"))
+        if ingredient_lines >= 2 or (has_recipe_terms and ingredient_lines >= 1) or ("step 1" in body and "ingredients" in body):
             return "recipe"
         if "season " in body and "episode" in body and ("netflix" in body or "streaming" in body or "watch" in body):
             return "movie"

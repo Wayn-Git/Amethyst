@@ -372,13 +372,16 @@ def as_dict(
     extra = data.get("extra_data") or {}
     overview = extra.get("overview_block") or {}
     data["overview_block"] = overview
-    takeaways = overview.get("takeaways") or (
+    takeaways = overview.get("takeaways") or extra.get("key_points") or extra.get("takeaways") or (
         [ing.get("name") for ing in overview.get("ingredients", []) if ing.get("name")]
     ) or overview.get("tips") or overview.get("pros") or []
     if not takeaways and data.get("summary"):
         lines = [l.strip() for l in str(data["summary"]).split("\n") if l.strip()]
         takeaways = [re.sub(r"^[-*•]\s*", "", l) for l in lines if re.match(r"^[-*•]\s*", l)]
     data["takeaways"] = takeaways
+    data["key_points"] = extra.get("key_points") or takeaways
+    data["items"] = extra.get("items") or []
+    data["layout_type"] = extra.get("layout_type") or ("principles" if data["items"] else "takeaways")
     data["summary_model"] = data.get("enrichment_model")
 
     data["position"] = int(data.get("position") or 0)
@@ -520,7 +523,7 @@ class LibraryService:
                 notes=notes or existing["notes"],
             )
         else:
-            inferred_kind = kind or infer_kind(url, title or "")
+            inferred_kind = kind or infer_kind(url, title or "", notes or "")
             if inferred_kind not in KINDS:
                 inferred_kind = "article"
             item_id = self.store.create(
@@ -619,7 +622,7 @@ class LibraryService:
                 notes = surrounding[:2000]
         if not kind:
             from backend.library.enrich import infer_kind
-            kind = infer_kind(url, title or "")
+            kind = infer_kind(url, title or "", notes or "")
         if kind and kind not in KINDS:
             raise LibraryError(f"unknown kind '{kind}'. One of: {', '.join(KINDS)}")
 
@@ -2237,6 +2240,9 @@ class LibraryService:
 
             # Ensure clean_summary includes key takeaways if available from overview block
             ob_takeaways = [str(t).strip() for t in (extra_dict.get("overview_block", {}).get("takeaways") or sum_res.get("takeaways") or []) if str(t).strip()]
+            if ob_takeaways:
+                extra_dict["key_points"] = ob_takeaways
+                extra_dict["takeaways"] = ob_takeaways
             clean_str = (clean_summary or "").strip()
             has_bullets = any(re.match(r"^[-*•]\s*", l.strip()) for l in clean_str.splitlines())
             if ob_takeaways and not has_bullets and not sum_res.get("note") and "Takeaways" not in clean_str and "Key Points" not in clean_str and "Breakdown" not in clean_str:

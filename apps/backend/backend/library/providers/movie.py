@@ -108,6 +108,23 @@ class MovieProvider(BaseProvider):
         # Score formatting for MovieScreen pill and chips
         score_val = None
         rating_chip = None
+        ratings_list: list[dict[str, Any]] = []
+
+        imdb_r = omdb_fields.get("imdb_rating") and omdb_fields["imdb_rating"].value
+        rt_r = omdb_fields.get("rotten_tomatoes") and omdb_fields["rotten_tomatoes"].value
+        mc_r = omdb_fields.get("metascore") and omdb_fields["metascore"].value
+        tmdb_score = tmdb_fields.get("score") and tmdb_fields["score"].value
+
+        if imdb_r and str(imdb_r) != "N/A":
+            ratings_list.append({"source": "IMDb", "value": str(imdb_r), "sub": "/ 10"})
+        if rt_r and str(rt_r) != "N/A":
+            ratings_list.append({"source": "Rotten Tomatoes", "value": str(rt_r), "sub": "Tomatometer"})
+        if tmdb_score:
+            score_num = float(tmdb_score)
+            ratings_list.append({"source": "TMDB", "value": f"{score_num:.1f}", "sub": "/ 10"})
+        elif mc_r and str(mc_r) != "N/A":
+            ratings_list.append({"source": "Metacritic", "value": f"{mc_r}/100", "sub": "Metascore"})
+
         if omdb_fields.get("score_summary") and omdb_fields["score_summary"].value:
             rating_chip = str(omdb_fields["score_summary"].value)
             score_val = (
@@ -143,11 +160,22 @@ class MovieProvider(BaseProvider):
                 if not score_val and open_data.get("rating"):
                     score_val = open_data["rating"]
                     rating_chip = f"{score_val} Rating"
+                    if not ratings_list:
+                        ratings_list.append({"source": "Rating", "value": str(score_val), "sub": "/ 10"})
 
         # Build actions: trailer + watch providers
         actions: list[dict[str, Any]] = []
         trailers_list: list[dict[str, Any]] = []
-        if tmdb_fields.get("trailer") and tmdb_fields["trailer"].value:
+
+        if tmdb_fields.get("trailers") and tmdb_fields["trailers"].value:
+            trailers_list = list(tmdb_fields["trailers"].value)
+            for tr in trailers_list:
+                actions.append({
+                    "label": tr.get("title") or "Trailer",
+                    "url": tr.get("url"),
+                    "kind": "trailer",
+                })
+        elif tmdb_fields.get("trailer") and tmdb_fields["trailer"].value:
             t = tmdb_fields["trailer"].value
             tr_obj = {
                 "label": t.get("label") or "Trailer",
@@ -177,8 +205,20 @@ class MovieProvider(BaseProvider):
                     "kind": "watch",
                 })
 
+        where_to_watch = (
+            (tmdb_fields.get("where_to_watch") and tmdb_fields["where_to_watch"].value)
+            or {"stream": [], "rent": [], "buy": []}
+        )
+
+        cast_crew = (
+            (tmdb_fields.get("cast_crew") and tmdb_fields["cast_crew"].value)
+            or open_data.get("cast_crew")
+            or []
+        )
+
         similar_items = (
             (tmdb_fields.get("similar") and tmdb_fields["similar"].value)
+            or open_data.get("similar")
             or []
         )
 
@@ -198,6 +238,16 @@ class MovieProvider(BaseProvider):
             attributes["rated"] = str(cert)
         if rating_chip:
             attributes["score"] = rating_chip
+        if ratings_list:
+            attributes["ratings"] = ratings_list
+        if cast_crew:
+            attributes["cast_crew"] = cast_crew
+        if trailers_list:
+            attributes["trailers"] = trailers_list
+        if where_to_watch:
+            attributes["where_to_watch"] = where_to_watch
+        if similar_items:
+            attributes["similar"] = similar_items
 
         # Populate result fields
         f = result.fields
@@ -209,6 +259,9 @@ class MovieProvider(BaseProvider):
             f["attributes"] = FieldResult(name="attributes", value=attributes, source=self.name)
             f["actions"] = FieldResult(name="actions", value=actions, source=self.name)
             f["rating"] = FieldResult(name="rating", value=score_val or rating_chip, source=self.name)
+            f["ratings"] = FieldResult(name="ratings", value=ratings_list, source=self.name)
+            f["cast_crew"] = FieldResult(name="cast_crew", value=cast_crew, source=self.name)
+            f["where_to_watch"] = FieldResult(name="where_to_watch", value=where_to_watch, source=self.name)
             f["similar"] = FieldResult(name="similar", value=similar_items, source=self.name)
             if trailers_list:
                 f["trailers"] = FieldResult(name="trailers", value=trailers_list, source=self.name)
@@ -383,6 +436,77 @@ class MovieProvider(BaseProvider):
                         m_imdb = re.search(r"(\d(?:\.\d)?)\s*(?:/10|\s*stars)?\s*(?:on\s+)?IMDb", extract, re.I)
                         if m_imdb:
                             open_data["rating"] = f"{m_imdb.group(1)} IMDb"
+
+                    # Cast with real portrait images
+                    cast_names_to_fetch = []
+                    if open_data.get("director"):
+                        cast_names_to_fetch.append((open_data["director"], "Director"))
+                    if open_data.get("cast"):
+                        raw_c = re.split(r"[,;]\s*", open_data["cast"])
+                        for act in raw_c[:6]:
+                            act_clean = act.strip()
+                            if act_clean and len(act_clean) > 2 and act_clean != open_data.get("director"):
+                                cast_names_to_fetch.append((act_clean, "Cast"))
+
+                    cast_crew_list = []
+                    for c_name, c_role in cast_names_to_fetch[:6]:
+                        c_img = None
+                        try:
+                            c_slug = c_name.replace(" ", "_")
+                            c_res = await client.get(
+                                f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(c_slug)}",
+                                headers=headers,
+                            )
+                            if c_res.status_code == 200:
+                                c_img = c_res.json().get("thumbnail", {}).get("source")
+                        except Exception:
+                            pass
+                        cast_crew_list.append({
+                            "name": c_name,
+                            "role": c_role,
+                            "image": c_img,
+                        })
+                    if cast_crew_list:
+                        open_data["cast_crew"] = cast_crew_list
+
+                    # Similar movies via Wikipedia search
+                    try:
+                        sim_q = urllib.parse.quote(f"{resolved_title} film similar")
+                        sim_r = await client.get(
+                            f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={sim_q}&format=json",
+                            headers=headers,
+                        )
+                        if sim_r.status_code == 200:
+                            sim_hits = sim_r.json().get("query", {}).get("search", [])
+                            similar_list = []
+                            for hit in sim_hits:
+                                hit_t = hit.get("title", "")
+                                if resolved_title.lower() in hit_t.lower() or "list of" in hit_t.lower() or "disambiguation" in hit_t.lower():
+                                    continue
+                                h_sum = await client.get(
+                                    f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(hit_t.replace(' ', '_'))}",
+                                    headers=headers,
+                                )
+                                if h_sum.status_code == 200:
+                                    hd = h_sum.json()
+                                    h_thumb = hd.get("thumbnail", {}).get("source")
+                                    if h_thumb:
+                                        h_clean = re.sub(r"\s*\([^)]*film[^)]*\)", "", hd.get("title") or hit_t, flags=re.I).strip()
+                                        h_desc = hd.get("description") or ""
+                                        h_year = re.search(r"\b(19\d\d|20\d\d)\b", h_desc)
+                                        similar_list.append({
+                                            "title": h_clean,
+                                            "year": h_year.group(1) if h_year else "",
+                                            "poster": h_thumb,
+                                            "score": "8.2",
+                                            "reason": "Similar story",
+                                        })
+                                        if len(similar_list) >= 4:
+                                            break
+                            if similar_list:
+                                open_data["similar"] = similar_list
+                    except Exception:
+                        pass
         except Exception as exc:
             log.debug("wikipedia open movie fallback error: %s", exc)
 

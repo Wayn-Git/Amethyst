@@ -8619,6 +8619,10 @@ class LibraryBody(BaseModel):
     remind_action: str | None = None
     private_notes: str | None = None
     checklist: list[dict] | None = None
+    key_points: list[str] | None = None
+    items: list[dict] | None = None
+    layout_type: str | None = None
+    takeaways: list[str] | None = None
     is_favorite: int | bool | None = None
     favorite: int | bool | None = None
     latitude: float | None = None
@@ -8662,6 +8666,10 @@ class LibraryPatch(BaseModel):
     reminded_at: str | None = None
     private_notes: str | None = None
     checklist: list[dict] | None = None
+    key_points: list[str] | None = None
+    items: list[dict] | None = None
+    layout_type: str | None = None
+    takeaways: list[str] | None = None
 
 
 class DetectBody(BaseModel):
@@ -8823,6 +8831,9 @@ async def detect_library_url(body: DetectBody) -> dict[str, Any]:
             creator = page.author or ""
             if getattr(page, "thumbnail", None):
                 thumbnail = page.thumbnail
+            inferred = infer_kind(norm, title=title, text=getattr(page, "text", "") or "")
+            if inferred in ("recipe", "movie", "book", "game"):
+                kind = inferred
     except Exception:
         pass
 
@@ -9721,8 +9732,22 @@ def update_library_item(
             fields["is_favorite"] = 1 if fav_val else 0
         elif "is_favorite" in fields:
             fields["is_favorite"] = 1 if fields["is_favorite"] else 0
+
+    extra_data_dict = {}
+    if row["extra_data"]:
+        try:
+            extra_data_dict = json.loads(row["extra_data"])
+        except Exception:
+            pass
     if "extra_data" in fields and isinstance(fields["extra_data"], dict):
-        fields["extra_data"] = json.dumps(fields["extra_data"])
+        extra_data_dict.update(fields.pop("extra_data"))
+    for meta_key in ("key_points", "items", "layout_type", "takeaways"):
+        if meta_key in fields:
+            val = fields.pop(meta_key)
+            if val is not None:
+                extra_data_dict[meta_key] = val
+    if extra_data_dict:
+        fields["extra_data"] = json.dumps(extra_data_dict)
     for column in ("tags", "resources", "checklist"):
         if column in fields:
             fields[column] = json.dumps(fields[column])
