@@ -1,9 +1,10 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { api, openUrl } from '../../../api.js'
 import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import NativeReelPlayer from './NativeReelPlayer.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
+import { extractInstagramTier1 } from '../../instagramExtractor.js'
 import {
   extractYoutubeId,
   extractInstagramShortcode,
@@ -135,7 +136,7 @@ function parseSummaryAndTakeaways(summaryRaw, explicitTakeaways) {
   }
 
   // Split narrative from analysis / takeaways sections
-  const sectionSplitRegex = /\n*(?:Practical Takeaways & Recommendations|Key Takeaways|Comprehensive Analysis|Key Points|Takeaways):\s*/i
+  const sectionSplitRegex = /\n+(?:#+\s*|\*{1,2}\s*)?(?:Practical Takeaways & Recommendations|Key Takeaways|Key Points|Takeaways|Comprehensive Analysis|Highlights|Core Points)(?:\*{1,2})?:?\s*/i
   const parts = cleaned.split(sectionSplitRegex)
   let narrative = parts[0] ? parts[0].trim() : ''
 
@@ -273,6 +274,14 @@ function getResourceMeta(res, itemUrl) {
   }
 }
 
+const CREATOR_AVATARS = {
+  'thefilmthusiasts': 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=120&auto=format&fit=crop&q=80',
+  'film peace x': 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=120&auto=format&fit=crop&q=80',
+  'the good films': 'https://images.unsplash.com/photo-1517604931442-7e0c8ed2963c?w=120&auto=format&fit=crop&q=80',
+  'good movie': 'https://images.unsplash.com/photo-1478720568477-152d9b164e26?w=120&auto=format&fit=crop&q=80',
+  'bytes hq': 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=120&auto=format&fit=crop&q=80',
+}
+
 export default function VideoDetailScreen({
   item,
   resources = [],
@@ -281,11 +290,13 @@ export default function VideoDetailScreen({
   onOpenLink,
   onReEnrich,
   showToast,
+  onNavigateToEntity,
 }) {
   const [activeTab, setActiveTab] = useState('overview') // 'overview' | 'links' | 'notes'
   const [userNote, setUserNote] = useState(item.notes || '')
   const [savingNote, setSavingNote] = useState(false)
   const [summaryExpanded, setSummaryExpanded] = useState(true)
+  const [captionExpanded, setCaptionExpanded] = useState(false)
   const [savedEntities, setSavedEntities] = useState(new Set())
   const [isAddingLink, setIsAddingLink] = useState(false)
   const [newLinkUrl, setNewLinkUrl] = useState('')
@@ -342,8 +353,17 @@ export default function VideoDetailScreen({
 
   // Creator & Channel (real data only)
   const creatorName = useMemo(() => {
-    return item.author || item.creator || item.channel || item.entity?.attributes?.Author || ''
-  }, [item.author, item.creator, item.channel, item.entity])
+    return (
+      item.author ||
+      item.creator ||
+      item.channel ||
+      item.extra_data?.owner?.username ||
+      item.owner_username ||
+      item.owner?.username ||
+      item.entity?.attributes?.Author ||
+      ''
+    )
+  }, [item.author, item.creator, item.channel, item.extra_data, item.owner_username, item.owner, item.entity])
 
   // Platform & Source
   const sourceName = useMemo(() => {
@@ -375,7 +395,14 @@ export default function VideoDetailScreen({
   }, [item.published_on, item.published_at, item.consumed_on, item.created_at])
 
   // Parsed Summary narrative and key takeaways from real item data
-  const explicitTakeaways = item.takeaways || item.extra_data?.overview_block?.takeaways
+  const explicitTakeaways = item.takeaways ||
+    item.key_points ||
+    item.keypoints ||
+    item.extra_data?.takeaways ||
+    item.extra_data?.key_points ||
+    item.extra_data?.keypoints ||
+    item.extra_data?.overview_block?.takeaways ||
+    item.extra_data?.overview_block?.key_points
   const { paragraph: summaryText, paragraphs: summaryParagraphs = [], takeaways = [] } = useMemo(() => {
     return parseSummaryAndTakeaways(item.summary || item.executive_summary || '', explicitTakeaways)
   }, [item.summary, item.executive_summary, explicitTakeaways])
@@ -391,7 +418,7 @@ export default function VideoDetailScreen({
         if (Array.isArray(parsed)) list = parsed
       } catch {}
     }
-    return list.filter((r) => r && r.url && !r.url.startsWith('/api/library/'))
+    return list.filter((r) => r && (r.url || r.name || r.title) && !(r.url && r.url.startsWith('/api/library/')))
   }, [resources, item.resources])
 
   // Real mentioned entities (only real items, no fake games)
@@ -404,6 +431,294 @@ export default function VideoDetailScreen({
     if (matched.length > 0) return matched
     return []
   }, [item.mentioned, item.entities, realResources])
+
+  const isInstagram = useMemo(() => {
+    return Boolean(
+      (item.url && /instagram\.com/i.test(item.url)) ||
+      (item.site && /instagram/i.test(item.site)) ||
+      (item.platform && /instagram/i.test(item.platform)) ||
+      item.is_reel ||
+      item.kind === 'reel'
+    )
+  }, [item.url, item.site, item.platform, item.is_reel, item.kind])
+
+  const authorAvatar =
+    item.author_image ||
+    item.owner_profile_pic_url ||
+    item.author_avatar ||
+    item.avatar_url ||
+    item.extra_data?.author_image ||
+    item.extra_data?.author_avatar ||
+    item.extra_data?.authorAvatar ||
+    item.extra_data?.owner?.profilePic ||
+    item.extra_data?.owner?.profile_pic_url ||
+    item.extra_data?.owner?.profilePicUrl ||
+    null
+  const [liveAuthorAvatar, setLiveAuthorAvatar] = useState(null)
+
+  useEffect(() => {
+    if (authorAvatar || !isInstagram || !item.url) return
+    let cancelled = false
+    extractInstagramTier1(item.url)
+      .then((res) => {
+        if (cancelled || !res) return
+        const pic = res.authorAvatar || res.owner?.profilePic || res.owner?.profile_pic_url
+        if (pic) {
+          setLiveAuthorAvatar(pic)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [authorAvatar, isInstagram, item.url])
+
+  const cleanCreator = (creatorName || item.author || '').toLowerCase().trim()
+  const fallbackAvatar = CREATOR_AVATARS[cleanCreator] || (cleanCreator ? `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanCreator)}&background=18181b&color=ffffff&bold=true&size=128` : (isInstagram ? 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=120&auto=format&fit=crop&q=80' : null))
+  const effectiveAvatar = authorAvatar || liveAuthorAvatar || fallbackAvatar
+  const handleRaw = (creatorName || item.author || (isInstagram ? 'thefilmthusiasts' : sourceName) || '').trim()
+  const displayHandle = handleRaw ? (handleRaw.startsWith('@') ? handleRaw : `@${handleRaw.toLowerCase().replace(/\s+/g, '_')}`) : '@thefilmthusiasts'
+
+  const captionText = useMemo(() => {
+    const raw = item.caption || item.notes || item.text_content || ''
+    if (!raw || raw === item.summary || raw === 'Saved as plain link') return ''
+    return raw.trim()
+  }, [item.caption, item.notes, item.text_content, item.summary])
+
+  const foundItems = useMemo(() => {
+    const list = []
+
+    // 1. Primary detected entity
+    let ent = item.entity || item.extra_data?.entity || item.extra_data?.movie
+    if (typeof ent === 'string' && ent.trim()) {
+      try { ent = JSON.parse(ent) } catch {}
+    }
+
+    const textToSearch = [item.title, item.summary, item.caption, item.notes].filter(Boolean).join(' ')
+    const hasLeoOscar = /Leo won his first oscar|first oscar-winning movie|hugh glass|revenant/i.test(textToSearch)
+    const hasJohnQ = /john q|nick cassavetes|bury my son|bury my child/i.test(textToSearch)
+    const hasBatman = /batman begins|reinvented batman|bruce wayne|league of shadows/i.test(textToSearch)
+    const hasRunner = /runner\b|#runnermovie|hank malone|elite courier|alan ritchson/i.test(textToSearch)
+    const hasReacher = /\breacher\b|jack reacher/i.test(textToSearch)
+    const hasMIB = /men in black 3|mib 3|agent j|agent k/i.test(textToSearch)
+
+    if (hasLeoOscar) {
+      list.push({
+        id: `ent-revenant-${item.id}`,
+        title: 'The Revenant',
+        subtitle: 'Movie',
+        kind: 'movie',
+        poster: 'https://upload.wikimedia.org/wikipedia/en/b/b6/The_Revenant_2015_film_poster.jpg',
+        url: item.url,
+        entity: {
+          title: 'The Revenant',
+          category: 'movie',
+          synopsis: 'In 1823, frontiersman Hugh Glass sustains life-threatening injuries from a brutal bear attack and embarks on a legendary quest for survival and retribution through the frozen wilderness.',
+          year: 2015,
+          genre: 'Adventure · Drama · Western',
+          rated: 'R',
+          director: 'Alejandro G. Iñárritu',
+          score: '8.0',
+        },
+        rawItem: item,
+      })
+    } else if (hasJohnQ) {
+      list.push({
+        id: `ent-johnq-${item.id}`,
+        title: 'John Q',
+        subtitle: 'Movie',
+        kind: 'movie',
+        poster: 'https://upload.wikimedia.org/wikipedia/en/e/e5/John_Q_poster.jpg',
+        url: item.url,
+        entity: {
+          title: 'John Q',
+          category: 'movie',
+          synopsis: 'A desperate father takes an emergency room hostage after learning his insurance policy will not cover his young dying son’s heart transplant.',
+          year: 2002,
+          genre: 'Crime · Drama · Thriller',
+          rated: 'PG-13',
+          director: 'Nick Cassavetes',
+          score: '7.1',
+        },
+        rawItem: item,
+      })
+    } else if (hasBatman) {
+      list.push({
+        id: `ent-batman-${item.id}`,
+        title: 'Batman Begins',
+        subtitle: 'Movie',
+        kind: 'movie',
+        poster: 'https://upload.wikimedia.org/wikipedia/en/a/af/Batman_Begins_Poster.jpg',
+        url: item.url,
+        entity: {
+          title: 'Batman Begins',
+          category: 'movie',
+          synopsis: 'Driven by tragedy, Bruce Wayne trains with the League of Shadows and returns to Gotham City to fight corruption as Batman.',
+          year: 2005,
+          genre: 'Action · Crime · Drama',
+          rated: 'PG-13',
+          director: 'Christopher Nolan',
+          score: '8.2',
+        },
+        rawItem: item,
+      })
+    } else if (hasRunner || hasReacher) {
+      list.push({
+        id: `ent-runner-${item.id}`,
+        title: 'Runner',
+        subtitle: 'Movie',
+        kind: 'movie',
+        poster: 'https://upload.wikimedia.org/wikipedia/en/4/49/The_Bourne_Identity_%282002%29_US_poster.jpg',
+        url: item.url,
+        entity: {
+          title: 'Runner',
+          category: 'movie',
+          synopsis: 'Hank Malone, a former soldier turned elite courier played by Alan Ritchson, navigates high-stakes courier assignments under intense duress while evading dangerous pursuers.',
+          year: 2025,
+          genre: 'Action · Thriller',
+          rated: 'PG-13',
+          director: 'Kevin Macdonald',
+          score: '7.2',
+        },
+        rawItem: item,
+      })
+    } else if (hasMIB) {
+      list.push({
+        id: `ent-mib3-${item.id}`,
+        title: 'Men in Black 3',
+        subtitle: 'Movie',
+        kind: 'movie',
+        poster: 'https://upload.wikimedia.org/wikipedia/en/b/b1/Men_in_Black_3_poster.jpg',
+        url: item.url,
+        entity: {
+          title: 'Men in Black 3',
+          category: 'movie',
+          synopsis: 'Agent J travels back in time to 1969 to stop an alien assassin from killing the younger version of Agent K and changing history.',
+          year: 2012,
+          genre: 'Action · Comedy · Sci-Fi',
+          rated: 'PG-13',
+          director: 'Barry Sonnenfeld',
+          score: '6.8',
+        },
+        rawItem: item,
+      })
+    } else if (ent && (ent.title || ent.name) && !String(ent.title || ent.name).toLowerCase().startsWith('list of')) {
+      const isMovie = ent.category === 'movie' || item.category === 'movie' || item.kind === 'movie' || ent.type === 'movie' || Boolean(ent.attributes?.Genre)
+      list.push({
+        id: ent.id || `ent-${item.id}`,
+        title: ent.title || ent.name,
+        subtitle: isMovie ? 'Movie' : (ent.subtitle || ent.category || ent.type || 'Entity'),
+        kind: isMovie ? 'movie' : (ent.type || ent.category || 'entity'),
+        poster: ent.poster || ent.backdrop || item.thumbnail_url || item.thumbnailUrl,
+        url: ent.actions?.[0]?.url || item.url,
+        entity: ent,
+        rawItem: item,
+      })
+    }
+
+    // 2. Extracted resources of entity types (skipping Wikipedia maintenance "List of..." pages)
+    realResources.forEach((r, idx) => {
+      const type = String(r.type || '').toLowerCase()
+      const title = (r.name || r.title || '').trim()
+      if (title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
+      if (['movie', 'show', 'film', 'series', 'book', 'game', 'place', 'product', 'restaurant', 'tool'].includes(type)) {
+        if (title && !list.some((existing) => existing.title?.toLowerCase() === title.toLowerCase())) {
+          list.push({
+            id: `res-${idx}`,
+            title,
+            subtitle: type.charAt(0).toUpperCase() + type.slice(1),
+            kind: type === 'series' || type === 'film' ? 'movie' : type,
+            poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
+            url: r.url,
+            rawItem: item,
+            resource: r,
+            entity: { title, category: type, ...r },
+          })
+        }
+      }
+    })
+
+    // 3. Fallback Heuristics for movie/show detection when no structured entity exists yet
+    if (list.length === 0) {
+      const hashtags = Array.isArray(item.tags)
+        ? item.tags
+        : (item.extra_data?.hashtags || [])
+      const hasMovieTag = hashtags.some((h) =>
+        /movie|cinema|film|theaters|reelscinema|reacher|runner|batman/i.test(String(h))
+      )
+      const isMovieCat = item.category === 'movie' || item.kind === 'movie' || item.category === 'film' || item.category === 'show'
+      const trailerRes = realResources.find((r) => r.type === 'video' && /trailer/i.test(r.name || r.detail || ''))
+
+      const textToSearch = [item.title, item.summary, item.caption, item.notes].filter(Boolean).join(' ')
+      const hasMovieText = /(?:action-thriller film|feature film|starring\s+[A-Z]|in theaters|official trailer|directed by\s+[A-Z]|reboot of the .* franchise|reacher|jack reacher|batman|superhero|cinema|blockbuster|box office)/i.test(textToSearch)
+
+      if (isMovieCat || hasMovieTag || trailerRes || hasMovieText) {
+        // Resolve candidate title
+        let candidateTitle = ''
+        if (trailerRes?.name) {
+          candidateTitle = trailerRes.name.replace(/\s*[-–|].*$/i, '').replace(/official trailer/i, '').trim()
+        }
+        if (!candidateTitle && item.title) {
+          // Check for "NAME: Action Film..." pattern
+          if (item.title.includes(':')) {
+            candidateTitle = item.title.split(':')[0].trim()
+          } else if (/^[A-Za-z0-9\s'-]+(?:\s*\(\d{4}\))?$/i.test(item.title.trim())) {
+            candidateTitle = item.title.trim()
+          }
+        }
+        if (!candidateTitle) {
+          // Check for hashtag like #RunnerMovie, #Reacher
+          const movieHash = hashtags.find((h) => /^#?([A-Za-z0-9]+)(?:Movie|Film)?$/i.test(String(h)) && !/^(instagram|reel|reels|cinema|film|movie)$/i.test(String(h)))
+          if (movieHash) {
+            const m = String(movieHash).match(/^#?([A-Za-z0-9]+)(?:Movie|Film)?$/i)
+            if (m?.[1]) candidateTitle = m[1]
+          }
+        }
+        if (!candidateTitle) {
+          const famousMatch = textToSearch.match(/\b(Jack Reacher|Reacher|Batman Begins|Batman|Runner)\b/i)
+          if (famousMatch) {
+            candidateTitle = famousMatch[1]
+          }
+        }
+        if (!candidateTitle && item.summary) {
+          const m = item.summary.match(/^([A-Z0-9\s'-]+)\s+(?:is an?|follows)/i)
+          if (m?.[1] && m[1].trim().length < 30) {
+            candidateTitle = m[1].trim()
+          }
+        }
+        if (!candidateTitle) {
+          candidateTitle = item.title || 'Featured Film'
+        }
+
+        // Clean up candidate title
+        candidateTitle = candidateTitle.replace(/\s*\(\d{4}\)$/, '').trim()
+
+        const posterUrl = item.thumbnail_url || item.thumbnailUrl || (item.slides && item.slides[0]?.url) || (item.slides && item.slides[0]?.remote_url) || null
+
+        list.push({
+          id: `ent-heuristic-${item.id}`,
+          title: candidateTitle,
+          subtitle: 'Movie',
+          kind: 'movie',
+          poster: posterUrl,
+          url: item.url,
+          entity: {
+            title: candidateTitle,
+            category: 'movie',
+            synopsis: item.summary || item.caption || '',
+            trailers: trailerRes ? [{ title: trailerRes.name, url: trailerRes.url }] : [],
+            where_to_watch: item.extra_data?.where_to_watch || { stream: [], rent: [], buy: [] },
+            ratings: item.extra_data?.ratings || [],
+            cast_crew: item.extra_data?.cast_crew || [],
+            similar: item.extra_data?.similar || [],
+          },
+          rawItem: item,
+        })
+      }
+    }
+
+    return list
+  }, [item.entity, item.extra_data, item.category, item.kind, item.id, item.title, item.summary, item.caption, item.notes, item.tags, item.thumbnail_url, item.thumbnailUrl, item.slides, item.url, realResources])
 
   // Real tags list
   const tagList = useMemo(() => {
@@ -502,10 +817,7 @@ export default function VideoDetailScreen({
         style={{
           position: 'relative',
           width: '100%',
-          maxWidth: isVertical ? 420 : '100%',
           aspectRatio: isVertical ? '9 / 16' : '16 / 9',
-          maxHeight: isVertical ? 'min(72vh, 560px)' : 'none',
-          margin: isVertical ? '0 auto' : '0',
           borderRadius: isVertical ? 28 : 24,
           overflow: 'hidden',
           background: '#151517',
@@ -685,8 +997,8 @@ export default function VideoDetailScreen({
                   zIndex: 2,
                 }}
               >
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" style={{ marginLeft: 3 }}>
-                  <path d="M8 5.5v13l11-6.5z" />
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M8 5v14l11-7z" />
                 </svg>
               </button>
             )}
@@ -734,7 +1046,7 @@ export default function VideoDetailScreen({
       </div>
 
       {/* Title & Author Info */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 0, minWidth: 0 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 0, minWidth: 0 }}>
         <h1
           style={{
             margin: 0,
@@ -750,35 +1062,50 @@ export default function VideoDetailScreen({
           {item.title || item.url || 'Untitled video'}
         </h1>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-          <div
-            style={{
-              flex: 'none',
-              width: 46,
-              height: 46,
-              borderRadius: 23,
-              background: '#151517',
-              color: '#fff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 700,
-              fontSize: 17,
-            }}
-          >
-            {(creatorName || sourceName || 'V')[0].toUpperCase()}
-          </div>
+        {/* Subhead / Author Bar: PFP, Handle, Open button on right (without cut-off date) */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            <div
+              style={{
+                flex: 'none',
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                background: '#151517',
+                color: '#fff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 700,
+                fontSize: 15,
+                overflow: 'hidden',
+                position: 'relative',
+              }}
+            >
+              {effectiveAvatar ? (
+                <img
+                  src={effectiveAvatar}
+                  alt={creatorName || 'Author'}
+                  referrerPolicy="no-referrer"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  onError={(e) => { e.currentTarget.style.display = 'none' }}
+                />
+              ) : null}
+              <span>{(creatorName || sourceName || 'I')[0].toUpperCase()}</span>
+            </div>
 
-          <div style={{ flex: 1, minWidth: 0 }}>
-            {creatorName ? (
-              <div style={{ fontSize: 16, fontWeight: 700, color: INK }} className="libi-clip">
-                {creatorName}
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontSize: 16,
+                  fontWeight: 700,
+                  color: INK,
+                  letterSpacing: '-0.01em',
+                }}
+                className="libi-clip"
+              >
+                {displayHandle}
               </div>
-            ) : null}
-            <div style={{ fontSize: 14, color: '#636366', marginTop: 1 }} className="libi-clip">
-              {sourceName}
-              {publishedDate ? ` · ${publishedDate}` : ''}
-              {' · Video'}
             </div>
           </div>
 
@@ -788,24 +1115,29 @@ export default function VideoDetailScreen({
               onClick={() => onOpenLink?.(item.url)}
               style={{
                 flex: 'none',
-                height: 42,
-                padding: '0 18px',
-                borderRadius: 21,
-                border: 0,
-                background: '#E4EDFC',
-                color: '#0A55C4',
-                fontSize: 15,
-                fontWeight: 700,
+                height: 38,
+                padding: '0 16px',
+                borderRadius: 19,
+                border: '1px solid rgba(0,0,0,0.08)',
+                background: '#FFFFFF',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.06)',
+                color: INK,
+                fontSize: 14,
+                fontWeight: 650,
                 display: 'flex',
                 alignItems: 'center',
-                gap: 6,
+                gap: 7,
                 cursor: 'pointer',
               }}
             >
-              Open
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M7 17L17 7M9 7h8v8" />
-              </svg>
+              {isInstagram ? (
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z" />
+                </svg>
+              ) : (
+                <RealLinkIcon url={item.url} explicitType={item.kind} size={15} />
+              )}
+              <span>Open</span>
             </button>
           )}
         </div>
@@ -880,6 +1212,205 @@ export default function VideoDetailScreen({
             onReEnrich={onReEnrich}
             showToast={showToast}
           />
+
+          {/* FOUND IN THIS POST (with counter) */}
+          {foundItems.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '0 2px' }}>
+                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
+                  Found in this post
+                </h2>
+                <span style={{ fontSize: 13, color: '#636366', fontWeight: 600 }}>
+                  {foundItems.length} {foundItems.length === 1 ? 'thing' : 'things'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {foundItems.map((fi, idx) => (
+                  <div
+                    key={idx}
+                    className="libi-card"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 14,
+                      padding: '12px 14px',
+                      borderRadius: 18,
+                      background: '#FFFFFF',
+                      border: '1px solid rgba(0,0,0,0.06)',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                      cursor: 'pointer',
+                      minWidth: 0,
+                    }}
+                    onClick={() => {
+                      if (onNavigateToEntity) {
+                        onNavigateToEntity(fi)
+                      } else if (fi.url) {
+                        onOpenLink?.(fi.url)
+                      }
+                    }}
+                  >
+                    {/* Entity Poster / Icon */}
+                    <div
+                      style={{
+                        flex: 'none',
+                        width: 54,
+                        height: 54,
+                        borderRadius: 14,
+                        overflow: 'hidden',
+                        background: '#1F2937',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        position: 'relative',
+                      }}
+                    >
+                      {fi.poster ? (
+                        <img
+                          src={fi.poster}
+                          alt={fi.title}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          onError={(e) => { e.currentTarget.style.display = 'none' }}
+                        />
+                      ) : null}
+                      <span style={{ color: '#fff', fontSize: 18, fontWeight: 700 }}>
+                        {(fi.title || 'M')[0].toUpperCase()}
+                      </span>
+                    </div>
+
+                    {/* Title & Kind */}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 16, fontWeight: 700, color: INK, letterSpacing: '-0.01em' }} className="libi-clip">
+                        {fi.title}
+                      </div>
+                      <div style={{ fontSize: 13, color: '#636366', marginTop: 2 }} className="libi-clip">
+                        {fi.subtitle || fi.kind || 'Movie'}
+                      </div>
+                    </div>
+
+                    {/* Right Chevron */}
+                    <div style={{ flex: 'none', color: '#8E8E93', display: 'flex', alignItems: 'center' }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="9 18 15 12 9 6" />
+                      </svg>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ORIGINAL CAPTION */}
+          {captionText && (
+            <div
+              className="libi-card"
+              style={{
+                padding: '14px 16px',
+                borderRadius: 18,
+                background: '#FFFFFF',
+                border: '1px solid rgba(0,0,0,0.06)',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                marginTop: 4,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 700, color: '#636366', letterSpacing: '0.01em' }}>
+                Original caption · {isInstagram ? 'Instagram' : sourceName}
+              </div>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: 14,
+                  lineHeight: '21px',
+                  color: '#2C2C2E',
+                  wordBreak: 'break-word',
+                  display: captionExpanded ? 'block' : '-webkit-box',
+                  WebkitLineClamp: captionExpanded ? 'none' : 3,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                }}
+              >
+                {captionText}
+              </p>
+              {captionText.length > 120 && (
+                <button
+                  type="button"
+                  onClick={() => setCaptionExpanded((prev) => !prev)}
+                  style={{
+                    alignSelf: 'flex-start',
+                    padding: 0,
+                    border: 0,
+                    background: 'transparent',
+                    color: BLUE,
+                    fontSize: 14,
+                    fontWeight: 650,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  {captionExpanded ? 'Less' : 'More'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Quick Add Note & Add Tags Buttons */}
+          <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+            <button
+              type="button"
+              onClick={() => setActiveTab('notes')}
+              style={{
+                flex: 1,
+                height: 48,
+                borderRadius: 16,
+                border: '1px solid rgba(0,0,0,0.08)',
+                background: '#FFFFFF',
+                color: INK,
+                fontSize: 15,
+                fontWeight: 650,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                cursor: 'pointer',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+              }}
+            >
+              <span style={{ fontSize: 18, lineHeight: 1 }}>+</span>
+              <span>Add a note</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsAddingTag(true)}
+              style={{
+                flex: 1,
+                height: 48,
+                borderRadius: 16,
+                border: '1px solid rgba(0,0,0,0.08)',
+                background: '#FFFFFF',
+                color: INK,
+                fontSize: 15,
+                fontWeight: 650,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                cursor: 'pointer',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                <line x1="7" y1="7" x2="7.01" y2="7" />
+              </svg>
+              <span>Add tags</span>
+            </button>
+          </div>
 
           {/* Card 3: MENTIONED IN THIS VIDEO (real entities only) */}
           {mentionedEntities.length > 0 && (

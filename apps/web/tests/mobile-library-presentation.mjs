@@ -7,6 +7,8 @@ assert.equal(getLibraryDetailScreen({ kind: 'article' }, [{ type: 'recipe', name
 assert.equal(getLibraryDetailScreen({ kind: 'video' }, [{ type: 'book' }]), 'book')
 assert.equal(getLibraryDetailScreen({ kind: 'note' }), 'note')
 assert.equal(getLibraryDetailScreen({ kind: 'reel', is_reel: true }), 'video')
+assert.equal(getLibraryDetailScreen({ kind: 'reel', is_reel: true, title: '5 Mins Butter Garlic Pasta Recipe' }), 'recipe')
+assert.equal(getLibraryDetailScreen({ kind: 'reel', is_reel: true, category: 'food' }), 'recipe')
 assert.equal(getLibraryDetailScreen({ kind: 'unsupported' }), 'article')
 assert.equal(getLibraryDetailScreen({ kind: 'article', category: 'food' }), 'recipe')
 assert.equal(getLibraryDetailScreen({ kind: 'article', category: 'food', entity: { attributes: { Cuisine: 'Thai' } } }), 'place')

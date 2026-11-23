@@ -10,6 +10,7 @@ export default function ItemActionSheet({
   onShare,
   onAddToCollection,
   onToggleFavorite,
+  onRemind,
   onEditTags,
   onReEnrich,
   onOpenOriginal,
@@ -59,6 +60,20 @@ export default function ItemActionSheet({
         onToggleFavorite?.(item)
       },
     },
+    ...(onRemind ? [{
+      id: 'remind',
+      label: item?.kind === 'recipe' ? 'Remind me to cook' : 'Set reminder',
+      icon: (
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+      ),
+      action: () => {
+        onClose?.()
+        onRemind?.(item)
+      },
+    }] : []),
     {
       id: 'tags',
       label: 'Edit tags',

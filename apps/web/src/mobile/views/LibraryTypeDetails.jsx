@@ -40,6 +40,8 @@ export default function LibraryTypeDetails({
   onOpenLink,
   onReEnrich,
   showToast,
+  onNavigateToEntity,
+  onBackToParent,
 }) {
   const Screen = SCREENS[screen] || SCREENS.article
   return (
@@ -53,6 +55,8 @@ export default function LibraryTypeDetails({
       onOpenLink={onOpenLink}
       onReEnrich={onReEnrich}
       showToast={showToast}
+      onNavigateToEntity={onNavigateToEntity}
+      onBackToParent={onBackToParent}
     />
   )
 }

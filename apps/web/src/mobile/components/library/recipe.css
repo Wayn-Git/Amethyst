@@ -34,14 +34,84 @@
 .rc-hero {
   position: relative;
   width: 100%;
-  height: 190px;
-  min-height: 190px;
-  border-radius: 32px;
+  border-radius: 28px;
   overflow: hidden;
-  background: #9A4A18;
+  background: #151517;
   margin-top: 4px;
   box-sizing: border-box;
   flex-shrink: 0;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
+}
+
+.rc-hero.is-vertical {
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  margin-top: 4px;
+}
+
+.rc-hero:not(.is-vertical) {
+  aspect-ratio: 16 / 9;
+  max-height: 260px;
+}
+
+.rc-hero-player-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.rc-video-exit-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  border: 0;
+  background: rgba(0, 0, 0, 0.65);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 30;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.rc-hero-play-circle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 72px;
+  height: 72px;
+  border-radius: 36px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: rgba(37, 99, 235, 0.94);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  cursor: pointer;
+  z-index: 10;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.rc-hero-play-circle:active {
+  transform: translate(-50%, -50%) scale(0.92);
 }
 
 .rc-hero-img {
@@ -109,18 +179,20 @@
 }
 
 .rc-h1 {
-  margin: 14px 0 0;
-  font-size: 30px;
-  line-height: 34px;
+  margin: 16px 0 0;
+  font-size: 26px;
+  line-height: 32px;
   font-weight: 800;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.025em;
   color: #151517;
+  word-break: break-word;
 }
 
 .rc-meta {
   margin: 6px 0 0;
-  font-size: 15px;
+  font-size: 14px;
   color: #636366;
+  font-weight: 500;
 }
 
 /* ---------- actions row (§8.6.4: start cooking + servings stepper) ---------- */
@@ -128,34 +200,34 @@
 .rc-actions-row {
   display: flex;
   gap: 10px;
-  margin-top: 12px;
+  margin-top: 14px;
   align-items: center;
   flex-shrink: 0;
 }
 
 .rc-cookbtn-primary {
   flex: 1;
-  height: 58px;
-  border-radius: 29px;
+  height: 52px;
+  border-radius: 26px;
   border: 0;
   color: #fff;
   font-family: inherit;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   background: #0B5FD9;
-  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.5), 0 10px 24px rgba(11, 95, 217, 0.35);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.5), 0 8px 24px rgba(11, 95, 217, 0.35);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 
 .rc-stepper {
   flex: none;
-  height: 58px;
-  border-radius: 29px;
+  height: 52px;
+  border-radius: 26px;
   padding: 0 6px;
   display: flex;
   align-items: center;
@@ -166,12 +238,12 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95),
     inset 0 0 0 1px rgba(255, 255, 255, 0.55),
     0 0 0 0.5px rgba(0, 0, 0, 0.10),
-    0 8px 24px rgba(0, 0, 0, 0.12);
+    0 8px 24px rgba(0, 0, 0, 0.10);
 }
 
 .rc-stepper-btn {
-  width: 44px;
-  height: 46px;
+  width: 42px;
+  height: 44px;
   border: 0;
   background: transparent;
   color: #0A55C4;
@@ -179,7 +251,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  border-radius: 23px;
+  border-radius: 22px;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -190,21 +262,77 @@
 .rc-stepper-count {
   min-width: 22px;
   text-align: center;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 800;
   color: #151517;
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- reminder banner matching web .lib-reminder-banner ---------- */
+
+.rc-reminder-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  margin-top: 12px;
+  border-radius: 14px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.22);
+  cursor: pointer;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.rc-reminder-banner:active {
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.rc-reminder-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #1E293B;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.rc-reminder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.15);
+  color: #2563EB;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rc-reminder-pill-add {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.15);
+  color: #2563EB;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 /* ---------- tabs (§8.6.5) ---------- */
 
 .rc-tabs {
-  margin-top: 12px;
+  margin-top: 14px;
   display: flex;
-  height: 48px;
-  min-height: 48px;
+  height: 44px;
+  min-height: 44px;
   padding: 3px;
-  border-radius: 20px;
+  border-radius: 18px;
   background: rgba(118, 118, 128, 0.12);
   box-sizing: border-box;
   flex-shrink: 0;
@@ -212,18 +340,18 @@
 
 .rc-tab {
   flex: 1;
-  height: 42px;
-  min-height: 42px;
-  border-radius: 16px;
+  height: 38px;
+  min-height: 38px;
+  border-radius: 14px;
   border: 0;
   font-family: inherit;
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
   color: #48484A;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   background: transparent;
   cursor: pointer;
   box-sizing: border-box;
@@ -234,16 +362,16 @@
 
 .rc-tab.active {
   background: #fff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.14);
   font-weight: 700;
   color: #151517;
 }
 
 .rc-tab-badge {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
-  padding: 2px 9px;
-  border-radius: 10px;
+  padding: 2px 8px;
+  border-radius: 9px;
   background: rgba(118, 118, 128, 0.16);
   color: #3A3A3C;
 }
@@ -254,13 +382,13 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin: 24px 0 12px;
+  margin: 22px 0 10px;
 }
 
 .rc-lbl {
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #636366;
 }
@@ -275,18 +403,18 @@
 .rc-card {
   background: #fff;
   border-radius: 22px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 6px 18px rgba(0, 0, 0, 0.05);
 }
 
 .rc-pad {
-  padding: 2px 16px;
+  padding: 4px 16px;
 }
 
 .rc-ing-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 50px;
+  min-height: 52px;
   border-bottom: 1px solid #ECECF0;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -303,9 +431,9 @@
 .rc-circle {
   flex: none;
   box-sizing: border-box;
-  width: 30px;
-  height: 30px;
-  border-radius: 15px;
+  width: 28px;
+  height: 28px;
+  border-radius: 14px;
   background: transparent;
   border: 2px solid #C7C7CC;
   display: inline-flex;
@@ -328,7 +456,7 @@
   line-height: 1;
   display: inline-flex;
   align-items: center;
-  justifyContent: center;
+  justify-content: center;
   user-select: none;
   transition: opacity 0.18s ease, filter 0.18s ease;
 }
@@ -369,13 +497,13 @@
 .rc-shopping-cta {
   margin-top: 12px;
   width: 100%;
-  height: 52px;
-  border-radius: 26px;
+  height: 50px;
+  border-radius: 25px;
   border: 0;
   background: #E4EDFC;
   color: #0A55C4;
   font-family: inherit;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -392,31 +520,50 @@
 
 /* ---------- steps (§8.6.8) ---------- */
 
+.rc-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rc-step-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.04);
+  border: 1px solid rgba(0, 0, 0, 0.04);
+  box-sizing: border-box;
+}
+
 .rc-step-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
-  padding: 10px 0;
+  padding: 14px 0;
   border-bottom: 1px solid #ECECF0;
 }
 
 .rc-step-row:last-child {
-  padding: 16px 0;
+  padding-bottom: 14px;
   border-bottom: 0;
 }
 
 .rc-step-num {
   flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 20px;
+  width: 34px;
+  height: 34px;
+  border-radius: 17px;
   background: #E4EDFC;
   color: #0A55C4;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  margin-top: 1px;
 }
 
 .rc-step-body {
@@ -424,29 +571,40 @@
   min-width: 0;
 }
 
+.rc-step-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .rc-step-title {
   display: block;
   font-size: 17px;
-  line-height: 22px;
+  line-height: 23px;
   font-weight: 700;
   color: #151517;
+  letter-spacing: -0.01em;
 }
 
 .rc-step-sub {
   display: block;
-  margin-top: 2px;
+  margin-top: 5px;
   font-size: 15px;
-  line-height: 20px;
-  color: #636366;
+  line-height: 22px;
+  color: #3A3A3C;
 }
 
 .rc-step-time {
   flex: none;
-  padding: 5px 12px;
-  border-radius: 13px;
-  background: #ECECF0;
-  color: #3A3A3C;
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 11px;
+  background: #EBF3FE;
+  color: #0A55C4;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -728,16 +886,16 @@
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 0 16px 150px;
+  padding: 0 16px 160px;
 }
 
 .rc-cook-num {
-  margin-top: 36px;
-  width: 44px;
-  height: 44px;
-  border-radius: 22px;
+  margin-top: 28px;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
   background: #E4EDFC;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 800;
   display: flex;
   align-items: center;
@@ -746,17 +904,17 @@
 
 .rc-cook-h1 {
   margin: 14px 0 0;
-  font-size: 38px;
-  line-height: 42px;
+  font-size: 28px;
+  line-height: 34px;
   font-weight: 800;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.025em;
   color: #151517;
 }
 
 .rc-cook-subline {
   margin: 10px 0 0;
-  font-size: 22px;
-  line-height: 30px;
+  font-size: 18px;
+  line-height: 26px;
   color: #3A3A3C;
 }
 
@@ -818,8 +976,8 @@
 
 .rc-timer-digits {
   margin-top: 6px;
-  font-size: 64px;
-  line-height: 72px;
+  font-size: 58px;
+  line-height: 64px;
   font-weight: 800;
   letter-spacing: -0.03em;
   color: #151517;
@@ -827,20 +985,20 @@
 }
 
 .rc-timer-btns {
-  margin-top: 10px;
+  margin-top: 12px;
   display: flex;
   gap: 8px;
 }
 
 .rc-timer-start {
   flex: 2;
-  height: 52px;
+  height: 50px;
   border: 0;
   border-radius: 14px;
   background: #0B5FD9;
   color: #fff;
   font-family: inherit;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -852,13 +1010,13 @@
 
 .rc-timer-reset {
   flex: 1;
-  height: 52px;
+  height: 50px;
   border: 0;
   border-radius: 14px;
   background: rgba(118, 118, 128, 0.16);
   color: #151517;
   font-family: inherit;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 650;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -926,36 +1084,50 @@
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 0 16px 28px;
+  padding: 14px 16px max(calc(env(safe-area-inset-bottom, 0px) + 14px), 22px);
   display: flex;
+  align-items: center;
   gap: 10px;
-  z-index: 2;
+  z-index: 20;
+  background: linear-gradient(180deg, rgba(242, 242, 247, 0) 0%, rgba(242, 242, 247, 0.94) 30%, #F2F2F7 100%);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 
 .rc-cook-prev {
-  width: 58px;
-  height: 58px;
-  border-radius: 29px;
+  width: 52px;
+  height: 52px;
+  border-radius: 26px;
 }
 
 .rc-cook-next {
   flex: 1;
   min-width: 0;
-  height: 58px;
+  height: 52px;
   border: 0;
-  border-radius: 29px;
+  border-radius: 26px;
   background: #0B5FD9;
   color: #fff;
   font-family: inherit;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   cursor: pointer;
-  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.45), 0 10px 24px rgba(11, 95, 217, 0.35);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.45), 0 8px 20px rgba(11, 95, 217, 0.32);
   -webkit-tap-highlight-color: transparent;
+}
+
+.rc-cook-step-pill {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  white-space: nowrap;
 }
 
 .rc-cook-next span {

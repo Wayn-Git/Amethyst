@@ -68,7 +68,7 @@ export const ALL_11_TYPES = [
 export function canonicalKind(raw) {
   const value = String(raw || '').toLowerCase()
   if (value === 'reel') return 'video'
-  if (value === 'film' || value === 'show' || value === 'series') return 'movie'
+  if (value === 'film' || value === 'show' || value === 'series' || value === 'cinema' || value === 'movies') return 'movie'
   if (value === 'novel' || value === 'reading') return 'book'
   if (value === 'destination' || value === 'restaurant' || value === 'cafe') return 'place'
   if (value === 'quote' || value === 'checklist') return 'note'

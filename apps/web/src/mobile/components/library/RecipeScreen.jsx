@@ -3,8 +3,15 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { api } from '../../../api.js'
 import { parseRecipe, scaleQuantity, splitIngredient, splitStep, getIngredientEmoji } from '../../views/recipeParser.js'
 import { useItemThumbnail } from '../../thumbnailLoader.jsx'
-import { RealLinkIcon } from '../../linkIcons.jsx'
+import {
+  extractYoutubeId,
+  extractInstagramShortcode,
+  extractTikTokId,
+  RealLinkIcon,
+} from '../../linkIcons.jsx'
+import NativeReelPlayer from './NativeReelPlayer.jsx'
 import { BLUE, DEEP_BLUE, INK, MUTED, KIND_META, canonicalKind } from './tokens.js'
+import RecipeReminderSheet from './RecipeReminderSheet.jsx'
 import './recipe.css'
 
 /* Recipe detail + cooking mode.
@@ -120,9 +127,30 @@ function formatClock(totalSeconds) {
   return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`
 }
 
-/* Hero band + title matching Recipe.dc.html */
+function formatReminderLabel(isoString) {
+  if (!isoString) return null
+  try {
+    const d = new Date(isoString)
+    if (isNaN(d.getTime())) return null
+    const now = new Date()
+    const isToday = d.toDateString() === now.toDateString()
+    const tomorrow = new Date(now)
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const isTomorrow = d.toDateString() === tomorrow.toDateString()
+    const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    if (isToday) return `Today · ${timeStr}`
+    if (isTomorrow) return `Tomorrow · ${timeStr}`
+    const monthDay = d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+    return `${monthDay} · ${timeStr}`
+  } catch {
+    return null
+  }
+}
+
+/* Hero band + title matching Recipe.dc.html with video playback */
 export function RecipeHeader({ item, servings, isEnriching = false }) {
   const thumb = useItemThumbnail(item)
+  const [isPlaying, setIsPlaying] = useState(false)
   if (!item) return null
 
   const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
@@ -130,6 +158,45 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
   const attrs = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
   const difficulty = attrs.difficulty || entity.difficulty || 'Easy'
   const duration = item.duration || (item.duration_seconds ? `${Math.round(item.duration_seconds / 60)} min` : '35 min')
+
+  const isVertical = useMemo(() => {
+    if (item.is_reel || item.kind === 'reel' || item.type === 'reel') return true
+    const u = (item.url || '').toLowerCase()
+    if (u.includes('/reel/') || u.includes('/reels/') || u.includes('/shorts/') || u.includes('tiktok.com')) return true
+    if (u.includes('instagram.com') && (u.includes('/p/') || u.includes('/tv/'))) return true
+    const ar = (item.aspect_ratio || item.metadata?.aspect_ratio || item.meta?.aspect_ratio || '').toLowerCase()
+    if (ar === '9:16' || ar === '9/16' || ar === 'vertical' || ar === 'portrait') return true
+    const w = item.width || item.meta?.width || item.metadata?.width
+    const h = item.height || item.meta?.height || item.metadata?.height
+    if (w && h && Number(h) > Number(w)) return true
+    return false
+  }, [item])
+
+  const ytId = useMemo(() => extractYoutubeId(item.url), [item.url])
+  const igShortcode = useMemo(() => extractInstagramShortcode(item.url), [item.url])
+  const tiktokId = useMemo(() => extractTikTokId(item.url), [item.url])
+
+  const directVideoUrl = useMemo(() => {
+    if (item.video_url) return item.video_url
+    if (item.videoUrl) return item.videoUrl
+    if (item.media_url) return item.media_url
+    if (item.mediaUrl) return item.mediaUrl
+    if (item.media_path && /\.(mp4|webm|mov)(\?|$)/i.test(item.media_path)) {
+      return api?.mediaUrl ? api.mediaUrl(item.id) : item.media_path
+    }
+    let resList = item.resources
+    if (typeof resList === 'string') {
+      try { resList = JSON.parse(resList) } catch {}
+    }
+    const directRes = (Array.isArray(resList) ? resList : []).find(
+      (r) => r && (r.type === 'video' || r.type === 'mp4' || (typeof (r.url || r.remote_url) === 'string' && /\.(mp4|webm|mov)(\?|$)/i.test(r.url || r.remote_url)))
+    )
+    if (directRes) return directRes.remote_url || directRes.url
+    if (item.url && /\.(mp4|webm|mov)(\?|$)/i.test(item.url)) return item.url
+    return null
+  }, [item.id, item.media_path, item.resources, item.url, item.video_url, item.videoUrl, item.media_url, item.mediaUrl])
+
+  const canPlayInline = Boolean(ytId || directVideoUrl || igShortcode || tiktokId)
 
   const heroChips = [
     { icon: CLOCK, label: duration },
@@ -158,35 +225,96 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
 
   return (
     <>
-      <section className="rc-hero">
-        <img
-          className="rc-hero-img"
-          src={heroImageSrc}
-          alt={item.title || 'Recipe'}
-          onError={(event) => {
-            if (event.currentTarget.src !== fallbackDishImage) {
-              event.currentTarget.src = fallbackDishImage
-            }
-          }}
-        />
-        {isEnriching && (
-          <div className="rc-hero-enriching">
-            <span className="rc-hero-enriching-badge">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="libi-spin">
-                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
-              </svg>
-              Extracting recipe with AI…
-            </span>
+      <section className={`rc-hero ${isPlaying ? 'is-playing' : ''} ${isVertical ? 'is-vertical' : ''}`}>
+        {isPlaying ? (
+          <div className="rc-hero-player-wrap">
+            {directVideoUrl ? (
+              <NativeReelPlayer
+                src={directVideoUrl}
+                poster={heroImageSrc}
+                isVertical={isVertical}
+                url={item.url}
+                title={item.title}
+                onExit={() => setIsPlaying(false)}
+              />
+            ) : ytId ? (
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&playsinline=1`}
+                title={item.title || 'YouTube video'}
+                style={{ width: '100%', height: '100%', border: 0 }}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            ) : igShortcode ? (
+              <iframe
+                src={`https://www.instagram.com/reel/${igShortcode}/embed/`}
+                title={item.title || 'Instagram reel'}
+                style={{ width: '100%', height: '100%', border: 0, background: '#000' }}
+                allowFullScreen
+              />
+            ) : tiktokId ? (
+              <iframe
+                src={`https://www.tiktok.com/embed/v2/${tiktokId}`}
+                title={item.title || 'TikTok video'}
+                style={{ width: '100%', height: '100%', border: 0 }}
+                allowFullScreen
+              />
+            ) : null}
+            {!directVideoUrl && (
+              <button
+                type="button"
+                aria-label="Exit video player"
+                className="rc-video-exit-btn"
+                onClick={() => setIsPlaying(false)}
+              >
+                <Icon size={18} sw={2.5} color="#fff">{CLOSE}</Icon>
+              </button>
+            )}
           </div>
+        ) : (
+          <>
+            <img
+              className="rc-hero-img"
+              src={heroImageSrc}
+              alt={item.title || 'Recipe'}
+              onError={(event) => {
+                if (event.currentTarget.src !== fallbackDishImage) {
+                  event.currentTarget.src = fallbackDishImage
+                }
+              }}
+            />
+            {canPlayInline && (
+              <button
+                type="button"
+                className="rc-hero-play-circle"
+                aria-label={isVertical ? 'Play Reel' : 'Play Video'}
+                onClick={() => setIsPlaying(true)}
+              >
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="#fff">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              </button>
+            )}
+            {isEnriching && (
+              <div className="rc-hero-enriching">
+                <span className="rc-hero-enriching-badge">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="libi-spin">
+                    <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+                  </svg>
+                  Extracting recipe with AI…
+                </span>
+              </div>
+            )}
+            <div className="rc-hero-chips">
+              {heroChips.map((chip, i) => (
+                <span key={i} className="rc-hero-chip">
+                  {chip.icon && <Icon size={15} sw={2.4} color="#fff">{chip.icon}</Icon>}
+                  {chip.label}
+                </span>
+              ))}
+            </div>
+          </>
         )}
-        <div className="rc-hero-chips">
-          {heroChips.map((chip, i) => (
-            <span key={i} className="rc-hero-chip">
-              {chip.icon && <Icon size={15} sw={2.4} color="#fff">{chip.icon}</Icon>}
-              {chip.label}
-            </span>
-          ))}
-        </div>
       </section>
       <h1 className="rc-h1">{item.title || 'Recipe'}</h1>
       <p className="rc-meta">{metaLine}</p>
@@ -213,7 +341,10 @@ export default function RecipeScreen({
   const [userNote, setUserNote] = useState(item?.notes || '')
   const [savingNote, setSavingNote] = useState(false)
   const [addingToShopping, setAddingToShopping] = useState(false)
+  const [reminderOpen, setReminderOpen] = useState(false)
   const bodyRef = useRef(null)
+
+  const reminderLabel = useMemo(() => formatReminderLabel(item?.remind_at), [item?.remind_at])
 
   // Servings state & base yield
   const baseServings = useMemo(() => {
@@ -233,7 +364,8 @@ export default function RecipeScreen({
         .filter((resource) => String(resource?.type || '').toLowerCase() === 'recipe')
         .map((resource) => resource.detail || ''),
       sourceText || '',
-      item?.summary || '',
+      item?.caption || '',
+      item?.text_content || '',
       item?.notes || '',
     ].filter(Boolean).join('\n\n')
 
@@ -472,6 +604,30 @@ export default function RecipeScreen({
           </div>
         </div>
 
+        {/* Remind me to cook banner (§8.6.4 matching web .lib-reminder-banner) */}
+        <motion.button
+          type="button"
+          className="rc-reminder-banner"
+          whileTap={{ scale: 0.98 }}
+          onClick={() => setReminderOpen(true)}
+        >
+          <div className="rc-reminder-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563EB" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span>Remind me to cook</span>
+          </div>
+          {reminderLabel ? (
+            <span className="rc-reminder-pill">
+              {reminderLabel}
+              <Icon size={12} sw={2.8} color="#2563EB">{CHECK}</Icon>
+            </span>
+          ) : (
+            <span className="rc-reminder-pill-add">+ Set</span>
+          )}
+        </motion.button>
+
         {/* Segmented Tabs (§8.6.5: Overview, Links, Notes) */}
         <div className="rc-tabs">
           <button
@@ -562,22 +718,27 @@ export default function RecipeScreen({
               <span className="rc-count">{steps.length} steps</span>
             </div>
 
-            <div className="rc-card rc-pad">
+            <div className="rc-steps-list">
               {steps.length > 0 ? (
                 steps.map((entry, index) => (
-                  <div key={`${index}-${entry.title}`} className="rc-step-row">
+                  <div key={`${index}-${entry.title}`} className="rc-step-card">
                     <span className="rc-step-num">{index + 1}</span>
                     <div className="rc-step-body">
-                      <div className="rc-step-title">{entry.title}</div>
+                      <div className="rc-step-head-row">
+                        <div className="rc-step-title">{entry.title}</div>
+                        {entry.minutes > 0 && (
+                          <span className="rc-step-time">
+                            <Icon size={13} sw={2.2} color="#0B5FD9">{CLOCK}</Icon>
+                            {entry.minutes} min
+                          </span>
+                        )}
+                      </div>
                       {entry.sub && <div className="rc-step-sub">{entry.sub}</div>}
                     </div>
-                    {entry.minutes > 0 && (
-                      <span className="rc-step-time">{entry.minutes} min</span>
-                    )}
                   </div>
                 ))
               ) : (
-                <div style={{ padding: '16px 8px', color: MUTED, fontSize: 14, textAlign: 'center' }}>
+                <div className="rc-card rc-pad" style={{ padding: '24px 16px', color: MUTED, fontSize: 14, textAlign: 'center' }}>
                   No cooking steps extracted yet
                 </div>
               )}
@@ -818,11 +979,15 @@ export default function RecipeScreen({
               <motion.button type="button" className="rc-cook-next" whileTap={{ scale: 0.97 }} onClick={nextStep}>
                 {stepIndex + 1 < steps.length ? (
                   <>
-                    <span>Next: {steps[stepIndex + 1].title}</span>
-                    <Icon size={20} sw={2.4}>{CHEVRON_RIGHT}</Icon>
+                    <span>Next step</span>
+                    <span className="rc-cook-step-pill">{stepIndex + 2} of {steps.length}</span>
+                    <Icon size={18} sw={2.4}>{CHEVRON_RIGHT}</Icon>
                   </>
                 ) : (
-                  'Finish'
+                  <>
+                    <span>Finish</span>
+                    <Icon size={18} sw={2.6}>{CHECK}</Icon>
+                  </>
                 )}
               </motion.button>
             </div>
@@ -880,6 +1045,14 @@ export default function RecipeScreen({
           </motion.div>
         )}
       </AnimatePresence>
+
+      <RecipeReminderSheet
+        open={reminderOpen}
+        item={item}
+        onClose={() => setReminderOpen(false)}
+        onSaved={onUpdate}
+        showToast={showToast}
+      />
     </>
   )
 }

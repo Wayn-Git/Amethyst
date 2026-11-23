@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef } from 'react'
+import { useMemo, useState, useRef, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ListRowCard, SectionLabel, Skeleton, getCardDescription } from '../libraryUi.jsx'
 import { LibraryThumbnail } from '../../thumbnailLoader.jsx'
@@ -413,9 +413,48 @@ export default function LibraryListView({
     }
   }
 
+  // Progressive batch rendering to boost scroll and render performance
+  const BATCH_SIZE = 30
+  const [visibleCount, setVisibleCount] = useState(BATCH_SIZE)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const sentinelRef = useRef(null)
+
+  useEffect(() => {
+    setVisibleCount(BATCH_SIZE)
+  }, [items.length, activeFilter])
+
+  const hasMore = visibleCount < items.length
+  const displayedItems = useMemo(() => {
+    if (items.length <= BATCH_SIZE) return items
+    return items.slice(0, visibleCount)
+  }, [items, visibleCount])
+
+  const handleLoadMore = useCallback(() => {
+    if (loadingMore || !hasMore) return
+    setLoadingMore(true)
+    setTimeout(() => {
+      setVisibleCount((prev) => Math.min(items.length, prev + BATCH_SIZE))
+      setLoadingMore(false)
+    }, 120)
+  }, [loadingMore, hasMore, items.length])
+
+  useEffect(() => {
+    if (!sentinelRef.current || !hasMore) return undefined
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          handleLoadMore()
+        }
+      },
+      { rootMargin: '300px' }
+    )
+    observer.observe(sentinelRef.current)
+    return () => observer.disconnect()
+  }, [handleLoadMore, hasMore])
+
   /* Date grouping by consumed_on / created_at */
   const groupedSections = useMemo(() => {
-    if (!items.length) return []
+    if (!displayedItems.length) return []
 
     const now = new Date()
     const todayStr = now.toISOString().slice(0, 10)
@@ -425,34 +464,53 @@ export default function LibraryListView({
 
     const sevenDaysAgo = new Date(now)
     sevenDaysAgo.setDate(now.getDate() - 7)
+    const sevenDaysStr = sevenDaysAgo.toISOString().slice(0, 10)
 
-    const groups = {
-      today: { title: 'Today', items: [] },
-      yesterday: { title: 'Yesterday', items: [] },
-      thisWeek: { title: 'This week', items: [] },
-      earlier: { title: 'Earlier', items: [] },
-    }
+    const todayItems = []
+    const yesterdayItems = []
+    const thisWeekItems = []
+    const monthGroups = new Map()
 
-    for (const item of items) {
+    for (const item of displayedItems) {
       const dateStr = (item.consumed_on || item.created_at || '').slice(0, 10)
       if (dateStr === todayStr) {
-        groups.today.items.push(item)
+        todayItems.push(item)
       } else if (dateStr === yestStr) {
-        groups.yesterday.items.push(item)
-      } else if (dateStr >= sevenDaysAgo.toISOString().slice(0, 10)) {
-        groups.thisWeek.items.push(item)
+        yesterdayItems.push(item)
+      } else if (dateStr && dateStr >= sevenDaysStr) {
+        thisWeekItems.push(item)
       } else {
-        groups.earlier.items.push(item)
+        // Group by Month and Year (e.g., "October 2026", "September 2026")
+        let monthTitle = 'Past Saves'
+        const rawDate = item.consumed_on || item.created_at
+        if (rawDate) {
+          const d = new Date(rawDate)
+          if (!isNaN(d.getTime())) {
+            const isSameYear = d.getFullYear() === now.getFullYear()
+            monthTitle = d.toLocaleDateString('en-US', {
+              month: 'long',
+              year: isSameYear ? undefined : 'numeric',
+            })
+          }
+        }
+        if (!monthGroups.has(monthTitle)) {
+          monthGroups.set(monthTitle, { title: monthTitle, items: [] })
+        }
+        monthGroups.get(monthTitle).items.push(item)
       }
     }
 
-    return [
-      groups.today,
-      groups.yesterday,
-      groups.thisWeek,
-      groups.earlier,
-    ].filter((g) => g.items.length > 0)
-  }, [items])
+    const sections = []
+    if (todayItems.length > 0) sections.push({ title: 'Today', items: todayItems })
+    if (yesterdayItems.length > 0) sections.push({ title: 'Yesterday', items: yesterdayItems })
+    if (thisWeekItems.length > 0) sections.push({ title: 'This week', items: thisWeekItems })
+
+    for (const mg of monthGroups.values()) {
+      if (mg.items.length > 0) sections.push(mg)
+    }
+
+    return sections
+  }, [displayedItems])
 
   if (loading && items.length === 0) {
     return (
@@ -672,6 +730,44 @@ export default function LibraryListView({
           </div>
         </div>
       ))}
+
+      {/* Sentinel & Progressive Load More */}
+      {hasMore && (
+        <div ref={sentinelRef} style={{ padding: '16px 0 28px', textAlign: 'center' }}>
+          <button
+            type="button"
+            onClick={handleLoadMore}
+            disabled={loadingMore}
+            style={{
+              padding: '10px 24px',
+              borderRadius: 20,
+              border: '1px solid rgba(118, 118, 128, 0.2)',
+              background: 'rgba(255, 255, 255, 0.75)',
+              backdropFilter: 'blur(10px)',
+              WebkitBackdropFilter: 'blur(10px)',
+              color: INK,
+              fontSize: 14,
+              fontWeight: 650,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
+            }}
+          >
+            {loadingMore ? (
+              <>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ animation: 'spin 0.8s linear infinite' }}>
+                  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                </svg>
+                <span>Loading more saves…</span>
+              </>
+            ) : (
+              <span>Load more saves ({items.length - visibleCount} remaining)</span>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

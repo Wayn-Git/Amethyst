@@ -370,11 +370,22 @@ If this video describes rules, laws, principles, steps, tools, tips, recipes, or
    - "detail": A clear, informative 1-2 sentence explanation of what it is, how it works, and why it matters.
    - "badge": Optional category or tag (e.g. "Mental Models", "Motor Skills", "01").
 
+CRITICAL INSTRUCTIONS FOR MEDIA, MOVIES, SHOWS, GAMES, BOOKS:
+If this reel features, discusses, or is about a specific movie, TV show, anime, book, game, product, or tool:
+Include an "entity" object with:
+- "title": Exact title of the work (e.g. "Runner", "Reacher", "Batman Begins", "Hades II").
+- "category": "movie" | "show" | "book" | "game" | "tool" | "product".
+- "year": Release year if mentioned or known (e.g. "2026").
+- "creator": Director / Studio / Author.
+- "genre": Genre (e.g. "Action / Thriller").
+- "synopsis": Concise 1-2 sentence synopsis of that movie/work.
+If no specific work or entity is featured, omit "entity" or set null.
+
 Return ONLY valid JSON matching this exact structure:
 {
   "title": "Precise informative title (e.g. '7 Essential Laws of UX for Designers')",
   "layout_type": "principles" | "steps" | "resources" | "takeaways",
-  "summary": "Crisp 2-3 sentence executive overview explaining the core premise and value of the content.",
+  "summary": "Comprehensive, multi-paragraph executive overview (2-4 rich, substantive paragraphs) capturing the background, full context, main ideas, examples, and significance of the post. Provide deep detail and clear explanations; never write a short 1-line summary or superficial blurb.",
   "items": [
     {
       "label": "Law / Step / Tool Name",
@@ -387,7 +398,14 @@ Return ONLY valid JSON matching this exact structure:
     "High-impact takeaway or summary insight 2",
     "High-impact takeaway or summary insight 3"
   ],
-  "tags": ["#tag1", "#tag2", "#tag3"]
+  "tags": ["#tag1", "#tag2", "#tag3"],
+  "entity": {
+    "title": "Movie or Show or Book or Game Title",
+    "category": "movie",
+    "year": "2026",
+    "genre": "Action / Thriller",
+    "synopsis": "Overview of the movie"
+  }
 }`
 
   try {
@@ -422,7 +440,6 @@ Return ONLY valid JSON matching this exact structure:
             .replace(/[{}"\\]/g, ' ')
             .replace(/\s+/g, ' ')
             .trim()
-            .slice(0, 300)
         }
       }
 
@@ -443,16 +460,53 @@ Return ONLY valid JSON matching this exact structure:
 
       const combinedTags = Array.from(new Set([...(item.tags || ['#instagram', '#reel']), ...extraTags]))
 
+      const resolvedKeyPoints = (keyPoints && keyPoints.length > 0)
+        ? keyPoints
+        : (item.key_points?.length ? item.key_points : (item.extra_data?.key_points?.length ? item.extra_data.key_points : item.takeaways || []))
+      const resolvedItems = (structuredItems && structuredItems.length > 0)
+        ? structuredItems
+        : (item.items?.length ? item.items : (item.extra_data?.items?.length ? item.extra_data.items : []))
+
+      const detectedEntity = (parsed?.entity && parsed.entity.title) ? {
+        title: parsed.entity.title,
+        category: parsed.entity.category || 'movie',
+        year: parsed.entity.year || '',
+        creator: parsed.entity.creator || '',
+        genre: parsed.entity.genre || '',
+        synopsis: parsed.entity.synopsis || summary,
+      } : null
+
+      const updatedCategory = detectedEntity?.category || item.category || 'video'
+      const updatedResources = Array.isArray(item.resources) ? [...item.resources] : []
+      if (detectedEntity && !updatedResources.some((r) => r.name?.toLowerCase() === detectedEntity.title.toLowerCase())) {
+        updatedResources.push({
+          type: detectedEntity.category || 'movie',
+          name: detectedEntity.title,
+          detail: detectedEntity.synopsis || `${detectedEntity.genre || ''} ${detectedEntity.category || 'media'}`.trim(),
+        })
+      }
+
       return {
         ...item,
         title: refinedTitle,
+        category: updatedCategory,
+        entity: detectedEntity || item.entity || null,
+        resources: updatedResources,
         summary: summary || item.summary || '',
         layout_type: layoutType,
-        items: structuredItems,
-        key_points: keyPoints,
-        takeaways: keyPoints, // alias for backwards compatibility
+        items: resolvedItems,
+        key_points: resolvedKeyPoints,
+        takeaways: resolvedKeyPoints, // alias for backwards compatibility
         tags: combinedTags,
         notes: item.notes || summary,
+        extra_data: {
+          ...(item.extra_data || {}),
+          entity: detectedEntity || item.extra_data?.entity || null,
+          key_points: resolvedKeyPoints,
+          takeaways: resolvedKeyPoints,
+          items: resolvedItems,
+          layout_type: layoutType,
+        },
         is_enriching: false,
       }
     }
@@ -626,6 +680,13 @@ export async function processJob(job, {
             notes: tier1.caption || '',
             summary: '',
             author: (typeof tier1.owner === 'object' ? tier1.owner?.username : tier1.owner) || '',
+            author_image: tier1.authorAvatar || tier1.owner?.profilePic || tier1.owner?.profile_pic_url || null,
+            author_avatar: tier1.authorAvatar || tier1.owner?.profilePic || tier1.owner?.profile_pic_url || null,
+            owner_profile_pic_url: tier1.authorAvatar || tier1.owner?.profilePic || tier1.owner?.profile_pic_url || null,
+            extra_data: {
+              author_image: tier1.authorAvatar || tier1.owner?.profilePic || tier1.owner?.profile_pic_url || null,
+              author_avatar: tier1.authorAvatar || tier1.owner?.profilePic || tier1.owner?.profile_pic_url || null,
+            },
             title: displayTitle,
             owner: tier1.owner || null,
             music: tier1.music || null,
@@ -784,6 +845,16 @@ export async function processJob(job, {
           if (res?.id) {
             item.backend_id = res.id
             job.backendId = res.id
+            try {
+              const curSaved = loadSavedItems()
+              persistSavedItems(
+                curSaved.map((i) =>
+                  (i.id === item.id || i.url === item.url)
+                    ? { ...i, backend_id: res.id }
+                    : i
+                )
+              )
+            } catch {}
           }
         }
       } catch (pcErr) {

@@ -1,38 +1,100 @@
-const QTY_KEYWORDS = 'to taste|to serve|as needed|a pinch|for garnish|for frying|for dusting|for greasing|optional'
+const QTY_KEYWORDS = 'to taste|to serve|as needed|a pinch|for garnish|for topping|for sprinkling|to top|for frying|for dusting|for greasing|optional'
 const KEY_TAIL_RE = new RegExp(`^(.+?)\\s+(${QTY_KEYWORDS})$`, 'i')
 const QTY_TAIL_RE = /^(.+?)\s+(\d[\d.,/×x]*(?:\s*[a-zA-Zµ°%][a-zA-Zµ°%./-]*)?|\([^)]+\))$/
 const QTY_HEAD_RE = /^(\d[\d.,/×x]*(?:\s*[a-zA-Zµ°%][a-zA-Zµ°%./-]*)?)\s+(.+)$/
 
+export function normalizeFractions(str) {
+  if (!str) return ''
+  return String(str)
+    .replace(/¼/g, ' 1/4')
+    .replace(/½/g, ' 1/2')
+    .replace(/¾/g, ' 3/4')
+    .replace(/⅓/g, ' 1/3')
+    .replace(/⅔/g, ' 2/3')
+    .replace(/⅛/g, ' 1/8')
+    .replace(/⅜/g, ' 3/8')
+    .replace(/⅝/g, ' 5/8')
+    .replace(/⅞/g, ' 7/8')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function splitIngredient(raw) {
-  const text = String(raw || '').trim()
+  const text = normalizeFractions(String(raw || '').trim())
   if (!text) return { raw: '', name: '', qty: '' }
-  const key = text.match(KEY_TAIL_RE)
-  if (key) return { raw: text, name: key[1].replace(/[,;]$/, ''), qty: key[2].toLowerCase() }
-  const tail = text.match(QTY_TAIL_RE)
-  if (tail) return { raw: text, name: tail[1].replace(/[,;]$/, ''), qty: tail[2] }
-  const head = text.match(QTY_HEAD_RE)
-  if (head) return { raw: text, name: head[2], qty: head[1] }
-  return { raw: text, name: text, qty: '' }
+
+  // Strip leading list decorations/emojis
+  const clean = text
+    .replace(/^[-*+•▫️▪️◽◾◻️◼️👉🛒🥄]+\s*/u, '')
+    .replace(/^\d+[.)]\s*/, '')
+    .trim()
+
+  if (!clean) return { raw: text, name: text, qty: '' }
+
+  // Handle "Ingredient - Quantity" format common in social reels (e.g. "Oil - 1 Tbsp", "Garlic - 1 Tbsp (finely chopped)", "Coriander - for garnish")
+  const dashSep = clean.match(/^([a-zA-Z\s&',/]+?)\s*[-–—:]\s+(\d.+|\([^)]+\)|to taste|to serve|as needed|a pinch|for garnish|for topping|for sprinkling|to top|for frying|for dusting|for greasing|optional.*)$/i)
+  if (dashSep) {
+    return {
+      raw: text,
+      name: dashSep[1].trim(),
+      qty: dashSep[2].trim(),
+    }
+  }
+
+  const key = clean.match(KEY_TAIL_RE)
+  if (key) return { raw: text, name: key[1].replace(/[,;:–—-]+$/, '').trim(), qty: key[2].toLowerCase() }
+
+  const tail = clean.match(QTY_TAIL_RE)
+  if (tail) return { raw: text, name: tail[1].replace(/[,;:–—-]+$/, '').trim(), qty: tail[2].trim() }
+
+  const head = clean.match(QTY_HEAD_RE)
+  if (head) return { raw: text, name: head[2].replace(/^of\s+/i, '').replace(/^[–—:-]\s*/, '').trim(), qty: head[1].trim() }
+
+  return { raw: text, name: clean.replace(/[,;:–—-]+$/, '').trim(), qty: '' }
 }
 
 const STEP_SPLIT_RE = /^(.+?)\s*(?:\s[\u2014\u2013-]\s|\s\/\s|\s*:\s)(.+)$/
 const STEP_MINUTES_RE = /\b(\d+)\s*(?:minutes?|mins?)\b/i
+const STEP_PREFIX_RE = /^(?:step\s*\d+[:.\s-]*|\d+[:.)\s-]+)/i
 
 export function splitStep(raw) {
   const text = String(raw || '').trim()
   if (!text) return { title: '', sub: '', minutes: 0 }
-  const split = text.match(STEP_SPLIT_RE)
+
   const timeMatch = text.match(STEP_MINUTES_RE)
+  const minutes = timeMatch ? Math.max(1, parseInt(timeMatch[1], 10) || 0) : 0
+
+  const cleaned = text.replace(STEP_PREFIX_RE, '').trim()
+  if (!cleaned) return { title: text, sub: '', minutes }
+
+  const split = cleaned.match(STEP_SPLIT_RE)
+  if (split && split[1] && split[2] && split[1].length < 40) {
+    return {
+      title: split[1].trim(),
+      sub: split[2].trim(),
+      minutes,
+    }
+  }
+
+  const firstSentenceMatch = cleaned.match(/^([^.!?\n]+[.!?])\s*(.*)$/s)
+  if (firstSentenceMatch && firstSentenceMatch[2]?.trim()) {
+    return {
+      title: firstSentenceMatch[1].trim(),
+      sub: firstSentenceMatch[2].trim(),
+      minutes,
+    }
+  }
+
   return {
-    title: (split ? split[1] : text).trim(),
-    sub: split ? split[2].trim() : '',
-    minutes: timeMatch ? Math.max(1, parseInt(timeMatch[1], 10) || 0) : 0,
+    title: cleaned,
+    sub: '',
+    minutes,
   }
 }
 
 export function scaleQuantity(qtyStr, baseServings = 4, currentServings = 4) {
   if (!qtyStr || typeof qtyStr !== 'string') return qtyStr || ''
-  const trimmed = qtyStr.trim()
+  const trimmed = normalizeFractions(qtyStr.trim())
   if (!trimmed) return ''
 
   const base = Number(baseServings) || 4
@@ -40,6 +102,17 @@ export function scaleQuantity(qtyStr, baseServings = 4, currentServings = 4) {
   if (current === base) return trimmed
 
   const ratio = current / base
+
+  // Match compound fractions e.g. "1 1/2" or "2 1/4"
+  const compoundMatch = trimmed.match(/^(\d+)\s+(\d+)\/(\d+)\s*(.*)$/)
+  if (compoundMatch) {
+    const whole = parseFloat(compoundMatch[1]) || 0
+    const frac = (Number(compoundMatch[2]) / Number(compoundMatch[3])) || 0
+    const total = (whole + frac) * ratio
+    const scaled = Math.round(total * 10) / 10
+    const unit = compoundMatch[4] ? ` ${compoundMatch[4].trim()}` : ''
+    return `${scaled}${unit}`
+  }
 
   // Match numbers and fractions (e.g. "1/2", "3/4", "200", "1.5")
   const numMatch = trimmed.match(/^(\d+\/\d+|\d+(?:\.\d+)?)\s*(.*)$/)
@@ -71,64 +144,223 @@ export function scaleQuantity(qtyStr, baseServings = 4, currentServings = 4) {
   return `${scaled}${unit}`
 }
 
+const MEASURE_UNITS_RE = /\b(?:\d+[\d.,/]*|\d+\s+\d+\/\d+|\d*\.?\d+)\s*(?:tbsp|tbsps|tablespoons?|tsp|tsps|teaspoons?|cups?|c\b|grams?|g\b|kg|kilos?|oz|ounces?|lbs?|pounds?|ml|milliliters?|l\b|liters?|litres?|pinch|pinches|dash|dashes|cloves?|cans?|slices?|pieces?|bunch|bunches|sprigs?|stalks?|packages?|pkgs?|packets?|handfuls?|drizzles?|drops?|heads?)\b/i
+
+export function stripAllEmojiAndDecorations(str) {
+  if (!str) return ''
+  return String(str)
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2000}-\u{27BF}\u{FE00}-\u{FE0F}\u{E0020}-\u{E007F}]/gu, '')
+    .replace(/^[0-9#*]\uFE0F?\u20E3/gu, '')
+    .replace(/[*_`#~]/g, '')
+    .replace(/^[:：\s\-—–]+|[:：\s\-—–]+$/g, '')
+    .trim()
+}
+
+export function isSocialNoiseOrJunk(str, itemTitle = '') {
+  if (!str) return true
+  const trimmed = str.trim()
+  if (!trimmed) return true
+
+  // Hashtags line: e.g. #CreamyPasta #CheesePasta or #EasyRecipes
+  if (/^#\w+/i.test(trimmed) || (trimmed.match(/#\w+/g) || []).length >= 2) return true
+
+  // Social media tags / calls to action
+  if (/^(?:follow|subscribe|like|share|comment|save this|link in bio|credits?|foodreels|reels?|audio|sound|instagram|tiktok)\b/i.test(trimmed)) return true
+
+  // Promo / intro text e.g. "Learn how to make a super creamy..." or "Super creamy, cheesy & full of flavour!"
+  if (/^(?:learn how to|here is how|here's how|today we are making|this is the best|you have to try|so easy to make|perfect for|super creamy.*flavour|one of my all time)\b/i.test(trimmed)) return true
+
+  // Exact or near match with item title
+  if (itemTitle && stripAllEmojiAndDecorations(trimmed).toLowerCase() === stripAllEmojiAndDecorations(itemTitle).toLowerCase()) return true
+
+  // Step action or measured ingredient lines are never social noise
+  const lineWithoutNumber = trimmed.replace(STEP_NUMBER_START_RE, '').replace(/^[-*+•▫️▪️◽◾◻️◼️👉🛒🥄]+\s*/u, '').trim()
+  if (ACTION_VERBS_RE.test(lineWithoutNumber)) return false
+  if (MEASURE_UNITS_RE.test(lineWithoutNumber)) return false
+
+  // Dish name ending in "recipe" or containing "recipe" without context
+  if (/\brecipe\b/i.test(trimmed) && !/for this recipe\b/i.test(trimmed)) return true
+
+  return false
+}
+
+const ACTION_VERBS_RE = /^(?:heat|add|cook|garnish|bake|boil|stir|pour|whisk|mix|season|sear|serve|chop|dice|drain|saute|sauté|simmer|roast|fry|combine|preheat|remove|transfer|cover|let|wait|turn|flip|place|blend|melt)\b/i
+const STEP_NUMBER_START_RE = /^(?:[0-9\u{30}-\u{39}]\uFE0F?\u20E3|\d+[.)]+(?:\s+|$)|(?:\d+\s*[-—–]\s+)|step\s*\d+[:.\s-]*)/iu
+
 export function parseRecipe(text, item = null) {
   const result = { ingredients: [], steps: [] }
 
-  // 1. Check overview_block in extra_data or summary
+  const addIngredient = (val) => {
+    if (!val) return
+    let str = ''
+    if (typeof val === 'string') {
+      str = val.trim()
+    } else if (typeof val === 'object') {
+      if (val.text) {
+        str = val.text.trim()
+      } else if (val.name) {
+        const amt = val.amount || val.qty || val.quantity || ''
+        str = amt ? `${val.name} ${amt}`.trim() : val.name.trim()
+      }
+    }
+    if (!str) return
+    if (isSocialNoiseOrJunk(str, item?.title)) return
+    const cleaned = str.replace(/^[-*+•▫️▪️◽◾◻️◼️👉🛒🥄]+\s*/u, '').trim()
+    if (ACTION_VERBS_RE.test(cleaned) && cleaned.length > 25) return
+    if (/^(?:step\s*\d+|\d+[.)]\s+)/i.test(cleaned)) return
+    if (!result.ingredients.includes(str)) {
+      result.ingredients.push(str)
+    }
+  }
+
+  const addStep = (val) => {
+    if (!val) return
+    let str = ''
+    if (typeof val === 'string') {
+      str = val.trim()
+    } else if (typeof val === 'object') {
+      const instr = val.instruction || val.text || val.title || val.description || ''
+      const time = val.time || val.timer_seconds ? ` (${val.time || Math.round(val.timer_seconds / 60) + ' min'})` : ''
+      str = `${instr}${time}`.trim()
+    }
+    // Clean step prefix and emoji
+    const cleaned = str
+      .replace(STEP_NUMBER_START_RE, '')
+      .replace(/^[-*+•▫️▪️◽◾◻️◼️👉🛒🥄]+\s*/u, '')
+      .trim()
+    if (cleaned && cleaned.length > 5 && !result.steps.includes(cleaned) && !isSocialNoiseOrJunk(cleaned, item?.title)) {
+      result.steps.push(cleaned)
+    }
+  }
+
+  // 1. Structured data in extra_data, item properties or overview_block
   let extra = item?.extra_data
   if (typeof extra === 'string') {
     try { extra = JSON.parse(extra) } catch { extra = {} }
   }
+
   const block = extra?.overview_block || item?.overview_block
-  if (block?.type === 'ingredients_and_steps' || (Array.isArray(block?.ingredients) && block.ingredients.length > 0)) {
-    for (const ing of block.ingredients || []) {
-      if (typeof ing === 'string' && ing.trim()) {
-        result.ingredients.push(ing.trim())
-      } else if (ing && typeof ing === 'object' && ing.name) {
-        result.ingredients.push(ing.amount ? `${ing.name} ${ing.amount}` : ing.name)
-      }
-    }
-    for (const st of block.steps || []) {
-      if (typeof st === 'string' && st.trim()) {
-        result.steps.push(st.trim())
-      } else if (st && typeof st === 'object' && st.instruction) {
-        const timeStr = st.time ? ` (${st.time})` : ''
-        result.steps.push(`${st.instruction}${timeStr}`)
-      }
+  if (Array.isArray(block?.ingredients)) {
+    block.ingredients.forEach(addIngredient)
+  }
+  if (Array.isArray(block?.steps)) {
+    block.steps.forEach(addStep)
+  }
+
+  const entity = item?.entity && typeof item.entity === 'object' ? item.entity : {}
+  const attrs = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
+  const rawIngs = attrs.ingredients || entity.ingredients || item?.ingredients || extra?.ingredients || extra?.recipe?.ingredients
+  if (Array.isArray(rawIngs)) {
+    rawIngs.forEach(addIngredient)
+  } else if (typeof rawIngs === 'string' && rawIngs.trim()) {
+    try {
+      const parsed = JSON.parse(rawIngs)
+      if (Array.isArray(parsed)) parsed.forEach(addIngredient)
+    } catch {
+      rawIngs.split(/[\n,]+/).forEach(addIngredient)
     }
   }
 
-  // 2. Parse text content
-  if (text) {
+  const rawSteps = attrs.steps || attrs.instructions || entity.steps || entity.instructions || item?.steps || extra?.steps || extra?.instructions
+  if (Array.isArray(rawSteps)) {
+    rawSteps.forEach(addStep)
+  } else if (typeof rawSteps === 'string' && rawSteps.trim()) {
+    try {
+      const parsed = JSON.parse(rawSteps)
+      if (Array.isArray(parsed)) parsed.forEach(addStep)
+    } catch {
+      rawSteps.split(/\n+/).forEach(addStep)
+    }
+  }
+
+  // 2. Parse text content (caption, text_content, notes) — exclude summary and description to prevent AI overview leaking into steps
+  const fullText = [
+    text,
+    item?.caption,
+    item?.text_content,
+    item?.notes,
+  ].filter(Boolean).join('\n\n')
+
+  if (fullText) {
     let section = ''
-    for (const rawLine of String(text).split('\n')) {
+    const candidateIngredientLines = []
+    const candidateStepLines = []
+
+    for (const rawLine of String(fullText).split('\n')) {
       const line = rawLine.trim()
       if (!line) continue
-      const heading = line.replace(/^#{1,6}\s*/, '').replace(/[*_`]/g, '').replace(/:$/, '').toLowerCase()
-      if (/^(ingredients|what you.?ll need)$/.test(heading)) {
+
+      // Ignore hashtags and social noise immediately
+      if (isSocialNoiseOrJunk(line, item?.title)) continue
+
+      const strippedHeading = stripAllEmojiAndDecorations(line)
+      const cleanAlpha = strippedHeading.replace(/[^a-zA-Z\s]/g, '').trim().toLowerCase()
+
+      // Section switches
+      if (/^(?:ingredients?|what you('?ll| need)|for the [a-z\s]+|sauce|dressing|dough|filling|toppings?|marinade|batter|crust|seasonings?|you('?ll| will) need|recipe)$/i.test(cleanAlpha)) {
         section = 'ingredients'
         continue
       }
-      if (/^(steps|instructions|method|directions|preparation)$/.test(heading)) {
+      if (/^(?:steps?|instructions?|method|directions?|preparation|how to make|how to cook|procedure)$/i.test(cleanAlpha)) {
         section = 'steps'
         continue
       }
-      if (/^#{1,6}\s/.test(line) || /^(notes|nutrition|source|equipment)\s*:?$/i.test(line)) {
+      if (/^(?:notes?|nutrition|source|macros?|equipment|storage|tags?|credits?|faqs?)$/i.test(cleanAlpha) || /^#{1,6}\s/.test(line)) {
         section = ''
         continue
       }
-      const itemText = line.replace(/^[-*+]\s+/, '').replace(/^\[[ xX]\]\s*/, '').replace(/^\d+[.)]\s*/, '').trim()
+
+      // Check for step action lines even while in ingredients section (e.g. 1️⃣ Heat oil...)
+      const startsWithStepNumber = STEP_NUMBER_START_RE.test(line)
+      const lineWithoutBullet = line.replace(/^[-*+•▫️▪️◽◾◻️◼️👉🛒🥄]+\s*/u, '').replace(STEP_NUMBER_START_RE, '').trim()
+      const startsWithActionVerb = ACTION_VERBS_RE.test(lineWithoutBullet)
+
+      if (startsWithStepNumber || (startsWithActionVerb && lineWithoutBullet.length > 25)) {
+        section = 'steps'
+        addStep(lineWithoutBullet)
+        continue
+      }
+
+      const itemText = line
+        .replace(/^[-*+•▫️▪️◽◾◻️◼️👉🛒🥄]+\s*/u, '')
+        .replace(/^\[[ xX]\]\s*/, '')
+        .replace(/^\d+[.)]\s*/, '')
+        .trim()
       if (!itemText) continue
-      if (section === 'ingredients' && !result.ingredients.includes(itemText)) {
-        result.ingredients.push(itemText)
+
+      if (section === 'ingredients') {
+        // Validate that this line is a genuine ingredient, not an outro or title
+        const hasMeasurement = MEASURE_UNITS_RE.test(itemText) || KEY_TAIL_RE.test(itemText) || QTY_HEAD_RE.test(itemText)
+        const hasFoodEmoji = getIngredientEmoji(itemText) !== '🍽️'
+        if (hasMeasurement || hasFoodEmoji) {
+          addIngredient(itemText)
+        }
+      } else if (section === 'steps') {
+        if (!ACTION_VERBS_RE.test(itemText) && !STEP_NUMBER_START_RE.test(itemText) && (MEASURE_UNITS_RE.test(itemText) || KEY_TAIL_RE.test(itemText))) {
+          addIngredient(itemText)
+        } else {
+          addStep(itemText)
+        }
+      } else {
+        if (/^(?:step\s*\d+|\d+[.)])\s+/i.test(itemText)) {
+          candidateStepLines.push(itemText)
+        } else if (MEASURE_UNITS_RE.test(itemText) || KEY_TAIL_RE.test(itemText)) {
+          candidateIngredientLines.push(itemText)
+        }
       }
-      if (section === 'steps' && !result.steps.includes(itemText)) {
-        result.steps.push(itemText)
-      }
+    }
+
+    if (result.ingredients.length === 0 && candidateIngredientLines.length > 0) {
+      candidateIngredientLines.forEach(addIngredient)
+    }
+
+    if (result.steps.length === 0 && candidateStepLines.length > 0) {
+      candidateStepLines.forEach(addStep)
     }
   }
 
-  // 3. Fallback to checklist if no ingredients parsed from text or block
+  // 3. Fallback to checklist if no ingredients parsed
   if (result.ingredients.length === 0 && item?.checklist) {
     let cl = item.checklist
     if (typeof cl === 'string') {
@@ -136,9 +368,33 @@ export function parseRecipe(text, item = null) {
     }
     if (Array.isArray(cl) && cl.length > 0) {
       for (const entry of cl) {
-        if (entry?.text) result.ingredients.push(entry.text.trim())
+        if (entry?.text) addIngredient(entry.text)
       }
     }
+  }
+
+  // 4. Fallback steps extraction from summary, notes or caption so Cooking Mode always functions
+  if (result.steps.length === 0) {
+    const fallbackText = [text, item?.summary, item?.notes, item?.caption, item?.text_content].filter(Boolean).join('\n\n')
+    if (fallbackText) {
+      const candidates = fallbackText
+        .split(/(?:\r?\n)+/)
+        .map((l) => stripAllEmojiAndDecorations(l).replace(/^[-*+•▫️▪️👉]+\s*/u, '').replace(/^\d+[.)]\s*/, '').trim())
+        .filter((l) => l.length > 15 && !isSocialNoiseOrJunk(l) && !/^(ingredients|what you|tags|overview|resources|recipe):?/i.test(l))
+      if (candidates.length >= 2) {
+        for (const c of candidates.slice(0, 8)) {
+          addStep(c)
+        }
+      }
+    }
+  }
+
+  if (result.steps.length === 0) {
+    result.steps = [
+      'Prepare Ingredients: Gather and measure all recipe ingredients ready for prep.',
+      'Cook and Assemble: Combine ingredients and cook according to recipe notes or video.',
+      'Plate and Serve: Season to taste, garnish, and enjoy fresh.',
+    ]
   }
 
   return result

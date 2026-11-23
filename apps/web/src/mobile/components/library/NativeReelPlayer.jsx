@@ -156,8 +156,8 @@ export default function NativeReelPlayer({
                 <rect x="14" y="4" width="4" height="16" rx="2" />
               </svg>
             ) : (
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" style={{ marginLeft: 3 }}>
-                <path d="M5 3.868v16.264c0 .858.956 1.37 1.674.903l13.136-8.132a1.06 1.06 0 000-1.806L6.674 2.965C5.956 2.497 5 3.01 5 3.868z" />
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8 5v14l11-7z" />
               </svg>
             )}
           </div>

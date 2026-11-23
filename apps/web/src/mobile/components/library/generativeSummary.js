@@ -10,12 +10,37 @@ export function parseStructuredSummary(item) {
   const rawCandidate = item.summary || item.notes || item.executive_summary || ''
   let parsed = null
 
-  // 1. Direct structured fields if already saved on item
-  const directItems = Array.isArray(item.items) ? item.items.filter(Boolean) : []
-  const directKeyPoints = Array.isArray(item.key_points)
-    ? item.key_points.filter(Boolean)
-    : (Array.isArray(item.keyPoints) ? item.keyPoints.filter(Boolean) : (Array.isArray(item.takeaways) ? item.takeaways.filter(Boolean) : []))
-  const directLayout = item.layout_type || item.layoutType || (directItems.length > 0 ? 'principles' : 'takeaways')
+  const parseArrayMaybe = (val) => {
+    if (Array.isArray(val)) return val.filter(Boolean)
+    if (typeof val === 'string' && val.trim().startsWith('[')) {
+      try {
+        const arr = JSON.parse(val)
+        if (Array.isArray(arr)) return arr.filter(Boolean)
+      } catch {}
+    }
+    return []
+  }
+
+  // 1. Direct structured fields if already saved on item (checking all root & extra_data variants)
+  const extra = item.extra_data && typeof item.extra_data === 'object' ? item.extra_data : {}
+  const overviewBlock = (extra.overview_block && typeof extra.overview_block === 'object')
+    ? extra.overview_block
+    : (item.overview_block && typeof item.overview_block === 'object' ? item.overview_block : {})
+
+  const directItems = parseArrayMaybe(item.items).length > 0
+    ? parseArrayMaybe(item.items)
+    : parseArrayMaybe(extra.items)
+
+  const directKeyPoints = (
+    parseArrayMaybe(item.key_points).length > 0 ? parseArrayMaybe(item.key_points) :
+    parseArrayMaybe(item.keyPoints).length > 0 ? parseArrayMaybe(item.keyPoints) :
+    parseArrayMaybe(item.takeaways).length > 0 ? parseArrayMaybe(item.takeaways) :
+    parseArrayMaybe(extra.key_points).length > 0 ? parseArrayMaybe(extra.key_points) :
+    parseArrayMaybe(extra.takeaways).length > 0 ? parseArrayMaybe(extra.takeaways) :
+    parseArrayMaybe(overviewBlock.takeaways).length > 0 ? parseArrayMaybe(overviewBlock.takeaways) :
+    []
+  )
+  const directLayout = item.layout_type || item.layoutType || extra.layout_type || (directItems.length > 0 ? 'principles' : 'takeaways')
 
   // 2. Parse raw or fenced JSON if leaked into summary string
   if (typeof rawCandidate === 'string' && (rawCandidate.trim().startsWith('{') || rawCandidate.includes('```'))) {
@@ -30,6 +55,57 @@ export function parseStructuredSummary(item) {
 
   // Extract fields from parsed JSON or direct fields
   let summary = parsed?.summary || parsed?.tldr || ''
+  let keyPoints = (parsed?.key_points && Array.isArray(parsed.key_points) && parsed.key_points.length > 0)
+    ? parsed.key_points.filter(Boolean)
+    : directKeyPoints
+
+  // Robustly extract bullet points from text if key_points not structured or if candidate contains them
+  if (typeof rawCandidate === 'string' && rawCandidate.trim()) {
+    // 1. Check for section headers with optional markdown markers (**, ###, etc.)
+    const headerSplit = rawCandidate.split(/(?:\n+|^)(?:#+\s*|\*{1,2}\s*)?(?:Practical Takeaways & Recommendations|Key Takeaways|Key Points|Takeaways|Comprehensive Analysis|Highlights|Core Points|Takeaway)(?:\*{1,2})?:?\s*/i)
+    if (headerSplit.length > 1) {
+      if (!summary) {
+        summary = headerSplit[0].replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
+      }
+      if (keyPoints.length === 0) {
+        const bulletSection = headerSplit.slice(1).join('\n')
+        const lines = bulletSection.split('\n')
+        const bullets = []
+        for (const l of lines) {
+          const trimmed = l.trim()
+          if (!trimmed) continue
+          if (/^[-*•]\s*|^\d+\.\s*/.test(trimmed)) {
+            bullets.push(trimmed.replace(/^[-*•]\s*|^\d+\.\s*/, '').trim())
+          } else if (trimmed.startsWith('**') && trimmed.endsWith('**')) {
+            continue
+          } else if (trimmed.length > 3) {
+            bullets.push(trimmed)
+          }
+        }
+        if (bullets.length > 0) {
+          keyPoints = bullets
+        }
+      }
+    }
+
+    // 2. If keyPoints is still empty, scan rawCandidate for any standalone bullet lists
+    if (keyPoints.length === 0) {
+      const allLines = rawCandidate.split('\n')
+      const standaloneBullets = []
+      for (const line of allLines) {
+        const trimmed = line.trim()
+        if (/^[-*•]\s+[A-Za-z0-9]/.test(trimmed)) {
+          standaloneBullets.push(trimmed.replace(/^[-*•]\s+/, '').trim())
+        } else if (/^\d+\.\s+[A-Za-z0-9]/.test(trimmed)) {
+          standaloneBullets.push(trimmed.replace(/^\d+\.\s+/, '').trim())
+        }
+      }
+      if (standaloneBullets.length > 0) {
+        keyPoints = standaloneBullets
+      }
+    }
+  }
+
   if (!summary && typeof rawCandidate === 'string') {
     // Strip JSON boilerplate if JSON parse failed
     if (rawCandidate.trim().startsWith('{')) {
@@ -40,12 +116,22 @@ export function parseStructuredSummary(item) {
         summary = rawCandidate.replace(/[{}"\\]/g, ' ').replace(/\s+/g, ' ').trim()
       }
     } else {
-      // Strip markdown header if present
+      // Strip markdown header and any trailing takeaways block
       summary = rawCandidate
         .replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '')
-        .split(/\n\n(?:Key Takeaways|Comprehensive Analysis|Takeaways):/i)[0]
+        .split(/\n+(?:#+\s*|\*{1,2}\s*)?(?:Practical Takeaways & Recommendations|Key Takeaways|Key Points|Takeaways|Comprehensive Analysis|Highlights)(?:\*{1,2})?:?\s*/i)[0]
         .trim()
     }
+  }
+
+  // Remove bullet points from summary narrative so they don't awkwardly repeat inside paragraph
+  if (summary && keyPoints.length > 0) {
+    const cleanLines = summary
+      .split('\n')
+      .filter((l) => !/^[-*•]\s+/.test(l.trim()))
+      .join('\n')
+      .trim()
+    if (cleanLines) summary = cleanLines
   }
 
   const items = (parsed?.items && Array.isArray(parsed.items) && parsed.items.length > 0)
@@ -57,27 +143,6 @@ export function parseStructuredSummary(item) {
     detail: it.detail || it.description || it.text || '',
     badge: it.badge || it.category || it.type || '',
   }))
-
-  let keyPoints = (parsed?.key_points && Array.isArray(parsed.key_points) && parsed.key_points.length > 0)
-    ? parsed.key_points.filter(Boolean)
-    : directKeyPoints
-
-  // Fallback: extract bullet points from text if key_points not structured
-  if (keyPoints.length === 0 && typeof rawCandidate === 'string') {
-    const parts = rawCandidate.split(/\n*(?:Key Takeaways|Key Points|Takeaways|Comprehensive Analysis):\s*/i)
-    if (parts.length > 1) {
-      const bulletSection = parts.slice(1).join('\n')
-      const lines = bulletSection.split('\n')
-      const bullets = lines
-        .map((l) => l.trim())
-        .filter((l) => /^[-*•]|\d+\./.test(l))
-        .map((l) => l.replace(/^[-*•]\s*|\d+\.\s*/, '').trim())
-        .filter(Boolean)
-      if (bullets.length > 0) {
-        keyPoints = bullets
-      }
-    }
-  }
 
   const layoutType = parsed?.layout_type || directLayout
 

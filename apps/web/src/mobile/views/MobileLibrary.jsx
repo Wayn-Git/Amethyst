@@ -47,6 +47,7 @@ import MultiSelectBar from '../components/library/MultiSelectBar.jsx'
 import SavingToast from '../components/library/SavingToast.jsx'
 import SavingBanners from '../components/library/SavingBanners.jsx'
 import GeminiHealthBanner from '../components/library/GeminiHealthBanner.jsx'
+import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 
 import './libraryList.css'
@@ -154,6 +155,8 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
       drive_sync_status: p.drive_sync_status || null,
       is_enriching: Boolean(p.is_enriching),
       is_deleting: Boolean(p.is_deleting),
+      is_favorite: Boolean(p.is_favorite || p.favorite),
+      favorite: Boolean(p.is_favorite || p.favorite),
     }
   }, [])
 
@@ -192,6 +195,8 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
           drive_sync_status: p.drive_sync_status || null,
           is_enriching: Boolean(p.is_enriching),
           is_deleting: Boolean(p.is_deleting),
+          is_favorite: Boolean(p.is_favorite || p.favorite),
+          favorite: Boolean(p.is_favorite || p.favorite),
         }))
         baseList = mergeOptimisticItems(mapped, baseList)
       }
@@ -199,6 +204,7 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     return baseList.filter((it) => !isTombstoned(it.id, it.url))
   })
   const [resumeItems, setResumeItems] = useState([])
+  const [reminderItem, setReminderItem] = useState(null)
   const [collections, setCollections] = useState(() => {
     const store = getStoredCollections()
     if (Array.isArray(store)) return store
@@ -348,16 +354,27 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     return () => clearInterval(timer)
   }, [])
 
+  // Central item update handler (syncs state and caches)
+  const handleItemUpdated = useCallback((idOrItem, maybePatch) => {
+    const updated = (maybePatch !== undefined && typeof idOrItem === 'number')
+      ? { id: idOrItem, ...maybePatch }
+      : (idOrItem?.detail || idOrItem)
+    if (!updated?.id) return
+    setItems((prev) => {
+      const next = prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+      persistCachedLibraryToDb(next).catch(() => {})
+      try {
+        safeStorage.setItem('amethyst.cached_library', JSON.stringify(next.slice(0, 100)))
+      } catch {}
+      return next
+    })
+  }, [])
+
   // Listen for global create, share, or item update events
   useEffect(() => {
     const handleOpenCreate = () => setCreateOpen(true)
     const handleShareReceived = (e) => {
       if (e.detail) setShareSheetData(e.detail)
-    }
-    const handleItemUpdated = (e) => {
-      const updatedItem = e.detail
-      if (!updatedItem?.id) return
-      setItems((prev) => prev.map((item) => (item.id === updatedItem.id ? { ...item, ...updatedItem } : item)))
     }
     const handleItemDeleted = (e) => {
       const deletedId = e.detail?.id != null ? String(e.detail.id) : null
@@ -425,14 +442,38 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
 
     // Type filter
     if (activeFilter !== 'all') {
-      list = list.filter((it) => it.kind === activeFilter)
+      const targetFilter = String(activeFilter).toLowerCase().replace(/s$/, '')
+      list = list.filter((it) => {
+        const kind = String(it.kind || it.mediaType || it.category || '').toLowerCase()
+        if (kind === targetFilter || kind === activeFilter) return true
+        const tagsStr = (Array.isArray(it.tags) ? it.tags.join(' ') : String(it.tags || '')).toLowerCase()
+        if ((targetFilter === 'movie' || targetFilter === 'cinema' || targetFilter === 'film') &&
+            (tagsStr.includes('cinema') || tagsStr.includes('film') || tagsStr.includes('movie') || kind.includes('movie'))) {
+          return true
+        }
+        if (targetFilter === 'recipe' && (tagsStr.includes('recipe') || tagsStr.includes('cooking') || tagsStr.includes('food') || kind === 'recipe')) {
+          return true
+        }
+        if (targetFilter === 'video' && (tagsStr.includes('video') || tagsStr.includes('reel') || tagsStr.includes('youtube') || kind === 'video')) {
+          return true
+        }
+        return false
+      })
     }
 
     // Tag filter
     if (selectedTag) {
+      const sTag = String(selectedTag).toLowerCase().replace(/^#/, '').trim()
       list = list.filter((it) => {
-        const tags = Array.isArray(it.tags) ? it.tags.join(' ') : String(it.tags || '')
-        return tags.toLowerCase().includes(selectedTag.toLowerCase())
+        const tags = Array.isArray(it.tags)
+          ? it.tags
+          : typeof it.tags === 'string'
+          ? it.tags.split(/[\s,]+/)
+          : []
+        return tags.some((t) => {
+          const clean = String(t).toLowerCase().replace(/^#/, '').trim()
+          return clean === sTag || clean.includes(sTag) || sTag.includes(clean)
+        })
       })
     }
 
@@ -573,12 +614,20 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
 
   const handleToggleFavorite = async (item) => {
     const nextFav = !(item.is_favorite || item.favorite)
-    setItems((prev) =>
-      prev.map((it) => (it.id === item.id ? { ...it, is_favorite: nextFav, favorite: nextFav } : it))
-    )
+    setItems((prev) => {
+      const next = prev.map((it) => (it.id === item.id ? { ...it, is_favorite: nextFav, favorite: nextFav } : it))
+      persistCachedLibraryToDb(next).catch(() => {})
+      try {
+        safeStorage.setItem('amethyst.cached_library', JSON.stringify(next.slice(0, 100)))
+      } catch {}
+      return next
+    })
     showToast(nextFav ? 'Added to favorites' : 'Removed from favorites')
     try {
       await api.updateLibraryItem(item.id, { is_favorite: nextFav, favorite: nextFav })
+      try {
+        updateSavedItemInDb(item.id, { is_favorite: nextFav, favorite: nextFav })
+      } catch {}
     } catch {
       showToast('Could not update favorite', 'error')
     }
@@ -725,10 +774,8 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
             </GlassIconButton>
 
             <GlassIconButton label="Sort and filter" width={46} height={46} onClick={() => setFilterOpen(true)}>
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
-                <circle cx="16" cy="7" r="2" />
-                <circle cx="8" cy="17" r="2" />
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
               </svg>
             </GlassIconButton>
 
@@ -1207,6 +1254,32 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
       <FilterSortSheet
         open={filterOpen}
         onClose={() => setFilterOpen(false)}
+        filters={{
+          types: activeFilter !== 'all' ? [activeFilter] : [],
+          tags: selectedTag ? [selectedTag] : [],
+          status: statusFilter !== 'all' ? statusFilter : '',
+          sort: sortOrder,
+        }}
+        onApply={(applied) => {
+          if (applied.types && applied.types.length > 0) {
+            setActiveFilter(applied.types[0])
+          } else {
+            setActiveFilter('all')
+          }
+          if (applied.tags && applied.tags.length > 0) {
+            setSelectedTag(applied.tags[0])
+          } else {
+            setSelectedTag(null)
+          }
+          if (applied.status) {
+            setStatusFilter(applied.status)
+          } else {
+            setStatusFilter('all')
+          }
+          if (applied.sort) {
+            setSortOrder(applied.sort)
+          }
+        }}
         activeType={activeFilter}
         onTypeChange={setActiveFilter}
         sortOrder={sortOrder}
@@ -1238,6 +1311,7 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
         }}
         onAddToCollection={(it) => setCollectionSheetItem(it)}
         onToggleFavorite={handleToggleFavorite}
+        onRemind={(it) => setReminderItem(it)}
         onEditTags={() => setTagManagerOpen(true)}
         onReEnrich={(it) => {
           showToast('Enriching item with AI…')
@@ -1258,6 +1332,14 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
           if (it.url) window.open(it.url, '_blank')
         }}
         onDelete={(it) => setDeleteModal({ open: true, item: it, count: 1 })}
+      />
+
+      <RecipeReminderSheet
+        open={Boolean(reminderItem)}
+        item={reminderItem}
+        onClose={() => setReminderItem(null)}
+        onSaved={handleItemUpdated}
+        showToast={showToast}
       />
 
       <ConfirmDeleteModal

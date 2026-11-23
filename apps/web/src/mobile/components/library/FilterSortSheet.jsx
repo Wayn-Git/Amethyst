@@ -39,6 +39,17 @@ export default function FilterSortSheet({
   const [availableTags, setAvailableTags] = useState([])
   const [resultCount, setResultCount] = useState(0)
 
+  // Sync state whenever sheet opens
+  useEffect(() => {
+    if (open) {
+      setSelectedTypes(new Set(filters.types || []))
+      setSavedRange(filters.savedRange || 'any')
+      setStatus(filters.status || '')
+      setSelectedTags(new Set(filters.tags || []))
+      setSort(filters.sort || 'newest')
+    }
+  }, [open, filters])
+
   // Load tags live
   useEffect(() => {
     if (!open) return

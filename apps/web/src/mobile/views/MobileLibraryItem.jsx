@@ -16,6 +16,7 @@ import LibraryTypeDetails from './LibraryTypeDetails.jsx'
 import ItemActionSheet from '../components/library/ItemActionSheet.jsx'
 import ConfirmDeleteModal from '../components/library/ConfirmDeleteModal.jsx'
 import SavingToast from '../components/library/SavingToast.jsx'
+import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 import { INK, MUTED } from '../components/library/tokens.js'
 
@@ -24,9 +25,11 @@ import './libraryItem.css'
 export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem }) {
   const [item, setItem] = useState(initialItem)
   const [resources, setResources] = useState(initialItem?.resources || [])
+  const [activeEntityScreen, setActiveEntityScreen] = useState(null)
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
+  const [reminderOpen, setReminderOpen] = useState(false)
   const [isEnriching, setIsEnriching] = useState(false)
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '' })
 
@@ -37,41 +40,183 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   // Load latest enriched item details & links if id exists
   useEffect(() => {
-    if (!initialItem?.id || initialItem.is_optimistic) return
+    if (!initialItem || initialItem.is_optimistic) return
     let cancelled = false
 
-    api.libraryItem(initialItem.id)
-      .then((fullItem) => {
-        if (cancelled || !fullItem) return
-        setItem(fullItem)
-        if (Array.isArray(fullItem.resources)) {
-          setResources(fullItem.resources)
+    const loadRemoteItem = async () => {
+      let fullItem = null
+      const isLocal = typeof initialItem.id === 'string' && initialItem.id.startsWith('local-')
+      const targetId = !isLocal ? initialItem.id : (initialItem.backend_id || initialItem.realId)
+
+      if (targetId && !String(targetId).startsWith('local-')) {
+        try {
+          fullItem = await api.libraryItem(targetId)
+        } catch {}
+      }
+
+      // If still not resolved and we have a url, search remote library by url
+      if (!fullItem && initialItem.url) {
+        try {
+          const searchRes = await api.library({ q: initialItem.url, limit: 10 })
+          const match = searchRes?.items?.find((i) =>
+            i.url === initialItem.url || (initialItem.canonicalUrl && i.url === initialItem.canonicalUrl)
+          )
+          if (match?.id) {
+            fullItem = await api.libraryItem(match.id)
+            if (fullItem?.id && isLocal) {
+              // Store backend_id on local storage item
+              try {
+                const saved = loadSavedItems()
+                const idx = saved.findIndex((s) => s.id === initialItem.id || s.url === initialItem.url)
+                if (idx >= 0) {
+                  saved[idx] = {
+                    ...saved[idx],
+                    backend_id: fullItem.id,
+                    entity: fullItem.entity || saved[idx].entity,
+                    category: fullItem.category || saved[idx].category,
+                  }
+                  persistSavedItems(saved)
+                }
+              } catch {}
+            }
+          }
+        } catch {}
+      }
+
+      if (cancelled || !fullItem) return
+
+      setItem((prev) => {
+        const resolvedKeyPoints = (Array.isArray(fullItem.key_points) && fullItem.key_points.length > 0)
+          ? fullItem.key_points
+          : (prev.key_points?.length ? prev.key_points : (prev.extra_data?.key_points?.length ? prev.extra_data.key_points : prev.takeaways))
+        const resolvedTakeaways = (Array.isArray(fullItem.takeaways) && fullItem.takeaways.length > 0)
+          ? fullItem.takeaways
+          : (prev.takeaways?.length ? prev.takeaways : (prev.extra_data?.takeaways?.length ? prev.extra_data.takeaways : resolvedKeyPoints))
+        const resolvedItems = (Array.isArray(fullItem.items) && fullItem.items.length > 0)
+          ? fullItem.items
+          : (prev.items?.length ? prev.items : (prev.extra_data?.items?.length ? prev.extra_data.items : []))
+        const resolvedSummary = (fullItem.summary && fullItem.summary.length > (prev.summary?.length || 0))
+          ? fullItem.summary
+          : (prev.summary || fullItem.summary || '')
+
+        return {
+          ...prev,
+          ...fullItem,
+          summary: resolvedSummary,
+          key_points: resolvedKeyPoints,
+          takeaways: resolvedTakeaways,
+          items: resolvedItems,
+          layout_type: fullItem.layout_type || prev.layout_type || (resolvedItems?.length ? 'principles' : 'takeaways'),
+          extra_data: {
+            ...(prev.extra_data || {}),
+            ...(fullItem.extra_data || {}),
+            key_points: resolvedKeyPoints,
+            takeaways: resolvedTakeaways,
+            items: resolvedItems,
+          },
         }
       })
-      .catch(() => {})
+      if (Array.isArray(fullItem.resources)) {
+        setResources(fullItem.resources)
+      }
+    }
+
+    loadRemoteItem()
 
     return () => {
       cancelled = true
     }
-  }, [initialItem?.id, initialItem?.is_optimistic])
+  }, [initialItem?.id, initialItem?.backend_id, initialItem?.url, initialItem?.is_optimistic])
 
   // Screen kind router
   const screen = useMemo(() => {
     return getLibraryDetailScreen(item, resources)
   }, [item, resources])
 
+  const handleNavigateToEntity = (found) => {
+    if (!found) return
+    let ent = found.entity || {}
+    if (typeof ent === 'string') {
+      try { ent = JSON.parse(ent) } catch {}
+    }
+    const isMovie = found.kind === 'movie' || ent.category === 'movie' || item.category === 'movie' || item.kind === 'movie'
+    const cleanMovieTitle = found.title || ent.title || item.title
+
+    const syntheticItem = {
+      ...item,
+      id: item.id,
+      realId: item.id,
+      synthetic: true,
+      title: cleanMovieTitle,
+      kind: isMovie ? 'movie' : (found.kind || 'movie'),
+      category: isMovie ? 'movie' : (found.kind || 'movie'),
+      url: found.url || item.url,
+      thumbnail_url: found.poster || ent.poster || item.thumbnail_url,
+      thumbnail: found.poster || ent.poster || item.thumbnail_url,
+      extra_data: {
+        ...(item.extra_data || {}),
+        trailers: ent.trailers || item.extra_data?.trailers,
+        where_to_watch: ent.where_to_watch || item.extra_data?.where_to_watch,
+        ratings: ent.ratings || item.extra_data?.ratings,
+        cast_crew: ent.cast_crew || item.extra_data?.cast_crew,
+        similar: ent.similar || item.extra_data?.similar,
+      },
+      entity: {
+        ...ent,
+        title: cleanMovieTitle,
+        poster: found.poster || ent.poster,
+        category: isMovie ? 'movie' : (found.kind || 'movie'),
+        synopsis: ent.synopsis || item.summary || item.notes || '',
+        actions: ent.actions || [],
+        attributes: ent.attributes || {},
+        trailers: ent.trailers || item.extra_data?.trailers,
+        where_to_watch: ent.where_to_watch || item.extra_data?.where_to_watch,
+        ratings: ent.ratings || item.extra_data?.ratings,
+        cast_crew: ent.cast_crew || item.extra_data?.cast_crew,
+        similar: ent.similar || item.extra_data?.similar,
+      },
+      savedFrom: item,
+      notes: item.notes || '',
+    }
+    setActiveEntityScreen({
+      screen: isMovie ? 'movie' : (found.kind || 'movie'),
+      item: syntheticItem,
+      parentItem: item,
+    })
+  }
+
   const isFavorite = item.is_favorite || item.favorite
 
   const handleUpdate = async (idOrPatch, maybePatch) => {
     const patch = maybePatch !== undefined ? maybePatch : idOrPatch
-    const targetId = maybePatch !== undefined ? idOrPatch : item.id
+    const targetId = (maybePatch !== undefined && typeof idOrPatch === 'number')
+      ? idOrPatch
+      : (activeEntityScreen?.parentItem?.id || item.id)
+
     setItem((prev) => ({ ...prev, ...patch }))
+    if (activeEntityScreen) {
+      setActiveEntityScreen((cur) => cur ? { ...cur, item: { ...cur.item, ...patch } } : cur)
+    }
+
+    // Always update local device storage immediately
     try {
-      await api.updateLibraryItem(targetId, patch)
-      window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...patch } }))
-    } catch (err) {
-      showToast('Could not save changes', 'error')
-      throw err
+      const saved = loadSavedItems()
+      const idx = saved.findIndex((i) => i.id === targetId || (item.url && i.url === item.url))
+      if (idx >= 0) {
+        saved[idx] = { ...saved[idx], ...patch }
+        persistSavedItems(saved)
+      }
+    } catch {}
+
+    window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...patch } }))
+
+    // Best-effort remote PC backend sync (non-blocking if offline)
+    if (targetId && !item.is_optimistic && !item.local_only) {
+      try {
+        await api.updateLibraryItem(targetId, patch)
+      } catch (err) {
+        console.warn('[MobileLibraryItem] PC update deferred/offline:', err.message)
+      }
     }
   }
 
@@ -264,7 +409,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           type="button"
           aria-label="Back"
           className="libi-glass"
-          onClick={onBack}
+          onClick={activeEntityScreen ? () => setActiveEntityScreen(null) : onBack}
           style={{
             width: 46,
             height: 46,
@@ -377,8 +522,8 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         }}
       >
         <LibraryTypeDetails
-          item={item}
-          screen={screen}
+          item={activeEntityScreen ? activeEntityScreen.item : item}
+          screen={activeEntityScreen ? activeEntityScreen.screen : screen}
           resources={resources}
           sourceText={item.text_content || item.notes || ''}
           isEnriching={isEnriching}
@@ -386,6 +531,8 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           onOpenLink={handleOpenLink}
           onReEnrich={handleReEnrich}
           showToast={showToast}
+          onNavigateToEntity={handleNavigateToEntity}
+          onBackToParent={() => setActiveEntityScreen(null)}
         />
       </main>
 
@@ -474,6 +621,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         onShare={handleShare}
         onAddToCollection={() => setCollectionSheetOpen(true)}
         onToggleFavorite={handleToggleFavorite}
+        onRemind={() => setReminderOpen(true)}
         onReEnrich={handleReEnrich}
         onOpenOriginal={() => handleOpenLink(item.url)}
         onOpenDrive={() => {
@@ -497,6 +645,14 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         open={collectionSheetOpen}
         item={item}
         onClose={() => setCollectionSheetOpen(false)}
+        showToast={showToast}
+      />
+
+      <RecipeReminderSheet
+        open={reminderOpen}
+        item={item}
+        onClose={() => setReminderOpen(false)}
+        onSaved={handleUpdate}
         showToast={showToast}
       />
 

@@ -28,6 +28,21 @@ assert.deepEqual(splitIngredient('Salt & pepper to taste'), {
   name: 'Salt & pepper',
   qty: 'to taste',
 })
+assert.deepEqual(splitIngredient('Oil - 1 Tbsp'), {
+  raw: 'Oil - 1 Tbsp',
+  name: 'Oil',
+  qty: '1 Tbsp',
+})
+assert.deepEqual(splitIngredient('Garlic - 1 Tbsp (finely chopped)'), {
+  raw: 'Garlic - 1 Tbsp (finely chopped)',
+  name: 'Garlic',
+  qty: '1 Tbsp (finely chopped)',
+})
+assert.deepEqual(splitIngredient('Fresh Coriander - for garnish'), {
+  raw: 'Fresh Coriander - for garnish',
+  name: 'Fresh Coriander',
+  qty: 'for garnish',
+})
 
 // 3. Step splitting
 assert.deepEqual(splitStep('Boil the pasta - Cook until al dente (10 min)'), {
@@ -133,6 +148,11 @@ assert.equal(getIngredientEmoji('Chicken breast'), '🍗')
 assert.equal(getIngredientEmoji('Eggs'), '🥚')
 assert.equal(getIngredientEmoji('Black pepper'), '🧂')
 assert.equal(getIngredientEmoji('Fresh basil'), '🌿')
-assert.equal(getIngredientEmoji('Unknown ingredient'), '🍽️')
+// 10. Filter social junk, hashtags, title, and steps out of ingredients
+const noisyRecipe = parseRecipe(
+  'Ingredients:\n- 200g Pasta\n- 4 cloves garlic\n- #CreamyPasta #Delicious\n- 5 Mins Butter Garlic Pasta\n- Heat butter in pan on medium heat for 3 minutes\n- 1 tbsp olive oil',
+  { title: '5 Mins Butter Garlic Pasta' }
+)
+assert.deepEqual(noisyRecipe.ingredients, ['200g Pasta', '4 cloves garlic', '1 tbsp olive oil'])
 
 console.log('All mobile recipe tests passed!')

@@ -79,12 +79,14 @@ export function parseInstagramEmbedHtml(html, shortcode) {
       }
     }
 
-    // Owner metadata (Zero CDN URL persistence for profilePic)
+    // Owner metadata
+    const profilePic = media.owner?.profile_pic_url || media.owner?.profilePic || null
     const owner = {
       id: media.owner?.id || null,
       username: media.owner?.username || null,
       fullName: media.owner?.full_name || null,
-      profilePic: null,
+      profilePic,
+      profile_pic_url: profilePic,
     }
 
     // Carousel children
@@ -122,6 +124,10 @@ export function parseInstagramEmbedHtml(html, shortcode) {
       isVideo,
       caption,
       owner,
+      authorAvatar: profilePic,
+      author_image: profilePic,
+      author_avatar: profilePic,
+      owner_profile_pic_url: profilePic,
       music,
       videoUrl: directVideoUrl,
       thumbnailUrl,
@@ -135,8 +141,11 @@ export function parseInstagramEmbedHtml(html, shortcode) {
   const captionMatch = html.match(/<div class="Caption"[^>]*>([\s\S]*?)<\/div>/i)
   const usernameMatch = html.match(/<a class="CaptionUsername"[^>]*>([^<]+)<\/a>/i)
   const imgMatch = html.match(/<img class="EmbeddedMediaImage"[^>]*src="([^"]+)"/i)
+  const avatarMatch = html.match(/<img[^>]+class=[\"\'][^\"\']*Avatar[^\"\']*[\"\'][^>]+src=[\"\']([^\"\']+)[\"\']/i) ||
+                      html.match(/(https:\/\/[^\"\'\s]+(?:profile_pic|s150x150)[^\"\'\s]*)/i)
+  const fallbackAvatar = avatarMatch ? avatarMatch[1].replace(/&amp;/g, '&') : null
 
-  if (captionMatch || usernameMatch || imgMatch) {
+  if (captionMatch || usernameMatch || imgMatch || fallbackAvatar) {
     const rawCaption = captionMatch ? captionMatch[1].replace(/<[^>]+>/g, '').trim() : ''
     return {
       status: 'ready_partial',
@@ -146,7 +155,13 @@ export function parseInstagramEmbedHtml(html, shortcode) {
       caption: rawCaption,
       owner: {
         username: usernameMatch ? usernameMatch[1].trim() : null,
+        profilePic: fallbackAvatar,
+        profile_pic_url: fallbackAvatar,
       },
+      authorAvatar: fallbackAvatar,
+      author_image: fallbackAvatar,
+      author_avatar: fallbackAvatar,
+      owner_profile_pic_url: fallbackAvatar,
       music: null,
       videoUrl: null,
       thumbnailUrl: imgMatch ? imgMatch[1].replace(/&amp;/g, '&') : null,
