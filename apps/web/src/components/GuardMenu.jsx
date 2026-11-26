@@ -1,84 +1,146 @@
 import { Button as HouseButton } from './ui/bento/index.jsx'
-import { useRef } from 'react'
-import { motion } from 'framer-motion'
+import { useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
 import Icon from './Icon.jsx'
 import { useDismiss } from '../hooks/useDismiss.js'
+import { REDUCED_MOTION } from '../motion.js'
 
-const PRIMARY_MODES = [
-  { id: 'read-only', icon: 'book', label: 'Read only', desc: 'Reads and plans. Makes no changes.' },
-  { id: 'guard', icon: 'shield', label: 'Guard', desc: 'Asks before risky actions.' },
-  { id: 'full-access', icon: 'check-circle', label: 'Full access', desc: 'Runs commands and edits without asking.' },
+const PERMISSION_OPTIONS = [
+  {
+    id: 'auto',
+    guard: 'guard-auto-edit',
+    mode: 'chat',
+    icon: 'dash',
+    label: 'Auto',
+    desc: 'Agent decides by itself',
+  },
+  {
+    id: 'manual',
+    guard: 'guard',
+    mode: 'chat',
+    icon: 'branch',
+    label: 'Manual',
+    desc: 'Always ask before making a change',
+  },
+  {
+    id: 'plan',
+    guard: null,
+    mode: 'plan',
+    icon: 'list-checks',
+    label: 'Plan mode',
+    desc: 'Create a plan before proceeding',
+  },
+  {
+    id: 'bypass',
+    guard: 'full-access',
+    mode: 'chat',
+    icon: 'shield-check',
+    label: 'Bypass all',
+    desc: 'Agent handles permission decisions',
+  },
 ]
 
-export default function GuardMenu({ guard, onChange, onClose, placement = 'down', ignore = '.composer-guard-pill, [data-guard-trigger]' }) {
+export function resolvePermissionId(guard, mode) {
+  if (mode === 'plan') return 'plan'
+  if (guard === 'full-access' || guard === 'full') return 'bypass'
+  if (guard === 'guard-auto-edit') return 'auto'
+  return 'manual'
+}
+
+export function resolvePermissionMeta(guard, mode) {
+  const id = resolvePermissionId(guard, mode)
+  return PERMISSION_OPTIONS.find((opt) => opt.id === id) || PERMISSION_OPTIONS[1]
+}
+
+export default function GuardMenu({
+  guard,
+  mode = 'chat',
+  onChange,
+  onModeChange,
+  onSelect,
+  onClose,
+  placement = 'up',
+  ignore = '.composer-perm-pill, .composer-guard-pill, [data-guard-trigger]',
+}) {
   const ref = useRef(null)
+  const [learnOpen, setLearnOpen] = useState(false)
   useDismiss(ref, true, { onAway: onClose, onEscape: onClose, ignore })
 
-  const isAutoEdit = guard === 'guard-auto-edit'
-  const currentBase = isAutoEdit ? 'guard' : guard
+  const activeId = resolvePermissionId(guard, mode)
 
-  const handleBaseSelect = (id) => {
-    if (id === 'guard' && isAutoEdit) {
-      onChange('guard-auto-edit')
+  const handleChoose = (opt) => {
+    if (onSelect) {
+      onSelect({ guard: opt.guard, mode: opt.mode })
     } else {
-      onChange(id)
+      if (opt.mode && onModeChange) onModeChange(opt.mode)
+      if (opt.guard && onChange) onChange(opt.guard)
     }
-    onClose()
-  }
-
-  const toggleAutoEdit = (e) => {
-    e.stopPropagation()
-    if (isAutoEdit) {
-      onChange('guard')
-    } else {
-      onChange('guard-auto-edit')
-    }
+    onClose?.()
   }
 
   return (
     <motion.div
       ref={ref}
       className={`guard-menu guard-menu--${placement}`}
-      initial={{ opacity: 0, y: placement === 'up' ? 6 : -6, scale: 0.98 }}
+      role="menu"
+      aria-label="Permissions"
+      initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: placement === 'up' ? 6 : -6, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: placement === 'up' ? 6 : -6, scale: 0.98 }}
-      transition={{ duration: 0.12, ease: [0.16, 1, 0.3, 1] }}
+      exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: placement === 'up' ? 4 : -4, scale: 0.96 }}
+      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.16, ease: [0.16, 1, 0.3, 1] }}
+      onPointerDown={(e) => e.stopPropagation()}
     >
-      <div className="guard-menu-head">Permission</div>
+      <div className="guard-menu-header">
+        <span className="guard-menu-title">Permissions</span>
+        <HouseButton
+          type="button"
+          className="guard-learn-btn"
+          onClick={() => setLearnOpen((v) => !v)}
+          aria-expanded={learnOpen}
+        >
+          {learnOpen ? 'Hide' : 'Learn more'}
+        </HouseButton>
+      </div>
+
+      <AnimatePresence initial={false}>
+        {learnOpen && (
+          <motion.div
+            initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: REDUCED_MOTION ? 0.01 : 0.14, ease: [0.16, 1, 0.3, 1] }}
+            className="guard-learn-panel"
+          >
+            <strong>Auto</strong> applies file edits while still asking before destructive commands.{' '}
+            <strong>Manual</strong> confirms every sensitive action.{' '}
+            <strong>Plan mode</strong> withholds writes until you approve a plan.{' '}
+            <strong>Bypass all</strong> runs tools without prompts.
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="guard-menu-list">
-        {PRIMARY_MODES.map((g) => {
-          const active = currentBase === g.id
+        {PERMISSION_OPTIONS.map((opt) => {
+          const active = activeId === opt.id
           return (
             <HouseButton
-              key={g.id}
+              key={opt.id}
               type="button"
-              className={`guard-item${active ? ' is-active' : ''}${g.id === 'full-access' ? ' guard-item--full' : ''}`}
-              onClick={() => handleBaseSelect(g.id)}
+              role="menuitemradio"
+              aria-checked={active}
+              className={`guard-item${active ? ' is-active' : ''}`}
+              onClick={() => handleChoose(opt)}
             >
               <span className="guard-item-icon">
-                <Icon name={g.icon} size={14} />
+                <Icon name={opt.icon} size={17} />
               </span>
               <span className="guard-item-text">
-                <span className="guard-item-label">{g.label}</span>
-                <span className="guard-item-desc">{g.desc}</span>
+                <span className="guard-item-label">{opt.label}</span>
+                <span className="guard-item-desc">{opt.desc}</span>
               </span>
-              {active && <Icon name="check" size={13} className="guard-check" />}
             </HouseButton>
           )
         })}
-      </div>
-
-      <div className="guard-menu-divider" />
-
-      <div className="guard-menu-toggle-row" onClick={toggleAutoEdit} role="button" tabIndex={0}>
-        <span className="guard-item-icon">
-          <Icon name="zap" size={14} />
-        </span>
-        <span className="guard-toggle-label">Auto-apply edits</span>
-        <span className={`guard-switch${isAutoEdit ? ' on' : ''}`}>
-          <span className="guard-switch-thumb" />
-        </span>
       </div>
     </motion.div>
   )

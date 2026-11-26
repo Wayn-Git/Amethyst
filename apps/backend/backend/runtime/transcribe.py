@@ -113,7 +113,11 @@ RATE_LIMIT_BACKOFF = 3.0  # seconds, doubled on each retry
 
 
 async def transcribe(
-    path: Path, *, language: str | None = None, timeout: float = DEFAULT_TIMEOUT
+    path: Path,
+    *,
+    language: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    min_chars: int = MIN_USEFUL_CHARS,
 ) -> Transcript:
     """What was actually said. Tries every configured Whisper provider in order.
 
@@ -143,7 +147,7 @@ async def transcribe(
         try:
             result = await _try_provider(
                 config, model, path.name, payload,
-                language=language, timeout=timeout,
+                language=language, timeout=timeout, min_chars=min_chars,
             )
             return result
         except TranscriptionUnavailable as exc:
@@ -178,6 +182,7 @@ async def _try_provider(
     *,
     language: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    min_chars: int = MIN_USEFUL_CHARS,
 ) -> Transcript:
     """One attempt against one provider, with retry on rate limits.
 
@@ -239,7 +244,7 @@ async def _try_provider(
 
         availability.record_success(config.name)
         text = _text_of(response)
-        if len(text.strip()) < MIN_USEFUL_CHARS:
+        if len(text.strip()) < min_chars:
             return Transcript("", config.name, model)
         return Transcript(text.strip(), config.name, model)
 

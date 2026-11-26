@@ -1866,30 +1866,68 @@ async def health() -> dict[str, Any]:
 
 
 @app.get("/api/git-status")
-async def git_status() -> dict[str, Any]:
-    """Git status for the current workspace."""
-    workspace = _mcp.get("workspace") or os.getcwd()
-    try:
+async def git_status(workspace: str | None = None) -> dict[str, Any]:
+    """Git status, active branch, and repo name for the current workspace."""
+    target_ws = (
+        str(Path(workspace).expanduser().resolve())
+        if workspace and workspace.strip()
+        else (_mcp.get("workspace") or os.getcwd())
+    )
+    repo_name = Path(target_ws).name or target_ws
+
+    async def _run_git(*args: str) -> tuple[int, str, str]:
         proc = await asyncio.create_subprocess_exec(
-            "git", "status", "--porcelain",
-            cwd=workspace,
+            "git",
+            *args,
+            cwd=target_ws,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await proc.communicate()
-        
-        if proc.returncode != 0:
-            return {"error": stderr.decode(), "path": workspace, "clean": True, "files": []}
-        
-        lines = stdout.decode().strip().split("\n") if stdout.decode().strip() else []
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
+
+    try:
+        rc_status, stdout, stderr = await _run_git("status", "--porcelain")
+        if rc_status != 0:
+            return {
+                "error": stderr.strip(),
+                "path": target_ws,
+                "repo_name": repo_name,
+                "branch": None,
+                "is_git": False,
+                "changed_files": 0,
+                "clean": True,
+                "files": [],
+            }
+
+        rc_branch, branch_out, _ = await _run_git("rev-parse", "--abbrev-ref", "HEAD")
+        branch = branch_out.strip() if rc_branch == 0 and branch_out.strip() else None
+
+        rc_root, root_out, _ = await _run_git("rev-parse", "--show-toplevel")
+        if rc_root == 0 and root_out.strip():
+            repo_name = Path(root_out.strip()).name or repo_name
+
+        lines = stdout.strip().split("\n") if stdout.strip() else []
         return {
-            "path": workspace,
+            "path": target_ws,
+            "repo_name": repo_name,
+            "branch": branch,
+            "is_git": True,
             "changed_files": len(lines),
             "files": lines[:50],
             "clean": len(lines) == 0,
         }
     except Exception as exc:
-        return {"error": str(exc), "path": workspace, "clean": True, "files": []}
+        return {
+            "error": str(exc),
+            "path": target_ws,
+            "repo_name": repo_name,
+            "branch": None,
+            "is_git": False,
+            "changed_files": 0,
+            "clean": True,
+            "files": [],
+        }
 
 
 # --- providers ---------------------------------------------------------------
@@ -3497,6 +3535,118 @@ def get_messages(conversation_id: str) -> list[dict[str, Any]]:
     ]
 
 
+@app.post("/api/conversations/{conversation_id}/compact")
+async def compact_conversation(conversation_id: str) -> dict[str, Any]:
+    """Summarize middle turns and prune large old tool outputs to free context."""
+    from backend.agent.context_compressor import (
+        ContextCompressor,
+        _build_static_fallback_summary,
+        _message_tokens,
+    )
+    from backend.agent.prompt import compact_consumed_tool_results
+    from backend.db.connection import get_connection
+
+    conv = ConversationRepository().get(conversation_id)
+    if conv is None:
+        raise HTTPException(404, "no such conversation")
+    if conversation_id in _active_turns:
+        raise HTTPException(409, "Cannot compact while a turn is running")
+
+    rows = MessageRepository().history(conversation_id)
+    if len(rows) <= 4:
+        tokens = sum(max(1, len((m.content or "")) // 4) for m in rows)
+        return {
+            "ok": True,
+            "compacted": False,
+            "reason": "Conversation is already compact.",
+            "before_tokens": tokens,
+            "after_tokens": tokens,
+            "saved_tokens": 0,
+            "message_count": len(rows),
+        }
+
+    wire: list[dict[str, Any]] = []
+    for m in rows:
+        item: dict[str, Any] = {"role": m.role, "content": m.content or ""}
+        if m.tool_calls:
+            item["tool_calls"] = m.tool_calls
+        if m.tool_call_id:
+            item["tool_call_id"] = m.tool_call_id
+        if m.tool_name:
+            item["name"] = m.tool_name
+        wire.append(item)
+
+    before_tokens = sum(_message_tokens(msg) for msg in wire)
+    compacted = compact_consumed_tool_results(wire)
+
+    if len(compacted) > 6:
+        compressor = ContextCompressor(
+            context_length=128000,
+            threshold_percent=0.01,
+        )
+        compressor.protect_first_n = 1
+        compressor.protect_last_n = 4
+        compressed = await asyncio.to_thread(compressor.compress, compacted)
+        # If conversation is under ContextCompressor's 10K tail floor, manual
+        # compaction still summarizes middle turns while keeping the latest turn.
+        if len(compressed) == len(compacted):
+            head_end = 1
+            tail_start = max(head_end + 3, len(compacted) - 4)
+            while tail_start < len(compacted) and compacted[tail_start].get("role") != "user":
+                tail_start += 1
+            if tail_start > head_end + 2 and tail_start < len(compacted):
+                middle = compacted[head_end:tail_start]
+                summary = await asyncio.to_thread(compressor._generate_summary, middle)
+                if not summary:
+                    summary = _build_static_fallback_summary(middle)
+                compressed = (
+                    compacted[:head_end]
+                    + [
+                        {
+                            "role": "user",
+                            "content": (
+                                "[Note: Some earlier conversation turns have been compacted "
+                                "to save context space. Here is a summary of what was discussed]\n\n"
+                                f"{summary}"
+                            ),
+                        },
+                        {
+                            "role": "assistant",
+                            "content": "I understand the conversation history and context from earlier turns. Continuing.",
+                        },
+                    ]
+                    + compacted[tail_start:]
+                )
+        compacted = compressed
+
+    after_tokens = sum(_message_tokens(msg) for msg in compacted)
+    changed = len(compacted) < len(wire) or after_tokens < before_tokens
+    if changed:
+        conn = get_connection()
+        with conn:
+            conn.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
+            repo = MessageRepository(conn)
+            for msg in compacted:
+                repo.append(
+                    conversation_id,
+                    str(msg.get("role") or "assistant"),
+                    msg.get("content"),
+                    tool_calls=msg.get("tool_calls"),
+                    tool_call_id=msg.get("tool_call_id"),
+                    tool_name=msg.get("name"),
+                )
+        ConversationRepository(conn).touch(conversation_id)
+
+    return {
+        "ok": True,
+        "compacted": changed,
+        "before_tokens": before_tokens,
+        "after_tokens": after_tokens,
+        "saved_tokens": max(0, before_tokens - after_tokens),
+        "message_count": len(compacted),
+    }
+
+
 class QuestionAnswers(BaseModel):
     answers: list[str]
 
@@ -4022,6 +4172,7 @@ class TurnRequest(BaseModel):
     client_tz_offset: int | None = None
     locale: str | None = None
     device_class: str | None = None
+    goal: str | None = None
 
 
 def _waiting_on(conversation_id: str) -> str | None:
@@ -4191,10 +4342,16 @@ async def run_turn(
             except (ValueError, TypeError):
                 pass
 
+            effective_message = (
+                f"[Turn Goal: {body.goal.strip()}]\n\n{body.message}"
+                if body.goal and body.goal.strip()
+                else body.message
+            )
+
             async for event in _with_heartbeats(
                 director.run(
                     conversation_id,
-                    body.message,
+                    effective_message,
                     cancel,
                     **run_kwargs,
                 )
@@ -7053,6 +7210,59 @@ async def upload_attachment(file: UploadFile) -> dict[str, Any]:
         "bytes": size,
         "content_type": file.content_type,
     }
+
+
+@app.get("/api/transcribe/status")
+def transcribe_status() -> dict[str, Any]:
+    """Whether a speech-to-text provider is configured."""
+    from backend.runtime.transcribe import resolve_transcriber
+
+    resolved = resolve_transcriber()
+    if not resolved:
+        return {"available": False, "provider": None, "model": None}
+    return {
+        "available": True,
+        "provider": resolved[0].name,
+        "model": resolved[1],
+    }
+
+
+@app.post("/api/transcribe")
+async def transcribe_audio(
+    file: UploadFile,
+    language: str | None = None,
+) -> dict[str, Any]:
+    """Transcribe an audio clip recorded in the composer via a configured Whisper provider."""
+    import tempfile
+    from backend.runtime.transcribe import (
+        MAX_UPLOAD_BYTES,
+        TranscriptionUnavailable,
+        transcribe,
+    )
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "Empty audio recording")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Audio recording exceeds 24MB limit")
+
+    suffix = Path(file.filename or "recording.webm").suffix or ".webm"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(data)
+            tmp_path = Path(tmp.name)
+        result = await transcribe(tmp_path, language=language, min_chars=1)
+        return {
+            "text": result.text,
+            "provider": result.provider,
+            "model": result.model,
+        }
+    except TranscriptionUnavailable as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 async def _index_attachment(target: Path, name: str) -> None:

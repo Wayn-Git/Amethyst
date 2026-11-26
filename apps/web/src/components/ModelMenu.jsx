@@ -1,15 +1,17 @@
-import { Button as HouseButton } from './ui/bento/index.jsx'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { Button as HouseButton, Input as HouseInput } from './ui/bento/index.jsx'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { AnimatePresence, motion } from 'framer-motion'
 import Icon from './Icon.jsx'
 import AiProviderIcon from './AiProviderIcon.jsx'
 import { useApp } from '../store.jsx'
 import { api } from '../api.js'
 import { useDismiss } from '../hooks/useDismiss.js'
 import { useMenuFit } from '../hooks/useMenuFit.js'
-import { FadeScrollArea, SmoothInput } from './ui/skiper/index.js'
+import { FadeScrollArea } from './ui/skiper/index.js'
 import { AsciiSkeleton } from 'ascii-reveal'
 import { safeStorage } from '../lib/storage.js'
+import { REDUCED_MOTION } from '../motion.js'
 
 const RECENT_MODELS_KEY = 'amethyst.recent-models'
 const RECENT_MODELS_LIMIT = 5
@@ -34,6 +36,42 @@ export function isModelFree(m, provider) {
   if (id.endsWith(':free') || id.includes(':free') || id.endsWith('-free')) return true
   if (provider === 'ollama') return true
   return false
+}
+
+const EFFORT_LABELS = {
+  none: 'None',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Very high',
+  max: 'Max',
+}
+
+function formatEffortLabel(level) {
+  if (!level || level === 'default') return 'High'
+  return EFFORT_LABELS[level] || (level.charAt(0).toUpperCase() + level.slice(1))
+}
+
+function formatProviderName(p) {
+  const map = {
+    openai: 'OpenAI',
+    anthropic: 'Anthropic',
+    google: 'Google',
+    gemini: 'Google',
+    openrouter: 'OpenRouter',
+    kilocode: 'Kilo Code',
+    'opencode-zen': 'OpenCode',
+    deepseek: 'DeepSeek',
+    groq: 'Groq',
+    cloudflare: 'Cloudflare',
+    ollama: 'Ollama',
+    mistral: 'Mistral',
+    moonshot: 'Moonshot',
+    minimax: 'MiniMax',
+    nvidia: 'NVIDIA',
+    nous: 'Nous',
+  }
+  return map[(p || '').toLowerCase()] || p
 }
 
 /* Fallback model definitions for providers that don't serve a live GET /models endpoint */
@@ -104,40 +142,226 @@ const FALLBACK_MODELS = {
   ],
 }
 
-function fmtContext(bytes) {
-  if (!bytes) return ''
-  const k = Math.round(bytes / 1024)
-  if (k >= 1000) return `${(k / 1000).toFixed(1).replace(/\.0$/, '')}M context`
-  return `${k}K context`
-}
-
 const _memoryModelMap = {}
+
+function EffortSliderFlyout({
+  anchorEl,
+  effort,
+  levels,
+  onEffortChange,
+  onClose,
+}) {
+  const flyoutRef = useRef(null)
+  const trackRef = useRef(null)
+  const [pos, setPos] = useState({ top: 0, left: 0, flipped: false })
+  const [dragging, setDragging] = useState(false)
+
+  const resolvedLevels = useMemo(() => {
+    const base = Array.isArray(levels) && levels.length > 0
+      ? levels
+      : ['low', 'medium', 'high', 'xhigh', 'max']
+    return base
+  }, [levels])
+
+  const activeIdx = Math.max(0, resolvedLevels.indexOf(effort))
+  const maxIdx = Math.max(1, resolvedLevels.length - 1)
+  const pct = resolvedLevels.length > 1 ? (activeIdx / maxIdx) * 100 : 100
+  // Keep thumb inside track padding (12px from edges)
+  const thumbLeftPct = 6 + (pct / 100) * 88
+
+  useLayoutEffect(() => {
+    if (!anchorEl) return
+    const updatePos = () => {
+      const rect = anchorEl.getBoundingClientRect()
+      const flyWidth = 244
+      const flyHeight = 104
+      const spaceRight = window.innerWidth - rect.right - 16
+      const flipped = spaceRight < flyWidth
+      const left = flipped
+        ? Math.max(12, rect.left - flyWidth - 10)
+        : Math.min(window.innerWidth - flyWidth - 12, rect.right + 10)
+      const top = Math.max(
+        12,
+        Math.min(window.innerHeight - flyHeight - 12, rect.top - 10)
+      )
+      setPos({ top, left, flipped })
+    }
+    updatePos()
+    window.addEventListener('resize', updatePos)
+    window.addEventListener('scroll', updatePos, true)
+    return () => {
+      window.removeEventListener('resize', updatePos)
+      window.removeEventListener('scroll', updatePos, true)
+    }
+  }, [anchorEl])
+
+  useDismiss(flyoutRef, true, {
+    onAway: onClose,
+    onEscape: onClose,
+    ignore: '[data-effort-pill]',
+  })
+
+  const pickAtClientX = useCallback((clientX) => {
+    const track = trackRef.current
+    if (!track || resolvedLevels.length === 0) return
+    const rect = track.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
+    const idx = Math.round(ratio * (resolvedLevels.length - 1))
+    const nextLevel = resolvedLevels[idx]
+    if (nextLevel && nextLevel !== effort) {
+      onEffortChange?.(nextLevel)
+    }
+  }, [resolvedLevels, effort, onEffortChange])
+
+  useEffect(() => {
+    if (!dragging) return
+    const onMove = (e) => pickAtClientX(e.clientX)
+    const onUp = () => setDragging(false)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+  }, [dragging, pickAtClientX])
+
+  if (!anchorEl) return null
+
+  return createPortal(
+    <motion.div
+      ref={flyoutRef}
+      data-effort-flyout="true"
+      className="effort-flyout"
+      style={{ top: pos.top, left: pos.left }}
+      initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, scale: 0.94, x: pos.flipped ? 8 : -8 }}
+      animate={{ opacity: 1, scale: 1, x: 0 }}
+      exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, scale: 0.94, x: pos.flipped ? 6 : -6 }}
+      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.16, ease: [0.16, 1, 0.3, 1] }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="effort-flyout-head">
+        <span className="effort-flyout-kicker">Effort</span>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.span
+            key={effort}
+            className="effort-flyout-val"
+            initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: 3, filter: 'blur(2px)' }}
+            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+            exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: -3, filter: 'blur(2px)' }}
+            transition={{ duration: REDUCED_MOTION ? 0.01 : 0.12 }}
+          >
+            {formatEffortLabel(effort)}
+          </motion.span>
+        </AnimatePresence>
+      </div>
+
+      <div className="effort-flyout-scale">
+        <span>Faster</span>
+        <span>Smarter</span>
+      </div>
+
+      <div
+        ref={trackRef}
+        className="effort-slider-track"
+        role="slider"
+        tabIndex={0}
+        aria-label="Reasoning effort"
+        aria-valuemin={0}
+        aria-valuemax={maxIdx}
+        aria-valuenow={activeIdx}
+        aria-valuetext={formatEffortLabel(effort)}
+        onPointerDown={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setDragging(true)
+          pickAtClientX(e.clientX)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            const next = resolvedLevels[Math.min(maxIdx, activeIdx + 1)]
+            if (next) onEffortChange?.(next)
+          } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+            e.preventDefault()
+            const prev = resolvedLevels[Math.max(0, activeIdx - 1)]
+            if (prev) onEffortChange?.(prev)
+          }
+        }}
+      >
+        <motion.div
+          className="effort-slider-fill"
+          animate={{ width: `${Math.max(10, thumbLeftPct + 4)}%` }}
+          transition={REDUCED_MOTION ? { duration: 0.01 } : { type: 'spring', stiffness: 460, damping: 34 }}
+        />
+
+        <div className="effort-slider-ticks">
+          {resolvedLevels.map((lvl, idx) => (
+            <span
+              key={lvl}
+              className={`effort-slider-tick${idx <= activeIdx ? ' is-covered' : ''}`}
+            />
+          ))}
+        </div>
+
+        <motion.div
+          className="effort-slider-thumb"
+          animate={{ left: `${thumbLeftPct}%` }}
+          transition={REDUCED_MOTION ? { duration: 0.01 } : { type: 'spring', stiffness: 520, damping: 34 }}
+        />
+      </div>
+    </motion.div>,
+    document.body
+  )
+}
 
 export default function ModelMenu({
   provider,
   model,
+  effort = 'high',
+  effortLevels,
+  supportsEffort = true,
+  onEffortChange,
   onChange,
   onClose,
-  placement = 'down',
-  ignore = '.composer-model-pill, .hero-composer-model-pill, .ldm-model-pill, .lib-model-select-btn, [data-model-trigger]',
+  placement = 'up',
+  ignore = '.composer-model-pill, .hero-composer-model-pill, .ldm-model-pill, .lib-model-select-btn, [data-model-trigger], [data-effort-flyout]',
 }) {
   const { health, toast } = useApp()
   const ref = useRef(null)
+  const searchInputRef = useRef(null)
+  const effortPillRef = useRef(null)
   const [selectedProvider, setSelectedProvider] = useState('all')
+  const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [modelMap, setModelMap] = useState(() => ({ ..._memoryModelMap }))
   const [loading, setLoading] = useState(() => Object.keys(_memoryModelMap).length === 0)
   const [recentModels, setRecentModels] = useState(readRecentModels)
-
+  const [effortFlyoutOpen, setEffortFlyoutOpen] = useState(false)
 
   const providers = health?.providers ?? []
   const defaults = health?.provider_defaults ?? {}
   const canRoute = health?.routing ?? false
 
-  useDismiss(ref, true, { onAway: onClose, onEscape: onClose, ignore })
+  useDismiss(ref, true, {
+    onAway: () => {
+      setEffortFlyoutOpen(false)
+      onClose?.()
+    },
+    onEscape: () => {
+      if (effortFlyoutOpen) setEffortFlyoutOpen(false)
+      else if (searchOpen) { setSearchOpen(false); setQuery('') }
+      else onClose?.()
+    },
+    ignore,
+  })
   useMenuFit(ref, [providers.length, selectedProvider, query, loading])
 
-  // Concurrently fetch models for all configured providers
+  useEffect(() => {
+    if (searchOpen) {
+      requestAnimationFrame(() => searchInputRef.current?.focus())
+    }
+  }, [searchOpen])
+
   useEffect(() => {
     let live = true
     setLoading(true)
@@ -168,7 +392,6 @@ export default function ModelMenu({
             }
           }
 
-          // If currently selected model is from this provider, ensure it's present
           if (p === provider && model) {
             const hasIt = (results[p] || []).some((m) => m.id === model)
             if (!hasIt) {
@@ -183,7 +406,6 @@ export default function ModelMenu({
         setModelMap((prev) => ({ ...prev, ...results }))
         setLoading(false)
       }
-
     }
 
     if (providers.length > 0) {
@@ -192,82 +414,32 @@ export default function ModelMenu({
       setLoading(false)
     }
 
-    return () => {
-      live = false
-    }
+    return () => { live = false }
   }, [providers, defaults, provider, model])
 
-  // Filter models by search query and active provider selection
-  const groupedModels = useMemo(() => {
+  const flatModels = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const groups = []
-
+    const items = []
     for (const p of providers) {
       if (selectedProvider !== 'all' && selectedProvider !== p) continue
-
       let pModels = modelMap[p] || FALLBACK_MODELS[p] || []
       if (pModels.length === 0 && defaults[p]) {
         pModels = [{ id: defaults[p], context_length: 131072 }]
       }
-
-      if (q) {
-        pModels = pModels.filter(
-          (m) => m.id.toLowerCase().includes(q) || p.toLowerCase().includes(q)
-        )
-      }
-
-      if (pModels.length > 0) {
-        const sorted = [...pModels].sort((a, b) => {
-          const aFree = isModelFree(a, p)
-          const bFree = isModelFree(b, p)
-          if (aFree && !bFree) return -1
-          if (!aFree && bFree) return 1
-          return 0
-        })
-        groups.push({ provider: p, models: sorted })
-      }
-    }
-
-    return groups
-  }, [providers, selectedProvider, modelMap, defaults, query])
-
-  const freeModels = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const list = []
-    const seen = new Set()
-
-    for (const p of providers) {
-      if (selectedProvider !== 'all' && selectedProvider !== p) continue
-
-      let pModels = modelMap[p] || FALLBACK_MODELS[p] || []
-      if (pModels.length === 0 && defaults[p]) {
-        pModels = [{ id: defaults[p], context_length: 131072 }]
-      }
-
       for (const m of pModels) {
-        if (isModelFree(m, p)) {
-          const key = `${p}:${m.id}`
-          if (!seen.has(key)) {
-            seen.add(key)
-            if (!q || m.id.toLowerCase().includes(q) || p.toLowerCase().includes(q)) {
-              list.push({ ...m, provider: p, free: true })
-            }
-          }
+        if (!q || m.id.toLowerCase().includes(q) || p.toLowerCase().includes(q) || formatProviderName(p).toLowerCase().includes(q)) {
+          items.push({ ...m, provider: p, free: isModelFree(m, p) })
         }
       }
     }
-
-    return list
+    return items
   }, [providers, selectedProvider, modelMap, defaults, query])
 
   const hasExactMatch = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return true
-    for (const g of groupedModels) {
-      if (g.models.some((m) => m.id.toLowerCase() === q)) return true
-    }
-    return false
-  }, [groupedModels, query])
+    return flatModels.some((m) => m.id.toLowerCase() === q)
+  }, [flatModels, query])
 
   useEffect(() => {
     if (provider && model) {
@@ -275,17 +447,6 @@ export default function ModelMenu({
       setRecentModels(readRecentModels())
     }
   }, [provider, model])
-
-  const recentAvailable = useMemo(() => {
-    let list = recentModels
-    if (list.length === 0 && provider && model) {
-      list = [{ provider, model }]
-    }
-    if (selectedProvider !== 'all') {
-      list = list.filter((item) => item.provider === selectedProvider)
-    }
-    return list.filter((item) => providers.length === 0 || providers.includes(item.provider))
-  }, [recentModels, providers, provider, model, selectedProvider])
 
   const selectModel = (selection) => {
     rememberModel(selection)
@@ -297,6 +458,7 @@ export default function ModelMenu({
     if (isGemini) {
       toast?.('Notice: Google Gemini is designated for Library synthesis. Kilo Code (Free) or OpenRouter recommended for chat.', 'warn')
     }
+    setEffortFlyoutOpen(false)
     onChange(selection)
     onClose()
   }
@@ -304,12 +466,7 @@ export default function ModelMenu({
   const handleSelectCustom = (customName) => {
     const clean = customName.trim()
     if (!clean) return
-    // If selected provider is not all, assign to that provider; else keep current provider
     const targetProvider = selectedProvider !== 'all' ? selectedProvider : (provider || providers[0] || 'cloudflare')
-    const isGemini = targetProvider === 'google' || clean.toLowerCase().includes('gemini')
-    if (isGemini) {
-      toast?.('Notice: Google Gemini is designated for Library synthesis. Kilo Code (Free) or OpenRouter recommended for chat.', 'warn')
-    }
     onChange({ provider: targetProvider, model: clean })
     onClose()
   }
@@ -318,293 +475,295 @@ export default function ModelMenu({
     <motion.div
       className={`model-menu-v2 model-menu-v2--${placement}`}
       ref={ref}
-      initial={{ opacity: 0, y: placement === 'up' ? 6 : -6, scale: 0.97 }}
+      initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: placement === 'up' ? 8 : -8, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: placement === 'up' ? 6 : -6, scale: 0.97 }}
-      transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+      exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: placement === 'up' ? 6 : -6, scale: 0.96 }}
+      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.16, ease: [0.16, 1, 0.3, 1] }}
+      onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Search bar at top */}
-      <div className="model-menu-search">
-        <Icon name="search" size={15} className="model-menu-search-icon" />
-        <SmoothInput
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search all models..."
-          inputClassName="model-menu-search-input"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && query.trim() && !hasExactMatch) {
-              handleSelectCustom(query)
-            }
-          }}
-          aria-label="Search all models"
-        />
+      {/* Left Provider Icon Rail */}
+      <div className="model-menu-sidebar" role="tablist" aria-label="Filter by provider">
+        <HouseButton
+          type="button"
+          className={`model-menu-sidebar-btn${selectedProvider === 'all' ? ' is-active' : ''}`}
+          onClick={() => { setSelectedProvider('all'); setEffortFlyoutOpen(false) }}
+          title="All providers"
+          aria-label="All providers"
+        >
+          <AiProviderIcon provider="all" size={16} />
+        </HouseButton>
+
+        {providers.map((p) => (
+          <HouseButton
+            key={p}
+            type="button"
+            className={`model-menu-sidebar-btn${selectedProvider === p ? ' is-active' : ''}`}
+            onClick={() => {
+              setSelectedProvider(selectedProvider === p ? 'all' : p)
+              setEffortFlyoutOpen(false)
+            }}
+            title={formatProviderName(p)}
+            aria-label={formatProviderName(p)}
+          >
+            <AiProviderIcon provider={p} size={17} />
+          </HouseButton>
+        ))}
       </div>
 
-      <div className="model-menu-body">
-        {/* Left Provider Sidebar (matching Screenshot 2) */}
-        <div className="model-menu-sidebar">
-          {/* 1. All Providers button (≡) */}
-          <HouseButton
-            type="button"
-            className={`model-menu-sidebar-btn${selectedProvider === 'all' ? ' is-active' : ''}`}
-            onClick={() => setSelectedProvider('all')}
-            title="All models"
-            aria-label="All models"
-          >
-            <AiProviderIcon provider="all" size={15} />
-          </HouseButton>
-
-          {/* 2. Provider brand icons */}
-          {providers.map((p) => (
-            <HouseButton
-              key={p}
-              type="button"
-              className={`model-menu-sidebar-btn${selectedProvider === p ? ' is-active' : ''}`}
-              onClick={() => setSelectedProvider(selectedProvider === p ? 'all' : p)}
-              title={p}
-              aria-label={p}
-            >
-              <AiProviderIcon provider={p} size={16} />
-            </HouseButton>
-          ))}
+      {/* Main Column */}
+      <div className="model-menu-main">
+        {/* Header: Models <-> Quick Search */}
+        <div className="model-menu-header">
+          <AnimatePresence mode="wait" initial={false}>
+            {searchOpen ? (
+              <motion.div
+                key="search-bar"
+                className="model-menu-search-inline"
+                initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, x: 6 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, x: -6 }}
+                transition={{ duration: REDUCED_MOTION ? 0.01 : 0.13 }}
+              >
+                <HouseInput
+                  ref={searchInputRef}
+                  type="text"
+                  className="model-menu-search-input"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search models"
+                  aria-label="Search models"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && query.trim() && !hasExactMatch) {
+                      handleSelectCustom(query)
+                    }
+                  }}
+                />
+                <HouseButton
+                  type="button"
+                  className="model-menu-search-clear"
+                  onClick={() => {
+                    if (query) setQuery('')
+                    else setSearchOpen(false)
+                  }}
+                  aria-label={query ? 'Clear search' : 'Close search'}
+                >
+                  <Icon name={query ? 'x' : 'search'} size={14} />
+                </HouseButton>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="header-bar"
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}
+                initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, x: 6 }}
+                transition={{ duration: REDUCED_MOTION ? 0.01 : 0.13 }}
+              >
+                <span className="model-menu-title">
+                  {selectedProvider === 'all' ? 'Models' : formatProviderName(selectedProvider)}
+                </span>
+                <HouseButton
+                  type="button"
+                  className="model-menu-quick-btn"
+                  onClick={() => setSearchOpen(true)}
+                >
+                  <span>Quick Search</span>
+                  <Icon name="search" size={14} />
+                </HouseButton>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
-        {/* Right Model List with Provider Groups (matching Screenshot 2) */}
-        <div className="model-menu-main">
-           <FadeScrollArea className="model-menu-list" fadeHeight={16}>
-            {loading && Object.keys(modelMap).length === 0 && (
-              <div className="model-menu-loading" style={{ padding: '16px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>Loading models…</span>
-                <AsciiSkeleton variant="scan" lines={3} widths={['80%', '65%', '90%']} />
-              </div>
-            )}
-
-            {groupedModels.length === 0 && !loading && (
-              <div className="model-menu-empty" style={{ padding: '24px 16px', textAlign: 'center' }}>
-                <div style={{ color: 'var(--text-dim)', fontSize: 13, marginBottom: 6 }}>
-                  {query ? 'No models match your search.' : 'No models connected.'}
-                </div>
-                {!query && (
-                  <div style={{ fontSize: 11.5, color: 'var(--text-subtle, #888)' }}>
-                    Add an API key in Settings &gt; Models to connect a provider.
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* 1. Pinned Free Models Section */}
-            {freeModels.length > 0 && (
-              <div className="model-menu-group model-menu-group--free">
-                <div className="model-menu-group-head">
-                  <span className="model-menu-group-name" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ok, #10b981)' }}>
-                    <Icon name="sparkle" size={13} />
-                    <span>Free Models</span>
-                  </span>
-                  <span
-                    className="model-menu-group-count"
-                    style={{
-                      background: 'rgba(16, 185, 129, 0.12)',
-                      color: 'var(--ok, #10b981)',
-                      padding: '1px 6px',
-                      borderRadius: 10,
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                    }}
-                  >
-                    {freeModels.length}
-                  </span>
-                </div>
-                {freeModels.map((m) => {
-                  const isSelected = m.id === model && m.provider === provider
-                  return (
-                    <HouseButton
-                      key={`free:${m.provider}:${m.id}`}
-                      type="button"
-                      className={`model-menu-item${isSelected ? ' is-active' : ''}`}
-                      onClick={() =>
-                        selectModel({
-                          provider: m.provider,
-                          model: m.id,
-                          capabilities: m.capabilities,
-                          context_length: m.context_length,
-                        })
-                      }
-                    >
-                      <span className="model-menu-item-icon">
-                        <AiProviderIcon model={m.id} provider={m.provider} size={16} />
-                      </span>
-                      <span className="model-menu-item-text">
-                        <span className="model-menu-item-name">{m.id}</span>
-                        <span className="model-menu-item-meta">
-                          {fmtContext(m.context_length)}
-                          <span
-                            style={{
-                              marginLeft: 6,
-                              padding: '1px 5px',
-                              borderRadius: 4,
-                              fontSize: 9.5,
-                              fontWeight: 700,
-                              background: 'rgba(16, 185, 129, 0.15)',
-                              color: 'var(--ok, #059669)',
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.04em',
-                            }}
-                          >
-                            Free
-                          </span>
-                          <span style={{ marginLeft: 6, opacity: 0.8 }}>· {m.provider}</span>
-                        </span>
-                      </span>
-                      {isSelected && (
-                        <Icon name="check" size={15} className="model-menu-check" />
-                      )}
-                    </HouseButton>
-                  )
-                })}
-              </div>
-            )}
-
-            {/* 2. Recent Models Section */}
-            {!query.trim() && recentAvailable.length > 0 && (
-              <div className="model-menu-group model-menu-group--recent">
-                <div className="model-menu-group-head">
-                  <span className="model-menu-group-name">Recent</span>
-                  <span className="model-menu-group-count">{recentAvailable.length}</span>
-                </div>
-                {recentAvailable.map((recent) => (
-                  <HouseButton
-                    key={`recent:${recent.provider}:${recent.model}`}
-                    type="button"
-                    className={`model-menu-item${recent.provider === provider && recent.model === model ? ' is-active' : ''}`}
-                    onClick={() => selectModel({ provider: recent.provider, model: recent.model })}
-                  >
-                    <span className="model-menu-item-icon"><AiProviderIcon model={recent.model} provider={recent.provider} size={16} /></span>
-                    <span className="model-menu-item-text">
-                      <span className="model-menu-item-name">{recent.model}</span>
-                      <span className="model-menu-item-meta">{recent.provider}</span>
-                    </span>
-                    {recent.provider === provider && recent.model === model && <Icon name="check" size={15} className="model-menu-check" />}
-                  </HouseButton>
-                ))}
-              </div>
-            )}
-
-            {/* 3. Provider Groups */}
-            {groupedModels.map((group) => (
-              <div key={group.provider} className="model-menu-group">
-                <div className="model-menu-group-head">
-                  <span className="model-menu-group-name">
-                    {group.provider}
-                  </span>
-                  <span className="model-menu-group-count">{group.models.length}</span>
-                </div>
-
-                {group.models.map((m) => {
-                  const isSelected = m.id === model && group.provider === provider
-                  const isFree = isModelFree(m, group.provider)
-                  return (
-                    <HouseButton
-                      key={m.id}
-                      type="button"
-                      className={`model-menu-item${isSelected ? ' is-active' : ''}`}
-                      onClick={() => selectModel({ provider: group.provider, model: m.id, capabilities: m.capabilities, context_length: m.context_length })}
-                    >
-                      <span className="model-menu-item-icon">
-                        <AiProviderIcon model={m.id} provider={group.provider} size={16} />
-                      </span>
-                      <span className="model-menu-item-text">
-                        <span className="model-menu-item-name">{m.id}</span>
-                        <span className="model-menu-item-meta">
-                          {fmtContext(m.context_length)}
-                          {isFree && (
-                            <span
-                              style={{
-                                marginLeft: 6,
-                                padding: '1px 5px',
-                                borderRadius: 4,
-                                fontSize: 9.5,
-                                fontWeight: 700,
-                                background: 'rgba(16, 185, 129, 0.15)',
-                                color: 'var(--ok, #059669)',
-                                textTransform: 'uppercase',
-                                letterSpacing: '0.04em',
-                              }}
-                            >
-                              Free
-                            </span>
-                          )}
-                          {(group.provider === 'google' || m.id.toLowerCase().includes('gemini')) && (
-                            <span
-                              style={{
-                                marginLeft: 6,
-                                padding: '1px 5px',
-                                borderRadius: 4,
-                                fontSize: 9.5,
-                                fontWeight: 600,
-                                background: 'rgba(59, 130, 246, 0.12)',
-                                color: 'var(--accent, #3b82f6)',
-                                letterSpacing: '0.02em',
-                              }}
-                            >
-                              Library
-                            </span>
-                          )}
-                        </span>
-                      </span>
-                      {isSelected && (
-                        <Icon name="check" size={15} className="model-menu-check" />
-                      )}
-                    </HouseButton>
-                  )
-                })}
-              </div>
-            ))}
-
-            {/* Custom model prompt if query has no exact match */}
-            {query.trim() && !hasExactMatch && (
-              <HouseButton
-                type="button"
-                className="model-menu-item model-menu-item--custom"
-                onClick={() => handleSelectCustom(query)}
-              >
-                <span className="model-menu-item-icon">
-                  <Icon name="plus" size={14} />
-                </span>
-                <span className="model-menu-item-text">
-                  <span className="model-menu-item-name">Use custom: {query.trim()}</span>
-                  <span className="model-menu-item-meta">Press Enter to select</span>
-                </span>
-              </HouseButton>
-            )}
-          </FadeScrollArea>
-
-          {/* Pinned Auto option at the bottom (matching Screenshot 2) */}
-          {canRoute && (
-            <div className="model-menu-auto-row">
-              <HouseButton
-                type="button"
-                className={`model-menu-item model-menu-item--auto${provider === 'auto' ? ' is-active' : ''}`}
-                onClick={() => {
-                  onChange({ provider: 'auto', model: '', capabilities: null })
-                  onClose()
-                }}
-              >
-                <span className="model-menu-item-icon model-menu-item-icon--auto">
-                  <AiProviderIcon provider="auto" size={16} />
-                </span>
-                <span className="model-menu-item-text">
-                  <span className="model-menu-item-name">Auto</span>
-                  <span className="model-menu-item-meta">Let Amethyst choose for each message</span>
-                </span>
-                {provider === 'auto' && (
-                  <Icon name="check" size={15} className="model-menu-check" />
-                )}
-              </HouseButton>
+        <FadeScrollArea className="model-menu-list" fadeHeight={14}>
+          {loading && Object.keys(modelMap).length === 0 && (
+            <div className="model-menu-loading" style={{ padding: '14px 8px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <AsciiSkeleton variant="scan" lines={3} widths={['80%', '65%', '90%']} />
             </div>
           )}
-        </div>
+
+          {flatModels.length === 0 && !loading && (
+            <div className="model-menu-empty-state">
+              {query ? 'No models match' : 'No models connected.'}
+            </div>
+          )}
+
+          {/* Optional compact Recent hint if not searching and all providers shown */}
+          {!query.trim() && selectedProvider === 'all' && recentModels.length > 0 && flatModels.length > 8 && (
+            <div className="model-menu-group">
+              <div className="model-menu-group-head">
+                <span className="model-menu-group-name">Recent</span>
+              </div>
+              {recentModels
+                .filter((r) => providers.length === 0 || providers.includes(r.provider))
+                .slice(0, 2)
+                .map((recent) => {
+                  const isSelected = recent.provider === provider && recent.model === model
+                  const shortName = recent.model.split('/').pop()
+                  return (
+                    <div key={`recent:${recent.provider}:${recent.model}`} className="model-menu-row-wrap">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        className={`model-menu-item${isSelected ? ' is-active' : ''}`}
+                        onClick={() => selectModel({ provider: recent.provider, model: recent.model })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            selectModel({ provider: recent.provider, model: recent.model })
+                          }
+                        }}
+                      >
+                        <span className="model-menu-item-icon">
+                          <AiProviderIcon model={recent.model} provider={recent.provider} size={16} />
+                        </span>
+                        <span className="model-menu-item-main">
+                          <span className="model-menu-item-name">{shortName}</span>
+                          <span className="model-menu-item-provider">{formatProviderName(recent.provider)}</span>
+                        </span>
+                        {isSelected && supportsEffort && onEffortChange && (
+                          <HouseButton
+                            ref={effortPillRef}
+                            type="button"
+                            data-effort-pill="true"
+                            className={`model-effort-pill${effortFlyoutOpen ? ' is-open' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setEffortFlyoutOpen((o) => !o)
+                            }}
+                          >
+                            <span>{formatEffortLabel(effort)}</span>
+                            <Icon name="chevron" size={9} />
+                          </HouseButton>
+                        )}
+                        <span className={`model-radio-dot${isSelected ? ' is-selected' : ''}`} aria-hidden="true">
+                          {isSelected && <span className="model-radio-dot-inner" />}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })}
+            </div>
+          )}
+
+          {/* Model Rows */}
+          {flatModels.map((m) => {
+            const isSelected = m.id === model && m.provider === provider
+            const shortName = m.id.split('/').pop()
+            return (
+              <div key={`${m.provider}:${m.id}`} className="model-menu-row-wrap">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className={`model-menu-item${isSelected ? ' is-active' : ''}`}
+                  onClick={() =>
+                    selectModel({
+                      provider: m.provider,
+                      model: m.id,
+                      capabilities: m.capabilities,
+                      context_length: m.context_length,
+                    })
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      selectModel({
+                        provider: m.provider,
+                        model: m.id,
+                        capabilities: m.capabilities,
+                        context_length: m.context_length,
+                      })
+                    }
+                  }}
+                  title={m.id}
+                >
+                  <span className="model-menu-item-icon">
+                    <AiProviderIcon model={m.id} provider={m.provider} size={16} />
+                  </span>
+                  <span className="model-menu-item-main">
+                    <span className="model-menu-item-name">{shortName}</span>
+                    {selectedProvider === 'all' && (
+                      <span className="model-menu-item-provider">{formatProviderName(m.provider)}</span>
+                    )}
+                    {m.free && <span className="model-menu-free-badge">Free</span>}
+                  </span>
+
+                  {isSelected && supportsEffort && onEffortChange && (
+                    <HouseButton
+                      ref={effortPillRef}
+                      type="button"
+                      data-effort-pill="true"
+                      className={`model-effort-pill${effortFlyoutOpen ? ' is-open' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setEffortFlyoutOpen((o) => !o)
+                      }}
+                    >
+                      <span>{formatEffortLabel(effort)}</span>
+                      <Icon name="chevron" size={9} />
+                    </HouseButton>
+                  )}
+
+                  <span className={`model-radio-dot${isSelected ? ' is-selected' : ''}`} aria-hidden="true">
+                    {isSelected && <span className="model-radio-dot-inner" />}
+                  </span>
+                </div>
+              </div>
+            )
+          })}
+
+          {query.trim() && !hasExactMatch && (
+            <HouseButton
+              type="button"
+              className="model-menu-item"
+              onClick={() => handleSelectCustom(query)}
+            >
+              <span className="model-menu-item-icon"><Icon name="plus" size={15} /></span>
+              <span className="model-menu-item-main">
+                <span className="model-menu-item-name">Use &ldquo;{query.trim()}&rdquo;</span>
+              </span>
+            </HouseButton>
+          )}
+        </FadeScrollArea>
+
+        {canRoute && (
+          <div className="model-menu-auto-row">
+            <HouseButton
+              type="button"
+              className={`model-menu-item${provider === 'auto' ? ' is-active' : ''}`}
+              onClick={() => {
+                setEffortFlyoutOpen(false)
+                onChange({ provider: 'auto', model: '', capabilities: null })
+                onClose()
+              }}
+            >
+              <span className="model-menu-item-icon">
+                <AiProviderIcon provider="auto" size={16} />
+              </span>
+              <span className="model-menu-item-main">
+                <span className="model-menu-item-name">Auto</span>
+                <span className="model-menu-item-provider">Smart routing</span>
+              </span>
+              <span className={`model-radio-dot${provider === 'auto' ? ' is-selected' : ''}`} aria-hidden="true">
+                {provider === 'auto' && <span className="model-radio-dot-inner" />}
+              </span>
+            </HouseButton>
+          </div>
+        )}
       </div>
+
+      {/* Effort Slider Flyout */}
+      <AnimatePresence>
+        {effortFlyoutOpen && effortPillRef.current && (
+          <EffortSliderFlyout
+            anchorEl={effortPillRef.current}
+            effort={effort}
+            levels={effortLevels}
+            onEffortChange={onEffortChange}
+            onClose={() => setEffortFlyoutOpen(false)}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   )
 }

@@ -24,7 +24,7 @@ export function getApiOrigin() {
     const pcHost = safeStorage.getItem('amethyst.pc_host')
     if (pcHost) {
       const u = pcHost.replace(/\/+$/, '')
-      if (u && !u.includes('localhost') && !u.includes('127.0.0.1')) {
+      if (u && (!u.includes('localhost') && !u.includes('127.0.0.1') || isNativeMobile())) {
         return u
       }
     }
@@ -208,6 +208,21 @@ async function ping(timeout) {
     const type = res.headers.get('content-type') || ''
     return type.includes('json')
   } catch {
+    if (isNativeMobile()) {
+      try {
+        const adbStop = new AbortController()
+        const adbTimer = setTimeout(() => adbStop.abort(), 1000)
+        const adbRes = await fetch('http://127.0.0.1:8000/api/ping', {
+          headers: getAuthHeaders(),
+          signal: adbStop.signal,
+          cache: 'no-store',
+        }).finally(() => clearTimeout(adbTimer))
+        if (adbRes && adbRes.ok && (adbRes.headers.get('content-type') || '').includes('json')) {
+          safeStorage.setItem('amethyst.pc_host', 'http://127.0.0.1:8000')
+          return true
+        }
+      } catch {}
+    }
     return false
   } finally {
     clearTimeout(timer)
@@ -667,7 +682,10 @@ export const api = {
   },
   branchConversation: (conversationId, fromMessageId = null, title = null) =>
     j(`/conversations/${conversationId}/branch`, json('POST', { from_message_id: fromMessageId, title })),
-  gitStatus: () => j('/git-status'),
+  compactConversation: (conversationId) =>
+    j(`/conversations/${conversationId}/compact`, json('POST', {})),
+  gitStatus: (workspace = '') =>
+    j(`/git-status${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`),
   pinMessage: (id, messageId, pinned) =>
     j(`/conversations/${id}/messages/${messageId}/pin`, json('POST', { pinned })),
   // Pinning the conversation, not an answer inside it: what the sidebar's star
@@ -692,7 +710,7 @@ export const api = {
   // every later turn, and the server had no idea the mode existed.
   // Client session signals: coarse, local-derived, allowlisted server-side.
   // IANA tz + locale + desktop/mobile only. No geo, no UA, no hostname.
-  turn: async ({ conversationId, message, workspace, mode, attachments, guard, effort, variant, model, depth, onEvent, signal }) => {
+  turn: async ({ conversationId, message, workspace, mode, attachments, guard, effort, variant, model, depth, goal, onEvent, signal }) => {
     let clientCtx = {}
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null
@@ -734,6 +752,7 @@ export const api = {
           variant: variant || null,
           model: model || null,
           depth: depth || null,
+          goal: goal || null,
           ...clientCtx,
         }),
         signal,
@@ -920,11 +939,51 @@ export const api = {
   deleteTask: (id) => j(`/tasks/${id}`, json('DELETE')),
 
   // A browser cannot hand the agent a path, so the file is uploaded first and
-  // the message carries where it landed.
-  upload: async (file) => {
+  // the message carries where it landed. Supports real XHR upload progress.
+  upload: (file, onProgress) => {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetch(`${getBase()}/attachments`, {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `${getBase()}/attachments`)
+      const headers = getAuthHeaders()
+      for (const [k, v] of Object.entries(headers)) {
+        xhr.setRequestHeader(k, v)
+      }
+      if (xhr.upload && onProgress) {
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable && e.total > 0) {
+            onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)))
+          }
+        }
+      }
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100)
+          try {
+            resolve(JSON.parse(xhr.responseText))
+          } catch {
+            reject(new Error('Invalid upload response'))
+          }
+        } else {
+          let detail = xhr.statusText
+          try {
+            detail = JSON.parse(xhr.responseText).detail || detail
+          } catch { /* keep statusText */ }
+          reject(new Error(`${xhr.status}: ${detail}`))
+        }
+      }
+      xhr.onerror = () => reject(new Error('Network error during upload'))
+      xhr.send(form)
+    })
+  },
+
+  transcribeStatus: () => j('/transcribe/status'),
+  transcribe: async (audioBlob, filename = 'voice.webm', language = '') => {
+    const form = new FormData()
+    form.append('file', audioBlob, filename)
+    const qs = language ? `?language=${encodeURIComponent(language)}` : ''
+    const res = await fetch(`${getBase()}/transcribe${qs}`, {
       method: 'POST',
       headers: getAuthHeaders(),
       body: form,
@@ -932,7 +991,7 @@ export const api = {
     if (!res.ok) {
       let detail = res.statusText
       try { detail = (await res.json()).detail || detail } catch { /* keep statusText */ }
-      throw new Error(`${res.status}: ${detail}`)
+      throw new Error(detail || 'Transcription failed')
     }
     return res.json()
   },

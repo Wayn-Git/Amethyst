@@ -18,9 +18,10 @@ import TurnRail from '../components/TurnRail.jsx'
 import { SmoothTextarea, FadeScrollArea } from '../components/ui/skiper/index.js'
 import PlusMenu from '../components/PlusMenu.jsx'
 import ModelMenu from '../components/ModelMenu.jsx'
-import EffortMenu from '../components/EffortMenu.jsx'
 import ContextPopover from '../components/ContextPopover.jsx'
-import GuardMenu from '../components/GuardMenu.jsx'
+import GuardMenu, { resolvePermissionMeta } from '../components/GuardMenu.jsx'
+import ComposerStatusStrip from '../components/composer/ComposerStatusStrip.jsx'
+import '../components/composer/Composer.css'
 import MatrixLoader from '../components/MatrixLoader.jsx'
 import { LoaderIcon } from '../components/LoaderIcon.jsx'
 import { ModelRateLimitCard } from '../components/ui/apple/ModelRateLimitCard.jsx'
@@ -37,7 +38,7 @@ import AiProviderIcon from '../components/AiProviderIcon.jsx'
 import TerminalDrawer from '../components/TerminalDrawer.jsx'
 import { safeStorage } from '../lib/storage.js'
 import { MOD_LABEL } from '../keys.js'
-import { motion } from 'framer-motion'
+import { motion, AnimatePresence } from 'framer-motion'
 import { Blobatar } from "@blobatar/react"
 import "blobatar/motion.css"
 import ClaudeActivity from '../components/agents/claude-activity/ClaudeActivity.jsx'
@@ -1020,7 +1021,15 @@ export default function Chat() {
   const [pending, setPending] = useState([])
   const [elsewhere, setElsewhere] = useState([])
   const [activeTag, setActiveTag] = useState(null)
+  const [activeGoal, setActiveGoal] = useState('')
+  const [goalOpen, setGoalOpen] = useState(false)
   const [uploadingCount, setUploadingCount] = useState(0)
+  const [uploadingFiles, setUploadingFiles] = useState([])
+  const [composerDragOver, setComposerDragOver] = useState(false)
+  const [micState, setMicState] = useState('idle') // 'idle' | 'recording' | 'transcribing'
+  const mediaRecorderRef = useRef(null)
+  const mediaChunksRef = useRef([])
+  const goalInputRef = useRef(null)
   const [input, setInput] = useState('')
   const [quotedReference, setQuotedReference] = useState(null)
 
@@ -1123,7 +1132,6 @@ export default function Chat() {
   const [variantInfo, setVariantInfo] = useState(null)
   const [modelCaps, setModelCaps] = useState(null)
   const [guardOpen, setGuardOpen] = useState(false)
-  const [effortOpen, setEffortOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
   const [atBottom, setAtBottom] = useState(true)
   const [lastSent, setLastSent] = useState('')
@@ -1897,6 +1905,7 @@ export default function Chat() {
         effort: opts.effort,
         variant: opts.variant,
         model: opts.model,
+        goal: opts.goal || null,
         onEvent: (evt) => { beat(evt); onEvent(evt) },
         signal: controller.signal,
       })
@@ -1960,19 +1969,130 @@ export default function Chat() {
 
   // A browser cannot hand the agent a path, so the file is uploaded and the
   // message carries where it landed -- which the ordinary file tools can read.
+  // Queued files upload sequentially with real XHR progress for the 56px tile ring.
   const uploadFiles = useCallback(async (files) => {
-    setUploadingCount((c) => c + files.length)
-    for (const file of files) {
+    const incoming = Array.from(files || [])
+    if (!incoming.length) return
+
+    const queue = incoming.map((file) => ({
+      id: `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      name: file.name,
+      size: file.size,
+      content_type: file.type || '',
+      previewUrl: file.type?.startsWith('image/') ? URL.createObjectURL(file) : null,
+      progress: 0,
+      status: 'uploading',
+    }))
+
+    setUploadingFiles((prev) => [...prev, ...queue])
+    setUploadingCount((c) => c + queue.length)
+
+    for (const entry of queue) {
       try {
-        const stored = await api.upload(file)
-        setAttachments((list) => [...list, stored])
+        const stored = await api.upload(entry.file, (pct) => {
+          setUploadingFiles((prev) =>
+            prev.map((item) => (item.id === entry.id ? { ...item, progress: pct } : item))
+          )
+        })
+        setUploadingFiles((prev) =>
+          prev.map((item) => (item.id === entry.id ? { ...item, progress: 100 } : item))
+        )
+        await new Promise((r) => setTimeout(r, 180))
+        setUploadingFiles((prev) => prev.filter((item) => item.id !== entry.id))
+        setAttachments((list) => [
+          ...list,
+          {
+            ...stored,
+            clientId: entry.id,
+            previewUrl: entry.previewUrl,
+          },
+        ])
       } catch (err) {
-        toast(`${file.name}: ${err.message}`, 'bad')
+        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl)
+        setUploadingFiles((prev) => prev.filter((item) => item.id !== entry.id))
+        toast(`${entry.name}: ${err.message}`, 'bad')
       } finally {
         setUploadingCount((c) => Math.max(0, c - 1))
       }
     }
   }, [toast])
+
+  const removeAttachment = useCallback((file) => {
+    if (!file) return
+    if (file.previewUrl) URL.revokeObjectURL(file.previewUrl)
+    setAttachments((list) =>
+      list.filter((f) => (file.clientId ? f.clientId !== file.clientId : f.path !== file.path))
+    )
+    setUploadingFiles((list) => list.filter((f) => f.id !== file.id))
+  }, [])
+
+  const toggleDictation = useCallback(async () => {
+    if (micState === 'transcribing') return
+    if (micState === 'recording') {
+      try {
+        mediaRecorderRef.current?.stop()
+      } catch {
+        setMicState('idle')
+      }
+      return
+    }
+
+    if (!navigator?.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast('Microphone recording is not supported in this browser.', 'bad')
+      return
+    }
+
+    try {
+      const status = await api.transcribeStatus().catch(() => null)
+      if (status && status.available === false) {
+        toast('Add a Groq or OpenAI key in Settings to enable voice transcription.', 'warn')
+        return
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : ''
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+      mediaChunksRef.current = []
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) mediaChunksRef.current.push(e.data)
+      }
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(mediaChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        mediaChunksRef.current = []
+        if (blob.size < 256) {
+          setMicState('idle')
+          return
+        }
+        setMicState('transcribing')
+        try {
+          const ext = (recorder.mimeType || '').includes('mp4') ? 'm4a' : 'webm'
+          const res = await api.transcribe(blob, `voice.${ext}`)
+          const spoken = (res?.text || '').trim()
+          if (spoken) {
+            setInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))
+            requestAnimationFrame(() => textareaRef.current?.focus())
+          } else {
+            toast('No speech detected.', 'info')
+          }
+        } catch (err) {
+          toast(err.message || 'Voice transcription failed', 'bad')
+        } finally {
+          setMicState('idle')
+        }
+      }
+      mediaRecorderRef.current = recorder
+      recorder.start()
+      setMicState('recording')
+    } catch (err) {
+      toast(err?.message || 'Microphone permission denied', 'bad')
+      setMicState('idle')
+    }
+  }, [micState, toast])
 
   /* Approve runs the plan as an ordinary chat turn.
 
@@ -2031,8 +2151,12 @@ export default function Chat() {
   const send = useCallback(async (overrideText, overrideFiles) => {
     const raw = overrideText !== undefined ? overrideText : input
     let typed = (raw || '').trim()
-    if (activeTag && activeTag.name && !typed.toLowerCase().includes(`@${activeTag.name.toLowerCase()}`)) {
-      typed = `@${activeTag.name} ${typed}`.trim()
+    if (activeTag) {
+      if (activeTag.type === 'workflow') {
+        typed = `[Focus: ${activeTag.label}${activeTag.desc ? ` — ${activeTag.desc}` : ''}] ${typed}`.trim()
+      } else if (activeTag.name && !typed.toLowerCase().includes(`@${activeTag.name.toLowerCase()}`)) {
+        typed = `@${activeTag.name} ${typed}`.trim()
+      }
     }
     const sending = overrideFiles !== undefined ? overrideFiles : attachments
     const hasQuote = Boolean(quotedReference?.text)
@@ -2111,14 +2235,20 @@ export default function Chat() {
         refreshConvs()
       }
       abortRef.current?.abort()
-      await openTurn(cid, message, mode, sending, { guard, effort, variant: effort, model: draftModel })
+      await openTurn(cid, message, mode, sending, {
+        guard,
+        effort,
+        variant: effort,
+        model: draftModel,
+        goal: activeGoal.trim() || null,
+      })
     } catch (err) {
       toast(err.message, 'bad')
       setTurnState('idle')
     }
   }, [
     input, attachments, mode, turnState, activeId, draftProvider, draftModel,
-    guard, effort, refreshConvs, openTurn, toast, setActiveId, caps.connectors, setCapEnabled, activeTag, quotedReference,
+    guard, effort, activeGoal, refreshConvs, openTurn, toast, setActiveId, caps.connectors, setCapEnabled, activeTag, quotedReference,
   ])
 
   /* Resume a turn that is suspended on a question.
@@ -2879,24 +3009,47 @@ export default function Chat() {
     el.scrollTo({ top: el.scrollHeight, behavior: turnState === 'running' ? 'auto' : 'smooth' })
   }, [rendered.length, turnState, liveTool, liveBuffer, liveReasoning, atBottom])
 
+  const permMeta = useMemo(() => resolvePermissionMeta(guard, mode), [guard, mode])
+
+  const handleCompactContext = useCallback(async () => {
+    if (!activeId) return null
+    const res = await api.compactConversation(activeId)
+    await loadMessages(activeId)
+    return res
+  }, [activeId, loadMessages])
+
   const composer = (
     <div className={`composer-wrap${isEmpty ? ' composer-wrap--hero' : ''}`}>
-      {plusOpen && (
-        <PlusMenu
-          placement={isEmpty ? 'down' : 'up'}
-          isHero={isEmpty}
-          conversationId={activeId}
-          workspace={workspace}
-          onWorkspace={setWorkspace}
-          onNavigate={setView}
-          onAttach={(file) => setAttachments((list) => [...list, file])}
-          onSelectSkill={(skillName) => {
-            setInput((prev) => (prev ? prev.trim() + ' ' : '') + '/' + skillName + ' ')
-            textareaRef.current?.focus()
-          }}
-          onClose={() => { setPlusOpen(false); refreshCaps() }}
-        />
-      )}
+      <AnimatePresence>
+        {plusOpen && (
+          <PlusMenu
+            placement={isEmpty ? 'down' : 'up'}
+            isHero={isEmpty}
+            conversationId={activeId}
+            mode={mode}
+            activeGoal={activeGoal}
+            activeTag={activeTag}
+            terminalOpen={terminalOpen}
+            onModeChange={setMode}
+            onOpenGoal={() => {
+              setGoalOpen(true)
+              requestAnimationFrame(() => goalInputRef.current?.focus())
+            }}
+            onSelectWorkflow={(wf) => {
+              setActiveTag((prev) => (prev?.name === wf.name ? null : { type: 'workflow', ...wf }))
+              requestAnimationFrame(() => textareaRef.current?.focus())
+            }}
+            onToggleTerminal={toggleTerminal}
+            onNavigate={setView}
+            onAttach={(file) => uploadFiles([file])}
+            onSelectSkill={(skillName) => {
+              setInput((prev) => (prev ? prev.trim() + ' ' : '') + '/' + skillName + ' ')
+              textareaRef.current?.focus()
+            }}
+            onClose={() => { setPlusOpen(false); refreshCaps() }}
+          />
+        )}
+      </AnimatePresence>
 
       {acItems.length > 0 && (
         <div className="ac-menu">
@@ -2931,10 +3084,9 @@ export default function Chat() {
         </div>
       )}
 
-      {/* Floating Status Bar & Inspect Card (Screenshots 1, 2, 3) */}
+      {/* Floating Status Bar & Inspect Card */}
       {turnState === 'running' && (
         <div className="chat-thinking-bar-wrap">
-          {/* Elevated Inspect Card (Screenshot 3: anchored above status bar) */}
           {inspectOpen && (
             <div className="turn-inspect-card" ref={inspectCardRef}>
               <div className="inspect-card-header">
@@ -2973,7 +3125,6 @@ export default function Chat() {
                 </div>
               </div>
 
-              {/* Live reasoning stream */}
               {liveReasoning && (
                 <>
                   <div className="inspect-dashed-divider" />
@@ -2989,7 +3140,6 @@ export default function Chat() {
             </div>
           )}
 
-          {/* Active Status Bar (Screenshots 1, 2, 3) */}
           <div className="chat-thinking-bar">
             <div className="thinking-bar-left">
               <span className="thinking-grid-icon">
@@ -3057,7 +3207,6 @@ export default function Chat() {
         </div>
       )}
 
-      {/* Clean Composer Card (Image 1 & 2) */}
       {isGeminiChat && (
         <div
           className="composer-gemini-warning"
@@ -3065,7 +3214,7 @@ export default function Chat() {
             margin: '0 auto 8px',
             maxWidth: isEmpty ? 680 : '100%',
             padding: '7px 12px',
-            borderRadius: '8px',
+            borderRadius: '10px',
             background: 'var(--raised)',
             border: '1px solid var(--hairline)',
             display: 'flex',
@@ -3098,12 +3247,94 @@ export default function Chat() {
           </HouseButton>
         </div>
       )}
-      <div className={`composer-card${isEmpty ? ' composer-card--hero' : ''}`}>
+
+      {/* Tucked Top Status Strip (Branch · Workspace · Context %) */}
+      {!isEmpty && (
+        <ComposerStatusStrip
+          workspace={workspace}
+          onWorkspace={setWorkspace}
+          contextStats={contextStats}
+          contextOpen={contextOpen}
+          onToggleContext={() => {
+            setContextOpen((o) => !o)
+            setPlusOpen(false)
+            setGuardOpen(false)
+            setModelOpen(false)
+          }}
+          onCloseContext={() => setContextOpen(false)}
+          onCompact={handleCompactContext}
+        />
+      )}
+
+      {/* Unified Composer Card (1:1 Design Language across Hero & Active Bottom Bar) */}
+      <div
+        className={`composer-card${isEmpty ? ' composer-card--hero' : ''}${composerDragOver ? ' is-drag-over' : ''}`}
+        onDragOver={(e) => {
+          if (e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault()
+            setComposerDragOver(true)
+          }
+        }}
+        onDragLeave={() => setComposerDragOver(false)}
+        onDrop={(e) => {
+          setComposerDragOver(false)
+          const files = [...(e.dataTransfer?.files || [])]
+          if (files.length) {
+            e.preventDefault()
+            uploadFiles(files)
+          }
+        }}
+      >
         <DocumentCardsTray
           attachments={attachments}
+          uploadingFiles={uploadingFiles}
           uploadingCount={uploadingCount}
-          onRemove={(file) => setAttachments((list) => list.filter((f) => f.path !== file.path))}
+          onRemove={removeAttachment}
         />
+
+        <AnimatePresence initial={false}>
+          {(goalOpen || activeGoal) && (
+            <motion.div
+              initial={{ opacity: 0, y: -4, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.98 }}
+              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+              className="composer-goal-banner"
+            >
+              <Icon name="target" size={14} className="composer-goal-icon" />
+              <HouseInput
+                ref={goalInputRef}
+                type="text"
+                className="composer-goal-input"
+                value={activeGoal}
+                onChange={(e) => setActiveGoal(e.target.value)}
+                placeholder="Set a concise goal for this turn…"
+                aria-label="Turn goal"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    textareaRef.current?.focus()
+                  } else if (e.key === 'Escape') {
+                    setGoalOpen(false)
+                    setActiveGoal('')
+                  }
+                }}
+              />
+              <HouseButton
+                type="button"
+                className="composer-goal-clear"
+                onClick={() => {
+                  setGoalOpen(false)
+                  setActiveGoal('')
+                }}
+                aria-label="Clear goal"
+                title="Clear goal"
+              >
+                <Icon name="x" size={12} />
+              </HouseButton>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {quotedReference && (
           <div className="composer-quote-banner" role="region" aria-label="Quoted text">
@@ -3128,487 +3359,257 @@ export default function Chat() {
           </div>
         )}
 
-        {isEmpty ? (
-          <div className="hero-composer-single-row">
-            {/* Left + Button */}
+        {/* Prompt Row */}
+        <div className="composer-card-input-wrap">
+          {activeTag && (
+            <span className="composer-active-tag">
+              {activeTag.type === 'connector' ? (
+                <ServiceIcon name={activeTag.name} size={12} />
+              ) : (
+                <Icon name={activeTag.icon || 'grid'} size={12} />
+              )}
+              <span className="composer-active-tag-label">{activeTag.label}</span>
+              <HouseButton
+                type="button"
+                className="composer-active-tag-remove"
+                onClick={() => setActiveTag(null)}
+                aria-label={`Remove ${activeTag.label}`}
+              >
+                <Icon name="x" size={10} />
+              </HouseButton>
+            </span>
+          )}
+          <SmoothTextarea
+            textareaRef={textareaRef}
+            rows={1}
+            value={input}
+            placeholder={
+              turnState === 'running'
+                ? 'Add context while this runs'
+                : 'Hi, what do you need today?'
+            }
+            aria-label="Message"
+            onChange={(e) => {
+              setInput(e.target.value)
+              runAc(e.target.value, activeId)
+              e.target.style.height = 'auto'
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 260)}px`
+            }}
+            onPaste={(e) => {
+              const files = [...(e.clipboardData?.files || [])]
+              if (files.length) { e.preventDefault(); uploadFiles(files) }
+            }}
+            onKeyDown={(e) => {
+              if (acItems.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                e.preventDefault()
+                setAcIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : acItems.length - 1)) % acItems.length)
+                return
+              }
+              if (acItems.length && (e.key === 'Enter' || e.key === 'Tab')) {
+                e.preventDefault()
+                acceptAc(acItems[acIndex])
+                return
+              }
+              if (acItems.length && e.key === 'Escape') {
+                e.stopPropagation()
+                setAcItems([])
+                if (turnState === 'running') stop()
+                return
+              }
+              if (e.key === 'ArrowUp' && !input && lastSent) {
+                e.preventDefault()
+                setInput(lastSent)
+                return
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                if (turnState === 'running') {
+                  handleQueue()
+                } else {
+                  send()
+                }
+              }
+            }}
+          />
+        </div>
+
+        {/* Bottom Bar Controls (1:1 Video Layout) */}
+        <div className="composer-card-bottom-bar">
+          <div className="composer-card-tools-left">
             <HouseButton
               type="button"
               data-plus-trigger="true"
-              className={`hero-plus-btn${plusOpen ? ' is-active' : ''}`}
+              className={`composer-plus-circle${plusOpen ? ' is-active' : ''}`}
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => { setPlusOpen((o) => !o); setModelOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
-              title={`Files, skills, connectors — ${MOD_LABEL}+/`}
-              aria-label="Add attachments or context"
+              onClick={() => {
+                setPlusOpen((o) => !o)
+                setModelOpen(false)
+                setGuardOpen(false)
+                setContextOpen(false)
+              }}
+              title={`Add files, goal, plugins — ${MOD_LABEL}+/`}
+              aria-label={plusOpen ? 'Close add menu' : 'Add attachments or context'}
+              aria-expanded={plusOpen}
             >
-              <Icon name="plus" size={18} />
-              {attachments.length > 0 && <span className="composer-tool-count">{attachments.length}</span>}
+              <span className="composer-plus-icon">
+                <Icon name="plus" size={16} weight="bold" />
+              </span>
             </HouseButton>
 
-            {/* Input Wrap */}
-            <div className="hero-composer-input-wrap">
-              {activeTag && (
-                <span className="composer-active-tag">
-                  {activeTag.type === 'connector' ? (
-                    <ServiceIcon name={activeTag.name} size={12} />
-                  ) : (
-                    <Icon name="grid" size={12} />
-                  )}
-                  <span className="composer-active-tag-label">{activeTag.label}</span>
-                  <HouseButton
-                    type="button"
-                    className="composer-active-tag-remove"
-                    onClick={() => setActiveTag(null)}
-                    aria-label={`Remove ${activeTag.label}`}
-                  >
-                    <Icon name="x" size={10} />
-                  </HouseButton>
-                </span>
-              )}
-              <SmoothTextarea
-                textareaRef={textareaRef}
-                rows={1}
-                value={input}
-                placeholder={
-                  turnState === 'running'
-                    ? 'Add context while this runs'
-                    : 'Type / for quick access'
-                }
-                aria-label="Message"
-                onChange={(e) => {
-                  setInput(e.target.value)
-                  runAc(e.target.value, activeId)
-                  e.target.style.height = 'auto'
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 260)}px`
+            <div className="composer-anchor-wrap">
+              <HouseButton
+                type="button"
+                data-guard-trigger="true"
+                className={`composer-perm-pill${guardOpen ? ' is-active' : ''}${mode === 'plan' ? ' is-plan' : ''}${guard === 'full-access' || guard === 'full' ? ' is-bypass' : ''}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  setGuardOpen((o) => !o)
+                  setPlusOpen(false)
+                  setModelOpen(false)
+                  setContextOpen(false)
                 }}
-                onPaste={(e) => {
-                  const files = [...(e.clipboardData?.files || [])]
-                  if (files.length) { e.preventDefault(); uploadFiles(files) }
-                }}
-                onKeyDown={(e) => {
-                  if (acItems.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-                    e.preventDefault()
-                    setAcIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : acItems.length - 1)) % acItems.length)
-                    return
-                  }
-                  if (acItems.length && (e.key === 'Enter' || e.key === 'Tab')) {
-                    e.preventDefault()
-                    acceptAc(acItems[acIndex])
-                    return
-                  }
-                  if (acItems.length && e.key === 'Escape') {
-                    e.stopPropagation()
-                    setAcItems([])
-                    if (turnState === 'running') stop()
-                    return
-                  }
-                  if (e.key === 'ArrowUp' && !input && lastSent) {
-                    e.preventDefault()
-                    setInput(lastSent)
-                    return
-                  }
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault()
-                    if (turnState === 'running') {
-                      handleQueue()
-                    } else {
-                      send()
-                    }
-                  }
-                }}
-              />
+                title={`Permissions: ${permMeta.label} — ${permMeta.desc}`}
+                aria-expanded={guardOpen}
+              >
+                <Icon name={permMeta.icon} size={15} />
+                <span>{permMeta.label}</span>
+              </HouseButton>
+
+              <AnimatePresence>
+                {guardOpen && (
+                  <GuardMenu
+                    guard={guard}
+                    mode={mode}
+                    placement={isEmpty ? 'down' : 'up'}
+                    onSelect={({ guard: nextGuard, mode: nextMode }) => {
+                      if (nextMode) setMode(nextMode)
+                      if (nextGuard) setGuard(nextGuard)
+                    }}
+                    onClose={() => setGuardOpen(false)}
+                  />
+                )}
+              </AnimatePresence>
             </div>
 
-            {/* Right Tools & Actions: Compact Model Pill & Inspiration-Matching Action Button */}
-            <div className="hero-composer-actions">
-              {/* Model selector pill */}
-              <div className="composer-model-pill-wrap">
-                <HouseButton
-                  type="button"
-                  data-model-trigger="true"
-                  className="composer-model-pill hero-composer-model-pill"
-                  onClick={() => { setModelOpen((o) => !o); setPlusOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
-                  title="Provider and model"
-                >
-                  <AiProviderIcon
-                    provider={active?.provider ?? draftProvider}
-                    model={active?.model ?? draftModel}
-                    size={13}
-                    className="composer-model-provider-icon"
-                  />
-                  <span className="composer-model-name">{shownModel}</span>
-                  <Icon name="chevron" size={8} className="composer-model-chevron" />
-                </HouseButton>
+            {!isEmpty && (
+              <HouseButton
+                type="button"
+                className={`composer-subtle-icon-btn${terminalOpen ? ' is-active' : ''}`}
+                onClick={toggleTerminal}
+                title="Toggle Interactive Terminal"
+                aria-label="Toggle terminal"
+              >
+                <Icon name="term" size={15} />
+              </HouseButton>
+            )}
+          </div>
+
+          <div className="composer-card-tools-right">
+            <div className="composer-model-pill-wrap">
+              <HouseButton
+                type="button"
+                data-model-trigger="true"
+                className={`composer-model-pill${modelOpen ? ' is-open' : ''}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  setModelOpen((o) => !o)
+                  setPlusOpen(false)
+                  setGuardOpen(false)
+                  setContextOpen(false)
+                }}
+                title="Model & reasoning effort"
+                aria-expanded={modelOpen}
+              >
+                <span className="composer-model-name">{shownModel}</span>
+                <Icon name="chevron-down" size={11} className="composer-model-chevron" />
+              </HouseButton>
+
+              <AnimatePresence>
                 {modelOpen && (
                   <ModelMenu
-                    placement="down"
+                    placement={isEmpty ? 'down' : 'up'}
                     provider={active?.provider ?? draftProvider}
                     model={active?.model ?? draftModel}
-                    scoped={Boolean(activeId)}
+                    effort={effort}
+                    effortLevels={variantInfo?.supported || modelCaps?.effort_levels}
+                    supportsEffort={!modelCaps || modelCaps.supports_effort !== false}
+                    onEffortChange={(nextEffort) => {
+                      setEffort(nextEffort)
+                      const modelId = active?.model || draftModel || ''
+                      if (modelId) api.setVariant(modelId, nextEffort).catch(() => {})
+                    }}
                     onChange={applyModel}
                     onClose={() => setModelOpen(false)}
                   />
                 )}
-              </div>
-
-              {/* Action Button */}
-              {turnState === 'running' ? (
-                <>
-                  <HouseButton
-                    type="button"
-                    className="hero-composer-send-btn is-stop"
-                    onClick={stop}
-                    disabled={stopping}
-                    title="Stop turn — Esc"
-                    aria-label="Stop"
-                  >
-                    <span className="composer-stop-square" />
-                  </HouseButton>
-                  <HouseButton
-                    type="button"
-                    className="composer-queue-btn"
-                    onClick={handleQueue}
-                    title="Queue message to run after current turn — Enter"
-                    aria-label="Queue"
-                  >
-                    <span>Queue</span>
-                    <span className="composer-queue-symbol">↵</span>
-                  </HouseButton>
-                </>
-              ) : (
-                <HouseButton
-                  type="button"
-                  className={`hero-composer-send-btn${input.trim() || attachments.length > 0 || quotedReference ? ' is-active' : ' is-idle'}`}
-                  onClick={() => send()}
-                  disabled={!input.trim() && attachments.length === 0 && !quotedReference}
-                  title="Send — Enter"
-                  aria-label="Send"
-                >
-                  <Icon name="arrow-up" size={17} weight="bold" />
-                </HouseButton>
-              )}
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* Top Input Row */}
-            <div className="composer-card-input-wrap">
-              {activeTag && (
-                <span className="composer-active-tag">
-                  {activeTag.type === 'connector' ? (
-                    <ServiceIcon name={activeTag.name} size={12} />
-                  ) : (
-                    <Icon name="grid" size={12} />
-                  )}
-                  <span className="composer-active-tag-label">{activeTag.label}</span>
-                  <HouseButton
-                    type="button"
-                    className="composer-active-tag-remove"
-                    onClick={() => setActiveTag(null)}
-                    aria-label={`Remove ${activeTag.label}`}
-                  >
-                    <Icon name="x" size={10} />
-                  </HouseButton>
-                </span>
-              )}
-              <SmoothTextarea
-                textareaRef={textareaRef}
-                rows={1}
-                value={input}
-                placeholder={
-                  turnState === 'running'
-                    ? 'Add context while this runs'
-                    : 'Ask for follow-up changes'
-                }
-                aria-label="Message"
-                onChange={(e) => {
-                  setInput(e.target.value)
-                  runAc(e.target.value, activeId)
-                  e.target.style.height = 'auto'
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 260)}px`
-                }}
-                onPaste={(e) => {
-                  const files = [...(e.clipboardData?.files || [])]
-                  if (files.length) { e.preventDefault(); uploadFiles(files) }
-                }}
-                onKeyDown={(e) => {
-                  if (acItems.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-                    e.preventDefault()
-                    setAcIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : acItems.length - 1)) % acItems.length)
-                    return
-                  }
-                  if (acItems.length && (e.key === 'Enter' || e.key === 'Tab')) {
-                    e.preventDefault()
-                    acceptAc(acItems[acIndex])
-                    return
-                  }
-                  if (acItems.length && e.key === 'Escape') {
-                    e.stopPropagation()
-                    setAcItems([])
-                    if (turnState === 'running') stop()
-                    return
-                  }
-                  if (e.key === 'ArrowUp' && !input && lastSent) {
-                    e.preventDefault()
-                    setInput(lastSent)
-                    return
-                  }
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault()
-                    if (turnState === 'running') {
-                      handleQueue()
-                    } else {
-                      send()
-                    }
-                  }
-                }}
-              />
+              </AnimatePresence>
             </div>
 
-            {/* Bottom Tools & Actions Row (Matching Image 1) */}
-            <div className="composer-card-bottom-bar">
-              <div className="composer-card-tools-left">
-                <HouseButton
-                  type="button"
-                  data-plus-trigger="true"
-                  className={`composer-tool-btn${plusOpen ? ' is-active' : ''}`}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => { setPlusOpen((o) => !o); setModelOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
-                  title={`Files, skills, connectors — ${MOD_LABEL}+/`}
-                  aria-label="Add attachments or context"
-                >
-                  <Icon name="plus" size={16} />
-                  {attachments.length > 0 && <span className="composer-tool-count">{attachments.length}</span>}
-                </HouseButton>
-
-                <HouseButton
-                  type="button"
-                  className="composer-tool-btn"
-                  onClick={() => fileRef.current?.click()}
-                  title="Attach documents or data"
-                  aria-label="Attach documents"
-                >
-                  <Icon name="paperclip" size={16} />
-                </HouseButton>
-
-                <HouseButton
-                  type="button"
-                  className="composer-tool-btn"
-                  onClick={() => {
-                    setInput((prev) => (prev ? `${prev} /search ` : '/search '))
-                    textareaRef.current?.focus()
-                  }}
-                  title="Web search & live internet research"
-                  aria-label="Web search"
-                >
-                  <Icon name="globe" size={16} />
-                </HouseButton>
-
-                <HouseButton
-                  type="button"
-                  className={`composer-tool-btn${terminalOpen ? ' is-active' : ''}`}
-                  onClick={toggleTerminal}
-                  title="Interactive Terminal"
-                  aria-label="Toggle terminal"
-                >
-                  <Icon name="term" size={16} />
-                </HouseButton>
-              </div>
-
-              <div className="composer-card-tools-right">
-                {/* Model selector pill (Image 4) with real model/provider logo */}
-                <div className="composer-model-pill-wrap">
-                  <HouseButton
-                    type="button"
-                    data-model-trigger="true"
-                    className="composer-model-pill"
-                    onClick={() => { setModelOpen((o) => !o); setPlusOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
-                    title="Provider and model"
-                  >
-                    <AiProviderIcon
-                      provider={active?.provider ?? draftProvider}
-                      model={active?.model ?? draftModel}
-                      size={14}
-                      className="composer-model-provider-icon"
-                    />
-                    <span className="composer-model-name">{shownModel}</span>
-                    <Icon name="chevron" size={9} className="composer-model-chevron" />
-                  </HouseButton>
-                  {modelOpen && (
-                    <ModelMenu
-                      placement={isEmpty ? 'down' : 'up'}
-                      provider={active?.provider ?? draftProvider}
-                      model={active?.model ?? draftModel}
-                      scoped={Boolean(activeId)}
-                      onChange={applyModel}
-                      onClose={() => setModelOpen(false)}
-                    />
-                  )}
-                </div>
-
-                {/* Send / Stop button */}
-                {turnState === 'running' ? (
-                  <>
-                    <HouseButton
-                      type="button"
-                      className="composer-send-circle is-stop"
-                      onClick={stop}
-                      disabled={stopping}
-                      title="Stop turn — Esc"
-                      aria-label="Stop"
-                    >
-                      <span className="composer-stop-square" />
-                    </HouseButton>
-                    <HouseButton
-                      type="button"
-                      className="composer-queue-btn"
-                      onClick={handleQueue}
-                      title="Queue message to run after current turn — Enter"
-                      aria-label="Queue"
-                    >
-                      <span>Queue</span>
-                      <span className="composer-queue-symbol">↵</span>
-                    </HouseButton>
-                  </>
-                ) : (
-                  <HouseButton
-                    type="button"
-                    className="composer-send-circle"
-                    onClick={() => send()}
-                    disabled={!input.trim() && attachments.length === 0 && !quotedReference}
-                    title="Send — Enter"
-                    aria-label="Send"
-                  >
-                    <Icon name="arrow-up" size={14} />
-                  </HouseButton>
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Bottom Controls Bar (Only in active conversations) */}
-      {!isEmpty && (
-        <div className="composer-footer-bar">
-          {/* Left Cluster */}
-          <div className="composer-footer-left">
-            {/* Workspace chip */}
+            {/* Real Voice Dictation Mic Button */}
             <HouseButton
               type="button"
-              className="composer-footer-chip composer-footer-chip--workspace"
-              onPointerDown={(e) => e.stopPropagation()} onClick={() => { setPlusOpen(true); setGuardOpen(false); setEffortOpen(false); setModelOpen(false); setContextOpen(false) }}
-              title="Workspace folder"
+              className={`composer-mic-btn${micState === 'recording' ? ' is-recording' : ''}${micState === 'transcribing' ? ' is-transcribing' : ''}`}
+              onClick={toggleDictation}
+              disabled={micState === 'transcribing'}
+              title={
+                micState === 'recording'
+                  ? 'Stop recording and transcribe'
+                  : micState === 'transcribing'
+                    ? 'Transcribing audio…'
+                    : 'Voice dictation'
+              }
+              aria-label={micState === 'recording' ? 'Stop recording' : 'Voice dictation'}
             >
-              <Icon name="folder" size={13} />
-              <span>{workspace ? (workspace.charAt(0).toUpperCase() + workspace.slice(1)) : 'Amethyst'}</span>
+              {micState === 'recording' ? (
+                <span className="composer-mic-bars" aria-hidden="true">
+                  <span className="composer-mic-bar" />
+                  <span className="composer-mic-bar" />
+                  <span className="composer-mic-bar" />
+                </span>
+              ) : (
+                <Icon name="mic" size={16} />
+              )}
             </HouseButton>
 
-            {/* Guard mode chip */}
-            <div className="composer-footer-chip-wrap">
+            {/* Circular Accent Send / Stop Button */}
+            {turnState === 'running' ? (
+              <>
+                <HouseButton
+                  type="button"
+                  className="composer-send-circle is-stop"
+                  onClick={stop}
+                  disabled={stopping}
+                  title="Stop turn — Esc"
+                  aria-label="Stop"
+                >
+                  <span className="composer-stop-square" />
+                </HouseButton>
+                <HouseButton
+                  type="button"
+                  className="composer-queue-btn"
+                  onClick={handleQueue}
+                  title="Queue message to run after current turn — Enter"
+                  aria-label="Queue"
+                >
+                  <span>Queue</span>
+                  <span className="composer-queue-symbol">↵</span>
+                </HouseButton>
+              </>
+            ) : (
               <HouseButton
                 type="button"
-                className={`composer-footer-chip composer-footer-chip--guard${guard === 'full-access' || guard === 'full' ? ' is-full-access' : ''}${guardOpen ? ' is-active' : ''}`}
-                onPointerDown={(e) => e.stopPropagation()} onClick={() => { setGuardOpen((o) => !o); setEffortOpen(false); setModelOpen(false); setPlusOpen(false); setContextOpen(false) }}
-                title="Guard mode"
+                className="composer-send-circle"
+                onClick={() => send()}
+                disabled={!input.trim() && attachments.length === 0 && !quotedReference}
+                title="Send — Enter"
+                aria-label="Send"
               >
-                <Icon name={guard === 'full-access' || guard === 'full' ? 'shield-check' : 'shield'} size={13} className="guard-status-icon" />
-                <span>{guard === 'guard' ? 'Guard' : guardLabel}</span>
-                <Icon name="chevron" size={10} className="composer-footer-chevron" />
+                <Icon name="arrow-up" size={16} weight="bold" />
               </HouseButton>
-              {guardOpen && (
-                <GuardMenu
-                  guard={guard}
-                  onChange={setGuard}
-                  onClose={() => setGuardOpen(false)}
-                  placement="up"
-                />
-              )}
-            </div>
-
-            {/* Reasoning effort chip */}
-            <div className="composer-footer-chip-wrap">
-              <HouseButton
-                type="button"
-                className={`composer-footer-chip composer-footer-chip--effort${effortOpen ? ' is-active' : ''}`}
-                style={{ opacity: (modelCaps && modelCaps.supports_effort === false) ? 0.5 : 1, cursor: (modelCaps && modelCaps.supports_effort === false) ? 'not-allowed' : 'pointer' }}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  if (modelCaps && modelCaps.supports_effort === false) return;
-                }}
-                onClick={(e) => {
-                  if (modelCaps && modelCaps.supports_effort === false) {
-                    e.preventDefault();
-                    return;
-                  }
-                  setEffortOpen((o) => !o); setGuardOpen(false); setModelOpen(false); setPlusOpen(false); setContextOpen(false) 
-                }}
-                title={(modelCaps && modelCaps.supports_effort === false) ? "This model does not support reasoning effort" : "Reasoning effort (mod+shift+m to cycle)"}
-              >
-                <Icon name="lightning" size={13} className="effort-lightning-icon" />
-                <span>{(modelCaps && modelCaps.supports_effort === false) ? "None" : effortLabel}</span>
-                {(!modelCaps || modelCaps.supports_effort !== false) && <Icon name="chevron" size={10} className="composer-footer-chevron" />}
-              </HouseButton>
-              {effortOpen && (!modelCaps || modelCaps.supports_effort !== false) && (
-                <EffortMenu
-                  effort={effort}
-                  levels={variantInfo?.supported || modelCaps?.effort_levels}
-                  onChange={(e) => {
-                    setEffort(e)
-                    const modelId = draftModel || ''
-                    if (modelId) api.setVariant(modelId, e).catch(() => {})
-                  }}
-                  onClose={() => setEffortOpen(false)}
-                  placement="up"
-                />
-              )}
-            </div>
-          </div>
-
-          {/* Right Cluster */}
-          <div className="composer-footer-right">
-            {/* Context ring meter */}
-            <div className="composer-footer-chip-wrap">
-              <HouseButton
-                type="button"
-                className={`composer-footer-context${contextOpen ? ' is-active' : ''}`}
-                title={`Context memory usage: ${contextStats.displayPct} (${contextStats.usedTokens.toLocaleString()} / ${contextStats.maxTokens.toLocaleString()} tokens)`}
-                onPointerDown={(e) => e.stopPropagation()} onClick={() => { setContextOpen((o) => !o); setGuardOpen(false); setEffortOpen(false); setModelOpen(false); setPlusOpen(false) }}
-              >
-                <svg className="context-donut-svg" width="13" height="13" viewBox="0 0 36 36">
-                  <path
-                    className="context-donut-track"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                  />
-                  <path
-                    className="context-donut-fill"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                    strokeDasharray={`${Math.max(contextStats.pct > 0 ? contextStats.pct : (contextStats.usedTokens > 0 ? 2 : 0), 0)}, 100`}
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <span>Context {contextStats.displayPct}</span>
-              </HouseButton>
-              {contextOpen && (
-                <ContextPopover
-                  pct={contextStats.pct}
-                  displayPct={contextStats.displayPct}
-                  usedTokens={contextStats.usedTokens}
-                  maxTokens={contextStats.maxTokens}
-                  compactionTokens={contextStats.compactionTokens}
-                  onClose={() => setContextOpen(false)}
-                  placement="up"
-                />
-              )}
-            </div>
+            )}
           </div>
         </div>
-      )}
+      </div>
     </div>
   )
 
