@@ -1574,6 +1574,8 @@ class ComposioService:
         if not cleaned:
             return False
         secrets.set_secret(SECRET_KEY_REF, cleaned)
+        for env_var in ("COMPOSIO_API_KEY", "COMPOSIO_USER_API_KEY", "COMPOSIO_CONSUMER_API_KEY"):
+            os.environ.pop(env_var, None)
         self._cached_client = None
         self._cached_session = None
         self._connections_cache = None
@@ -1819,8 +1821,16 @@ class ComposioService:
         if not key:
             return {}
         mode = getattr(self, "_key_mode", None) or self._detect_key_mode(key)
-        # User API keys (uak_*) authenticate with x-user-api-key; project keys (ak_*) with x-api-key
-        header = "x-user-api-key" if mode == "user" or key.startswith(("uak_", "uak-")) else "x-api-key"
+        # Consumer keys (ck_*) only target connect.composio.dev/mcp via x-consumer-api-key,
+        # not backend.composio.dev REST endpoints.
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            return {}
+        # User/org API keys (uak_*, oak_*) authenticate with x-user-api-key; project keys (ak_*) with x-api-key
+        header = (
+            "x-user-api-key"
+            if mode in ("user", "org") or key.startswith(("uak_", "uak-", "oak_", "oak-"))
+            else "x-api-key"
+        )
         headers = {header: key}
         if json:
             headers["content-type"] = "application/json"
@@ -2393,6 +2403,88 @@ class ComposioService:
             log.debug("Background connections revalidation failed: %s", exc)
             self._on_fetch_failure()
 
+    def _initiate_consumer_connection(self, slug: str, key: str) -> str:
+        """Initiate OAuth authorization for a consumer key (ck_*) via Composio Connect MCP."""
+        import httpx
+        import re
+
+        url = "https://connect.composio.dev/mcp"
+        headers = {
+            "x-consumer-api-key": key,
+            "content-type": "application/json",
+            "accept": "application/json, text/event-stream",
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": int(time.time() * 1000),
+            "method": "tools/call",
+            "params": {
+                "name": "COMPOSIO_MANAGE_CONNECTIONS",
+                "arguments": {"toolkits": [slug]},
+            },
+        }
+        res = httpx.post(url, headers=headers, json=body, timeout=15.0)
+        if res.status_code in (401, 403):
+            raise RuntimeError(
+                "Composio API key is invalid or revoked. Please log in to Composio or update your API key."
+            )
+        if res.status_code >= 400:
+            raise RuntimeError(f"Composio Connect returned HTTP {res.status_code} for {slug}: {res.text[:200]}")
+
+        payload: dict[str, Any] | None = None
+        raw_text = res.text or ""
+        for line in raw_text.splitlines():
+            if line.startswith("data:"):
+                candidate = line[5:].strip()
+                if candidate:
+                    try:
+                        payload = json.loads(candidate)
+                        break
+                    except Exception:
+                        pass
+        if payload is None:
+            try:
+                payload = res.json()
+            except Exception:
+                payload = {}
+
+        def _find_url(obj: Any) -> str | None:
+            if isinstance(obj, dict):
+                for k in ("redirect_url", "redirectUrl", "auth_url", "url"):
+                    v = obj.get(k)
+                    if isinstance(v, str) and v.startswith("https://"):
+                        return v
+                for v in obj.values():
+                    found = _find_url(v)
+                    if found:
+                        return found
+            elif isinstance(obj, list):
+                for item in obj:
+                    found = _find_url(item)
+                    if found:
+                        return found
+            elif isinstance(obj, str):
+                try:
+                    parsed = json.loads(obj)
+                    found = _find_url(parsed)
+                    if found:
+                        return found
+                except Exception:
+                    pass
+                m = re.search(r"https://[^\s\"'<>]+composio\.dev[^\s\"'<>]*", obj)
+                if m:
+                    return m.group(0)
+            return None
+
+        redirect_url = _find_url(payload)
+        if redirect_url:
+            return self._trusted_auth_url(redirect_url, slug)
+
+        raise RuntimeError(
+            f"Could not generate Composio authorization URL for {slug}. "
+            "Please check your Composio Connect key or connect the app in Composio Connect."
+        )
+
     def initiate_connection(
         self, toolkit: str, alias: str | None = None, *, scopes: str | None = None
     ) -> str:
@@ -2407,6 +2499,11 @@ class ComposioService:
             raise RuntimeError(
                 "Composio is not configured with an API key. Connect Composio first."
             )
+
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            return self._initiate_consumer_connection(slug, key)
 
         headers = self._auth_headers(json=True)
         user_id = self._get_stable_user_id()

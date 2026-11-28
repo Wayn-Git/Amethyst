@@ -397,3 +397,57 @@ def test_api_composio_browser_login(monkeypatch):
     data = resp.json()
     assert data["status"] == "linked"
     assert data["configured"] is True
+
+
+def test_set_api_key_overrides_stale_env_var(monkeypatch):
+    monkeypatch.setenv("COMPOSIO_API_KEY", "ak_stale_revoked")
+    service = ComposioService()
+    assert service.get_api_key() == "ak_stale_revoked"
+
+    assert service.set_api_key("ak_fresh_valid") is True
+    assert service.get_api_key() == "ak_fresh_valid"
+
+
+def test_auth_headers_respect_key_modes():
+    service = ComposioService()
+
+    service.set_api_key("ak_project_123")
+    assert service._auth_headers() == {"x-api-key": "ak_project_123"}
+
+    service.set_api_key("uak_user_123")
+    assert service._auth_headers() == {"x-user-api-key": "uak_user_123"}
+
+    service.set_api_key("oak_org_123")
+    assert service._auth_headers() == {"x-user-api-key": "oak_org_123"}
+
+    service.set_api_key("ck_consumer_123")
+    assert service._auth_headers() == {}
+
+
+def test_initiate_connection_consumer_key_uses_connect_mcp(monkeypatch):
+    service = ComposioService()
+    service.set_api_key("ck_consumer_123")
+
+    captured = {}
+
+    class DummyResponse:
+        status_code = 200
+        text = 'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"redirect_url\\":\\"https://connect.composio.dev/link/ln_123\\"}"}]}}'
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return DummyResponse()
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    url = service.initiate_connection("googledrive")
+    assert url == "https://connect.composio.dev/link/ln_123"
+    assert captured["url"] == "https://connect.composio.dev/mcp"
+    assert captured["headers"]["x-consumer-api-key"] == "ck_consumer_123"
+    assert captured["json"]["method"] == "tools/call"
+    assert captured["json"]["params"]["name"] == "COMPOSIO_MANAGE_CONNECTIONS"
+    assert captured["json"]["params"]["arguments"] == {"toolkits": ["googledrive"]}
+
