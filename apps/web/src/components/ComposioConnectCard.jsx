@@ -42,59 +42,100 @@ export default function ComposioConnectCard({ url, app = 'App' }) {
     <div
       className="composio-connect-card"
       style={{
-        margin: '10px 0',
-        padding: '12px 16px',
-        borderRadius: 'var(--radius-links)',
-        border: '1px solid var(--accent-line)',
-        background: 'var(--accent-wash)',
+        width: '100%',
+        maxWidth: '44rem',
+        margin: '0.75rem 0',
+        padding: '16px 20px',
+        borderRadius: '12px',
+        border: '1px solid var(--hairline-strong)',
+        background: 'var(--raised)',
+        boxShadow: 'var(--shadow-card)',
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 14,
+        flexDirection: 'column',
+        gap: '12px',
+        boxSizing: 'border-box',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <div
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 'var(--radius-sm)',
-            background: 'var(--accent-soft)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <ServiceIcon name={app.toLowerCase()} size={20} />
-        </div>
-        <div>
-          <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)' }}>
-            Authorize {formattedApp}
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--text-dim)' }}>
-            Click below to complete authorization in Composio.
-          </div>
-        </div>
-      </div>
-      <a
-        href={url}
-        target="_blank"
-        rel="noreferrer"
-        className="btn btn--small btn--primary"
+      <div
         style={{
-          display: 'inline-flex',
+          display: 'flex',
           alignItems: 'center',
-          gap: 6,
-          textDecoration: 'none',
-          whiteSpace: 'nowrap',
-          padding: '6px 14px',
-          fontWeight: 500,
+          justifyContent: 'space-between',
+          gap: 12,
+          paddingBottom: 12,
+          borderBottom: '1px solid var(--hairline)',
         }}
       >
-        <span>Authorize {formattedApp} with Composio</span>
-        <Icon name="arrow-up-right" size={13} />
-      </a>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: '8px',
+              background: 'var(--accent-soft)',
+              border: '1px solid color-mix(in srgb, var(--accent) 28%, transparent)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <ServiceIcon name={app.toLowerCase()} size={16} />
+          </div>
+          <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.01em' }}>
+            Authorize {formattedApp}
+          </div>
+        </div>
+        <span
+          style={{
+            padding: '2px 8px',
+            borderRadius: '6px',
+            fontSize: '11px',
+            fontWeight: 600,
+            background: 'var(--surface-2)',
+            border: '1px solid var(--hairline)',
+            color: 'var(--text-dim)',
+          }}
+        >
+          Integration
+        </span>
+      </div>
+      <div style={{ fontSize: '13.5px', color: 'var(--text-dim)', lineHeight: 1.5 }}>
+        Click below to complete {formattedApp} authorization in Composio so this tool can run.
+      </div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'flex-end',
+          paddingTop: 12,
+          borderTop: '1px solid var(--hairline)',
+        }}
+      >
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            height: 36,
+            padding: '0 16px',
+            borderRadius: '10px',
+            background: 'var(--accent)',
+            color: 'var(--on-accent, #fff)',
+            fontSize: '13px',
+            fontWeight: 500,
+            textDecoration: 'none',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span>Authorize {formattedApp}</span>
+          <Icon name="arrow-up-right" size={13} />
+        </a>
+      </div>
     </div>
   )
 }

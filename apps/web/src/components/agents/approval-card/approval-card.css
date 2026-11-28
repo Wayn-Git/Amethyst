@@ -8,22 +8,22 @@
 .approval-card-root {
   width: 100%;
   max-width: 44rem;
-  margin: 0.85rem 0;
-  border-radius: var(--radius-lg, 12px);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  margin: 0.75rem 0;
+  border-radius: 12px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--raised);
   color: var(--text);
   padding: 16px 20px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--hairline);
+  box-shadow: var(--shadow-card);
   transition: border-color var(--press, 120ms) var(--ease-out),
               box-shadow var(--press, 120ms) var(--ease-out);
   box-sizing: border-box;
 }
 
 .approval-card-root.is-settled {
-  background: var(--canvas);
+  background: var(--surface);
   border-color: var(--hairline);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--shadow-hairline, 0 1px 3px rgba(0, 0, 0, 0.06));
   padding: 12px 16px;
 }
 
@@ -51,16 +51,17 @@
   min-width: 0;
 }
 
-/* 12px squircle icon container */
+/* 8px squircle icon container */
 .approval-card-icon-pill {
   display: flex;
   width: 28px;
   height: 28px;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-cards, 8px);
-  background: rgba(217, 119, 87, 0.14);
-  color: var(--coral, #d97757);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent-ink, var(--accent));
   flex-shrink: 0;
 }
 
@@ -232,26 +233,25 @@
   align-items: flex-start;
   gap: 12px;
   padding: 10px 14px;
-  border-radius: var(--radius-cards, 10px);
+  border-radius: 10px;
   border: 1px solid var(--hairline);
-  background: var(--surface-3, rgba(255, 255, 255, 0.03));
+  background: var(--inset, var(--surface));
   color: var(--text);
   cursor: pointer;
   text-align: left;
   outline: none;
-  transition: all var(--press, 120ms) var(--ease-out);
+  transition: background-color var(--press, 120ms) var(--ease-out), border-color var(--press, 120ms) var(--ease-out), transform var(--press, 120ms) var(--ease-out);
 }
 
 .approval-card-option:hover:not(:disabled) {
-  background: var(--surface-2, rgba(255, 255, 255, 0.06));
-  border-color: var(--border);
-  transform: translateY(-1px);
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
 }
 
 .approval-card-option.is-selected {
-  background: var(--accent-wash, rgba(113, 50, 245, 0.09));
-  border-color: var(--accent, #7132f5);
-  box-shadow: 0 0 0 1px var(--accent, #7132f5);
+  background: var(--accent-wash);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .approval-card-option-badge {
@@ -261,7 +261,7 @@
   width: 22px;
   height: 22px;
   border-radius: 6px; /* squircle */
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--hairline-strong);
   background: var(--surface-2);
   color: var(--text-dim);
   font-family: var(--font-mono);
@@ -269,7 +269,7 @@
   font-weight: 600;
   flex-shrink: 0;
   margin-top: 1px;
-  transition: all var(--press, 120ms);
+  transition: background-color var(--press, 120ms), border-color var(--press, 120ms), color var(--press, 120ms);
 }
 
 .approval-card-option.is-selected .approval-card-option-badge {
@@ -444,32 +444,32 @@
   margin-left: auto;
 }
 
-/* 12px squircle primary button */
+/* 10px squircle primary button — unified across all agent cards */
 .approval-card-btn-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 8px 16px;
-  border-radius: 12px; /* rounded-xl squircle */
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
   border: 1px solid transparent;
-  background: var(--accent, #7132f5);
+  background: var(--accent);
   color: var(--on-accent, #fff);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--press, 120ms) var(--ease-out);
+  transition: filter var(--press, 120ms) var(--ease-out), transform var(--press, 120ms) var(--ease-out), box-shadow var(--press, 120ms) var(--ease-out);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
 .approval-card-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.1);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 40%, transparent);
-  transform: translateY(-1px);
+  filter: brightness(1.08);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 36%, transparent);
 }
 
 .approval-card-btn-primary:active:not(:disabled) {
-  transform: translateY(0);
+  transform: scale(0.97);
 }
 
 .approval-card-btn-primary:disabled {
@@ -477,27 +477,35 @@
   cursor: not-allowed;
 }
 
-/* 12px squircle ghost / secondary button */
+/* 10px squircle ghost / secondary button */
 .approval-card-btn-ghost {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 8px 14px;
-  border-radius: 12px; /* rounded-xl squircle */
-  border: 1px solid var(--hairline-strong, rgba(255, 255, 255, 0.12));
-  background: var(--surface-3, rgba(255, 255, 255, 0.04));
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-2);
   color: var(--text-dim);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--press, 120ms);
+  transition: background-color var(--press, 120ms), border-color var(--press, 120ms), color var(--press, 120ms);
 }
 
 .approval-card-btn-ghost:hover:not(:disabled) {
-  background: var(--surface-2, rgba(255, 255, 255, 0.08));
-  border-color: var(--border);
+  background: var(--surface-3);
+  border-color: var(--hairline-strong);
   color: var(--text);
+}
+
+@media (pointer: coarse) {
+  .approval-card-btn-primary,
+  .approval-card-btn-ghost {
+    min-height: 44px;
+  }
 }
 
 .approval-card-btn-skip {

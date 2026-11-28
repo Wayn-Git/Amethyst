@@ -1,33 +1,48 @@
-/* Craftwork / beUI Tool Approval Card Stylesheet
-   Strict adherence to 30 Laws of UX, 44px minimum touch targets,
-   and design token system in index.css */
+/* Unified Amethyst Tool Approval Card Stylesheet
+   Matches ApprovalCard (questions / plan / review) 1:1 in geometry,
+   elevated dark surface contrast, squircle icon pills, inset detail wells,
+   and 10px squircle action buttons. */
 
 .tool-approval-card {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 640px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg, 10px);
-  padding: 1.25rem;
-  box-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.2);
-  transition: border-color var(--menu, 180ms) var(--ease-out);
+  max-width: 44rem;
+  margin: 0.75rem 0;
+  background: var(--raised);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  padding: 16px 20px;
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--press, 120ms) var(--ease-out),
+              box-shadow var(--press, 120ms) var(--ease-out);
   color: var(--text);
   font-family: var(--font-body, var(--font-sans));
+  box-sizing: border-box;
 }
 
+.tool-approval-card.is-high-risk {
+  border-color: var(--stop-line);
+}
+
+.tool-approval-card.is-medium-risk {
+  border-color: var(--confirm-line);
+}
+
+/* Header — matches .approval-card-header */
 .tool-approval-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.875rem;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hairline);
 }
 
 .tool-approval-header-left {
   display: flex;
-  align-items: flex-start;
-  gap: 0.875rem;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
   flex: 1;
 }
@@ -36,45 +51,59 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-cards, 8px);
-  background: var(--surface-3);
-  border: 1px solid var(--border);
-  color: var(--text-dim);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--confirm-soft);
+  border: 1px solid var(--confirm-line);
+  color: var(--confirm);
   flex-shrink: 0;
+}
+
+.tool-approval-card.is-high-risk .tool-approval-icon-badge {
+  background: var(--stop-soft);
+  border-color: var(--stop-line);
+  color: var(--stop);
 }
 
 .tool-approval-title-box {
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
 }
 
 .tool-approval-title {
-  font-size: var(--text-input, 15px);
-  font-weight: var(--font-weight-medium, 500);
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text);
-  line-height: 1.25;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
   margin: 0;
 }
 
 .tool-approval-tool-name {
   font-family: var(--font-mono);
-  font-size: var(--text-caption, 12.5px);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
   color: var(--text-dim);
-  line-height: 1.2;
+  border: 1px solid var(--hairline);
+  line-height: 1.3;
 }
 
 .tool-approval-status-badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.625rem;
-  border-radius: var(--radius-tags, 9999px);
-  font-size: 11.5px;
-  font-weight: 500;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
   color: var(--confirm);
   background: var(--confirm-soft);
   border: 1px solid var(--confirm-line);
@@ -82,58 +111,99 @@
   flex-shrink: 0;
 }
 
+.tool-approval-status-badge[data-risk="high"],
+.tool-approval-status-badge[data-risk="critical"] {
+  color: var(--stop);
+  background: var(--stop-soft);
+  border-color: var(--stop-line);
+}
+
+.tool-approval-status-dash {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
 .tool-approval-description {
-  margin: 0.875rem 0 0 0;
-  font-size: var(--text-caption, 13px);
+  margin: 14px 0 0 0;
+  font-size: 13.5px;
   color: var(--text-dim);
   line-height: 1.5;
 }
 
 /* Collapsible Details */
+.tool-approval-details-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .tool-approval-details-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
-  margin-top: 0.75rem;
+  gap: 5px;
   background: transparent;
   border: none;
-  padding: 0;
-  min-height: 32px;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  min-height: 28px;
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-dim);
-  transition: color var(--press, 120ms) var(--ease-out);
+  transition: color 120ms ease, background-color 120ms ease;
 }
 
 .tool-approval-details-toggle:hover {
   color: var(--text);
+  background: var(--surface-2);
 }
 
-.tool-approval-details-toggle svg {
-  transition: transform var(--menu, 180ms) var(--ease-out);
+.tool-approval-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.tool-approval-copy-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
 }
 
 .tool-approval-details-box {
-  margin-top: 0.75rem;
-  background: var(--surface-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-cards, 8px);
-  padding: 0.875rem 1rem;
+  margin-top: 8px;
+  background: var(--inset, var(--surface));
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 10px;
 }
 
 .tool-approval-detail-row {
   display: grid;
   grid-template-columns: 80px 1fr;
   align-items: baseline;
-  gap: 0.75rem;
+  gap: 10px;
 }
 
 .tool-approval-detail-label {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-faint);
   font-weight: 500;
 }
@@ -147,112 +217,143 @@
 
 .tool-approval-command-pill {
   display: inline-block;
-  background: rgba(0, 0, 0, 0.35);
-  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
   border-radius: 6px;
-  padding: 0.375rem 0.625rem;
+  padding: 5px 9px;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text);
-  line-height: 1.4;
+  line-height: 1.45;
   overflow-x: auto;
   max-width: 100%;
 }
 
-/* Actions Group with 44px Minimum Touch Targets */
+/* Footer Actions — matches .approval-card-footer & 10px squircle buttons */
 .tool-approval-actions {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
-  margin-top: 1.25rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.tool-approval-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .tool-approval-btn-primary {
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 1.25rem;
+  min-height: 36px;
+  padding: 0 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-buttons, 9999px);
-  background: var(--text);
-  color: var(--canvas);
+  gap: 6px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--on-accent, #ffffff);
   border: 1px solid transparent;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: opacity var(--press, 120ms) var(--ease-out), transform var(--press, 120ms);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: filter 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .tool-approval-btn-primary:hover:not(:disabled) {
-  opacity: 0.92;
+  filter: brightness(1.08);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 36%, transparent);
 }
 
 .tool-approval-btn-primary:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .tool-approval-btn-secondary {
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 1.125rem;
+  min-height: 36px;
+  padding: 0 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-buttons, 9999px);
-  background: var(--surface-3);
+  gap: 6px;
+  border-radius: 10px;
+  background: var(--surface-2);
   color: var(--text);
-  border: 1px solid var(--border);
-  font-size: 13.5px;
+  border: 1px solid var(--hairline-strong);
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background var(--press, 120ms) var(--ease-out), transform var(--press, 120ms);
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
 }
 
 .tool-approval-btn-secondary:hover:not(:disabled) {
-  background: var(--raised, var(--surface));
+  background: var(--surface-3);
 }
 
 .tool-approval-btn-secondary:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .tool-approval-btn-ghost {
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 1rem;
+  min-height: 36px;
+  padding: 0 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-buttons, 9999px);
+  gap: 5px;
+  border-radius: 10px;
   background: transparent;
   color: var(--text-dim);
-  border: none;
-  font-size: 13.5px;
+  border: 1px solid var(--hairline);
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: color var(--press, 120ms) var(--ease-out);
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
 }
 
 .tool-approval-btn-ghost:hover:not(:disabled) {
   color: var(--stop);
+  background: var(--stop-soft);
+  border-color: var(--stop-line);
+}
+
+.tool-approval-btn-ghost:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.tool-approval-btn-primary:disabled,
+.tool-approval-btn-secondary:disabled,
+.tool-approval-btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .tool-approval-revocation-hint {
-  margin-left: auto;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-faint);
+}
+
+@media (pointer: coarse) {
+  .tool-approval-btn-primary,
+  .tool-approval-btn-secondary,
+  .tool-approval-btn-ghost {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 640px) {
   .tool-approval-actions {
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
   }
-  .tool-approval-revocation-hint {
-    width: 100%;
+  .tool-approval-actions-group {
     margin-left: 0;
-    margin-top: 0.25rem;
+    justify-content: flex-end;
+    flex-wrap: wrap;
   }
 }

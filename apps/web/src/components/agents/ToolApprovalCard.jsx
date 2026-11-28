@@ -1,13 +1,14 @@
 import { Button as HouseButton } from '../ui/bento/index.jsx'
 /**
- * ToolApprovalCard - Inline Craftwork / beUI Tool Approval Component
- * Implements specifications from @UIInspirations/components/newlyadded/approval.md
- * Strictly enforces 44px minimum touch targets and scoped revocable permissions.
+ * ToolApprovalCard - Unified Amethyst Tool Approval Card
+ * Shares exact surface, header, squircle icon pill, inset detail box,
+ * and footer button language with ApprovalCard (questions/plan/review).
  */
 
 import { useState, useMemo, useCallback } from 'react'
-import { ShieldAlert, ChevronDown, ChevronUp } from 'lucide-react'
+import { ShieldAlert, ChevronDown, Check, Copy, X } from 'lucide-react'
 import { computeApprovalScope, formatToolArguments } from './toolApprovalUtils.js'
+import { copyText } from '../../api.js'
 import './tool-approval-card.css'
 
 export { computeApprovalScope, formatToolArguments }
@@ -20,8 +21,10 @@ export default function ToolApprovalCard({
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [copiedCmd, setCopiedCmd] = useState(false)
 
   const toolName = item?.tool_name || item?.name || 'terminal.run'
+  const risk = String(item?.risk || 'medium').toLowerCase()
   const args = item?.arguments || {}
   const details = useMemo(() => formatToolArguments(toolName, args), [toolName, args])
 
@@ -49,15 +52,35 @@ export default function ToolApprovalCard({
     }
   }, [disabled, busy, onDecide, item?.id, toolName, args])
 
+  const handleCopyDetail = async () => {
+    const target = details.command || details.path || JSON.stringify(details.raw || {}, null, 2)
+    if (!target) return
+    const ok = await copyText(target)
+    if (ok) {
+      setCopiedCmd(true)
+      setTimeout(() => setCopiedCmd(false), 1300)
+    }
+  }
+
   if (!item) return null
 
+  const riskClass = risk === 'high' || risk === 'critical'
+    ? 'is-high-risk'
+    : risk === 'medium'
+      ? 'is-medium-risk'
+      : ''
+
   return (
-    <div className={`tool-approval-card ${className}`} role="region" aria-label="Tool approval request">
-      {/* Header */}
+    <div
+      className={`tool-approval-card ${riskClass} ${className}`}
+      role="region"
+      aria-label="Tool approval request"
+    >
+      {/* Header — matches ApprovalCard header layout */}
       <div className="tool-approval-header">
         <div className="tool-approval-header-left">
           <div className="tool-approval-icon-badge" aria-hidden="true">
-            <ShieldAlert size={18} />
+            <ShieldAlert className="size-3.5" />
           </div>
           <div className="tool-approval-title-box">
             <h4 className="tool-approval-title">Allow this tool to run?</h4>
@@ -65,7 +88,10 @@ export default function ToolApprovalCard({
           </div>
         </div>
 
-        <span className="tool-approval-status-badge">Approval required</span>
+        <span className="tool-approval-status-badge" data-risk={risk}>
+          <span className="tool-approval-status-dash" />
+          {risk === 'high' || risk === 'critical' ? `${risk.toUpperCase()} RISK` : 'Approval required'}
+        </span>
       </div>
 
       {/* Description */}
@@ -74,73 +100,106 @@ export default function ToolApprovalCard({
       {/* Collapsible Details */}
       {(details.command || details.directory || details.path) && (
         <>
-          <HouseButton
-            type="button"
-            className="tool-approval-details-toggle"
-            onClick={() => setDetailsOpen((o) => !o)}
-            aria-expanded={detailsOpen}
-          >
-            <span>View details</span>
-            {detailsOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          </HouseButton>
+          <div className="tool-approval-details-bar">
+            <HouseButton
+              type="button"
+              className="tool-approval-details-toggle"
+              onClick={() => setDetailsOpen((o) => !o)}
+              aria-expanded={detailsOpen}
+            >
+              <span>{detailsOpen ? 'Hide details' : 'View details'}</span>
+              <ChevronDown
+                size={14}
+                style={{
+                  transform: detailsOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                  transition: 'transform 200ms cubic-bezier(0.23, 1, 0.32, 1)',
+                }}
+              />
+            </HouseButton>
 
-          {detailsOpen && (
-            <div className="tool-approval-details-box">
-              {details.command && (
-                <div className="tool-approval-detail-row">
-                  <span className="tool-approval-detail-label">Command</span>
-                  <div className="tool-approval-command-pill">{details.command}</div>
-                </div>
-              )}
-              {details.directory && (
-                <div className="tool-approval-detail-row">
-                  <span className="tool-approval-detail-label">Directory</span>
-                  <span className="tool-approval-detail-value">{details.directory}</span>
-                </div>
-              )}
-              {details.path && (
-                <div className="tool-approval-detail-row">
-                  <span className="tool-approval-detail-label">Path</span>
-                  <span className="tool-approval-detail-value">{details.path}</span>
-                </div>
-              )}
+            {detailsOpen && (
+              <HouseButton
+                type="button"
+                className="tool-approval-copy-btn"
+                onClick={handleCopyDetail}
+                title="Copy target"
+              >
+                {copiedCmd ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
+              </HouseButton>
+            )}
+          </div>
+
+          <div
+            className="grid transition-[grid-template-rows,opacity] duration-250"
+            style={{
+              gridTemplateRows: detailsOpen ? '1fr' : '0fr',
+              opacity: detailsOpen ? 1 : 0,
+              transitionTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
+            }}
+          >
+            <div className="overflow-hidden">
+              <div className="tool-approval-details-box">
+                {details.command && (
+                  <div className="tool-approval-detail-row">
+                    <span className="tool-approval-detail-label">Command</span>
+                    <div className="tool-approval-command-pill">{details.command}</div>
+                  </div>
+                )}
+                {details.directory && (
+                  <div className="tool-approval-detail-row">
+                    <span className="tool-approval-detail-label">Directory</span>
+                    <span className="tool-approval-detail-value">{details.directory}</span>
+                  </div>
+                )}
+                {details.path && (
+                  <div className="tool-approval-detail-row">
+                    <span className="tool-approval-detail-label">Path</span>
+                    <span className="tool-approval-detail-value">{details.path}</span>
+                  </div>
+                )}
+              </div>
             </div>
-          )}
+          </div>
         </>
       )}
 
-      {/* Actions (44px min targets) */}
+      {/* Footer Actions — matches ApprovalCard footer & 10px squircle buttons */}
       <div className="tool-approval-actions">
-        <HouseButton
-          type="button"
-          disabled={disabled || busy}
-          onClick={() => handleDecision(true, false)}
-          className="tool-approval-btn-primary"
-        >
-          Allow once
-        </HouseButton>
-
-        <HouseButton
-          type="button"
-          disabled={disabled || busy}
-          onClick={() => handleDecision(true, true)}
-          className="tool-approval-btn-secondary"
-        >
-          Always allow
-        </HouseButton>
-
-        <HouseButton
-          type="button"
-          disabled={disabled || busy}
-          onClick={() => handleDecision(false, false)}
-          className="tool-approval-btn-ghost"
-        >
-          Deny
-        </HouseButton>
-
         <span className="tool-approval-revocation-hint">
           Revocable in Settings
         </span>
+
+        <div className="tool-approval-actions-group">
+          <HouseButton
+            type="button"
+            disabled={disabled || busy}
+            onClick={() => handleDecision(false, false)}
+            className="tool-approval-btn-ghost"
+          >
+            <X className="size-3.5" />
+            Deny
+          </HouseButton>
+
+          <HouseButton
+            type="button"
+            disabled={disabled || busy}
+            onClick={() => handleDecision(true, true)}
+            className="tool-approval-btn-secondary"
+          >
+            Always allow
+          </HouseButton>
+
+          <HouseButton
+            type="button"
+            disabled={disabled || busy}
+            onClick={() => handleDecision(true, false)}
+            className="tool-approval-btn-primary"
+          >
+            <Check className="size-3.5" />
+            Allow once
+          </HouseButton>
+        </div>
       </div>
     </div>
   )

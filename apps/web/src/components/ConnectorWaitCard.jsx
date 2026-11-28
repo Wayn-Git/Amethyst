@@ -117,23 +117,30 @@ export default function ConnectorWaitCard({ waitId, toolkit, service, settled, o
 
   return (
     <div className={`connector-wait${phase === 'failed' ? ' connector-wait--failed' : ''}`}>
-      <Icon name={phase === 'failed' ? 'x' : 'plug'} size={14} />
-      <div className="connector-wait__body">
-        <div className="connector-wait__title">
-          {service || toolkit} needs to be connected
+      <div className="connector-wait__header">
+        <div className="connector-wait__title-group">
+          <div className="connector-wait__icon-pill" aria-hidden="true">
+            <Icon name={phase === 'failed' ? 'x' : 'plug'} size={14} />
+          </div>
+          <div className="connector-wait__title">
+            {service || toolkit} needs to be connected
+          </div>
         </div>
-        <div className="connector-wait__note">
-          {phase === 'connecting' && 'Open the browser tab that just opened and finish the sign-in. This request resumes on its own the moment it is done.'}
-          {phase === 'failed' && 'Still waiting on the sign-in. Press connect to try again, or skip it.'}
-          {phase === 'idle' && 'Finishing this request needs this app. Connecting it resumes the request; skipping hands it back as a refused step.'}
-        </div>
+        <span className="connector-wait__badge">
+          {phase === 'connecting' ? 'Waiting' : phase === 'failed' ? 'Retry needed' : 'Connection required'}
+        </span>
+      </div>
+      <div className="connector-wait__note">
+        {phase === 'connecting' && 'Open the browser tab that just opened and finish the sign-in. This request resumes on its own the moment it is done.'}
+        {phase === 'failed' && 'Still waiting on the sign-in. Press connect to try again, or skip it.'}
+        {phase === 'idle' && 'Finishing this request needs this app. Connecting it resumes the request; skipping hands it back as a refused step.'}
       </div>
       <div className="connector-wait__actions">
-        <HouseButton type="button" className="btn btn--small" onClick={() => handleConnect()} disabled={phase === 'connecting'}>
-          {phase === 'connecting' ? 'Waiting…' : phase === 'failed' ? 'Connect again' : 'Connect'}
-        </HouseButton>
-        <HouseButton type="button" className="btn btn--small btn--ghost" onClick={() => handleDismiss()} disabled={phase === 'connecting'}>
+        <HouseButton type="button" className="connector-wait__btn-ghost" onClick={() => handleDismiss()} disabled={phase === 'connecting'}>
           Skip
+        </HouseButton>
+        <HouseButton type="button" className="connector-wait__btn-primary" onClick={() => handleConnect()} disabled={phase === 'connecting'}>
+          {phase === 'connecting' ? 'Waiting…' : phase === 'failed' ? 'Connect again' : 'Connect'}
         </HouseButton>
       </div>
     </div>
