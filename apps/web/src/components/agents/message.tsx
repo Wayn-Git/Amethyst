@@ -115,8 +115,10 @@ export const MessageContent = forwardRef<HTMLDivElement, MessageContentProps>(
       <div
         ref={ref}
         className={cn(
-          "message-content flex flex-col min-w-0 max-w-[85%]",
-          from === "user" ? "items-end msg-user-content" : "items-start",
+          "message-content flex flex-col min-w-0",
+          from === "user"
+            ? "items-end msg-user-content max-w-[85%]"
+            : "items-start w-full max-w-full",
           className
         )}
         {...props}
