@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Button as HouseButton, Input as HouseInput } from './ui/bento/index.jsx'
 import SidePanel from './SidePanel.jsx'
 import Icon from './Icon.jsx'
+import { copyText } from '../api.js'
 
 export function extractDomain(url) {
   try {
@@ -88,10 +90,12 @@ export function extractSourcesFromMessage(item) {
 export default function SourcesSidePanel({
   sources = [],
   activeUrl,
-  duration = '3s',
   onClose,
 }) {
   const [highlightedUrl, setHighlightedUrl] = useState(activeUrl || null)
+  const [filterQuery, setFilterQuery] = useState('')
+  const [copiedUrl, setCopiedUrl] = useState(null)
+  const [copiedAll, setCopiedAll] = useState(false)
   const cardRefs = useRef({})
 
   useEffect(() => {
@@ -104,9 +108,30 @@ export default function SourcesSidePanel({
     }
   }, [activeUrl])
 
+  const filteredSources = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase()
+    if (!q) return sources
+    return sources.filter((src) => {
+      const host = (src.domain || extractDomain(src.url)).toLowerCase()
+      const title = (src.title || '').toLowerCase()
+      const snippet = (src.snippet || '').toLowerCase()
+      return host.includes(q) || title.includes(q) || snippet.includes(q)
+    })
+  }, [sources, filterQuery])
+
+  const handleCopyAll = async () => {
+    const links = sources.map((s) => `- ${s.title || s.domain}: ${s.url}`).join('\n')
+    if (!links) return
+    const ok = await copyText(links)
+    if (ok) {
+      setCopiedAll(true)
+      setTimeout(() => setCopiedAll(false), 1400)
+    }
+  }
+
   return (
     <SidePanel
-      title={`Activity · ${duration}`}
+      title={`Sources · ${sources.length}`}
       eyebrow="Research"
       count={sources.length}
       onClose={onClose}
@@ -115,65 +140,144 @@ export default function SourcesSidePanel({
       <div className="sources-drawer-container">
         <div className="sources-drawer-header">
           <span className="sources-count-label">Sources · {sources.length}</span>
+          {sources.length > 0 && (
+            <HouseButton
+              type="button"
+              className="sources-copy-all-btn"
+              onClick={handleCopyAll}
+              title="Copy all cited links"
+            >
+              <Icon name={copiedAll ? 'check' : 'copy'} size={11} />
+              <span>{copiedAll ? 'Copied' : 'Copy all'}</span>
+            </HouseButton>
+          )}
         </div>
+
+        {sources.length > 3 && (
+          <div className="sources-filter-wrap">
+            <Icon name="search" size={12} />
+            <HouseInput
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="Filter sources by title or domain…"
+              className="sources-filter-input"
+              aria-label="Filter sources"
+            />
+            {filterQuery && (
+              <HouseButton
+                type="button"
+                className="sources-filter-clear"
+                onClick={() => setFilterQuery('')}
+                aria-label="Clear filter"
+              >
+                <Icon name="x" size={11} />
+              </HouseButton>
+            )}
+          </div>
+        )}
 
         {sources.length === 0 ? (
           <div className="sources-empty-state">
             <Icon name="book" size={24} />
             <p className="sources-empty-text">No external sources cited for this response.</p>
           </div>
+        ) : filteredSources.length === 0 ? (
+          <div className="sources-empty-state">
+            <Icon name="search" size={20} />
+            <p className="sources-empty-text">No sources match "{filterQuery}".</p>
+          </div>
         ) : (
           <div className="sources-card-list">
-          {sources.map((src, index) => {
-            const host = src.domain || extractDomain(src.url)
-            const isHighlighted = highlightedUrl && (highlightedUrl === src.url || src.url.includes(highlightedUrl))
-            const initial = (host.charAt(0) || 'S').toUpperCase()
+            {filteredSources.map((src, index) => {
+              const host = src.domain || extractDomain(src.url)
+              const isHighlighted = highlightedUrl && (highlightedUrl === src.url || src.url.includes(highlightedUrl))
+              const initial = (host.charAt(0) || 'S').toUpperCase()
+              const isCopied = copiedUrl === src.url
 
-            return (
-              <a
-                key={src.url || index}
-                ref={(el) => { if (el && src.url) cardRefs.current[src.url] = el }}
-                href={src.url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className={`source-activity-card ${isHighlighted ? 'is-highlighted' : ''}`}
-                title={`Open ${src.title || host}`}
-              >
-                <div className="source-card-header">
-                  <div className="source-avatar-wrap">
-                    <img
-                      src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`}
-                      alt=""
-                      className="source-card-favicon"
-                      onError={(e) => {
-                        e.target.style.display = 'none'
-                        e.target.nextSibling.style.display = 'flex'
-                      }}
-                    />
-                    <div className="source-fallback-badge" style={{ display: 'none' }}>
-                      {initial}
+              return (
+                <div
+                  key={src.url || index}
+                  ref={(el) => { if (el && src.url) cardRefs.current[src.url] = el }}
+                  className={`source-activity-card ${isHighlighted ? 'is-highlighted' : ''}`}
+                >
+                  <div className="source-card-header">
+                    <div className="source-avatar-wrap">
+                      <img
+                        src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`}
+                        alt=""
+                        className="source-card-favicon source-avatar"
+                        onError={(e) => {
+                          e.target.style.display = 'none'
+                          e.target.nextSibling.style.display = 'flex'
+                        }}
+                      />
+                      <div className="source-fallback-badge" style={{ display: 'none' }}>
+                        {initial}
+                      </div>
+                    </div>
+                    <span className="source-publisher-name">{host}</span>
+                    <div className="source-card-actions">
+                      <HouseButton
+                        type="button"
+                        className="source-card-action-btn"
+                        title={isCopied ? 'Copied URL' : 'Copy source URL'}
+                        aria-label={`Copy URL for ${src.title || host}`}
+                        onClick={async (e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          const ok = await copyText(src.url)
+                          if (ok) {
+                            setCopiedUrl(src.url)
+                            setTimeout(() => setCopiedUrl(null), 1300)
+                          }
+                        }}
+                      >
+                        <Icon name={isCopied ? 'check' : 'copy'} size={11} />
+                      </HouseButton>
+                      <HouseButton
+                        type="button"
+                        className="source-card-action-btn"
+                        title="Ask about this source"
+                        aria-label={`Ask about ${src.title || host}`}
+                        onClick={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          window.dispatchEvent(new CustomEvent('amethyst-refer-quote', {
+                            detail: { text: `${src.title || host} (${src.url})`, isQuestion: true },
+                          }))
+                        }}
+                      >
+                        <Icon name="quote" size={11} />
+                      </HouseButton>
                     </div>
                   </div>
-                  <span className="source-publisher-name">{host}</span>
-                </div>
 
-                <div className="source-card-title">
-                  {src.title || host}
-                </div>
+                  <a
+                    href={src.url}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="source-card-title-link"
+                    title={`Open ${src.title || host}`}
+                  >
+                    <span className="source-card-title animated-underline">
+                      {src.title || host}
+                    </span>
+                  </a>
 
-                {(src.snippet || src.published_date) && (
-                  <div className="source-card-snippet">
-                    {src.published_date && (
-                      <span className="source-date-tag">{src.published_date} — </span>
-                    )}
-                    {src.snippet}
-                  </div>
-                )}
-              </a>
-            )
-          })}
-        </div>
-      )}
+                  {(src.snippet || src.published_date) && (
+                    <div className="source-card-snippet">
+                      {src.published_date && (
+                        <span className="source-date-tag">{src.published_date} — </span>
+                      )}
+                      {src.snippet}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
     </SidePanel>
   )

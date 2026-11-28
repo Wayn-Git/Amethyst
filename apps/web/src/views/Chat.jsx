@@ -3816,8 +3816,16 @@ export default function Chat() {
                     )}
                     {liveBuffer && (
                       <div className="msg-body">
-                        <Markdown text={liveBuffer} />
-                        <span className="tele-cursor" />
+                        <Markdown
+                          text={liveBuffer}
+                          streaming={true}
+                          sources={extractSourcesFromMessage({
+                            text: liveBuffer,
+                            toolCalls: (liveRef.current.turnEvents || [])
+                              .filter((e) => e.type === 'tool' && e.call)
+                              .map((e) => e.call),
+                          })}
+                        />
                       </div>
                     )}
                   </div>

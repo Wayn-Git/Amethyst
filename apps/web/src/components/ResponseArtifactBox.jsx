@@ -58,6 +58,7 @@ export default function ResponseArtifactBox({
   const [artifact, setArtifact] = useState(null)
   const [copied, setCopied] = useState(false)
   const [justUpdated, setJustUpdated] = useState(false)
+  const [copiedSourceUrl, setCopiedSourceUrl] = useState(null)
   const [speaking, setSpeaking] = useState(false)
 
   const docRef = useRef(null)
@@ -355,7 +356,10 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
             sources={sources}
             followUps={followUps}
             onFollowUp={onFollowUp}
-          />
+            showActions={false}
+          >
+            {text ? <Markdown text={text} sources={sources} streaming={true} /> : null}
+          </StreamingResponse>
         ) : blocks && blocks.length > 0 ? (
           blocks.map((block, idx) =>
             block.type === 'widget' ? (
@@ -363,7 +367,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
                 <WidgetRenderer widget={block.widget} />
               </div>
             ) : (
-              <Markdown key={idx} text={block.content} />
+              <Markdown key={idx} text={block.content} sources={sources} />
             )
           )
         ) : (
@@ -373,13 +377,14 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
             sources={sources}
             followUps={followUps}
             onFollowUp={onFollowUp}
+            showActions={false}
           >
             {widget && (
               <div className="chat-assistant-widget-wrap">
                 <WidgetRenderer widget={widget} />
               </div>
             )}
-            {text ? <Markdown text={text} /> : null}
+            {text ? <Markdown text={text} sources={sources} /> : null}
           </StreamingResponse>
         )}
       </div>
@@ -408,7 +413,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
             aria-label="Copy response"
             onClick={handleCopyDocument}
           >
-            <Icon name={copied ? 'check' : 'copy'} size={15} />
+            <Icon name={copied ? 'check' : 'copy'} size={16} />
           </HouseButton>
 
           {/* Edit */}
@@ -420,7 +425,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
               aria-label="Edit response"
               onClick={onStartEdit}
             >
-              <Icon name="edit" size={15} />
+              <Icon name="edit" size={16} />
             </HouseButton>
           )}
 
@@ -433,7 +438,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
               aria-label="Regenerate response"
               onClick={onRegenerate}
             >
-              <Icon name="refresh" size={15} />
+              <Icon name="refresh" size={16} />
             </HouseButton>
           )}
 
@@ -445,7 +450,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
             aria-label="Thumbs up"
             onClick={() => setVote((v) => (v === 'up' ? null : 'up'))}
           >
-            <ThumbsUp size={14} strokeWidth={vote === 'up' ? 2.4 : 1.8} />
+            <ThumbsUp size={15.5} strokeWidth={vote === 'up' ? 2.4 : 1.8} />
           </HouseButton>
 
           {/* Thumbs down */}
@@ -456,7 +461,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
             aria-label="Thumbs down"
             onClick={() => setVote((v) => (v === 'down' ? null : 'down'))}
           >
-            <ThumbsDown size={14} strokeWidth={vote === 'down' ? 2.4 : 1.8} />
+            <ThumbsDown size={15.5} strokeWidth={vote === 'down' ? 2.4 : 1.8} />
           </HouseButton>
 
           {/* Sources Toggle Button with avatar stack */}
@@ -465,21 +470,21 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
               type="button"
               className={`resp-sources-toggle-btn${sourcesOpen ? ' is-active' : ''}`}
               onClick={() => setSourcesOpen((o) => !o)}
-              title={`${sources.length} sources (Click to view)`}
+              title={`${sources.length} ${sources.length === 1 ? 'source' : 'sources'} (Click to toggle list)`}
               aria-expanded={sourcesOpen}
             >
-              <span className="flex -space-x-1.5 overflow-hidden">
+              <span className="flex -space-x-1 overflow-hidden">
                 {sources.slice(0, 3).map((s, idx) => (
                   <img
                     key={idx}
                     src={`https://www.google.com/s2/favicons?domain=${s.domain}&sz=32`}
                     alt=""
-                    className="size-3.5 rounded-full ring-1 ring-white dark:ring-[#101114] bg-neutral-200 dark:bg-neutral-700"
+                    className="source-avatar size-4 rounded-full bg-[var(--surface)] shadow-[0_0_0_1.5px_var(--canvas)]"
                     onError={(e) => { e.currentTarget.style.display = 'none' }}
                   />
                 ))}
               </span>
-              <span className="font-mono text-[11px]">{sources.length} {sources.length === 1 ? 'source' : 'sources'}</span>
+              <span className="text-[13px]">{sources.length} {sources.length === 1 ? 'source' : 'sources'}</span>
             </HouseButton>
           )}
 
@@ -558,7 +563,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
               aria-label="Share and export"
               onClick={() => { setExportMenuOpen((v) => !v); setMoreMenuOpen(false) }}
             >
-              <Icon name="share" size={15} />
+              <Icon name="share" size={16} />
             </HouseButton>
 
             {exportMenuOpen && (
@@ -592,7 +597,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
               aria-label="Open fullscreen"
               onClick={onOpenFullScreen}
             >
-              <Icon name="expand" size={15} />
+              <Icon name="expand" size={16} />
             </HouseButton>
           )}
 
@@ -605,7 +610,7 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
               aria-label="More actions"
               onClick={() => { setMoreMenuOpen((v) => !v); setExportMenuOpen(false) }}
             >
-              <Icon name="more" size={15} />
+              <Icon name="more" size={16} />
             </HouseButton>
 
             {moreMenuOpen && (
@@ -666,62 +671,115 @@ function toggleMarkdownFormat(fullMarkdown, selectedText, formatType) {
 
       {!hideToolbar && !minimalToolbar && !item.live && <PinToHome conversationId={conversationId} messageId={item.rowId} />}
 
-      {/* Collapsible Sources Accordion */}
+      {/* Collapsible Sources Accordion (Beautiful UI StreamingText contract + interactive actions) */}
       {hasSources && (
         <div
-          className="grid transition-[grid-template-rows,opacity] duration-300 ease-out"
+          className="grid transition-[grid-template-rows,opacity] duration-300"
           style={{
             gridTemplateRows: sourcesOpen ? '1fr' : '0fr',
             opacity: sourcesOpen ? 1 : 0,
+            transitionTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
           }}
         >
           <div className="overflow-hidden">
             <div className="resp-sources-container">
-              {sources.map((source, i) => (
-                <a
-                  key={source.url || i}
-                  href={source.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="resp-source-item group"
-                >
-                  <img
-                    src={`https://www.google.com/s2/favicons?domain=${source.domain}&sz=32`}
-                    alt=""
-                    className="resp-source-favicon"
-                    onError={(e) => { e.currentTarget.style.display = 'none' }}
-                  />
-                  <span className="resp-source-title">{source.title}</span>
-                  <span className="resp-source-domain">{source.domain}</span>
-                </a>
-              ))}
+              <div className="resp-sources-header">
+                <span className="resp-sources-header-label">Cited sources</span>
+                {onViewSources && (
+                  <HouseButton
+                    type="button"
+                    className="resp-sources-panel-link"
+                    onClick={() => onViewSources(item)}
+                  >
+                    <span>Open panel</span>
+                    <Icon name="arrow-up-right" size={11} />
+                  </HouseButton>
+                )}
+              </div>
+              {sources.map((source, i) => {
+                const isCopied = copiedSourceUrl === source.url
+                return (
+                  <div key={source.url || i} className="resp-source-item group">
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="resp-source-link"
+                    >
+                      <img
+                        src={`https://www.google.com/s2/favicons?domain=${source.domain}&sz=32`}
+                        alt=""
+                        className="resp-source-favicon source-avatar"
+                        onError={(e) => { e.currentTarget.style.display = 'none' }}
+                      />
+                      <span className="resp-source-title animated-underline">{source.title}</span>
+                      <span className="resp-source-domain">{source.domain}</span>
+                    </a>
+                    <div className="resp-source-actions">
+                      <HouseButton
+                        type="button"
+                        className="resp-source-action-btn"
+                        title={isCopied ? 'Copied URL' : 'Copy source URL'}
+                        aria-label={`Copy URL for ${source.title}`}
+                        onClick={async (e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          const ok = await copyText(source.url)
+                          if (ok) {
+                            setCopiedSourceUrl(source.url)
+                            setTimeout(() => setCopiedSourceUrl(null), 1300)
+                          }
+                        }}
+                      >
+                        <Icon name={isCopied ? 'check' : 'copy'} size={13} />
+                      </HouseButton>
+                      <HouseButton
+                        type="button"
+                        className="resp-source-action-btn"
+                        title="Inspect in Sources panel"
+                        aria-label={`Inspect ${source.title} in Sources panel`}
+                        onClick={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          window.dispatchEvent(new CustomEvent('amethyst-open-sources', {
+                            detail: { url: source.url, host: source.domain, title: source.title },
+                          }))
+                        }}
+                      >
+                        <Icon name="book" size={13} />
+                      </HouseButton>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           </div>
         </div>
       )}
 
-      {/* Follow-ups Section */}
+      {/* Follow-ups Section (Beautiful UI StreamingText contract) */}
       {followUps.length > 0 && (
-        <div className="mt-3.5 pt-2.5 border-t border-neutral-200/50 dark:border-white/[0.06]">
-          <p className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 mb-1">Follow-ups</p>
-          <div className="flex flex-col gap-0.5">
+        <div className="resp-followups-section">
+          <p className="resp-followups-heading">Follow-ups</p>
+          <div className="resp-followups-list">
             {followUps.map((promptText, i) => (
               <HouseButton
                 key={i}
                 type="button"
                 onClick={() => onFollowUp?.(promptText, i)}
-                className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-white/[0.05] transition-colors cursor-pointer group"
+                className="resp-followup-row"
+                style={{ animation: `fade-up 350ms cubic-bezier(0.23,1,0.32,1) ${i * 90}ms both` }}
               >
                 <svg
-                  width="11"
-                  height="11"
+                  width="13"
+                  height="13"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  className="shrink-0 text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-white transition-colors"
+                  className="resp-followup-icon shrink-0"
                 >
                   <path d="M9 10l-5 5 5 5" />
                   <path d="M20 4v7a4 4 0 0 1-4 4H4" />

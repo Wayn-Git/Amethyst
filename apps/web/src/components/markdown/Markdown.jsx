@@ -1,5 +1,5 @@
 import { Button as HouseButton } from '../ui/bento/index.jsx'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Icon from '../Icon.jsx'
 import { copyText } from '../../api.js'
@@ -24,6 +24,10 @@ import WidgetRenderer from '../widgets/WidgetRenderer.jsx'
  */
 
 /* ---------------------------------------------------------------- inline */
+
+/* Message-level cited sources context so inline SourcePill chips can show
+ * full titles, snippets, and dates on hover/click without prop-drilling. */
+const SourcesContext = createContext([])
 
 /* Extract the domain from a URL for display in source pills. */
 function domain(url) {
@@ -65,8 +69,20 @@ function SourcePill({ href, children }) {
   const linkText = children
   const textStr = (Array.isArray(linkText) ? linkText.filter((c) => typeof c === 'string').join('') : String(linkText || '')).trim()
   const isUrl = /^https?:\/\//i.test(textStr) || textStr === host || textStr === `www.${host}`
+  const messageSources = useContext(SourcesContext)
 
-  // Check for badge counter e.g. "Rockstar Games +2" or "OLX +1" (Image 4 & 5)
+  // Match rich source metadata from message sources if available
+  const matchedSources = useMemo(() => {
+    if (!Array.isArray(messageSources) || messageSources.length === 0) return []
+    const exact = messageSources.filter((s) => s.url === href)
+    if (exact.length > 0) {
+      const sameHost = messageSources.filter((s) => s.url !== href && (s.domain === host || domain(s.url) === host))
+      return [...exact, ...sameHost]
+    }
+    return messageSources.filter((s) => s.domain === host || domain(s.url) === host)
+  }, [messageSources, href, host])
+
+  // Check for badge counter e.g. "Rockstar Games +2" or "OLX +1"
   const badgeMatch = textStr.match(/\+(\d+)$/)
   const badgeCount = badgeMatch ? parseInt(badgeMatch[1], 10) : 0
   const displayLabel = isUrl ? host : (badgeMatch ? textStr.replace(/\s*\+\d+$/, '').trim() : textStr)
@@ -74,6 +90,7 @@ function SourcePill({ href, children }) {
 
   const [isOpen, setIsOpen] = useState(false)
   const [sourceIndex, setSourceIndex] = useState(0)
+  const [copiedUrl, setCopiedUrl] = useState(false)
   const closeTimerRef = useRef(null)
 
   const isDescriptiveLink = !badgeCount && !isUrl && (textStr.length > 20 || /\b(page|guide|read|download|click|here|view|full|report|cover story|article|gallery|album|newswire)\b/i.test(textStr))
@@ -92,15 +109,146 @@ function SourcePill({ href, children }) {
     }, 220)
   }
 
-  const handleClick = (e) => {
+  const activeSource = matchedSources[sourceIndex] || matchedSources[0] || null
+  const activeUrl = activeSource?.url || href
+  const activeHost = activeSource?.domain || domain(activeUrl) || host
+  const activeTitle = activeSource?.title && activeSource.title !== activeHost
+    ? activeSource.title
+    : (isDescriptiveLink ? textStr : (displayLabel && displayLabel !== activeHost ? `${displayLabel} — ${activeHost}` : activeHost))
+  const activeSnippet = activeSource?.snippet || ''
+  const activeDate = activeSource?.published_date || ''
+
+  const handleInspectInPanel = (e) => {
     if (e.metaKey || e.ctrlKey) return
     window.dispatchEvent(new CustomEvent('amethyst-open-sources', {
-      detail: { url: href, host, title: displayLabel },
+      detail: { url: activeUrl, host: activeHost, title: activeTitle },
     }))
   }
 
-  const totalSources = 1 + badgeCount
-  const previewTitle = isDescriptiveLink ? textStr : (displayLabel && displayLabel !== host ? `${displayLabel} — ${host}` : host)
+  const handleCopySource = async (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const ok = await copyText(activeUrl)
+    if (ok) {
+      setCopiedUrl(true)
+      setTimeout(() => setCopiedUrl(false), 1400)
+    }
+  }
+
+  const handleQuoteSource = (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsOpen(false)
+    window.dispatchEvent(new CustomEvent('amethyst-refer-quote', {
+      detail: { text: `${activeTitle} (${activeUrl})`, isQuestion: true },
+    }))
+  }
+
+  const totalSources = Math.max(1 + badgeCount, matchedSources.length)
+
+  const renderPopover = () => (
+    <div
+      className="citation-popover"
+      role="tooltip"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      <div className="citation-popover-header">
+        <div className="citation-popover-site">
+          <img
+            src={`https://www.google.com/s2/favicons?domain=${activeHost}&sz=32`}
+            alt=""
+            className="citation-popover-favicon source-avatar"
+            onError={(e) => { e.currentTarget.style.display = 'none' }}
+          />
+          <span className="citation-popover-host">{activeHost}</span>
+          {activeDate && <span className="citation-popover-date">{activeDate}</span>}
+        </div>
+        {totalSources > 1 && (
+          <div className="citation-popover-nav">
+            <HouseButton
+              type="button"
+              className="citation-nav-btn"
+              disabled={sourceIndex === 0}
+              onClick={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                setSourceIndex((i) => Math.max(0, i - 1))
+              }}
+              aria-label="Previous source"
+            >
+              <Icon name="caret-left" size={11} />
+            </HouseButton>
+            <HouseButton
+              type="button"
+              className="citation-nav-btn"
+              disabled={sourceIndex >= totalSources - 1}
+              onClick={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                setSourceIndex((i) => Math.min(totalSources - 1, i + 1))
+              }}
+              aria-label="Next source"
+            >
+              <Icon name="caret-right" size={11} />
+            </HouseButton>
+            <span className="citation-nav-counter">
+              {sourceIndex + 1}/{totalSources}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <a
+        href={activeUrl}
+        target="_blank"
+        rel="noreferrer noopener nofollow"
+        className="citation-popover-title"
+        onClick={handleInspectInPanel}
+      >
+        <span className="animated-underline">{activeTitle}</span>
+      </a>
+
+      {activeSnippet && (
+        <p className="citation-popover-snippet">{activeSnippet}</p>
+      )}
+
+      <div className="citation-popover-actions">
+        <HouseButton
+          type="button"
+          className="citation-popover-action-btn"
+          onClick={handleCopySource}
+          title="Copy source URL"
+        >
+          <Icon name={copiedUrl ? 'check' : 'copy'} size={11} />
+          <span>{copiedUrl ? 'Copied' : 'Copy link'}</span>
+        </HouseButton>
+        <HouseButton
+          type="button"
+          className="citation-popover-action-btn"
+          onClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setIsOpen(false)
+            handleInspectInPanel(e)
+          }}
+          title="Inspect in Sources panel"
+        >
+          <Icon name="book" size={11} />
+          <span>Sources</span>
+        </HouseButton>
+        <HouseButton
+          type="button"
+          className="citation-popover-action-btn"
+          onClick={handleQuoteSource}
+          title="Ask about this source"
+        >
+          <Icon name="quote" size={11} />
+          <span>Ask</span>
+        </HouseButton>
+      </div>
+    </div>
+  )
 
   if (isDescriptiveLink) {
     return (
@@ -111,33 +259,12 @@ function SourcePill({ href, children }) {
           rel="noreferrer noopener nofollow"
           className="md-text-link"
           title={href}
-          onClick={handleClick}
+          onClick={handleInspectInPanel}
         >
           <span className="md-text-link-label">{textStr}</span>
           <span className="md-link-arrow">↗</span>
         </a>
-        {isOpen && (
-          <div className="citation-popover" role="tooltip" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
-            <div className="citation-popover-site">
-              <img
-                src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`}
-                alt=""
-                className="citation-popover-favicon"
-                onError={(e) => { e.currentTarget.style.display = 'none' }}
-              />
-              <span className="citation-popover-host">{host}</span>
-            </div>
-            <a
-              href={href}
-              target="_blank"
-              rel="noreferrer noopener nofollow"
-              className="citation-popover-title"
-              onClick={handleClick}
-            >
-              {textStr}
-            </a>
-          </div>
-        )}
+        {isOpen && renderPopover()}
       </span>
     )
   }
@@ -149,18 +276,18 @@ function SourcePill({ href, children }) {
       onMouseLeave={handleMouseLeave}
     >
       <a
-        href={href}
+        href={activeUrl}
         target="_blank"
         rel="noreferrer noopener nofollow"
         className={`md-citation-badge${isOpen ? ' is-active' : ''}`}
-        title={`Source: ${displayLabel} (${href})`}
-        onClick={handleClick}
+        title={`Source: ${displayLabel} (${activeUrl})`}
+        onClick={handleInspectInPanel}
       >
         <span className="citation-badge-avatar">
           <img
-            src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`}
+            src={`https://www.google.com/s2/favicons?domain=${activeHost}&sz=32`}
             alt=""
-            className="citation-badge-favicon"
+            className="citation-badge-favicon source-avatar"
             onError={(e) => {
               e.target.style.display = 'none'
               if (e.target.nextSibling) e.target.nextSibling.style.display = 'inline-flex'
@@ -176,66 +303,7 @@ function SourcePill({ href, children }) {
         )}
       </a>
 
-      {isOpen && (
-        <div
-          className="citation-popover"
-          role="tooltip"
-          onMouseEnter={handleMouseEnter}
-          onMouseLeave={handleMouseLeave}
-        >
-          <div className="citation-popover-header">
-            <div className="citation-popover-nav">
-              <HouseButton
-                type="button"
-                className="citation-nav-btn"
-                disabled={totalSources <= 1 || sourceIndex === 0}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setSourceIndex((i) => Math.max(0, i - 1))
-                }}
-                aria-label="Previous source"
-              >
-                <Icon name="caret-left" size={11} />
-              </HouseButton>
-              <HouseButton
-                type="button"
-                className="citation-nav-btn"
-                disabled={totalSources <= 1 || sourceIndex >= totalSources - 1}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setSourceIndex((i) => Math.min(totalSources - 1, i + 1))
-                }}
-                aria-label="Next source"
-              >
-                <Icon name="caret-right" size={11} />
-              </HouseButton>
-              <span className="citation-nav-counter">
-                {sourceIndex + 1}/{totalSources}
-              </span>
-            </div>
-          </div>
-
-          <div className="citation-popover-site">
-            <img
-              src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`}
-              alt=""
-              className="citation-popover-favicon"
-              onError={(e) => { e.currentTarget.style.display = 'none' }}
-            />
-            <span className="citation-popover-host">{displayLabel || host}</span>
-          </div>
-
-          <a
-            href={href}
-            target="_blank"
-            rel="noreferrer noopener nofollow"
-            className="citation-popover-title"
-            onClick={handleClick}
-          >
-            {previewTitle}
-          </a>
-        </div>
-      )}
+      {isOpen && renderPopover()}
     </span>
   )
 }
@@ -732,7 +800,7 @@ function block(node, key, extra = {}) {
   }
 }
 
-function Markdown({ text: src }) {
+function Markdown({ text: src, sources = [], streaming = false }) {
   const blocks = parseBlocks(src)
   const galleryImages = []
   for (const b of blocks) {
@@ -742,9 +810,12 @@ function Markdown({ text: src }) {
   }
 
   return (
-    <div className="md">
-      {blocks.map((node, n) => block(node, `b${n}`, { galleryImages }))}
-    </div>
+    <SourcesContext.Provider value={sources}>
+      <div className={`md${streaming ? ' is-streaming' : ''}`}>
+        {blocks.map((node, n) => block(node, `b${n}`, { galleryImages }))}
+        {streaming && <span className="stream-caret is-streaming" aria-hidden="true" />}
+      </div>
+    </SourcesContext.Provider>
   )
 }
 
