@@ -4027,6 +4027,15 @@ def _fallback_transform(text: str, action: str, instruction: str = "") -> str:
             res = re.sub(pat, rep, res, flags=re.I)
         return res
 
+    # action == "explain" fallback
+    if action == "explain":
+        word_count = len(text.split())
+        preview = text if len(text) <= 120 else text[:117] + "..."
+        return (
+            f"This passage ({word_count} words) states: \"{preview}\" "
+            "It highlights the key point in context; ask a follow-up in chat for deeper analysis."
+        )
+
     # action == "rewrite" / general polish
     polished = re.sub(r"\b(very|really|basically|actually|literally)\b\s*", "", text, flags=re.I)
     polished = re.sub(r"\s{2,}", " ", polished).strip()
@@ -4090,16 +4099,24 @@ async def ai_transform_text(body: AiTransformRequest) -> dict[str, Any]:
         "expand": "Expand the text with explanatory detail, examples, and depth while maintaining the author's voice.",
         "fix_grammar": "Correct all grammar, spelling, punctuation, and typos without altering the meaning.",
         "grammar": "Correct all grammar, spelling, punctuation, and typos without altering the meaning.",
+        "tone": "Refine the tone so it reads naturally, clearly, and appropriately balanced.",
         "professional": "Rewrite the text with an authoritative, polished, and professional tone.",
         "casual": "Rewrite the text with an approachable, conversational, and direct tone.",
+        "explain": "Explain this selected passage clearly and concisely in 2-4 sentences, covering what it means and why it matters.",
     }
     instruction = body.instruction or action_instructions.get(body.action, "Improve the text.")
 
-    system_prompt = (
-        "You are a precise, surgical text transformation engine. Your task is to transform ONLY the provided text according to "
-        "the instruction. Return ONLY the transformed text replacement. NEVER include introductory remarks, commentary, explanations, "
-        "or alternative options. Do NOT wrap your answer in quotation marks."
-    )
+    if body.action == "explain":
+        system_prompt = (
+            "You are a concise, clear assistant explaining a highlighted passage from a response or document. "
+            "Follow the instruction and return ONLY the plain-language explanation (2-4 crisp sentences, no filler or preamble)."
+        )
+    else:
+        system_prompt = (
+            "You are a precise, surgical text transformation engine. Your task is to transform ONLY the provided text according to "
+            "the instruction. Return ONLY the transformed text replacement. NEVER include introductory remarks, commentary, explanations, "
+            "or alternative options. Do NOT wrap your answer in quotation marks."
+        )
     user_prompt = f"Instruction: {instruction}\n\nText:\n{text}"
 
     links = default_chain(limit=3)
