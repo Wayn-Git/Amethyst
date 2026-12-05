@@ -306,6 +306,7 @@ Reply with JSON and nothing else:
  "resources": [{"type": "...", "name": "...", "detail": "...", "url": "..."}]}
 
 Rules:
+- Language: ALWAYS write "summary", "tags", "entity", and "resources" in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
 - Core Subject vs Secondary References:
   * CRITICAL: Distinguish the CORE SUBJECT (e.g. the movie, short film, tech tool, book, destination) from illustrative jokes, background memes, or passing quotes.
   * For example, if a video is about the film "Remain Calm" (a horror-comedy short starring Pauly Shore and directed by Jake Lewis), the entity title is "Remain Calm", the creator is "Jake Lewis", cast is "Pauly Shore, ...". DO NOT set the entity or primary subject to secondary comedy references (e.g. Will Ferrell, Step Brothers).
@@ -436,8 +437,17 @@ def _clean_tag(value: object) -> str | None:
     return tag or None
 
 
+_NON_DOMAIN_EXTENSIONS = frozenset({
+    "jpg", "jpeg", "png", "webp", "gif", "svg",
+    "mp4", "mov", "webm", "mp3", "m4a",
+    "json", "js", "ts", "jsx", "tsx", "py", "rb", "go", "rs",
+    "css", "scss", "html", "xml", "yaml", "yml", "toml",
+    "md", "txt", "csv", "pdf", "zip", "tar", "gz",
+    "exe", "apk", "dmg", "log", "env", "lock",
+})
+
 URL_PATTERN = re.compile(
-    r'(?i)\b(?:https?://[^\s<>"\'\)\]`]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|app|co|dev|me|tt|tv|so|xyz|tech|info|biz|site|online|cloud|design|store|link|gl|it|to|is|gg|ly|fm|one|blog|news|live|page|space|world|pro|guide|cc|sh|run|in|uk|de|fr|eu|jp|ca|au)(?:/[^\s<>"\'\)\]`]*)?)'
+    r'(?i)\b(?:https?://[^\s<>"\'\)\]`]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,12}\b(?:/[^\s<>"\'\)\]`]*)?)'
 )
 
 
@@ -575,7 +585,8 @@ def normalize_url(raw: str) -> str:
             url = re.sub(r'[>)"\'\].,;:!?`]+$', "", url)
         else:
             return ""
-    if not re.match(r"^https?://", url, re.I):
+    had_scheme = bool(re.match(r"^https?://", url, re.I))
+    if not had_scheme:
         url = f"https://{url}"
     try:
         parsed = urlparse(url)
@@ -583,6 +594,13 @@ def normalize_url(raw: str) -> str:
             host = parsed.netloc.split(":")[0].lower()
             parts = host.split(".")
             if len(parts) >= 2 and len(parts[-1]) >= 2 and not parts[-1].isdigit():
+                if not had_scheme and (
+                    parts[-1] in _NON_DOMAIN_EXTENSIONS
+                    or any(p.isdigit() for p in parts)
+                ):
+                    return ""
+                if all(p.isdigit() for p in parts):
+                    return ""
                 if any(sh in host for sh in ("instagram.com", "instagr.am", "threads.net", "threads.com", "tiktok.com", "x.com", "twitter.com")):
                     from urllib.parse import parse_qsl, urlencode, urlunparse
                     tracking_params = {

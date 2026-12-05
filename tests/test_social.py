@@ -259,3 +259,289 @@ async def test_the_renderer_is_a_setting_the_user_can_switch_off(db):
     assert load_social().reader_fallback is True
     assert save_social({"reader_fallback": False}).reader_fallback is False
     assert load_social().reader_fallback is False
+
+
+# -------------------------------------------- X / Reddit link expansion + URLs
+
+
+async def test_x_oembed_expands_entities_urls_and_quote(monkeypatch):
+    """Syndication/fxtwitter t.co links and quoted tweets expand into text and external_links."""
+    from backend.web.reader import x_oembed
+
+    payload = {
+        "text": "Check cats https://t.co/abc",
+        "user": {"name": "Alice", "screen_name": "alice"},
+        "entities": {
+            "urls": [
+                {
+                    "url": "https://t.co/abc",
+                    "expanded_url": "https://http.cats",
+                    "display_url": "http.cats",
+                },
+                {
+                    "url": "https://t.co/self",
+                    "expanded_url": "https://x.com/alice/status/999",
+                    "display_url": "x.com/alice/status/999",
+                },
+            ]
+        },
+        "quoted_tweet": {
+            "text": "Quoted tip https://t.co/q1",
+            "user": {"name": "Bob", "screen_name": "bob"},
+            "entities": {
+                "urls": [
+                    {
+                        "url": "https://t.co/q1",
+                        "expanded_url": "https://https.cats/404",
+                        "display_url": "https.cats/404",
+                    }
+                ]
+            },
+        },
+    }
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, **_):
+            if "cdn.syndication.twimg.com" in url:
+                return FakeResp(200, payload)
+            return FakeResp(404, {})
+
+    monkeypatch.setattr("backend.web.reader.httpx.AsyncClient", lambda **_: FakeClient())
+
+    res = await x_oembed("https://x.com/alice/status/1234567890")
+    assert res is not None
+    assert "https://http.cats" in res["text"]
+    assert "https://t.co/abc" not in res["text"]
+    assert "https://https.cats/404" in res["text"]
+    assert "Quoted tip" in res["text"]
+    ext_urls = [item["url"] for item in res["external_links"]]
+    assert "https://http.cats" in ext_urls
+    assert "https://https.cats/404" in ext_urls
+    assert all("x.com/alice/status/999" not in u for u in ext_urls)
+
+
+async def test_reddit_post_keeps_dest_url_with_selftext(monkeypatch):
+    """Reddit JSON posts with both selftext and url_overridden_by_dest keep both outbound links."""
+    from backend.web.reader import reddit_post
+
+    payload = [
+        {
+            "data": {
+                "children": [
+                    {
+                        "data": {
+                            "title": "Cool resources",
+                            "author": "alice",
+                            "subreddit": "webdev",
+                            "selftext": "See [docs](https://http.cats/200)",
+                            "url_overridden_by_dest": "https://sony.com/wh1000xm4",
+                        }
+                    }
+                ]
+            }
+        }
+    ]
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, **_):
+            if ".json" in url:
+                return FakeResp(200, payload)
+            return FakeResp(404, {})
+
+    monkeypatch.setattr("backend.web.reader.httpx.AsyncClient", lambda **_: FakeClient())
+
+    res = await reddit_post("https://www.reddit.com/r/webdev/comments/abc123/cool_resources/")
+    assert res is not None
+    ext_urls = [item["url"] for item in res["external_links"]]
+    assert "https://http.cats/200" in ext_urls
+    assert "https://sony.com/wh1000xm4" in ext_urls
+    assert "https://sony.com/wh1000xm4" in res["text"]
+
+
+def test_extract_urls_captures_schemeless_custom_tld_and_ignores_files():
+    """extract_urls harvests schemeless custom-TLD domains while rejecting files and versions."""
+    from backend.library.enrich import extract_urls
+
+    assert extract_urls(
+        "Try http.cats or https.cats/404 not photo.jpg or main.py or v2.1.0 or v2.1.io or 127.0.0.1"
+    ) == ["https://http.cats", "https://https.cats/404"]
+
+
+async def test_x_oembed_fxtwitter_and_vxtwitter_expand_links_and_quotes(monkeypatch):
+    """fxtwitter and vxtwitter branches also expand links and quotes into external_links."""
+    from backend.web.reader import x_oembed
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    fx_payload = {
+        "tweet": {
+            "text": "See docs https://t.co/fx1",
+            "author": {"name": "Alice", "screen_name": "alice"},
+            "raw_text": {
+                "facets": [
+                    {
+                        "type": "url",
+                        "original": "https://t.co/fx1",
+                        "replacement": "https://http.cats/201",
+                        "display": "http.cats/201",
+                    }
+                ]
+            },
+            "quote": {
+                "text": "Quote link https://https.cats/302",
+                "author": {"name": "Bob", "screen_name": "bob"},
+            },
+        }
+    }
+
+    class FxClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, **_):
+            if "api.fxtwitter.com" in url:
+                return FakeResp(200, fx_payload)
+            return FakeResp(404, {})
+
+    monkeypatch.setattr("backend.web.reader.httpx.AsyncClient", lambda **_: FxClient())
+    fx_res = await x_oembed("https://x.com/alice/status/1234567890")
+    assert fx_res is not None
+    assert "https://http.cats/201" in fx_res["text"]
+    assert "https://https.cats/302" in fx_res["text"]
+    assert {l["url"] for l in fx_res["external_links"]} == {
+        "https://http.cats/201",
+        "https://https.cats/302",
+    }
+
+    vx_payload = {
+        "text": "VX link https://http.cats/418",
+        "user_name": "Alice",
+        "user_screen_name": "alice",
+        "qrt": {
+            "text": "QRT https://https.cats/500",
+            "user_screen_name": "bob",
+        },
+    }
+
+    class VxClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, **_):
+            if "api.vxtwitter.com" in url:
+                return FakeResp(200, vx_payload)
+            return FakeResp(404, {})
+
+    monkeypatch.setattr("backend.web.reader.httpx.AsyncClient", lambda **_: VxClient())
+    vx_res = await x_oembed("https://x.com/alice/status/1234567890")
+    assert vx_res is not None
+    assert "Quoted @bob: QRT https://https.cats/500" in vx_res["text"]
+    assert {l["url"] for l in vx_res["external_links"]} == {
+        "https://http.cats/418",
+        "https://https.cats/500",
+    }
+
+
+async def test_capture_x_and_reddit_persists_external_links_into_resources(
+    db, amethyst_home, monkeypatch
+):
+    """capture_url writes external_links from x_oembed/reddit_post into item resources immediately."""
+    import json
+    from backend.library.service import LibraryService
+    from backend.retrieval.indexer import Indexer
+
+    class _FakeEmbedder:
+        provider, model = "ollama", "nomic-embed-text"
+
+        async def embed(self, texts):
+            return [[0.0] * 4 for _ in texts]
+
+    async def fake_x_oembed(url, **_):
+        return {
+            "title": "@alice: Check cats",
+            "author": "Alice (@alice)",
+            "site": "x.com",
+            "text": "Check cats https://http.cats",
+            "thumbnail_url": None,
+            "avatar_url": None,
+            "video_url": None,
+            "slide_urls": [],
+            "external_links": [
+                {"url": "https://http.cats", "title": "HTTP Cats", "display_url": "http.cats"}
+            ],
+        }
+
+    async def fake_reddit_post(url, **_):
+        return {
+            "title": "Cool resources",
+            "author": "/u/alice",
+            "site": "reddit.com",
+            "text": "Subreddit: r/webdev\n\nSee [docs](https://http.cats/200)\n\nLink: https://sony.com/wh1000xm4",
+            "thumbnail_url": None,
+            "video_url": None,
+            "slide_urls": [],
+            "subreddit": "webdev",
+            "external_links": [
+                {"url": "https://http.cats/200", "title": "docs", "display_url": "http.cats/200"},
+                {"url": "https://sony.com/wh1000xm4", "title": "sony.com", "display_url": "sony.com/wh1000xm4"},
+            ],
+        }
+
+    monkeypatch.setattr("backend.library.service.x_oembed", fake_x_oembed)
+    monkeypatch.setattr("backend.library.service.reddit_post", fake_reddit_post)
+
+    svc = LibraryService(indexer=Indexer(embedder=_FakeEmbedder()))
+
+    x_cap = await svc.capture_url("https://x.com/alice/status/1234567890")
+    x_res = x_cap.item["resources"]
+    if isinstance(x_res, str):
+        x_res = json.loads(x_res)
+    assert any(r.get("type") == "link" and r.get("url") == "https://http.cats" for r in (x_res or []))
+
+    r_cap = await svc.capture_url("https://www.reddit.com/r/webdev/comments/abc123/cool_resources/")
+    r_res = r_cap.item["resources"]
+    if isinstance(r_res, str):
+        r_res = json.loads(r_res)
+    r_urls = {r.get("url") for r in (r_res or []) if r.get("type") == "link"}
+    assert "https://http.cats/200" in r_urls
+    assert "https://sony.com/wh1000xm4" in r_urls

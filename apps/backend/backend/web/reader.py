@@ -371,6 +371,162 @@ def _tweet_token(tweet_id: str) -> str:
         return ""
 
 
+def _is_x_internal_url(url: str) -> bool:
+    """True for t.co shorteners, twimg assets, and X/Twitter status or media links."""
+    if not url or not url.startswith(("http://", "https://")):
+        return True
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        path = (parsed.path or "").lower()
+    except Exception:
+        return True
+    if host in ("t.co", "twimg.com", "pic.twitter.com", "pic.x.com") or host.endswith(".twimg.com"):
+        return True
+    if host in X_HOSTS:
+        if any(seg in path for seg in ("/status/", "/statuses/", "/photo/", "/video/", "/i/web/")):
+            return True
+    return False
+
+
+def _add_external_link(
+    links: list[dict[str, str]],
+    seen: set[str],
+    url: str,
+    *,
+    title: str = "",
+    display_url: str = "",
+    exclude_reddit: bool = False,
+) -> None:
+    """Append a deduplicated external link entry to `links` when `url` is outbound."""
+    cleaned = (url or "").strip()
+    if not cleaned or _is_x_internal_url(cleaned):
+        return
+    if exclude_reddit and is_reddit(cleaned):
+        return
+    key = cleaned.rstrip("/").lower()
+    if key in seen:
+        if title:
+            for item in links:
+                if item["url"].rstrip("/").lower() == key and not item["title"]:
+                    item["title"] = title.strip()
+                    break
+        return
+    seen.add(key)
+    disp = (display_url or "").strip() or re.sub(r"^https?://(?:www\.)?", "", cleaned).rstrip("/")
+    links.append({
+        "url": cleaned,
+        "title": (title or "").strip(),
+        "display_url": disp,
+    })
+
+
+def _fx_entities(tweet_obj: dict | None) -> dict | None:
+    """Normalize fxtwitter raw_text.facets into a standard entities dict when needed."""
+    if not isinstance(tweet_obj, dict):
+        return None
+    if isinstance(tweet_obj.get("entities"), dict):
+        return tweet_obj["entities"]
+    raw_text = tweet_obj.get("raw_text")
+    if not isinstance(raw_text, dict):
+        return None
+    facets = raw_text.get("facets") or []
+    urls = [
+        {
+            "url": f.get("original") or "",
+            "expanded_url": f.get("replacement") or f.get("original") or "",
+            "display_url": f.get("display") or "",
+        }
+        for f in facets
+        if isinstance(f, dict) and f.get("type") == "url" and (f.get("replacement") or f.get("original"))
+    ]
+    return {"urls": urls} if urls else None
+
+
+def _expand_x_entities(
+    text: str,
+    entities: dict | None,
+    card: dict | None,
+    quoted: dict | None,
+) -> tuple[str, list[dict[str, str]]]:
+    """Expand t.co URLs in X post text, append quoted tweets, and collect outbound links."""
+    expanded_text = (text or "").strip()
+    external_links: list[dict[str, str]] = []
+    seen: set[str] = set()
+    short_to_expanded: dict[str, str] = {}
+
+    if isinstance(entities, dict):
+        for u in entities.get("urls") or []:
+            if not isinstance(u, dict):
+                continue
+            short = str(u.get("url") or "").strip()
+            expanded = str(u.get("expanded_url") or u.get("unwound_url") or u.get("replacement") or "").strip()
+            display = str(u.get("display_url") or u.get("display") or "").strip()
+            link_title = str(u.get("title") or "").strip()
+            if short and expanded:
+                short_to_expanded[short] = expanded
+                if short in expanded_text:
+                    expanded_text = expanded_text.replace(short, expanded)
+            target_url = expanded or short
+            if target_url:
+                _add_external_link(external_links, seen, target_url, title=link_title, display_url=display)
+
+        for m in entities.get("media") or []:
+            if not isinstance(m, dict):
+                continue
+            short = str(m.get("url") or "").strip()
+            expanded = str(m.get("expanded_url") or "").strip()
+            if short and expanded and short in expanded_text:
+                expanded_text = expanded_text.replace(short, expanded)
+
+    if isinstance(card, dict):
+        binding = card.get("binding_values") or {}
+        if not isinstance(binding, dict):
+            binding = {}
+        card_title = str(
+            card.get("title")
+            or (binding.get("title") or {}).get("string_value")
+            or ""
+        ).strip()
+        card_url = str(
+            card.get("expanded_url")
+            or card.get("url")
+            or (binding.get("card_url") or {}).get("string_value")
+            or ""
+        ).strip()
+        card_url = short_to_expanded.get(card_url, card_url)
+        if card_url:
+            _add_external_link(external_links, seen, card_url, title=card_title)
+
+    for m in re.finditer(r"https?://[^\s<>\"'\)\]`]+", expanded_text):
+        raw_u = m.group(0).rstrip(".,;:!?)")
+        _add_external_link(external_links, seen, raw_u)
+
+    if isinstance(quoted, dict):
+        q_raw_text = str(quoted.get("text") or "").strip()
+        q_entities = _fx_entities(quoted)
+        q_text, q_links = _expand_x_entities(q_raw_text, q_entities, quoted.get("card"), None)
+        for item in q_links:
+            _add_external_link(
+                external_links,
+                seen,
+                item["url"],
+                title=item["title"],
+                display_url=item["display_url"],
+            )
+        q_user = quoted.get("user") or quoted.get("author") or {}
+        if not isinstance(q_user, dict):
+            q_user = {}
+        q_handle = str(
+            q_user.get("screen_name") or quoted.get("user_screen_name") or ""
+        ).strip()
+        if q_text:
+            q_block = f"Quoted @{q_handle}: {q_text}" if q_handle else f"Quoted: {q_text}"
+            expanded_text = f"{expanded_text}\n\n{q_block}" if expanded_text else q_block
+
+    return expanded_text, external_links
+
+
 async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
     """Fetch post author, text, images, and thumbnail from Twitter's syndication API, vxTwitter, or oEmbed."""
     m_id = re.search(r"/(?:status|statuses)/(\d+)", url)
@@ -390,7 +546,13 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                     name = user.get("name") or ""
                     screen_name = user.get("screen_name") or ""
                     author = f"{name} (@{screen_name})" if (name and screen_name) else (screen_name or name or None)
-                    text = (data.get("text") or "").strip()
+                    raw_text = (data.get("text") or "").strip()
+                    text, external_links = _expand_x_entities(
+                        raw_text,
+                        data.get("entities"),
+                        data.get("card"),
+                        data.get("quoted_tweet"),
+                    )
                     photos = [p["url"] for p in data.get("photos", []) if isinstance(p, dict) and "url" in p]
                     media = [
                         m.get("media_url_https") for m in data.get("mediaDetails", [])
@@ -426,6 +588,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                         "avatar_url": avatar,
                         "video_url": video_url,
                         "slide_urls": all_media if len(all_media) > 1 else [],
+                        "external_links": external_links,
                     }
         except Exception as exc:
             log.debug("Twitter syndication fetch failed for %s: %s", url, exc)
@@ -443,7 +606,13 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                     name = author_obj.get("name") or ""
                     screen_name = author_obj.get("screen_name") or ""
                     author = f"{name} (@{screen_name})" if (name and screen_name) else (screen_name or name or None)
-                    text = (tweet.get("text") or "").strip()
+                    raw_text = (tweet.get("text") or "").strip()
+                    text, external_links = _expand_x_entities(
+                        raw_text,
+                        _fx_entities(tweet),
+                        tweet.get("card"),
+                        tweet.get("quote") or tweet.get("quoted_tweet"),
+                    )
                     media = tweet.get("media") or {}
                     photos = [p.get("url") for p in media.get("photos", []) if isinstance(p, dict) and p.get("url")]
                     videos = [v.get("url") for v in media.get("videos", []) if isinstance(v, dict) and v.get("url")]
@@ -460,6 +629,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                         "avatar_url": avatar,
                         "video_url": videos[0] if videos else None,
                         "slide_urls": all_media if len(all_media) > 1 else [],
+                        "external_links": external_links,
                     }
         except Exception as exc:
             log.debug("fxtwitter API fetch failed for %s: %s", url, exc)
@@ -475,7 +645,13 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                     name = data.get("user_name") or ""
                     screen_name = data.get("user_screen_name") or ""
                     author = f"{name} (@{screen_name})" if (name and screen_name) else (screen_name or name or None)
-                    text = (data.get("text") or "").strip()
+                    raw_text = (data.get("text") or "").strip()
+                    text, external_links = _expand_x_entities(
+                        raw_text,
+                        data.get("entities"),
+                        data.get("card"),
+                        data.get("qrt") or data.get("quoted_tweet"),
+                    )
                     media_urls = data.get("mediaURLs") or []
                     thumb = (
                         media_urls[0]
@@ -504,6 +680,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                         "thumbnail_url": thumb,
                         "video_url": video_url,
                         "slide_urls": media_urls if len(media_urls) > 1 else [],
+                        "external_links": external_links,
                     }
         except Exception as exc:
             log.debug("vxTwitter API fetch failed for %s: %s", url, exc)
@@ -522,6 +699,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                     text = m_p.group(1) if m_p else raw_html
                     text = re.sub(r"<[^>]+>", " ", text)
                     text = html.unescape(" ".join(text.split()))
+                    text, external_links = _expand_x_entities(text, None, None, None)
                     author_name = (data.get("author_name") or "").strip()
                     author_url = (data.get("author_url") or "").strip()
                     handle = None
@@ -538,6 +716,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                         "thumbnail_url": None,
                         "avatar_url": avatar,
                         "slide_urls": [],
+                        "external_links": external_links,
                     }
             except Exception as exc:
                 log.debug("x oembed lookup failed for %s via %s: %s", candidate_url, oembed_base, exc)
@@ -555,6 +734,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                 "thumbnail_url": None,
                 "avatar_url": f"https://unavatar.io/x/{handle}",
                 "slide_urls": [],
+                "external_links": [],
             }
 
     return None
@@ -570,18 +750,142 @@ def is_reddit(url: str) -> bool:
 
 
 async def reddit_post(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
-    """Fetch post author, text, images, and thumbnail from Reddit's public Atom/RSS, JSON, or oEmbed."""
+    """Fetch post author, text, images, video, and thumbnail from Reddit's JSON, RSS, or oEmbed."""
     clean_url = url.split("?")[0].rstrip("/")
     m_short = re.search(r"redd\.it/([A-Za-z0-9]+)", clean_url)
-    if m_short:
+    if m_short and "v.redd.it" not in clean_url:
         clean_url = f"https://www.reddit.com/comments/{m_short.group(1)}"
 
-    # 1. First attempt: Reddit Atom RSS feed (<clean_url>.rss)
-    rss_url = clean_url + ".rss"
+    # Resolve mobile /r/.../s/... share links and v.redd.it redirects
+    if re.search(r"reddit\.com/r/[^/]+/s/[A-Za-z0-9]+", clean_url) or "v.redd.it" in clean_url:
+        try:
+            async with httpx.AsyncClient(timeout=min(timeout, 8.0), follow_redirects=True) as client:
+                r_redir = await client.get(clean_url, headers={"User-Agent": "Mozilla/5.0 (compatible; Amethyst/1.0)"})
+                final_url = str(r_redir.url).split("?")[0].rstrip("/")
+                if "/comments/" in final_url:
+                    clean_url = final_url
+        except Exception as exc:
+            log.debug("Reddit share redirect resolve failed for %s: %s", url, exc)
+
+    api_base = re.sub(r"^https?://(?:old|np|m|new)\.reddit\.com", "https://www.reddit.com", clean_url, flags=re.I)
+
+    # 1. Reddit public JSON endpoint (provides full selftext, gallery images, and reddit_video MP4)
+    try:
+        json_url = api_base + ".json?raw_json=1"
+        async with httpx.AsyncClient(timeout=min(timeout, 8.0), follow_redirects=True) as client:
+            resp = await client.get(
+                json_url,
+                headers={"User-Agent": "android:app.amethyst.companion:v1.0 (by /u/amethyst_app)", "Accept": "application/json"},
+            )
+        if resp.status_code == 200:
+            payload = resp.json()
+            post = None
+            if isinstance(payload, list) and payload:
+                children = payload[0].get("data", {}).get("children", [])
+                if children:
+                    post = children[0].get("data")
+            elif isinstance(payload, dict):
+                children = payload.get("data", {}).get("children", [])
+                if children:
+                    post = children[0].get("data")
+            if isinstance(post, dict) and post.get("title"):
+                title = str(post["title"]).strip()
+                author_raw = post.get("author")
+                author = f"/u/{author_raw}" if author_raw and author_raw != "[deleted]" else None
+                sub = post.get("subreddit") or None
+                selftext = str(post.get("selftext") or "").strip()
+
+                video_url = (
+                    (post.get("secure_media") or {}).get("reddit_video", {}).get("fallback_url")
+                    or (post.get("media") or {}).get("reddit_video", {}).get("fallback_url")
+                    or (post.get("preview") or {}).get("reddit_video_preview", {}).get("fallback_url")
+                )
+                if not video_url and post.get("crosspost_parent_list"):
+                    cp = post["crosspost_parent_list"][0]
+                    if isinstance(cp, dict):
+                        video_url = (
+                            (cp.get("secure_media") or {}).get("reddit_video", {}).get("fallback_url")
+                            or (cp.get("media") or {}).get("reddit_video", {}).get("fallback_url")
+                        )
+
+                slide_urls: list[str] = []
+                media_meta = post.get("media_metadata") or {}
+                if isinstance(media_meta, dict):
+                    for item in media_meta.values():
+                        if isinstance(item, dict):
+                            u = (item.get("s") or {}).get("u") or (item.get("s") or {}).get("gif")
+                            if u:
+                                slide_urls.append(html.unescape(str(u)))
+
+                thumb = None
+                preview_imgs = (post.get("preview") or {}).get("images") or []
+                if preview_imgs and isinstance(preview_imgs[0], dict):
+                    src_u = (preview_imgs[0].get("source") or {}).get("url")
+                    if src_u:
+                        thumb = html.unescape(str(src_u))
+                if not thumb and slide_urls:
+                    thumb = slide_urls[0]
+                if not thumb and isinstance(post.get("thumbnail"), str) and post["thumbnail"].startswith("http"):
+                    thumb = post["thumbnail"]
+
+                dest_url = str(post.get("url_overridden_by_dest") or "").strip()
+                has_external_dest = bool(
+                    dest_url
+                    and dest_url.startswith(("http://", "https://"))
+                    and not is_reddit(dest_url)
+                )
+                external_links: list[dict[str, str]] = []
+                seen_ext: set[str] = set()
+                if selftext:
+                    for m in re.finditer(r"\[([^\]]+)\]\((https?://[^\s\)]+)\)", selftext):
+                        label, link_url = m.group(1).strip(), m.group(2).strip()
+                        _add_external_link(
+                            external_links,
+                            seen_ext,
+                            link_url,
+                            title=label,
+                            exclude_reddit=True,
+                        )
+                    for m in re.finditer(r"https?://[^\s<>\"'\)\]`]+", selftext):
+                        raw_u = m.group(0).rstrip(".,;:!?)")
+                        _add_external_link(
+                            external_links,
+                            seen_ext,
+                            raw_u,
+                            exclude_reddit=True,
+                        )
+                if has_external_dest:
+                    _add_external_link(external_links, seen_ext, dest_url, exclude_reddit=True)
+
+                body_parts = []
+                if sub:
+                    body_parts.append(f"Subreddit: r/{sub}")
+                if selftext:
+                    body_parts.append(selftext)
+                if has_external_dest and (not selftext or dest_url not in selftext):
+                    body_parts.append(f"Link: {dest_url}")
+                text = "\n\n".join(body_parts) or title
+
+                return {
+                    "title": title,
+                    "author": author,
+                    "site": "reddit.com",
+                    "text": text,
+                    "thumbnail_url": thumb,
+                    "video_url": video_url,
+                    "slide_urls": slide_urls,
+                    "subreddit": sub,
+                    "external_links": external_links,
+                }
+    except Exception as exc:
+        log.debug("Reddit JSON fetch failed for %s: %s", url, exc)
+
+    # 2. Second attempt: Reddit Atom RSS feed (<api_base>.rss)
+    rss_url = api_base + ".rss"
     try:
         import xml.etree.ElementTree as ET
         async with httpx.AsyncClient(timeout=min(timeout, 8.0), follow_redirects=True) as client:
-            resp = await client.get(rss_url, headers=DEFAULT_HEADERS)
+            resp = await client.get(rss_url, headers={"User-Agent": "android:app.amethyst.companion:v1.0"})
         if resp.status_code == 200 and "<feed" in resp.text:
             root = ET.fromstring(resp.text)
             ns = {"atom": "http://www.w3.org/2005/Atom", "media": "http://search.yahoo.com/mrss/"}
@@ -622,6 +926,7 @@ async def reddit_post(url: str, *, timeout: float = 10.0) -> dict[str, Any] | No
                     "text": text,
                     "thumbnail_url": thumb,
                     "subreddit": sub,
+                    "external_links": [],
                 }
     except Exception as exc:
         log.debug("Reddit RSS fetch failed for %s: %s", url, exc)
@@ -645,6 +950,7 @@ async def reddit_post(url: str, *, timeout: float = 10.0) -> dict[str, Any] | No
                 "text": title,
                 "thumbnail_url": None,
                 "subreddit": sub,
+                "external_links": [],
             }
     except Exception as exc:
         log.debug("Reddit oembed fetch failed for %s: %s", url, exc)
