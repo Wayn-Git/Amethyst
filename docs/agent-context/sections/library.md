@@ -205,7 +205,7 @@ revamp live in `docs/widget-playground/` reference material and follow the
 Mobile Library UX invariants:
 - **Strict `notes` invariant**: `item.notes` stores user-authored notes only, never post `caption` or `summary`.
 - **Place map & fullscreen modal**: `PlaceScreen.jsx` renders an interactive `AmethystMap` with an expandable fullscreen modal; `geoEngine.js` uses a neutral empty fallback when coordinates are missing (never defaulting to a city).
-- **Entity deduplication & navigation**: `entityDedup.js` (`dedupeEntityEntries`, `dedupeStoreLinks`, `foldSingleProductStoreLinks`) collapses duplicate entity/store cards; `MobileLibraryItem.jsx` resets `mainScrollRef` scroll position across entity and item transitions; `ProductScreen`, `BookScreen`, `GameScreen`, `PlaceScreen`, and `MovieScreen` support `Saved from` parent return via `onBackToParent` and external opening via `openUrl`.
+- **Entity deduplication & navigation**: `entityDedup.js` (`dedupeEntityEntries`, `dedupeStoreLinks`, `foldSingleProductStoreLinks`) collapses duplicate entity/store cards; `MobileLibraryItem.jsx` resets `mainScrollRef` scroll position across entity and item transitions; `ProductScreen`, `BookScreen`, `GameScreen`, `PlaceScreen`, and `MovieScreen` support `Saved from` parent return via `onBackToParent` and external opening via `onOpenLink` / `openUrl` (with `ProductScreen`, `BookScreen`, `GameScreen`, and `PlaceScreen` falling back directly to `openUrl` and `MovieScreen` delegating via `onOpenLink`).
 
 The item menu sheet rows (`.lb-act`) and the delete confirm dialog follow the
 design boards; "Archive" is intentionally not wired — `LibraryPatch` has no

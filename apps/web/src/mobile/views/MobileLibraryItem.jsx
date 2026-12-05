@@ -317,7 +317,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
             video_url: tier1.videoUrl || working.video_url || working.videoUrl || null,
             videoUrl: tier1.videoUrl || working.videoUrl || working.video_url || null,
             caption: tier1.caption || working.caption,
-            notes: tier1.caption || working.notes,
+            notes: working.notes,
             title: displayTitle || working.title,
             author: (typeof tier1.owner === 'object' ? tier1.owner?.username : tier1.owner) || working.author,
             embedUrl: tier1.embedUrl || working.embedUrl,
@@ -357,7 +357,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           url: working.url,
           title: working.title,
           kind: working.kind,
-          notes: working.notes || working.caption || undefined,
+          notes: working.notes || undefined,
           collection: working.collection,
           tags: working.tags,
         }).catch(() => null)

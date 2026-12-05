@@ -3,6 +3,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem'
 import { getSecureKey } from './secureStorage.js'
 import { computeItemHash, syncItemsBatchToDrive } from './driveSync.js'
 import { extractInstagramTier1, extractInstagramShortcode } from './instagramExtractor.js'
+import { extractPlatformPost } from './socialExtractor.js'
 import { attemptTier2Extraction } from './tier2Extractor.js'
 import {
   downloadMediaToDisk,
@@ -294,6 +295,14 @@ export async function processSavedItem(id, config = {}) {
         delete item.owner.profilePic
       }
 
+      // Set immediate display title from caption first line if missing
+      if (!item.title && item.caption) {
+        const firstLine = item.caption.trim().split('\n')[0]
+        if (firstLine) {
+          item.title = firstLine.length > 72 ? firstLine.slice(0, 72) + '…' : firstLine
+        }
+      }
+
       // Generate 240px WebP data URL for thumbnail at save time
       const rawThumb = tier1.thumbnailUrl || tier1.displayUrl || (tier1.carouselMedia?.[0]?.displayUrl) || null
       if (rawThumb) {
@@ -381,14 +390,19 @@ export async function processSavedItem(id, config = {}) {
             apiKey: geminiKey,
           })
 
+          if (analysis.title && analysis.title.trim()) {
+            item.title = analysis.title.trim()
+          }
           item.summary = analysis.summary || ''
           item.transcript = analysis.transcript || ''
           item.tags = analysis.tags || []
           item.resources = analysis.resources || []
+          if (finalVideoUrl) item.video_url = finalVideoUrl
           item.status = 'ready'
           item.progress = 'Extraction complete'
           console.log(`[Pipeline] Extraction COMPLETE for ${item.id}. REACHED READY! Summary: "${item.summary}"`)
         } else {
+          if (finalVideoUrl) item.video_url = finalVideoUrl
           item.status = 'ready_partial'
           item.progress = 'Saved with metadata & embed playback'
         }
@@ -432,6 +446,9 @@ export async function processSavedItem(id, config = {}) {
             apiKey: geminiKey,
           })
 
+          if (carouselAnalysis.title && carouselAnalysis.title.trim()) {
+            item.title = carouselAnalysis.title.trim()
+          }
           item.slides = carouselAnalysis.slides || []
           item.summary = carouselAnalysis.summary || ''
           item.tags = carouselAnalysis.tags || []
@@ -470,6 +487,9 @@ export async function processSavedItem(id, config = {}) {
             apiKey: geminiKey,
           })
 
+          if (analysis.title && analysis.title.trim()) {
+            item.title = analysis.title.trim()
+          }
           item.slides = analysis.slides || []
           item.summary = analysis.summary || ''
           item.tags = analysis.tags || []
@@ -482,10 +502,51 @@ export async function processSavedItem(id, config = {}) {
         }
       }
     } else {
-      // Non-Instagram (YouTube Shorts, X, Reddit, etc.):
-      // Save URL + caption + embed playback and stop with ready_partial
-      item.status = 'ready_partial'
-      item.progress = 'Saved URL for embed playback'
+      // Non-Instagram (X/Twitter, Reddit, YouTube, TikTok, Threads, Pinterest, Web):
+      item.progress = 'Extracting post metadata…'
+      items[itemIndex] = item
+      persistSavedItems(items)
+
+      try {
+        const extracted = await extractPlatformPost(item.url)
+        if (extracted) {
+          if (extracted.title) item.title = extracted.title
+          if (extracted.author) item.author = extracted.author
+          if (extracted.avatarUrl || extracted.authorAvatar) {
+            item.author_avatar = extracted.avatarUrl || extracted.authorAvatar
+          }
+          if (extracted.caption || extracted.text) {
+            item.caption = extracted.caption || extracted.text
+          }
+          if (extracted.text && extracted.text.length > 40) {
+            item.summary = extracted.text
+          }
+          if (extracted.platform || extracted.source) item.source = extracted.platform || extracted.source
+          if (extracted.site || extracted.domain) item.domain = extracted.site || extracted.domain
+          if (extracted.kind) item.kind = extracted.kind
+          if (extracted.mediaType) item.mediaType = extracted.mediaType
+          if (extracted.videoUrl) item.video_url = extracted.videoUrl
+          if (extracted.embedUrl) item.embedUrl = extracted.embedUrl
+          if (Array.isArray(extracted.slideUrls) && extracted.slideUrls.length > 0) {
+            item.threads_slides = extracted.slideUrls
+          }
+          if (Array.isArray(extracted.resources) && extracted.resources.length > 0) {
+            item.resources = extracted.resources
+          }
+          if (Array.isArray(extracted.tags) && extracted.tags.length > 0) {
+            item.tags = extracted.tags
+          }
+          if (extracted.thumbnailUrl) {
+            const webpData = await generate240pxWebp(extracted.thumbnailUrl).catch(() => null)
+            item.thumbnail_url = webpData || extracted.thumbnailUrl
+          }
+        }
+      } catch (extErr) {
+        console.warn('[Pipeline] Universal extractor notice:', extErr?.message || extErr)
+      }
+
+      item.status = item.summary || item.caption ? 'ready' : 'ready_partial'
+      item.progress = 'Saved'
     }
 
     // Step 4: Sync to Google Drive via Composio
