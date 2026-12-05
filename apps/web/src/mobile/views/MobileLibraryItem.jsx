@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { api, openUrl } from '../../api.js'
 import { safeStorage } from '../../lib/storage.js'
@@ -23,6 +23,7 @@ import { INK, MUTED } from '../components/library/tokens.js'
 import './libraryItem.css'
 
 export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem }) {
+  const mainScrollRef = useRef(null)
   const [item, setItem] = useState(initialItem)
   const [resources, setResources] = useState(initialItem?.resources || [])
   const [activeEntityScreen, setActiveEntityScreen] = useState(null)
@@ -45,10 +46,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
     const loadRemoteItem = async () => {
       let fullItem = null
-      const isLocal = typeof initialItem.id === 'string' && initialItem.id.startsWith('local-')
+      const isLocal = typeof initialItem.id === 'string' && !/^\d+$/.test(initialItem.id)
       const targetId = !isLocal ? initialItem.id : (initialItem.backend_id || initialItem.realId)
 
-      if (targetId && !String(targetId).startsWith('local-')) {
+      if (targetId && /^\d+$/.test(String(targetId))) {
         try {
           fullItem = await api.libraryItem(targetId)
         } catch {}
@@ -58,8 +59,12 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       if (!fullItem && initialItem.url) {
         try {
           const searchRes = await api.library({ q: initialItem.url, limit: 10 })
+          const normUrl = (u) => String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase()
+          const targetNorm = normUrl(initialItem.canonicalUrl || initialItem.url)
           const match = searchRes?.items?.find((i) =>
-            i.url === initialItem.url || (initialItem.canonicalUrl && i.url === initialItem.canonicalUrl)
+            i.url === initialItem.url ||
+            (initialItem.canonicalUrl && i.url === initialItem.canonicalUrl) ||
+            (targetNorm && normUrl(i.url) === targetNorm)
           )
           if (match?.id) {
             fullItem = await api.libraryItem(match.id)
@@ -72,6 +77,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
                   saved[idx] = {
                     ...saved[idx],
                     backend_id: fullItem.id,
+                    local_only: false,
                     entity: fullItem.entity || saved[idx].entity,
                     category: fullItem.category || saved[idx].category,
                   }
@@ -133,26 +139,48 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     return getLibraryDetailScreen(item, resources)
   }, [item, resources])
 
+  useLayoutEffect(() => {
+    const el = mainScrollRef.current
+    if (!el) return
+    el.scrollTop = 0
+    const raf = requestAnimationFrame(() => {
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTop = 0
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [activeEntityScreen?.item?.id, activeEntityScreen?.screen, item?.id])
+
   const handleNavigateToEntity = (found) => {
     if (!found) return
     let ent = found.entity || {}
     if (typeof ent === 'string') {
       try { ent = JSON.parse(ent) } catch {}
     }
-    const isMovie = found.kind === 'movie' || ent.category === 'movie' || item.category === 'movie' || item.kind === 'movie'
-    const cleanMovieTitle = found.title || ent.title || item.title
+    const rawKind = String(found.kind || ent.category || ent.type || '').toLowerCase()
+    const normalizedKind =
+      (rawKind === 'film' || rawKind === 'show' || rawKind === 'series') ? 'movie'
+      : (rawKind === 'novel' ? 'book'
+      : (['destination', 'restaurant', 'cafe', 'travel'].includes(rawKind) ? 'place'
+      : (['hardware', 'gear', 'gadget'].includes(rawKind) ? 'product' : rawKind)))
+    const resolvedKind = normalizedKind || (
+      (item.category === 'movie' || item.kind === 'movie') ? 'movie' : 'movie'
+    )
+    const isMovie = resolvedKind === 'movie'
+    const cleanEntityTitle = found.title || ent.title || item.title
 
     const syntheticItem = {
       ...item,
       id: item.id,
       realId: item.id,
       synthetic: true,
-      title: cleanMovieTitle,
-      kind: isMovie ? 'movie' : (found.kind || 'movie'),
-      category: isMovie ? 'movie' : (found.kind || 'movie'),
-      url: found.url || item.url,
-      thumbnail_url: found.poster || ent.poster || item.thumbnail_url,
-      thumbnail: found.poster || ent.poster || item.thumbnail_url,
+      title: cleanEntityTitle,
+      kind: resolvedKind,
+      category: resolvedKind,
+      url: found.url || ent.actions?.[0]?.url || item.url,
+      sourceUrl: item.url,
+      thumbnail_url: found.poster || ent.poster || ent.cover || null,
+      thumbnail: found.poster || ent.poster || ent.cover || null,
       extra_data: {
         ...(item.extra_data || {}),
         trailers: ent.trailers || item.extra_data?.trailers,
@@ -163,10 +191,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       },
       entity: {
         ...ent,
-        title: cleanMovieTitle,
-        poster: found.poster || ent.poster,
-        category: isMovie ? 'movie' : (found.kind || 'movie'),
-        synopsis: ent.synopsis || item.summary || item.notes || '',
+        title: cleanEntityTitle,
+        poster: found.poster || ent.poster || ent.cover || null,
+        category: resolvedKind,
+        synopsis: ent.synopsis || found.note || item.summary || item.notes || '',
         actions: ent.actions || [],
         attributes: ent.attributes || {},
         trailers: ent.trailers || item.extra_data?.trailers,
@@ -176,10 +204,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         similar: ent.similar || item.extra_data?.similar,
       },
       savedFrom: item,
-      notes: item.notes || '',
+      notes: found.note || item.notes || '',
     }
     setActiveEntityScreen({
-      screen: isMovie ? 'movie' : (found.kind || 'movie'),
+      screen: isMovie ? 'movie' : resolvedKind,
       item: syntheticItem,
       parentItem: item,
     })
@@ -211,9 +239,12 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...patch } }))
 
     // Best-effort remote PC backend sync (non-blocking if offline)
-    if (targetId && !item.is_optimistic && !item.local_only) {
+    const remotePatchId = /^\d+$/.test(String(item.backend_id || ''))
+      ? Number(item.backend_id)
+      : (/^\d+$/.test(String(targetId || '')) ? Number(targetId) : null)
+    if (remotePatchId && !item.is_optimistic) {
       try {
-        await api.updateLibraryItem(targetId, patch)
+        await api.updateLibraryItem(remotePatchId, patch)
       } catch (err) {
         console.warn('[MobileLibraryItem] PC update deferred/offline:', err.message)
       }
@@ -303,20 +334,48 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
     let finalItem = null
 
-    // 2. If not local-only and PC backend might be available, try PC with 3.5s timeout
-    if (!working.local_only) {
-      try {
-        const pcPromise = api.enrichLibraryItem?.(working.id)
+    // 2. Try PC backend enrichment first when configured/reachable (resolves numeric ID or URL)
+    try {
+      let remoteId = /^\d+$/.test(String(working.backend_id || ''))
+        ? Number(working.backend_id)
+        : (/^\d+$/.test(String(working.id || '')) ? Number(working.id) : null)
+
+      if (!remoteId && working.url) {
+        const normUrl = (u) => String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase()
+        const targetNorm = normUrl(working.canonicalUrl || working.url)
+        const searchRes = await api.library({ q: working.url, limit: 10 }).catch(() => null)
+        const match = searchRes?.items?.find((i) =>
+          i.url === working.url ||
+          (working.canonicalUrl && i.url === working.canonicalUrl) ||
+          (targetNorm && normUrl(i.url) === targetNorm)
+        )
+        if (match?.id) remoteId = match.id
+      }
+
+      if (!remoteId && working.url) {
+        const created = await api.createLibraryItem({
+          url: working.url,
+          title: working.title,
+          kind: working.kind,
+          notes: working.notes || working.caption || undefined,
+          collection: working.collection,
+          tags: working.tags,
+        }).catch(() => null)
+        if (created?.id) remoteId = created.id
+      }
+
+      if (remoteId) {
+        const pcPromise = api.enrichLibraryItem?.(remoteId, { force: true })
         const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('PC timeout')), 3500)
+          setTimeout(() => reject(new Error('PC timeout')), 45000)
         )
         const updated = await Promise.race([pcPromise, timeoutPromise])
         if (updated && updated.id) {
-          finalItem = updated
+          finalItem = { ...updated, backend_id: updated.id, local_only: false }
         }
-      } catch (pcErr) {
-        // Fall back to on-device LLM
       }
+    } catch (pcErr) {
+      // Fall back to on-device LLM
     }
 
     // 3. Fall back to on-device LLM summarization
@@ -357,15 +416,20 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     if (finalItem) {
       finalItem.is_enriching = false
       finalItem.status = 'ready'
+      setActiveEntityScreen(null)
       setItem(finalItem)
       if (Array.isArray(finalItem.resources)) {
         setResources(finalItem.resources)
       }
       try {
         const saved = loadSavedItems()
-        const idx = saved.findIndex((i) => i.id === finalItem.id || (finalItem.url && i.url === finalItem.url))
+        const idx = saved.findIndex((i) =>
+          i.id === finalItem.id ||
+          (finalItem.backend_id && i.backend_id === finalItem.backend_id) ||
+          (finalItem.url && i.url === finalItem.url)
+        )
         if (idx >= 0) {
-          saved[idx] = { ...saved[idx], ...finalItem }
+          saved[idx] = { ...saved[idx], ...finalItem, id: saved[idx].id, backend_id: finalItem.backend_id || finalItem.id, local_only: false }
         } else {
           saved.unshift(finalItem)
         }
@@ -374,7 +438,11 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       try {
         const cached = JSON.parse(safeStorage.getItem('amethyst.cached_library') || '[]')
         if (Array.isArray(cached)) {
-          const idx = cached.findIndex((i) => i.id === finalItem.id)
+          const idx = cached.findIndex((i) =>
+            i.id === finalItem.id ||
+            (finalItem.backend_id && i.backend_id === finalItem.backend_id) ||
+            (finalItem.url && i.url === finalItem.url)
+          )
           if (idx >= 0) {
             cached[idx] = { ...cached[idx], ...finalItem }
           } else {
@@ -508,6 +576,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
       {/* Main Content Area */}
       <main
+        ref={mainScrollRef}
         className="libi-scroll"
         style={{
           flex: 1,
@@ -532,7 +601,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           onReEnrich={handleReEnrich}
           showToast={showToast}
           onNavigateToEntity={handleNavigateToEntity}
-          onBackToParent={() => setActiveEntityScreen(null)}
+          onBackToParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
         />
       </main>
 

@@ -4,6 +4,8 @@ import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import { getLinkPlatform, RealLinkIcon } from '../../linkIcons.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
+import MobileEntityChecklist from './MobileEntityChecklist.jsx'
+import { dedupeEntityEntries, dedupeStoreLinks } from './entityDedup.js'
 
 function formatDate(dateVal) {
   if (!dateVal) return 'Yesterday'
@@ -130,6 +132,7 @@ export default function PostArticleScreen({
   onOpenLink,
   onReEnrich,
   showToast,
+  onNavigateToEntity,
 }) {
   const [activeTab, setActiveTab] = useState('overview')
   const [activeSlide, setActiveSlide] = useState(0)
@@ -302,7 +305,90 @@ export default function PostArticleScreen({
     }
   }
 
-  const linksCount = (item.url ? 1 : 0) + resources.length
+  const dedupedResources = useMemo(() => {
+    const raw = (Array.isArray(resources) && resources.length > 0)
+      ? resources
+      : (Array.isArray(item.resources) ? item.resources : [])
+    const filtered = raw.filter(
+      (r) => r && (r.url || r.name || r.title) && !(r.url && String(r.url).startsWith('/api/library/')),
+    )
+    return dedupeEntityEntries(filtered)
+  }, [resources, item.resources])
+
+  const hasEntityChecklist = useMemo(() => {
+    let extra = item.extra_data
+    if (typeof extra === 'string') {
+      try { extra = JSON.parse(extra) } catch { extra = {} }
+    }
+    const ob = item.overview_block || extra?.overview_block
+    return Boolean(ob?.type === 'entity_checklist' && Array.isArray(ob?.items) && ob.items.length >= 2)
+  }, [item.overview_block, item.extra_data])
+
+  const foundItems = useMemo(() => {
+    const list = []
+    let ent = item.entity || item.extra_data?.entity
+    if (typeof ent === 'string' && ent.trim()) {
+      try { ent = JSON.parse(ent) } catch {}
+    }
+    if (ent && (ent.title || ent.name) && !String(ent.title || ent.name).toLowerCase().startsWith('list of')) {
+      const rawType = String(ent.type || ent.category || item.category || item.kind || 'entity').toLowerCase()
+      const kind = ['hardware', 'gear', 'gadget'].includes(rawType) ? 'product' : rawType
+      list.push({
+        id: ent.id || `ent-${item.id}`,
+        title: ent.title || ent.name,
+        subtitle: ent.subtitle || kind.charAt(0).toUpperCase() + kind.slice(1),
+        kind,
+        poster: ent.poster || ent.cover || item.thumbnail_url || item.thumbnailUrl,
+        url: ent.actions?.[0]?.url || item.url,
+        entity: ent,
+        rawItem: item,
+      })
+    }
+
+    dedupedResources.forEach((r, idx) => {
+      const type = String(r.type || '').toLowerCase()
+      const title = String(r.name || r.title || '').trim()
+      if (!title || title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
+      if (['movie', 'show', 'film', 'series', 'book', 'game', 'place', 'product', 'restaurant', 'tool', 'hardware', 'gear', 'gadget'].includes(type)) {
+        const normalizedType = ['hardware', 'gear', 'gadget'].includes(type) ? 'product' : (type === 'series' || type === 'film' ? 'movie' : type)
+        list.push({
+          id: `res-${idx}`,
+          title,
+          subtitle: normalizedType.charAt(0).toUpperCase() + normalizedType.slice(1),
+          kind: normalizedType,
+          poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
+          url: r.url,
+          rawItem: item,
+          resource: r,
+          entity: { title, category: normalizedType, ...(r.entity || {}), ...r },
+        })
+      }
+    })
+
+    const deduped = dedupeEntityEntries(list)
+    const productEntries = deduped.filter((entry) => entry.kind === 'product')
+    if (productEntries.length === 1) {
+      const storeLinks = dedupedResources
+        .filter((r) => {
+          const rt = String(r?.type || '').toLowerCase()
+          const ru = String(r?.url || '')
+          return ['link', 'site', 'store', 'other', 'product'].includes(rt) &&
+            /^https?:\/\//i.test(ru) &&
+            /(?:amazon|amzn|bestbuy|walmart|target|ebay|bhphotovideo|newegg|costco|apple\.com)/i.test(ru)
+        })
+        .map((r) => ({ label: r.detail || r.name || '', url: r.url, kind: 'store' }))
+      if (storeLinks.length > 0) {
+        const target = productEntries[0]
+        target.entity = {
+          ...(target.entity || {}),
+          actions: dedupeStoreLinks([...(target.entity?.actions || []), ...storeLinks]),
+        }
+      }
+    }
+    return deduped
+  }, [item, dedupedResources])
+
+  const linksCount = (item.url ? 1 : 0) + dedupedResources.length
   const notesCount = userNote ? 1 : 0
 
   return (
@@ -685,6 +771,96 @@ export default function PostArticleScreen({
             showToast={showToast}
           />
 
+          <MobileEntityChecklist
+            item={item}
+            onUpdate={onUpdate}
+            onNavigateToEntity={onNavigateToEntity}
+            showToast={showToast}
+          />
+
+          {!hasEntityChecklist && foundItems.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '0 2px' }}>
+                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
+                  Found in this post
+                </h2>
+                <span style={{ fontSize: 13, color: '#636366', fontWeight: 600 }}>
+                  {foundItems.length} {foundItems.length === 1 ? 'thing' : 'things'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {foundItems.map((fi, idx) => (
+                  <div
+                    key={fi.id || idx}
+                    className="libi-card"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 14,
+                      padding: '12px 14px',
+                      borderRadius: 18,
+                      background: '#FFFFFF',
+                      border: '1px solid rgba(0,0,0,0.06)',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                      cursor: 'pointer',
+                      minWidth: 0,
+                    }}
+                    onClick={() => {
+                      if (onNavigateToEntity) {
+                        onNavigateToEntity(fi)
+                      } else if (fi.url) {
+                        onOpenLink?.(fi.url)
+                      }
+                    }}
+                  >
+                    <div
+                      style={{
+                        flex: 'none',
+                        width: 54,
+                        height: 54,
+                        borderRadius: 14,
+                        overflow: 'hidden',
+                        background: '#1F2937',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        position: 'relative',
+                      }}
+                    >
+                      {fi.poster ? (
+                        <img
+                          src={fi.poster}
+                          alt={fi.title}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          onError={(e) => { e.currentTarget.style.display = 'none' }}
+                        />
+                      ) : null}
+                      <span style={{ color: '#fff', fontSize: 18, fontWeight: 700 }}>
+                        {(fi.title || 'E')[0].toUpperCase()}
+                      </span>
+                    </div>
+
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 16, fontWeight: 700, color: INK, letterSpacing: '-0.01em' }} className="libi-clip">
+                        {fi.title}
+                      </div>
+                      <div style={{ fontSize: 13, color: '#636366', marginTop: 2 }} className="libi-clip">
+                        {fi.subtitle || fi.kind || 'Entity'}
+                      </div>
+                    </div>
+
+                    <div style={{ flex: 'none', color: '#8E8E93', display: 'flex', alignItems: 'center' }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="9 18 15 12 9 6" />
+                      </svg>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Details Table */}
           <div style={{ margin: '10px 0 2px' }}>
             <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
@@ -758,13 +934,13 @@ export default function PostArticleScreen({
             </div>
           )}
 
-          {resources.length > 0 && (
+          {dedupedResources.length > 0 && (
             <div>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', margin: '8px 0 12px' }}>
                 <h2 style={{ margin: 0, fontSize: 13, fontWeight: 700, letterSpacing: '.07em', textTransform: 'uppercase', color: '#636366' }}>
                   Referenced resources
                 </h2>
-                <span style={{ fontSize: 14, color: '#636366' }}>{resources.length}</span>
+                <span style={{ fontSize: 14, color: '#636366' }}>{dedupedResources.length}</span>
               </div>
               <div
                 className="libi-card"
@@ -776,14 +952,14 @@ export default function PostArticleScreen({
                   minWidth: 0,
                 }}
               >
-                {resources.map((res, i) => {
-                  const isLast = i === resources.length - 1
+                {dedupedResources.map((res, i) => {
+                  const isLast = i === dedupedResources.length - 1
                   const plat = getLinkPlatform(res.url, res.type)
                   const title = res.title || res.name || res.url
                   const detail = res.detail || res.description || (res.url && !res.url.includes(title) ? res.url : '')
                   return (
                     <div
-                      key={i}
+                      key={res.url || res.name || i}
                       style={{
                         display: 'flex',
                         alignItems: 'center',

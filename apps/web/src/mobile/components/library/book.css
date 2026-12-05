@@ -553,8 +553,12 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  width: 100%;
   padding: 14px 16px;
+  border: 0;
   color: inherit;
+  font-family: inherit;
+  text-align: left;
   text-decoration: none;
   cursor: pointer;
   transition: transform 0.14s ease-out;
@@ -616,9 +620,14 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  width: 100%;
   padding: 14px 16px;
+  border: 0;
   color: inherit;
+  font-family: inherit;
+  text-align: left;
   text-decoration: none;
+  cursor: pointer;
   transition: transform 0.14s ease-out;
 }
 

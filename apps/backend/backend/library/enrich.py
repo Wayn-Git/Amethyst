@@ -868,6 +868,200 @@ def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict |
     }
 
 
+_TRACKING_QUERY_PARAMS = frozenset({
+    "fbclid", "gclid", "dclid", "msclkid", "yclid", "mc_cid", "mc_eid",
+    "igsh", "igshid", "ig_rid", "rpxt", "ref", "ref_", "ref_src", "ref_url",
+    "referrer", "source", "src", "tag", "linkcode", "linkid", "camp",
+    "creative", "creativeasin", "ascsubtag", "si", "s", "t", "feature",
+    "context", "mibextid", "sender_device", "share_id", "xtok", "mdxt",
+    "cplk", "vrfl", "dlrf", "psln", "obrf", "dpr", "spm", "aff_id",
+    "affiliate_id", "tracking_id",
+})
+
+_STORE_HOST_HINTS = (
+    "amazon.", "amzn.", "bestbuy.", "walmart.", "target.", "ebay.",
+    "bhphotovideo.", "newegg.", "costco.", "homedepot.", "lowes.",
+    "etsy.", "aliexpress.", "flipkart.", "myntra.", "apple.com",
+)
+
+_STORE_PAREN_RE = re.compile(
+    r"\s*[\(\[](?:amazon(?:\.[a-z.]+)?|best\s*buy(?:\.[a-z.]+)?|walmart(?:\.[a-z.]+)?|"
+    r"target(?:\.[a-z.]+)?|ebay(?:\.[a-z.]+)?|apple(?:\.[a-z.]+)?|b&h(?:\s*photo)?|"
+    r"bhphotovideo|newegg|costco|etsy|aliexpress|flipkart|steam|store|shop|"
+    r"official(?:\s*(?:store|site))?|website)[\)\]]\s*$",
+    re.I,
+)
+_STORE_SEP_RE = re.compile(
+    r"\s*(?:[-–|·]|on|at)\s+(?:amazon(?:\.[a-z.]+)?|best\s*buy(?:\.[a-z.]+)?|bestbuy(?:\.[a-z.]+)?|"
+    r"walmart(?:\.[a-z.]+)?|target(?:\.[a-z.]+)?|ebay(?:\.[a-z.]+)?|apple(?:\.[a-z.]+)?|"
+    r"b&h(?:\s*photo)?|bhphotovideo|newegg|costco|etsy|aliexpress|flipkart|steam|"
+    r"official\s*(?:store|site))\s*$",
+    re.I,
+)
+_LEADING_BUY_RE = re.compile(r"^(?:buy|shop|order|get)\s+", re.I)
+
+
+def canonical_url_key(url: str) -> str:
+    """Return a canonical host+path+identity-query key ignoring www., trailing slash, and tracking params."""
+    if not url or not isinstance(url, str):
+        return ""
+    trimmed = url.strip()
+    if not trimmed.lower().startswith(("http://", "https://")):
+        return ""
+    try:
+        from urllib.parse import parse_qsl, urlencode
+
+        parsed = urlparse(trimmed)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if not host:
+            return ""
+        clean_path = parsed.path.rstrip("/")
+        kept = [
+            (k, v)
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_PARAMS
+        ]
+        kept.sort(key=lambda kv: (kv[0].lower(), kv[1]))
+        query = urlencode(kept) if kept else ""
+        return f"{host}{clean_path}?{query}" if query else f"{host}{clean_path}"
+    except Exception:
+        return ""
+
+
+def normalize_entity_key(name: str) -> str:
+    """Normalize an entity/product title by stripping store tags, buy/shop prefixes, and punctuation."""
+    if not name or not isinstance(name, str):
+        return ""
+    clean = _LEADING_BUY_RE.sub("", name.strip().lower())
+    while True:
+        nxt = _STORE_SEP_RE.sub("", _STORE_PAREN_RE.sub("", clean)).strip()
+        if nxt == clean:
+            break
+        clean = nxt
+    clean = re.sub(r"[^a-z0-9]+", " ", clean)
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def dedupe_resources(resources: list[dict] | tuple[dict, ...]) -> list[dict]:
+    """Deduplicate resources by canonical URL and canonical (type, normalized_name)."""
+    if not resources:
+        return []
+    deduped: list[dict] = []
+    seen_urls: dict[str, int] = {}
+    seen_names: dict[tuple[str, str], int] = {}
+
+    for raw in resources:
+        if not isinstance(raw, dict):
+            continue
+        item = dict(raw)
+        r_type = str(item.get("type") or "other").strip().lower()
+        r_name = str(item.get("name") or item.get("title") or "").strip()
+        r_url = str(item.get("url") or "").strip()
+
+        url_key = canonical_url_key(r_url) if r_url else ""
+        if url_key and url_key in seen_urls:
+            existing = deduped[seen_urls[url_key]]
+            if existing.get("type") in ("link", "site", "other") and r_type not in ("link", "site", "other"):
+                existing["type"] = r_type
+                if r_name:
+                    existing["name"] = r_name
+            if not existing.get("detail") and item.get("detail"):
+                existing["detail"] = item["detail"]
+            continue
+
+        norm_name = normalize_entity_key(r_name)
+        name_key = (r_type, norm_name) if (norm_name and r_type not in ("slide", "image")) else None
+        if name_key and name_key in seen_names:
+            existing = deduped[seen_names[name_key]]
+            if not existing.get("url") and r_url:
+                existing["url"] = r_url
+                if url_key:
+                    seen_urls[url_key] = seen_names[name_key]
+            if not existing.get("detail") and item.get("detail"):
+                existing["detail"] = item["detail"]
+            continue
+
+        idx = len(deduped)
+        deduped.append(item)
+        if url_key:
+            seen_urls[url_key] = idx
+        if name_key:
+            seen_names[name_key] = idx
+
+    return deduped
+
+
+def consolidate_single_product_links(
+    entity: dict | None,
+    resources: list[dict] | tuple[dict, ...],
+    category: str = "",
+) -> tuple[dict | None, list[dict]]:
+    """Collapse matching store/product URLs into entity['actions'] and dedupe resources."""
+    res_list = [dict(r) for r in (resources or []) if isinstance(r, dict)]
+    if not isinstance(entity, dict) or not entity.get("title"):
+        return entity, dedupe_resources(res_list)
+
+    ent = dict(entity)
+    ent_key = normalize_entity_key(str(ent.get("title") or ""))
+    product_types = {"product", "hardware", "gear", "gadget"}
+    distinct_product_keys = {
+        normalize_entity_key(str(r.get("name") or r.get("title") or ""))
+        for r in res_list
+        if str(r.get("type") or "").strip().lower() in product_types
+    } - {""}
+
+    is_single_product = bool(ent_key) and len(distinct_product_keys - {ent_key}) == 0
+    has_product_signal = (
+        str(category or "").strip().lower() in ("product", "tool", "hardware")
+        or bool(distinct_product_keys)
+        or any(
+            str(k).strip().lower() in ("price", "brand", "merchant", "sku", "asin")
+            for k in (ent.get("attributes") or {})
+        )
+    )
+
+    actions: list[dict] = []
+    seen_action_urls: set[str] = set()
+
+    def _add_action(label: str, url: str, kind: str = "store") -> None:
+        if not url or not url.startswith(("http://", "https://")):
+            return
+        if "/search?" in url or "google.com/search" in url or "search_query=" in url:
+            return
+        uk = canonical_url_key(url)
+        if not uk or uk in seen_action_urls or len(actions) >= 6:
+            return
+        seen_action_urls.add(uk)
+        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        actions.append({"label": (label or host or "Store")[:50], "url": url, "kind": kind or "store"})
+
+    for act in ent.get("actions") or []:
+        if isinstance(act, dict):
+            _add_action(str(act.get("label") or "").strip(), str(act.get("url") or "").strip(), str(act.get("kind") or "store"))
+
+    if is_single_product and has_product_signal:
+        for r in res_list:
+            r_type = str(r.get("type") or "").strip().lower()
+            r_url = str(r.get("url") or "").strip()
+            r_name = str(r.get("name") or r.get("title") or "").strip()
+            r_key = normalize_entity_key(r_name)
+            host = (urlparse(r_url).hostname or "").lower().removeprefix("www.") if r_url else ""
+
+            matches_product = r_type in product_types and (r_key == ent_key or (ent_key and ent_key in r_key))
+            is_store_link = r_type in ("link", "site", "store", "other") and any(h in host for h in _STORE_HOST_HINTS)
+
+            if (matches_product or is_store_link) and r_url.startswith(("http://", "https://")):
+                lbl = host or r_name
+                if r.get("detail") and len(str(r["detail"])) <= 32:
+                    lbl = str(r["detail"]).strip()
+                elif "(" in r_name and r_name.endswith(")"):
+                    lbl = r_name.rsplit("(", 1)[-1].rstrip(")").strip() or host
+                _add_action(lbl, r_url, "store")
+
+    ent["actions"] = actions
+    return ent, dedupe_resources(res_list)
+
+
 def _clean_entity(raw: object, category: str = "general", text_urls: list[str] | None = None) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -879,6 +1073,7 @@ def _clean_entity(raw: object, category: str = "general", text_urls: list[str] |
     synopsis = str(raw.get("synopsis") or "").strip()[:600] or None
 
     actions = []
+    seen_action_urls: set[str] = set()
     for a in raw.get("actions") or []:
         if not isinstance(a, dict):
             continue
@@ -893,8 +1088,11 @@ def _clean_entity(raw: object, category: str = "general", text_urls: list[str] |
                         url = tool_url
                         break
             if url and not ("/search?" in url or "google.com/search" in url or "search_query=" in url):
-                actions.append({"label": label, "url": url, "kind": kind})
-            if len(actions) >= 2:
+                uk = canonical_url_key(url)
+                if uk and uk not in seen_action_urls:
+                    seen_action_urls.add(uk)
+                    actions.append({"label": label, "url": url, "kind": kind})
+            if len(actions) >= 6:
                 break
 
     attributes = {}
@@ -960,7 +1158,7 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
         if cleaned:
             resources.append(cleaned)
             if cleaned["url"]:
-                seen_urls.add(cleaned["url"].lower())
+                seen_urls.add(canonical_url_key(cleaned["url"]) or cleaned["url"].lower())
 
     # Any URL visibly present in the source content that was not already captured
     # should be added as an extracted link resource (excluding CDN assets and media streams).
@@ -970,7 +1168,8 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
     )
 
     for u in text_urls:
-        if not u or u.lower() in seen_urls:
+        u_key = canonical_url_key(u) or (u.lower() if u else "")
+        if not u or u_key in seen_urls:
             continue
 
         # If it's a direct video link and we don't have a video resource yet, register it as direct video
@@ -984,7 +1183,7 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
                     "url": u,
                 })
                 has_video_resource = True
-                seen_urls.add(u_lower)
+                seen_urls.add(u_key)
             continue
 
         # Skip all internal CDN domains and image/audio assets
@@ -1000,7 +1199,7 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
                 "detail": "Link from content",
                 "url": u,
             })
-            seen_urls.add(u_lower)
+            seen_urls.add(u_key)
 
     raw_cat = str(data.get("category") or "").strip().lower()
     category = raw_cat if raw_cat in CATEGORIES and raw_cat != "general" else infer_category(resources, tags)
@@ -1013,6 +1212,9 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
 
     raw_entity = data.get("entity")
     cleaned_entity = _clean_entity(raw_entity, category=category, text_urls=text_urls)
+    cleaned_entity, resources = consolidate_single_product_links(
+        cleaned_entity, resources, category=category
+    )
 
     return Enrichment(
         category=category,

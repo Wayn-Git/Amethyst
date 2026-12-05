@@ -3,7 +3,9 @@
 
 import { useEffect, useState } from 'react'
 import { motion, MotionConfig } from 'framer-motion'
+import { openUrl } from '../../../api.js'
 import { useItemThumbnail } from '../../thumbnailLoader.jsx'
+import { canonicalUrlKey, dedupeStoreLinks } from './entityDedup.js'
 import './product.css'
 
 const EASE = [0.16, 1, 0.3, 1]
@@ -92,7 +94,16 @@ function Section({ delay = 0, className, children }) {
   )
 }
 
-export default function ProductScreen({ item, resources, isEnriching = false, onUpdate, onReEnrich, showToast }) {
+export default function ProductScreen({
+  item,
+  resources,
+  isEnriching = false,
+  onUpdate,
+  onReEnrich,
+  onOpenLink,
+  onBackToParent,
+  showToast,
+}) {
   const thumb = useItemThumbnail(item)
   const [draft, setDraft] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -147,16 +158,36 @@ export default function ProductScreen({ item, resources, isEnriching = false, on
     .filter(([key]) => !PRICE_KEYS.includes(key))
     .map(([key, value]) => [humanize(key), value])
 
-  /* Where to buy — the saved page first, then entity actions. */
+  /* Where to buy — the saved page first (when not the parent social post), then entity actions. */
   const hasUrl = Boolean(item.url && /^https?:\/\//i.test(item.url))
+  const savedFrom = item.savedFrom
+  const parentPostUrl = (savedFrom?.url && /^https?:\/\//i.test(savedFrom.url) ? savedFrom.url : '') ||
+    (item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl) ? item.sourceUrl : '')
+  const isItemUrlParentPost = Boolean(savedFrom && parentPostUrl && canonicalUrlKey(item.url) === canonicalUrlKey(parentPostUrl))
+
   const actions = (Array.isArray(entity.actions) ? entity.actions : [])
     .filter((action) => /^https?:\/\//i.test(action?.url || ''))
   const shops = [
-    ...(hasUrl ? [{ label: hostOf(item.url), url: item.url }] : []),
+    ...(hasUrl && !isItemUrlParentPost ? [{ label: hostOf(item.url), url: item.url }] : []),
     ...actions.map((action) => ({ label: action.label || hostOf(action.url), url: action.url })),
   ]
-  const seen = new Set()
-  const shopRows = shops.filter((shop) => (seen.has(shop.url) ? false : (seen.add(shop.url), true)))
+  const shopRows = dedupeStoreLinks(shops)
+
+  const handleOpenExternal = (url) => {
+    if (!url) return
+    if (onOpenLink) onOpenLink(url)
+    else openUrl(url)
+  }
+
+  const canReturnToParent = Boolean(savedFrom && onBackToParent)
+  const savedFromUrl = parentPostUrl || (hasUrl ? item.url : '')
+  const showSavedFrom = Boolean(canReturnToParent || savedFromUrl)
+  const savedFromTitle = canReturnToParent
+    ? String(savedFrom?.title || 'The post you saved')
+    : (item.title || hostOf(savedFromUrl))
+  const savedFromSub = canReturnToParent
+    ? (hostOf(savedFrom?.url) ? `Back to saved post · ${hostOf(savedFrom.url)}` : 'Back to saved post')
+    : hostOf(savedFromUrl)
 
   const canUpdate = Boolean(onUpdate && item?.id != null)
   const baseProgress = PROGRESS_STEPS.includes(item.progress) ? item.progress : 'unstarted'
@@ -251,13 +282,12 @@ export default function ProductScreen({ item, resources, isEnriching = false, on
             </div>
             <div className="pr-card pr-shops-card">
               {shopRows.map((shop) => (
-                <motion.a
+                <motion.button
                   key={shop.url}
+                  type="button"
                   className="pr-shop"
-                  href={shop.url}
-                  target="_blank"
-                  rel="noreferrer"
                   whileTap={{ scale: 0.985 }}
+                  onClick={() => handleOpenExternal(shop.url)}
                 >
                   <span className="pr-shop-tile">{shop.label.charAt(0).toUpperCase()}</span>
                   <span className="pr-shop-body">
@@ -265,31 +295,36 @@ export default function ProductScreen({ item, resources, isEnriching = false, on
                     {price ? <span className="pr-shop-sub">{price}</span> : null}
                   </span>
                   <span className="pr-shop-arrow"><ArrowUpRightIcon /></span>
-                </motion.a>
+                </motion.button>
               ))}
             </div>
           </Section>
         )}
 
-        {hasUrl && (
+        {showSavedFrom && (
           <Section delay={0.16}>
             <h2 className="pr-label">Saved from</h2>
-            <motion.a
+            <motion.button
+              type="button"
               className="pr-card pr-from"
-              href={item.url}
-              target="_blank"
-              rel="noreferrer"
               whileTap={{ scale: 0.985 }}
+              onClick={() => {
+                if (canReturnToParent) {
+                  onBackToParent()
+                } else if (savedFromUrl) {
+                  handleOpenExternal(savedFromUrl)
+                }
+              }}
             >
               <span className="pr-from-tile">
                 {thumb ? <img src={thumb} alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} /> : <LinkIcon />}
               </span>
               <span className="pr-shop-body">
-                <span className="pr-from-title">{item.title || hostOf(item.url)}</span>
-                <span className="pr-from-sub">{hostOf(item.url)}</span>
+                <span className="pr-from-title">{savedFromTitle}</span>
+                <span className="pr-from-sub">{savedFromSub}</span>
               </span>
               <span className="pr-from-arrow"><ChevronRightIcon /></span>
-            </motion.a>
+            </motion.button>
           </Section>
         )}
 

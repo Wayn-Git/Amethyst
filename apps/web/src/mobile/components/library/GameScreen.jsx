@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { motion, MotionConfig } from 'framer-motion'
-import { api } from '../../../api.js'
+import { api, openUrl } from '../../../api.js'
 import { useItemThumbnail } from '../../thumbnailLoader.jsx'
 import { RealLinkIcon } from '../../linkIcons.jsx'
 import { canonicalKind } from './tokens.js'
@@ -157,7 +157,7 @@ export function GameHeader({ item }) {
   )
 }
 
-export default function GameScreen({ item, resources = [], sourceText = '', isEnriching = false, onUpdate, onOpenLink, onReEnrich, showToast }) {
+export default function GameScreen({ item, resources = [], sourceText = '', isEnriching = false, onUpdate, onOpenLink, onBackToParent, onReEnrich, showToast }) {
   const thumb = useItemThumbnail(item)
   const [activeTab, setActiveTab] = useState('overview')
   const [draft, setDraft] = useState(null)
@@ -226,6 +226,25 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
 
   // Source video card data
   const hasUrl = Boolean(item.url && /^https?:\/\//i.test(item.url))
+  const savedFrom = item.savedFrom
+  const canReturnToParent = Boolean(savedFrom && onBackToParent)
+  const savedFromUrl =
+    (savedFrom?.url && /^https?:\/\//i.test(savedFrom.url) ? savedFrom.url : '') ||
+    (hasUrl ? item.url : '')
+  const showSavedFrom = Boolean(canReturnToParent || savedFromUrl)
+  const savedFromTitle = canReturnToParent
+    ? String(savedFrom?.title || 'The post you saved')
+    : (hostOf(savedFromUrl) || 'Original source')
+  const savedFromSub = canReturnToParent
+    ? (hostOf(savedFrom?.url) ? `Back to saved post · ${hostOf(savedFrom.url)}` : 'Back to saved post')
+    : 'Open the original'
+
+  const handleOpenExternal = (url) => {
+    if (!url) return
+    if (onOpenLink) onOpenLink(url)
+    else openUrl(url)
+  }
+
   const platformName = formatPlatformName(item.url)
   const creator = item.author || entity.creator || entity.channel || ''
   const sourceHeadline = [creator, platformName].filter(Boolean).join(' · ')
@@ -375,18 +394,11 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
         {/* Source Video / Channel Card (§8.8.4) */}
         {hasUrl && (
           <Section delay={0.06}>
-            <motion.a
+            <motion.button
+              type="button"
               className="gm-source"
-              href={item.url}
-              target="_blank"
-              rel="noreferrer"
               whileTap={{ scale: 0.985 }}
-              onClick={(e) => {
-                if (onOpenLink) {
-                  e.preventDefault()
-                  onOpenLink(item.url)
-                }
-              }}
+              onClick={() => handleOpenExternal(item.url)}
             >
               <div className="gm-avatar">
                 {thumb ? (
@@ -403,7 +415,7 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
                 Open
                 <ArrowUpRightIcon />
               </span>
-            </motion.a>
+            </motion.button>
           </Section>
         )}
 
@@ -588,6 +600,34 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
                 </div>
               </Section>
             ) : null}
+
+            {/* Saved from */}
+            {showSavedFrom && (
+              <Section delay={0.22}>
+                <h2 className="gm-label">Saved from</h2>
+                <motion.button
+                  type="button"
+                  className="gm-card gm-saved-from-card"
+                  whileTap={{ scale: 0.985 }}
+                  onClick={() => {
+                    if (canReturnToParent) {
+                      onBackToParent()
+                    } else if (savedFromUrl) {
+                      handleOpenExternal(savedFromUrl)
+                    }
+                  }}
+                >
+                  <span className="gm-row-ic">
+                    <GamepadIcon size={20} />
+                  </span>
+                  <span className="gm-row-body">
+                    <span className="gm-row-title">{savedFromTitle}</span>
+                    <span className="gm-row-sub">{savedFromSub}</span>
+                  </span>
+                  <span className="gm-row-arrow"><ChevronRightIcon /></span>
+                </motion.button>
+              </Section>
+            )}
           </motion.div>
         )}
 
@@ -603,19 +643,12 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
               <h2 className="gm-label">Links ({linksList.length})</h2>
               <div className="gm-card gm-rows-card">
                 {linksList.map((action) => (
-                  <motion.a
+                  <motion.button
                     key={`${action.label}-${action.url}`}
+                    type="button"
                     className="gm-row"
-                    href={action.url}
-                    target="_blank"
-                    rel="noreferrer"
                     whileTap={{ scale: 0.985 }}
-                    onClick={(e) => {
-                      if (onOpenLink) {
-                        e.preventDefault()
-                        onOpenLink(action.url)
-                      }
-                    }}
+                    onClick={() => handleOpenExternal(action.url)}
                   >
                     <span className="gm-row-ic">
                       <RealLinkIcon url={action.url} explicitType="game" size={20} />
@@ -625,7 +658,7 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
                       <span className="gm-row-sub">{action.sub}</span>
                     </span>
                     <span className="gm-row-arrow"><ChevronRightIcon /></span>
-                  </motion.a>
+                  </motion.button>
                 ))}
               </div>
             </Section>

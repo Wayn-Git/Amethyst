@@ -4,6 +4,7 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import { motion, MotionConfig } from 'framer-motion'
+import { openUrl } from '../../../api.js'
 import { useItemThumbnail } from '../../thumbnailLoader.jsx'
 import { RealLinkIcon } from '../../linkIcons.jsx'
 import { statusLabelFor, canonicalKind } from './tokens.js'
@@ -136,6 +137,7 @@ export default function BookScreen({
   isEnriching = false,
   onUpdate,
   onOpenLink,
+  onBackToParent,
   onReEnrich,
   showToast,
 }) {
@@ -532,35 +534,53 @@ export default function BookScreen({
             </Section>
 
             {/* Saved from */}
-            {item.url && (
-              <Section delay={0.29}>
-                <h2 className="bk-label">Saved from</h2>
-                <motion.a
-                  className="bk-card bk-source-card"
-                  href={item.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  whileTap={{ scale: 0.985 }}
-                  onClick={(e) => {
-                    if (onOpenLink) {
-                      e.preventDefault()
-                      onOpenLink(item.url)
-                    }
-                  }}
-                >
-                  <span className="bk-source-ic">
-                    <LinkIcon />
-                  </span>
-                  <span className="bk-row-body">
-                    <span className="bk-source-title">{hostOf(item.url)}</span>
-                    <span className="bk-source-sub">Open the original</span>
-                  </span>
-                  <span className="bk-row-arrow">
-                    <ChevronRightIcon />
-                  </span>
-                </motion.a>
-              </Section>
-            )}
+            {(() => {
+              const handleOpenExternal = (url) => {
+                if (!url) return
+                if (onOpenLink) onOpenLink(url)
+                else openUrl(url)
+              }
+              const savedFrom = item.savedFrom
+              const canReturnToParent = Boolean(savedFrom && onBackToParent)
+              const savedFromUrl =
+                (savedFrom?.url && /^https?:\/\//i.test(savedFrom.url) ? savedFrom.url : null) ||
+                (item.url && /^https?:\/\//i.test(item.url) ? item.url : null)
+              if (!canReturnToParent && !savedFromUrl) return null
+              const savedFromTitle = canReturnToParent
+                ? String(savedFrom?.title || 'The post you saved')
+                : hostOf(savedFromUrl)
+              const savedFromSub = canReturnToParent
+                ? (hostOf(savedFrom?.url) ? `Back to saved post · ${hostOf(savedFrom.url)}` : 'Back to saved post')
+                : 'Open the original'
+              return (
+                <Section delay={0.29}>
+                  <h2 className="bk-label">Saved from</h2>
+                  <motion.button
+                    type="button"
+                    className="bk-card bk-source-card"
+                    whileTap={{ scale: 0.985 }}
+                    onClick={() => {
+                      if (canReturnToParent) {
+                        onBackToParent()
+                      } else if (savedFromUrl) {
+                        handleOpenExternal(savedFromUrl)
+                      }
+                    }}
+                  >
+                    <span className="bk-source-ic">
+                      <LinkIcon />
+                    </span>
+                    <span className="bk-row-body">
+                      <span className="bk-source-title">{savedFromTitle}</span>
+                      <span className="bk-source-sub">{savedFromSub}</span>
+                    </span>
+                    <span className="bk-row-arrow">
+                      <ChevronRightIcon />
+                    </span>
+                  </motion.button>
+                </Section>
+              )
+            })()}
           </>
         )}
 
@@ -570,18 +590,15 @@ export default function BookScreen({
             <div className="bk-links-list">
               {resources.length > 0 ? (
                 resources.map((res, i) => (
-                  <motion.a
+                  <motion.button
                     key={`${res.url || res.name}-${i}`}
+                    type="button"
                     className="bk-card bk-link-card"
-                    href={res.url || '#'}
-                    target="_blank"
-                    rel="noreferrer"
                     whileTap={{ scale: 0.985 }}
-                    onClick={(e) => {
-                      if (onOpenLink && res.url) {
-                        e.preventDefault()
-                        onOpenLink(res.url)
-                      }
+                    onClick={() => {
+                      if (!res.url) return
+                      if (onOpenLink) onOpenLink(res.url)
+                      else openUrl(res.url)
                     }}
                   >
                     <span className="bk-link-icon">
@@ -594,20 +611,17 @@ export default function BookScreen({
                     <span className="bk-row-arrow">
                       <ArrowUpRightIcon />
                     </span>
-                  </motion.a>
+                  </motion.button>
                 ))
               ) : (
-                <motion.a
+                <motion.button
+                  type="button"
                   className="bk-card bk-link-card"
-                  href={item.url || '#'}
-                  target="_blank"
-                  rel="noreferrer"
                   whileTap={{ scale: 0.985 }}
-                  onClick={(e) => {
-                    if (onOpenLink && item.url) {
-                      e.preventDefault()
-                      onOpenLink(item.url)
-                    }
+                  onClick={() => {
+                    if (!item.url) return
+                    if (onOpenLink) onOpenLink(item.url)
+                    else openUrl(item.url)
                   }}
                 >
                   <span className="bk-link-icon">
@@ -620,7 +634,7 @@ export default function BookScreen({
                   <span className="bk-row-arrow">
                     <ArrowUpRightIcon />
                   </span>
-                </motion.a>
+                </motion.button>
               )}
             </div>
           </Section>

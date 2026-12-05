@@ -2592,16 +2592,7 @@ class LibraryService:
 
             merged_resources = [r for r in merged_resources if isinstance(r, dict) and _is_clean_resource(r)]
 
-            seen_r_urls: set[str] = set()
-            deduped_resources = []
-            for r in merged_resources:
-                u_str = (r.get("url") or "").strip().rstrip("/")
-                if u_str:
-                    if u_str.lower() in seen_r_urls:
-                        continue
-                    seen_r_urls.add(u_str.lower())
-                deduped_resources.append(r)
-            merged_resources = deduped_resources
+            merged_resources = enrichment.dedupe_resources(merged_resources)
 
             extra_dict = _json_dict(row.get("extra_data")) or {}
             prev_overview_block = extra_dict.get("overview_block") if isinstance(extra_dict.get("overview_block"), dict) else {}
@@ -2887,6 +2878,10 @@ class LibraryService:
                     log.debug("provider registry lookup during enrich failed: %s", p_exc)
 
             if base_entity:
+                base_entity, merged_resources = enrichment.consolidate_single_product_links(
+                    base_entity, merged_resources, category=resolved_category
+                )
+                update_fields["resources"] = json.dumps(merged_resources) if merged_resources else None
                 update_fields["entity"] = json.dumps(base_entity)
                 if base_entity.get("title"):
                     cur_title = (row.get("title") or "").strip()

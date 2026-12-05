@@ -33,3 +33,48 @@ def test_parse_enrichment_extracts_structured_entity():
     assert res.entity["subtitle"] == "Jake Lewis · Horror Comedy"
     assert res.entity["attributes"]["Cast"] == "Pauly Shore, Doug Jones"
     assert len(res.entity["actions"]) == 2
+
+
+def test_single_product_consolidates_store_links_without_duplicate_resources():
+    raw_json = '''{
+        "category": "tool",
+        "summary": "Review of Sony WH-1000XM4 wireless noise-canceling headphones.",
+        "tags": ["hardware"],
+        "entity": {
+            "title": "Sony WH-1000XM4",
+            "subtitle": "Wireless ANC Headphones",
+            "actions": [
+                {"label": "Amazon", "url": "https://www.amazon.com/dp/B0863TXGM3?tag=foo", "kind": "store"}
+            ],
+            "attributes": {
+                "Price": "$278",
+                "Brand": "Sony"
+            }
+        },
+        "resources": [
+            {"type": "product", "name": "Sony WH-1000XM4", "detail": "Amazon listing", "url": "https://amazon.com/dp/B0863TXGM3/"},
+            {"type": "product", "name": "Sony WH-1000XM4 (Best Buy)", "detail": "Best Buy listing", "url": "https://www.bestbuy.com/site/sony-wh-1000xm4/6408356.p?ref=123"},
+            {"type": "link", "name": "amazon.com", "detail": "Link from content", "url": "https://www.amazon.com/dp/B0863TXGM3?utm_source=ig"}
+        ]
+    }'''
+    res = parse_enrichment(
+        raw_json,
+        source_text="Check out Sony WH-1000XM4 on Amazon https://www.amazon.com/dp/B0863TXGM3?tag=foo and Best Buy https://www.bestbuy.com/site/sony-wh-1000xm4/6408356.p",
+    )
+    assert res is not None
+    assert res.entity is not None
+    assert res.entity["title"] == "Sony WH-1000XM4"
+
+    action_urls = [a["url"] for a in res.entity["actions"]]
+    assert len(action_urls) == 2
+    assert any("amazon.com/dp/B0863TXGM3" in u for u in action_urls)
+    assert any("bestbuy.com/site/sony-wh-1000xm4/6408356.p" in u for u in action_urls)
+
+    product_resources = [r for r in res.resources if r.get("type") == "product"]
+    assert len(product_resources) == 1
+    assert product_resources[0]["name"] == "Sony WH-1000XM4"
+
+    from backend.library.enrich import canonical_url_key
+    res_keys = [canonical_url_key(r["url"]) for r in res.resources if r.get("url")]
+    assert len(res_keys) == len(set(res_keys))
+

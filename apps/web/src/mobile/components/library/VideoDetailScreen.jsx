@@ -4,7 +4,10 @@ import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import NativeReelPlayer from './NativeReelPlayer.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
+import MobileEntityChecklist from './MobileEntityChecklist.jsx'
+import { dedupeEntityEntries, dedupeStoreLinks } from './entityDedup.js'
 import { extractInstagramTier1 } from '../../instagramExtractor.js'
+import { resolvePlayableMediaUrl } from '../../socialExtractor.js'
 import {
   extractYoutubeId,
   extractInstagramShortcode,
@@ -305,6 +308,8 @@ export default function VideoDetailScreen({
   const [newTagText, setNewTagText] = useState('')
 
   const [isPlaying, setIsPlaying] = useState(false)
+  const [resolvedStreamUrl, setResolvedStreamUrl] = useState(null)
+  const [streamUnavailable, setStreamUnavailable] = useState(false)
 
   // Dynamic aspect ratio calculation: 9:16 for reels/shorts/tiktok, 16:9 for landscape
   const isVertical = useMemo(() => {
@@ -344,7 +349,22 @@ export default function VideoDetailScreen({
     return null
   }, [item.id, item.media_path, item.resources, item.url, item.video_url, item.videoUrl, item.media_url, item.mediaUrl])
 
-  const canPlayInline = Boolean(ytId || directVideoUrl || igShortcode || tiktokId)
+  const effectiveVideoUrl = directVideoUrl || resolvedStreamUrl
+  const isNativeSocialVideo = useMemo(() => {
+    if (ytId) return false
+    if (effectiveVideoUrl || igShortcode || tiktokId) return true
+    const lower = String(item.url || '').toLowerCase()
+    return Boolean(
+      lower.includes('x.com/') ||
+      lower.includes('twitter.com/') ||
+      lower.includes('reddit.com/') ||
+      lower.includes('redd.it/') ||
+      lower.includes('threads.net/') ||
+      lower.includes('threads.com/')
+    )
+  }, [ytId, effectiveVideoUrl, igShortcode, tiktokId, item.url])
+
+  const canPlayInline = Boolean(ytId || effectiveVideoUrl || igShortcode || tiktokId || isNativeSocialVideo)
 
   // Duration: formatted only from real duration_seconds or duration string
   const durationFormatted = useMemo(() => {
@@ -418,17 +438,18 @@ export default function VideoDetailScreen({
         if (Array.isArray(parsed)) list = parsed
       } catch {}
     }
-    return list.filter((r) => r && (r.url || r.name || r.title) && !(r.url && r.url.startsWith('/api/library/')))
+    const filtered = list.filter((r) => r && (r.url || r.name || r.title) && !(r.url && r.url.startsWith('/api/library/')))
+    return dedupeEntityEntries(filtered)
   }, [resources, item.resources])
 
   // Real mentioned entities (only real items, no fake games)
   const mentionedEntities = useMemo(() => {
-    if (Array.isArray(item.mentioned) && item.mentioned.length > 0) return item.mentioned
-    if (Array.isArray(item.entities) && item.entities.length > 0) return item.entities
+    if (Array.isArray(item.mentioned) && item.mentioned.length > 0) return dedupeEntityEntries(item.mentioned)
+    if (Array.isArray(item.entities) && item.entities.length > 0) return dedupeEntityEntries(item.entities)
     // Check if resources contains entity types (games, movies, books, products, tools)
     const entityTypes = ['game', 'movie', 'book', 'product', 'tool', 'place', 'restaurant', 'hardware', 'software']
     const matched = realResources.filter((r) => r.type && entityTypes.includes(r.type.toLowerCase()))
-    if (matched.length > 0) return matched
+    if (matched.length > 0) return dedupeEntityEntries(matched)
     return []
   }, [item.mentioned, item.entities, realResources])
 
@@ -621,18 +642,19 @@ export default function VideoDetailScreen({
       const type = String(r.type || '').toLowerCase()
       const title = (r.name || r.title || '').trim()
       if (title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
-      if (['movie', 'show', 'film', 'series', 'book', 'game', 'place', 'product', 'restaurant', 'tool'].includes(type)) {
-        if (title && !list.some((existing) => existing.title?.toLowerCase() === title.toLowerCase())) {
+      if (['movie', 'show', 'film', 'series', 'book', 'game', 'place', 'product', 'restaurant', 'tool', 'hardware', 'gear', 'gadget'].includes(type)) {
+        if (title) {
+          const normalizedType = ['hardware', 'gear', 'gadget'].includes(type) ? 'product' : (type === 'series' || type === 'film' ? 'movie' : type)
           list.push({
             id: `res-${idx}`,
             title,
-            subtitle: type.charAt(0).toUpperCase() + type.slice(1),
-            kind: type === 'series' || type === 'film' ? 'movie' : type,
+            subtitle: normalizedType.charAt(0).toUpperCase() + normalizedType.slice(1),
+            kind: normalizedType,
             poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
             url: r.url,
             rawItem: item,
             resource: r,
-            entity: { title, category: type, ...r },
+            entity: { title, category: normalizedType, ...r },
           })
         }
       }
@@ -717,7 +739,27 @@ export default function VideoDetailScreen({
       }
     }
 
-    return list
+    const deduped = dedupeEntityEntries(list)
+    const productEntries = deduped.filter((entry) => entry.kind === 'product')
+    if (productEntries.length === 1) {
+      const storeLinks = realResources
+        .filter((r) => {
+          const rt = String(r?.type || '').toLowerCase()
+          const ru = String(r?.url || '')
+          return ['link', 'site', 'store', 'other', 'product'].includes(rt) &&
+            /^https?:\/\//i.test(ru) &&
+            /(?:amazon|amzn|bestbuy|walmart|target|ebay|bhphotovideo|newegg|costco|apple\.com)/i.test(ru)
+        })
+        .map((r) => ({ label: r.detail || r.name || '', url: r.url, kind: 'store' }))
+      if (storeLinks.length > 0) {
+        const target = productEntries[0]
+        target.entity = {
+          ...(target.entity || {}),
+          actions: dedupeStoreLinks([...(target.entity?.actions || []), ...storeLinks]),
+        }
+      }
+    }
+    return deduped
   }, [item.entity, item.extra_data, item.category, item.kind, item.id, item.title, item.summary, item.caption, item.notes, item.tags, item.thumbnail_url, item.thumbnailUrl, item.slides, item.url, realResources])
 
   // Real tags list
@@ -829,14 +871,23 @@ export default function VideoDetailScreen({
       >
         {isPlaying ? (
           <div style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', background: '#000' }}>
-            {directVideoUrl ? (
+            {effectiveVideoUrl || (isNativeSocialVideo && !streamUnavailable) ? (
               <NativeReelPlayer
-                src={directVideoUrl}
+                src={effectiveVideoUrl}
                 poster={item.thumbnail_url || item.thumbnailUrl}
                 isVertical={isVertical}
                 url={item.url}
                 title={item.title}
-                onExit={() => setIsPlaying(false)}
+                onResolveStream={() => resolvePlayableMediaUrl(item)}
+                onStreamResolved={(freshUrl) => {
+                  setResolvedStreamUrl(freshUrl)
+                  setStreamUnavailable(false)
+                }}
+                onStreamUnavailable={() => setStreamUnavailable(true)}
+                onExit={() => {
+                  setIsPlaying(false)
+                  setStreamUnavailable(false)
+                }}
               />
             ) : ytId ? (
               <iframe
@@ -897,7 +948,7 @@ export default function VideoDetailScreen({
             ) : null}
 
             {/* Exit inline player button (for iframes, NativeReelPlayer handles its own) */}
-            {!directVideoUrl && (
+            {!(effectiveVideoUrl || (isNativeSocialVideo && !streamUnavailable)) && (
               <button
                 type="button"
                 aria-label="Exit video player"
@@ -1213,8 +1264,19 @@ export default function VideoDetailScreen({
             showToast={showToast}
           />
 
+          <MobileEntityChecklist
+            item={item}
+            onUpdate={onUpdate}
+            onNavigateToEntity={onNavigateToEntity}
+            showToast={showToast}
+          />
+
           {/* FOUND IN THIS POST (with counter) */}
-          {foundItems.length > 0 && (
+          {!(
+            (item.overview_block || item.extra_data?.overview_block)?.type === 'entity_checklist' &&
+            Array.isArray((item.overview_block || item.extra_data?.overview_block)?.items) &&
+            (item.overview_block || item.extra_data?.overview_block).items.length >= 2
+          ) && foundItems.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '0 2px' }}>
                 <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
