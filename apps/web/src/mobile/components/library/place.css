@@ -647,6 +647,11 @@
   bottom: calc(max(16px, env(safe-area-inset-bottom)) + 100px);
 }
 
+.pl-fullscreen-modal .amethyst-map-compass {
+  top: max(16px, env(safe-area-inset-top));
+  left: 64px;
+}
+
 .pl-fullscreen-card {
   z-index: 40;
   box-sizing: border-box;

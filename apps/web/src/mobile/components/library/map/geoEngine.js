@@ -283,7 +283,8 @@ export function collectPlaceLocations(item, resources = []) {
       const kind = String(entry.kind || entry.type || overviewBlock.list_kind || '').trim().toLowerCase()
       if (!PLACE_TYPES.has(kind)) return
       const entityData = parseJsonObject(entry.entity_data)
-      const merged = { ...entityData, ...entry }
+      const entityAttrs = parseJsonObject(entityData.attributes)
+      const merged = { ...entityData, ...entry, entity: entityData }
       const coords = extractCoords(merged)
       if (!coords) return
       pushLocation({
@@ -293,6 +294,8 @@ export function collectPlaceLocations(item, resources = []) {
         address: String(
           entityData.location ||
             entityData.address ||
+            attrValue(entityAttrs, 'location') ||
+            attrValue(entityAttrs, 'address') ||
             entry.location ||
             entry.address ||
             entry.subtitle ||

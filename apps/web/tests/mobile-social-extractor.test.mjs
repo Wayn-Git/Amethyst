@@ -488,3 +488,43 @@ test('MobileLibrary separates notes from summary/caption in pipeline formatting 
   assert.ok(libSrc.includes("notes: p.notes || ''"))
   assert.ok(libSrc.includes("summary: p.summary || ''"))
 })
+
+test('extractXPost oEmbed fallback unshortens t.co links via res.url, headers.location, meta refresh, and title', async () => {
+  const mockHttp = async ({ url }) => {
+    if (url.includes('publish.twitter.com/oembed')) {
+      return {
+        status: 200,
+        data: {
+          author_name: 'Alice',
+          author_url: 'https://twitter.com/alice',
+          html: '<blockquote class="twitter-tweet"><p>One https://t.co/r1 two https://t.co/r2 three https://t.co/r3 four https://t.co/r4</p></blockquote>',
+        },
+      }
+    }
+    if (url === 'https://t.co/r1') {
+      return { status: 200, url: 'https://http.cats/200', data: '' }
+    }
+    if (url === 'https://t.co/r2') {
+      return { status: 301, headers: { Location: 'https://http.cats/301' }, data: '' }
+    }
+    if (url === 'https://t.co/r3') {
+      return {
+        status: 200,
+        data: '<html><head><meta http-equiv="refresh" content="0;URL=\'https://http.cats/404\'"></head></html>',
+      }
+    }
+    if (url === 'https://t.co/r4') {
+      return { status: 200, data: '<html><head><title>https://http.cats/418</title></head></html>' }
+    }
+    return { status: 404, data: null }
+  }
+
+  const res = await extractXPost('https://x.com/alice/status/190000123456789', { http: mockHttp })
+  assert.equal(res.status, 'ready')
+  for (const code of ['200', '301', '404', '418']) {
+    assert.ok(res.text.includes(`https://http.cats/${code}`), `expected expanded link ${code} in text`)
+    assert.ok(res.resources.some((r) => r.url === `https://http.cats/${code}`), `expected ${code} in resources`)
+  }
+  assert.ok(!res.text.includes('t.co/'))
+  assert.ok(!res.resources.some((r) => r.url.includes('t.co/')))
+})

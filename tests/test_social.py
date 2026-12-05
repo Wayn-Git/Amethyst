@@ -675,3 +675,58 @@ async def test_enrich_preserves_manually_edited_title_even_if_generic(db, amethy
 
     saved = store.get(item_id)
     assert saved["title"] == "Post by someone"
+
+
+async def test_x_oembed_fallback_unshortens_tco_links(monkeypatch):
+    """oEmbed fallback unshortens t.co links in text and HTML anchors before extracting external_links."""
+    import json
+    from backend.web.reader import x_oembed
+
+    class FakeResp:
+        def __init__(self, status_code, text):
+            self.status_code = status_code
+            self.text = text
+
+        def json(self):
+            return json.loads(self.text)
+
+    oembed_html = (
+        '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">'
+        'Check out <a href="https://t.co/abc123">https://t.co/abc123</a> '
+        'and <a href="https://t.co/def456">http.cats/201</a>'
+        '</p>&mdash; Alice (@alice) <a href="https://twitter.com/alice/status/123456">date</a></blockquote>'
+    )
+
+    class OEmbedOnlyClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, **_):
+            if "publish.twitter.com/oembed" in url:
+                return FakeResp(200, json.dumps({
+                    "html": oembed_html,
+                    "author_name": "Alice",
+                    "author_url": "https://twitter.com/alice",
+                }))
+            return FakeResp(404, "{}")
+
+    async def fake_unshorten(u):
+        return {
+            "https://t.co/abc123": "https://http.cats/418",
+            "https://t.co/def456": "https://http.cats/201",
+        }.get(u, u)
+
+    monkeypatch.setattr("backend.web.reader.httpx.AsyncClient", lambda **_: OEmbedOnlyClient())
+    monkeypatch.setattr("backend.library.enrichment.links_resolver.unshorten_url", fake_unshorten)
+
+    res = await x_oembed("https://x.com/alice/status/123456")
+    assert res is not None
+    assert "https://http.cats/418" in res["text"]
+    assert "https://t.co/abc123" not in res["text"]
+    ext_urls = [item["url"] for item in res["external_links"]]
+    assert "https://http.cats/418" in ext_urls
+    assert "https://http.cats/201" in ext_urls
+    assert not any("t.co/" in u for u in ext_urls)

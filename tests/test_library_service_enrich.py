@@ -201,6 +201,10 @@ async def test_enrich_replaces_at_handle_title_with_suggested_title(db, amethyst
         await svc.enrich(item_id)
         saved = svc.store.get(item_id)
         assert saved["title"] == "HTTP Cats — Visual HTTP Status Codes"
+        from pathlib import Path
+        md_on_disk = Path(saved["text_path"]).read_text(encoding="utf-8")
+        assert md_on_disk.startswith("# HTTP Cats — Visual HTTP Status Codes")
+        assert "# @dev: check" not in md_on_disk
 
 
 @pytest.mark.asyncio
@@ -345,3 +349,74 @@ def test_patch_library_item_title_sets_title_edited(db):
     body = title_res.json()
     assert body["title"] == "My Custom Name"
     assert body["extra_data"]["title_edited"] is True
+
+
+def test_post_library_preserves_caption_without_polluting_notes(db, monkeypatch):
+    """POST /api/library with url + caption uses caption as text fallback without writing caption into notes."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from backend.api.main import app
+    from backend.library.service import LibraryService
+    from backend.web.reader import FetchedPage
+
+    async def fake_check_url_async(_url):
+        return None
+
+    async def fake_fetch(url):
+        return FetchedPage(
+            url=url,
+            final_url=url,
+            title="Blocked Page",
+            text="",
+            site="blocked.example",
+            note="the page returned no readable text",
+        )
+
+    async def fake_x_oembed(url, **_):
+        return {
+            "title": "X Post",
+            "author": "@dev",
+            "site": "x.com",
+            "text": "Post text could not be retrieved from X's public endpoints.",
+            "external_links": [],
+        }
+
+    async def fake_wb_fetch(self, _url):
+        return None
+
+    async def fake_save_thumb(self, _item_id, _thumb_url):
+        return None
+
+    monkeypatch.setattr("backend.library.service.check_url_async", fake_check_url_async)
+    monkeypatch.setattr("backend.mcp.ssrf.check_url_async", fake_check_url_async)
+    monkeypatch.setattr("backend.library.service.fetch_readable", fake_fetch)
+    monkeypatch.setattr("backend.library.service.x_oembed", fake_x_oembed)
+    monkeypatch.setattr("backend.library.enrichment.wayback.WaybackClient.fetch_archived_content", fake_wb_fetch)
+    monkeypatch.setattr(LibraryService, "_save_thumb", fake_save_thumb)
+    monkeypatch.setattr("backend.config.load_library", lambda: SimpleNamespace(auto_enrich=False))
+
+    client = TestClient(app)
+
+    web_caption = "Mobile extracted article caption about building local-first sync engines."
+    web_res = client.post("/api/library", json={
+        "url": "https://blocked.example/article/sync",
+        "title": "Local-first sync",
+        "caption": web_caption,
+    })
+    assert web_res.status_code == 201
+    web_item = web_res.json()
+    assert web_item["text_source"] == "caption"
+    assert web_item["notes"] is None
+    assert web_caption in Path(web_item["text_path"]).read_text(encoding="utf-8")
+
+    x_caption = "Mobile extracted X caption covering partial Postgres indexes for low p99 latency."
+    x_res = client.post("/api/library", json={
+        "url": "https://x.com/dev/status/190000999888777",
+        "caption": x_caption,
+    })
+    assert x_res.status_code == 201
+    x_item = x_res.json()
+    assert x_item["text_source"] == "caption"
+    assert x_item["notes"] is None
+    assert x_caption in Path(x_item["text_path"]).read_text(encoding="utf-8")

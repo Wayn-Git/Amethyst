@@ -269,6 +269,59 @@ function expandXEntities(text, entities, card, quoted) {
   return { text: expandedText, externalLinks }
 }
 
+function extractRedirectTarget(res, originalUrl) {
+  if (!res || typeof res !== 'object') return ''
+  const isExpanded = (cand) =>
+    Boolean(cand && /^https?:\/\//i.test(cand) && cand !== originalUrl && !/^https?:\/\/(?:www\.)?t\.co\//i.test(cand))
+
+  if (typeof res.url === 'string' && isExpanded(res.url.trim())) {
+    return res.url.trim()
+  }
+
+  if (res.headers && typeof res.headers === 'object') {
+    const locEntry = Object.entries(res.headers).find(([k]) => String(k).toLowerCase() === 'location')
+    const loc = locEntry ? String(locEntry[1] || '').trim() : ''
+    if (isExpanded(loc)) return loc
+  }
+
+  if (typeof res.data === 'string' && res.data) {
+    const html = res.data
+    const refreshMatch =
+      html.match(/<meta\s+[^>]*http-equiv=["']?refresh["']?[^>]*content=(["'])[^"']*?\burl=\s*['"]?([^"'\s>;]+)/i) ||
+      html.match(/<meta\s+[^>]*content=(["'])[^"']*?\burl=\s*['"]?([^"'\s>;]+)[^"']*\1[^>]*http-equiv=["']?refresh["']?/i)
+    if (refreshMatch) {
+      const target = decodeHtmlEntities(refreshMatch[2].trim().replace(/^['"]|['"]$/g, ''))
+      if (isExpanded(target)) return target
+    }
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    if (titleMatch) {
+      const target = decodeHtmlEntities(titleMatch[1].trim())
+      if (isExpanded(target)) return target
+    }
+  }
+  return ''
+}
+
+async function resolveTcoUrl(tcoUrl, http) {
+  try {
+    const res = await http({
+      url: tcoUrl,
+      headers: { 'User-Agent': MOBILE_UA },
+      timeout: 3500,
+      retryOnNetworkError: false,
+    })
+    const expanded = extractRedirectTarget(res, tcoUrl)
+    if (expanded && expanded !== tcoUrl) {
+      return {
+        url: tcoUrl,
+        expanded_url: expanded,
+        display_url: expanded.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/+$/, ''),
+      }
+    }
+  } catch {}
+  return null
+}
+
 function buildXTitle(screenName, text) {
   const firstLine = String(text || '').split('\n')[0]?.trim() || ''
   if (screenName && firstLine) {
@@ -531,7 +584,20 @@ export async function extractXPost(url, { http = httpGet } = {}) {
         const pMatch = data.html.match(/<p[^>]*>([\s\S]*?)<\/p>/i)
         const rawText = pMatch ? pMatch[1] : data.html
         const text = decodeHtmlEntities(rawText.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-        const { text: expandedText, externalLinks } = expandXEntities(text, null, null, null)
+        const tcoMatches = Array.from(
+          new Set([
+            ...(rawText.match(/https?:\/\/t\.co\/[A-Za-z0-9]+/gi) || []),
+            ...(text.match(/https?:\/\/t\.co\/[A-Za-z0-9]+/gi) || []),
+          ]),
+        ).slice(0, 10)
+        let syntheticEntities = null
+        if (tcoMatches.length > 0) {
+          const resolved = (await Promise.all(tcoMatches.map((tco) => resolveTcoUrl(tco, http)))).filter(Boolean)
+          if (resolved.length > 0) {
+            syntheticEntities = { urls: resolved }
+          }
+        }
+        const { text: expandedText, externalLinks } = expandXEntities(text, syntheticEntities, null, null)
         const resources = externalLinksToResources(externalLinks)
         const handleMatch = String(data.author_url || url).match(/\/(?:x|twitter)\.com\/([^/?#]+)/i)
         const handle = handleMatch ? handleMatch[1] : ''

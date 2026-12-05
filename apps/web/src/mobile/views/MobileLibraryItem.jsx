@@ -19,6 +19,7 @@ import SavingToast from '../components/library/SavingToast.jsx'
 import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 import { INK, MUTED } from '../components/library/tokens.js'
+import { buildSyntheticEntityItem, applyNestedEntityPatch } from '../components/library/entityDedup.js'
 
 import './libraryItem.css'
 
@@ -153,62 +154,14 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleNavigateToEntity = (found) => {
     if (!found) return
-    let ent = found.entity || {}
-    if (typeof ent === 'string') {
-      try { ent = JSON.parse(ent) } catch {}
-    }
-    const rawKind = String(found.kind || ent.category || ent.type || '').toLowerCase()
-    const normalizedKind =
-      (rawKind === 'film' || rawKind === 'show' || rawKind === 'series') ? 'movie'
-      : (rawKind === 'novel' ? 'book'
-      : (['destination', 'restaurant', 'cafe', 'travel'].includes(rawKind) ? 'place'
-      : (['hardware', 'gear', 'gadget'].includes(rawKind) ? 'product' : rawKind)))
-    const resolvedKind = normalizedKind || (
-      (item.category === 'movie' || item.kind === 'movie') ? 'movie' : 'movie'
-    )
-    const isMovie = resolvedKind === 'movie'
-    const cleanEntityTitle = found.title || ent.title || item.title
-
-    const syntheticItem = {
-      ...item,
-      id: item.id,
-      realId: item.id,
-      synthetic: true,
-      title: cleanEntityTitle,
-      kind: resolvedKind,
-      category: resolvedKind,
-      url: found.url || ent.actions?.[0]?.url || item.url,
-      sourceUrl: item.url,
-      thumbnail_url: found.poster || ent.poster || ent.cover || null,
-      thumbnail: found.poster || ent.poster || ent.cover || null,
-      extra_data: {
-        ...(item.extra_data || {}),
-        trailers: ent.trailers || item.extra_data?.trailers,
-        where_to_watch: ent.where_to_watch || item.extra_data?.where_to_watch,
-        ratings: ent.ratings || item.extra_data?.ratings,
-        cast_crew: ent.cast_crew || item.extra_data?.cast_crew,
-        similar: ent.similar || item.extra_data?.similar,
-      },
-      entity: {
-        ...ent,
-        title: cleanEntityTitle,
-        poster: found.poster || ent.poster || ent.cover || null,
-        category: resolvedKind,
-        synopsis: ent.synopsis || found.note || item.summary || item.notes || '',
-        actions: ent.actions || [],
-        attributes: ent.attributes || {},
-        trailers: ent.trailers || item.extra_data?.trailers,
-        where_to_watch: ent.where_to_watch || item.extra_data?.where_to_watch,
-        ratings: ent.ratings || item.extra_data?.ratings,
-        cast_crew: ent.cast_crew || item.extra_data?.cast_crew,
-        similar: ent.similar || item.extra_data?.similar,
-      },
-      savedFrom: item,
-      notes: item.notes || '',
-    }
+    const built = buildSyntheticEntityItem(item, found)
+    if (!built) return
     setActiveEntityScreen({
-      screen: isMovie ? 'movie' : resolvedKind,
-      item: syntheticItem,
+      ...built,
+      item: {
+        ...built.item,
+        savedFrom: item,
+      },
       parentItem: item,
     })
   }
@@ -216,6 +169,42 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   const isFavorite = item.is_favorite || item.favorite
 
   const handleUpdate = async (idOrPatch, maybePatch) => {
+    if (activeEntityScreen && maybePatch === undefined) {
+      const patch = idOrPatch && typeof idOrPatch === 'object' ? idOrPatch : {}
+      const targetId = activeEntityScreen.parentItem?.id || item.id
+      const { nextActiveEntityScreen, parentPatch, remotePatch } = applyNestedEntityPatch(
+        item,
+        activeEntityScreen,
+        patch,
+      )
+      setActiveEntityScreen(nextActiveEntityScreen)
+      if (parentPatch) {
+        setItem((prev) => ({ ...prev, ...parentPatch }))
+        try {
+          const saved = loadSavedItems()
+          const idx = saved.findIndex((i) => i.id === targetId || (item.url && i.url === item.url))
+          if (idx >= 0) {
+            saved[idx] = { ...saved[idx], ...parentPatch }
+            persistSavedItems(saved)
+          }
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...parentPatch } }),
+        )
+        const remotePatchId = /^\d+$/.test(String(item.backend_id || ''))
+          ? Number(item.backend_id)
+          : (/^\d+$/.test(String(targetId || '')) ? Number(targetId) : null)
+        if (remotePatchId && !item.is_optimistic && remotePatch) {
+          try {
+            await api.updateLibraryItem(remotePatchId, remotePatch)
+          } catch (err) {
+            console.warn('[MobileLibraryItem] PC nested update deferred/offline:', err.message)
+          }
+        }
+      }
+      return
+    }
+
     const patch = maybePatch !== undefined ? maybePatch : idOrPatch
     const targetId = (maybePatch !== undefined && typeof idOrPatch === 'number')
       ? idOrPatch
@@ -223,7 +212,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
     setItem((prev) => ({ ...prev, ...patch }))
     if (activeEntityScreen) {
-      setActiveEntityScreen((cur) => cur ? { ...cur, item: { ...cur.item, ...patch } } : cur)
+      setActiveEntityScreen((cur) => cur ? { ...cur, parentItem: { ...(cur.parentItem || item), ...patch } } : cur)
     }
 
     // Always update local device storage immediately
@@ -593,7 +582,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         <LibraryTypeDetails
           item={activeEntityScreen ? activeEntityScreen.item : item}
           screen={activeEntityScreen ? activeEntityScreen.screen : screen}
-          resources={resources}
+          resources={activeEntityScreen ? (activeEntityScreen.item?.resources || []) : resources}
           sourceText={item.text_content || item.notes || ''}
           isEnriching={isEnriching}
           onUpdate={handleUpdate}

@@ -431,7 +431,7 @@ export default function PlaceScreen({
   const [noteBusy, setNoteBusy] = useState(false)
   useEffect(() => {
     setDraft(String(item?.notes ?? ''))
-  }, [item?.id])
+  }, [item?.id, item?.notes])
 
   const commitNotes = async () => {
     if (noteBusy || !canUpdate || draft === savedNotes) return
@@ -523,7 +523,7 @@ export default function PlaceScreen({
             showPreviewSheet={false}
           />
 
-          <button
+          <motion.button
             type="button"
             className="amethyst-map-btn pl-fullscreen-close"
             aria-label="Close map"
@@ -531,7 +531,7 @@ export default function PlaceScreen({
             onClick={() => setMapExpanded(false)}
           >
             <CloseIcon size={18} />
-          </button>
+          </motion.button>
 
           {selectedLocation && (
             <div className="pl-map-card pl-glass pl-fullscreen-card">
@@ -642,14 +642,14 @@ export default function PlaceScreen({
                       <Icon />
                     </span>
                     {linkUrl ? (
-                      <button
+                      <motion.button
                         type="button"
                         className="pl-row-val pl-row-btn"
                         onClick={() => handleOpenLink(linkUrl)}
                         style={{ color: DEEP_BLUE }}
                       >
                         {value}
-                      </button>
+                      </motion.button>
                     ) : (
                       <span className="pl-row-val">{value}</span>
                     )}
@@ -665,7 +665,7 @@ export default function PlaceScreen({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '18px 0 8px' }}>
               <h2 className="pl-lbl" style={{ margin: 0 }}>Synopsis</h2>
               {onReEnrich && (
-                <button
+                <motion.button
                   type="button"
                   onClick={onReEnrich}
                   disabled={isEnriching}
@@ -699,7 +699,7 @@ export default function PlaceScreen({
                     <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
                   </svg>
                   {isEnriching ? 'Enriching…' : 'Re-enrich'}
-                </button>
+                </motion.button>
               )}
             </div>
             <div className="pl-card" style={{ boxShadow: CARD_SHADOW }}>
@@ -721,7 +721,7 @@ export default function PlaceScreen({
             <h2 className="pl-lbl">Actions</h2>
             <div className="pl-grp">
               {actions.map((action, index) => (
-                <button
+                <motion.button
                   type="button"
                   className="pl-row pl-row-link pl-row-btn"
                   key={`${action.label || 'open'}-${action.url}-${index}`}
@@ -734,7 +734,7 @@ export default function PlaceScreen({
                     {action.label || 'Open'}
                   </span>
                   <ArrowUpRightIcon />
-                </button>
+                </motion.button>
               ))}
             </div>
           </section>
@@ -743,7 +743,7 @@ export default function PlaceScreen({
         <section>
           <h2 className="pl-lbl">Your notes</h2>
           <div className="pl-note" style={{ boxShadow: CARD_SHADOW }}>
-            <textarea
+            <motion.textarea
               aria-label="Notes for this place"
               placeholder="Add what you want to try here, like stalls, food or opening times…"
               value={draft}
@@ -781,14 +781,14 @@ export default function PlaceScreen({
                   </>
                 )
                 return href ? (
-                  <button
+                  <motion.button
                     type="button"
                     className="pl-row pl-row-link pl-row-btn"
                     key={`res-${index}`}
                     onClick={() => handleOpenLink(href)}
                   >
                     {content}
-                  </button>
+                  </motion.button>
                 ) : (
                   <div className="pl-row" key={`res-${index}`}>
                     {content}

@@ -24,6 +24,7 @@ missing, not inferred.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -705,10 +706,36 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                     data = json.loads(response.text)
                     raw_html = data.get("html") or ""
                     m_p = re.search(r"<p[^>]*>(.*?)</p>", raw_html, re.DOTALL)
-                    text = m_p.group(1) if m_p else raw_html
-                    text = re.sub(r"<[^>]+>", " ", text)
+                    p_html = m_p.group(1) if m_p else raw_html
+                    text = re.sub(r"<[^>]+>", " ", p_html)
                     text = html.unescape(" ".join(text.split()))
-                    text, external_links = _expand_x_entities(text, None, None, None)
+                    tco_links = list(dict.fromkeys(
+                        re.findall(r"https?://t\.co/[A-Za-z0-9]+", p_html)
+                        + re.findall(r"https?://t\.co/[A-Za-z0-9]+", text)
+                    ))[:10]
+                    synthetic_entities = None
+                    if tco_links:
+                        from backend.library.enrichment.links_resolver import unshorten_url
+
+                        async def _resolve_tco(tco: str) -> dict[str, str] | None:
+                            try:
+                                expanded = await asyncio.wait_for(
+                                    unshorten_url(tco), timeout=min(timeout, 3.5)
+                                )
+                            except Exception:
+                                return None
+                            if expanded and expanded != tco:
+                                return {"url": tco, "expanded_url": expanded, "display_url": expanded}
+                            return None
+
+                        resolved_entries = [
+                            entry
+                            for entry in await asyncio.gather(*(_resolve_tco(u) for u in tco_links))
+                            if entry is not None
+                        ]
+                        if resolved_entries:
+                            synthetic_entities = {"urls": resolved_entries}
+                    text, external_links = _expand_x_entities(text, synthetic_entities, None, None)
                     author_name = (data.get("author_name") or "").strip()
                     author_url = (data.get("author_url") or "").strip()
                     handle = None

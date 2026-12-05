@@ -40,9 +40,10 @@ function formatErrorReason(err) {
     msg.includes('401') ||
     msg.includes('paywall') ||
     msg.includes('sign in') ||
-    msg.includes('cookie')
+    msg.includes('cookie') ||
+    msg.includes('re-scan qr')
   ) {
-    return 'Login required'
+    return 'Sign-in or pairing needed'
   }
   if (
     msg.includes('timeout') ||
@@ -50,9 +51,10 @@ function formatErrorReason(err) {
     msg.includes('connect') ||
     msg.includes('dns') ||
     msg.includes('unreachable') ||
-    msg.includes('econnrefused')
+    msg.includes('econnrefused') ||
+    msg.includes('offline')
   ) {
-    return 'Network error'
+    return 'Couldn’t reach this page right now'
   }
   if (
     msg.includes('drive') ||
@@ -60,20 +62,25 @@ function formatErrorReason(err) {
     msg.includes('folder') ||
     msg.includes('storage')
   ) {
-    return 'Cloud sync error'
+    return 'Cloud sync paused'
   }
   if (
     msg.includes('gemini') ||
     msg.includes('llm') ||
     msg.includes('model') ||
-    msg.includes('quota')
+    msg.includes('quota') ||
+    msg.includes('429') ||
+    msg.includes('rate limit')
   ) {
-    return 'AI error'
+    return 'AI summary paused — try again shortly'
   }
   if (msg.includes('404') || msg.includes('not found')) {
-    return 'Page not found'
+    return 'This link could not be found'
   }
-  return 'The site blocked access'
+  if (msg.includes('unsupported') || msg.includes('malformed')) {
+    return 'Unsupported link format'
+  }
+  return 'Could not load details from this site'
 }
 
 export default function SavingBanners({ items = [], onRefresh, showToast, onSyncingChange }) {
@@ -292,7 +299,7 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
           route: isReel ? 'instagram' : 'link',
           status: 'ready',
           local_only: true,
-          notes: isReel ? '' : 'Saved as plain link',
+          notes: '',
           embedUrl: isReel && shortcode ? `https://www.instagram.com/reel/${shortcode}/embed/` : (isReel ? rawUrl : ''),
           savedAt: new Date().toISOString(),
           tags: isReel ? ['#instagram', '#reel'] : ['#link'],
@@ -340,7 +347,7 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
                   ...plainItem,
                   title: displayTitle || plainItem.title,
                   caption: tier1.caption || '',
-                  notes: tier1.caption || '',
+                  notes: '',
                   thumbnail_url: thumb || plainItem.thumbnail_url,
                   thumbnailUrl: thumb || plainItem.thumbnail_url,
                   video_url: tier1.videoUrl || null,

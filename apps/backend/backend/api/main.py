@@ -8835,6 +8835,7 @@ class LibraryBody(BaseModel):
     category: str | None = None
     author: str | None = None
     notes: str | None = None
+    caption: str | None = None
     text: str | None = None
     consumed_on: str | None = None
     rating: int | None = None
@@ -9571,6 +9572,7 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                     kind=normalized_kind,
                     category=body.category,
                     notes=notes_val,
+                    caption=body.caption,
                     title=body.title,
                     tags=body.tags,
                     force=bool(body.force),
@@ -9582,6 +9584,7 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                     category=body.category,
                     consumed_on=body.consumed_on,
                     notes=notes_val,
+                    caption=body.caption,
                     title=body.title,
                     force=bool(body.force),
                 )

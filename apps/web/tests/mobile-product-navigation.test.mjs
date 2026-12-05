@@ -144,6 +144,8 @@ test('MobileLibraryItem resets scrollTop on entity transitions and passes Saved 
   assert.ok(itemSrc.includes('activeEntityScreen'), 'MobileLibraryItem must track activeEntityScreen')
   assert.ok(itemSrc.includes('savedFrom: item'), 'MobileLibraryItem must pass savedFrom: item')
   assert.ok(itemSrc.includes('onBackToParent'), 'MobileLibraryItem must pass onBackToParent')
+  assert.ok(itemSrc.includes('buildSyntheticEntityItem'), 'MobileLibraryItem must isolate syntheticItem via buildSyntheticEntityItem')
+  assert.ok(itemSrc.includes('applyNestedEntityPatch'), 'MobileLibraryItem must isolate child updates via applyNestedEntityPatch')
 })
 
 test('VideoDetailScreen and PostArticleScreen deduplicate entity entries and fold store links', () => {

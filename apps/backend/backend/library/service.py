@@ -605,6 +605,7 @@ class LibraryService:
         kind: str | None = None,
         category: str | None = None,
         notes: str | None = None,
+        caption: str | None = None,
         source_ref: str | None = None,
         tags: list[str] | None = None,
         force: bool = False,
@@ -616,6 +617,7 @@ class LibraryService:
         from backend.library.capture_jobs import classify_failure_reason
 
         raw_input = str(url or "").strip()
+        clean_caption = caption.strip() if isinstance(caption, str) and caption.strip() else None
         url = normalize_url(raw_input)
         if not url:
             raise LibraryError("a url is needed")
@@ -646,7 +648,7 @@ class LibraryService:
                 notes=notes or existing["notes"],
             )
         else:
-            inferred_kind = kind or infer_kind(url, title or "", notes or "")
+            inferred_kind = kind or infer_kind(url, title or "", notes or clean_caption or "")
             if inferred_kind not in KINDS:
                 inferred_kind = "article"
             item_id = self.store.create(
@@ -687,6 +689,7 @@ class LibraryService:
                     kind=kind,
                     category=category,
                     notes=notes,
+                    caption=clean_caption,
                     title=title,
                     source_ref=source_ref,
                     existing_id=item_id,
@@ -719,6 +722,7 @@ class LibraryService:
         category: str | None = None,
         consumed_on: str | None = None,
         notes: str | None = None,
+        caption: str | None = None,
         title: str | None = None,
         source_ref: str | None = None,
         existing_id: int | None = None,
@@ -734,6 +738,7 @@ class LibraryService:
         from backend.library.enrich import normalize_url
 
         raw_input = str(url or "").strip()
+        clean_caption = caption.strip() if isinstance(caption, str) and caption.strip() else None
         url = normalize_url(raw_input)
         if not url:
             raise LibraryError("a url is needed")
@@ -745,7 +750,7 @@ class LibraryService:
                 notes = surrounding[:2000]
         if not kind:
             from backend.library.enrich import infer_kind
-            kind = infer_kind(url, title or "", notes or "")
+            kind = infer_kind(url, title or "", notes or clean_caption or "")
         if kind and kind not in KINDS:
             raise LibraryError(f"unknown kind '{kind}'. One of: {', '.join(KINDS)}")
 
@@ -781,9 +786,14 @@ class LibraryService:
             from backend.library.reels import ReelCapture, ReelError
 
             try:
-                return await ReelCapture(self).capture(
-                    url, notes=notes, requested_kind=kind, existing_id=existing_id
-                )
+                capture_kwargs: dict[str, object] = {
+                    "notes": notes,
+                    "requested_kind": kind,
+                    "existing_id": existing_id,
+                }
+                if clean_caption:
+                    capture_kwargs["caption"] = clean_caption
+                return await ReelCapture(self).capture(url, **capture_kwargs)
             except (ReelError, Exception) as exc:
                 capture_note = str(exc)
                 log.info("reel capture could not open %s: %s", url, exc)
@@ -791,6 +801,8 @@ class LibraryService:
                 m_code = re.search(r"/(?:reel|reels|p)/([A-Za-z0-9_-]+)", url)
                 shortcode = m_code.group(1) if m_code else ""
                 fallback_title = title or (f"Instagram Reel {shortcode}" if shortcode else "Instagram Reel")
+                fallback_text = clean_caption or ""
+                fallback_source = "caption" if clean_caption else "none"
                 return await self.capture_media(
                     title=fallback_title,
                     kind=kind or "video",
@@ -800,8 +812,8 @@ class LibraryService:
                     consumed_on=consumed_on,
                     notes=notes,
                     source_ref=url,
-                    text="",
-                    text_source="none",
+                    text=fallback_text,
+                    text_source=fallback_source,
                     capture_note=capture_note,
                     existing_id=existing_id,
                 )
@@ -853,6 +865,8 @@ class LibraryService:
                     log.info("social reader failed for %s: %s", url, exc)
             if reader_text:
                 meta = await x_oembed(url)
+                x_r1_text = clean_caption if (clean_caption and len(reader_text.strip()) < 15) else reader_text
+                x_r1_source = "caption" if (clean_caption and len(reader_text.strip()) < 15) else "page"
                 captured = await self.capture_media(
                     title=(meta or {}).get("title") or url,
                     kind=kind or kind_for(url),
@@ -863,8 +877,8 @@ class LibraryService:
                     consumed_on=consumed_on,
                     notes=notes,
                     source_ref=source_ref,
-                    text=reader_text,
-                    text_source="page",
+                    text=x_r1_text,
+                    text_source=x_r1_source,
                     capture_note="",
                     existing_id=existing_id,
                 )
@@ -886,7 +900,14 @@ class LibraryService:
                 title = title or meta["title"]
                 author = meta.get("author") or None
                 site = meta.get("site")
-                text = meta.get("text") or ""
+                raw_meta_text = meta.get("text") or ""
+                use_caption_fallback = bool(clean_caption) and (
+                    not raw_meta_text.strip()
+                    or len(raw_meta_text.strip()) < 15
+                    or "could not be retrieved from x's public endpoints" in raw_meta_text.lower()
+                )
+                text = clean_caption if use_caption_fallback else raw_meta_text
+                x_text_source = "caption" if use_caption_fallback else "thread text"
                 published_on = None
                 # oEmbed answered, so the capture is complete; the reader's
                 # failure (a stale cookie, say) is a detail, and it is logged.
@@ -932,7 +953,7 @@ class LibraryService:
                 initial_status = "enriching" if (can_enrich and len(text.strip()) >= 15) else "ready"
                 updates = {
                     "capture_note": note or None,
-                    "text_source": "thread text",
+                    "text_source": x_text_source,
                     "status": initial_status,
                 }
                 if app_tag:
@@ -998,6 +1019,8 @@ class LibraryService:
         page = None
         author: str | None = None
         site: str | None = None
+        text = ""
+        published_on = None
         text_source = "none"
         duration_seconds = None
         thumb_url: str | None = None
@@ -1107,7 +1130,12 @@ class LibraryService:
                 if meta.get("video_url"):
                     kind = "video"
                     threads_slides = threads_slides or []
-                if text:
+                is_thin_reddit = (
+                    not text.strip()
+                    or text.strip() == (title or "").strip()
+                    or bool(re.fullmatch(r"Subreddit:\s*r/\S+", text.strip(), re.I))
+                )
+                if text and not (clean_caption and is_thin_reddit):
                     text_source = "post"
             capture_note = ""
             published_on = None
@@ -1168,6 +1196,23 @@ class LibraryService:
                             capture_note = page.note
                 except Exception as wb_exc:
                     log.debug("wayback fallback for %s failed: %s", url, wb_exc)
+
+        if clean_caption and (
+            not text
+            or not text.strip()
+            or text_source in ("none", "title")
+            or len(text.strip()) < 15
+            or (
+                page
+                and getattr(page, "note", None)
+                and any(
+                    w in str(page.note).lower()
+                    for w in ("empty", "paywall", "blocked", "forbidden", "not found", "error", "failed", "403", "401", "login", "sign in", "no readable text")
+                )
+            )
+        ):
+            text = clean_caption
+            text_source = "caption"
 
         if existing_id is not None:
             item_id = existing_id
@@ -2916,7 +2961,7 @@ class LibraryService:
                     except Exception:
                         pass
                 rendered = enrichment.render_markdown(
-                    title=row["title"],
+                    title=update_fields.get("title") or row["title"],
                     body=body,
                     body_heading=heading,
                     enrichment=result,

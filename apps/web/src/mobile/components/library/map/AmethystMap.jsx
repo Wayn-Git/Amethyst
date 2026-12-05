@@ -497,7 +497,7 @@ export default function AmethystMap({
 
       {/* Top Left: Expand Control */}
       {showControls && typeof onExpand === 'function' && (
-        <button
+        <motion.button
           type="button"
           className="amethyst-map-btn amethyst-map-expand-btn"
           title="Expand map"
@@ -508,13 +508,13 @@ export default function AmethystMap({
           }}
         >
           <Maximize2Icon size={17} />
-        </button>
+        </motion.button>
       )}
 
       {/* Top Right: Style Switcher Control */}
       {showControls && showStyleSwitcher && (
         <div ref={styleControlRef} className="amethyst-map-style-control">
-          <button
+          <motion.button
             type="button"
             className={`amethyst-map-btn ${styleMenuOpen ? 'active' : ''}`}
             title="Change map style"
@@ -525,7 +525,7 @@ export default function AmethystMap({
             }}
           >
             <LayersIcon size={18} />
-          </button>
+          </motion.button>
 
           {/* Style Switcher Dropdown Menu */}
           <AnimatePresence>
@@ -541,7 +541,7 @@ export default function AmethystMap({
                   const isSelected = activeStyle === s.id
                   const IconComp = s.icon
                   return (
-                    <button
+                    <motion.button
                       key={s.id}
                       type="button"
                       className={`amethyst-style-option ${isSelected ? 'selected' : ''}`}
@@ -568,7 +568,7 @@ export default function AmethystMap({
                           <CheckIcon size={14} width={2.4} />
                         </div>
                       )}
-                    </button>
+                    </motion.button>
                   )
                 })}
               </motion.div>
@@ -643,13 +643,13 @@ export default function AmethystMap({
               )}
             </div>
             {onSelectLocation && (
-              <button
+              <motion.button
                 type="button"
                 className="amethyst-map-preview-action"
                 onClick={() => onSelectLocation(activePreview.raw)}
               >
                 Open
-              </button>
+              </motion.button>
             )}
           </motion.div>
         )}

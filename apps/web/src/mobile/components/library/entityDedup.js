@@ -393,3 +393,182 @@ export function foldSingleProductStoreLinks(entities, resources) {
   }
   return next
 }
+
+function parseObjectField(raw) {
+  if (!raw) return {}
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
+  return typeof raw === 'object' ? raw : {}
+}
+
+/**
+ * Build an isolated synthetic child item from a parent library post and a tapped entity entry.
+ * Parent post coordinates, location, progress, notes, and roundup overview_block never leak onto the child.
+ */
+export function buildSyntheticEntityItem(parentItem, found) {
+  if (!parentItem || !found) return null
+  const ent = parseObjectField(found.entity)
+  const parentExtra = parseObjectField(parentItem.extra_data)
+
+  const rawKind = String(found.kind || ent.category || ent.type || '').toLowerCase()
+  const resolvedKind = normalizeKind(rawKind) || (
+    (parentItem.category === 'movie' || parentItem.kind === 'movie') ? 'movie' : 'movie'
+  )
+  const cleanEntityTitle = found.title || ent.title || parentItem.title
+  const { overview_block: _parentOverviewBlock, ...restExtra } = parentExtra
+
+  const syntheticItem = {
+    ...parentItem,
+    id: parentItem.id,
+    realId: parentItem.id,
+    synthetic: true,
+    entityKey: found.id ?? null,
+    entityTitle: cleanEntityTitle,
+    title: cleanEntityTitle,
+    kind: resolvedKind,
+    category: resolvedKind,
+    url: found.url || ent.actions?.[0]?.url || parentItem.url,
+    sourceUrl: parentItem.url,
+    thumbnail_url: found.poster || ent.poster || ent.cover || null,
+    thumbnail: found.poster || ent.poster || ent.cover || null,
+    latitude: ent.latitude ?? found.latitude ?? null,
+    longitude: ent.longitude ?? found.longitude ?? null,
+    lat: ent.lat ?? found.lat ?? null,
+    lng: ent.lng ?? found.lng ?? null,
+    coords: ent.coords ?? found.coords ?? null,
+    coordinates: ent.coordinates ?? found.coordinates ?? null,
+    location: ent.location || ent.attributes?.location || ent.attributes?.address || found.location || '',
+    progress: found.progress || ent.progress || 'unstarted',
+    notes: found.user_notes || '',
+    private_notes: found.private_notes || '',
+    rating: found.rating ?? ent.rating ?? null,
+    overview_block: undefined,
+    resources: Array.isArray(found.resources)
+      ? found.resources
+      : (Array.isArray(ent.resources) ? ent.resources : []),
+    extra_data: {
+      ...restExtra,
+      trailers: ent.trailers || parentExtra.trailers,
+      where_to_watch: ent.where_to_watch || parentExtra.where_to_watch,
+      ratings: ent.ratings || parentExtra.ratings,
+      cast_crew: ent.cast_crew || parentExtra.cast_crew,
+      similar: ent.similar || parentExtra.similar,
+    },
+    entity: {
+      ...ent,
+      title: cleanEntityTitle,
+      poster: found.poster || ent.poster || ent.cover || null,
+      category: resolvedKind,
+      synopsis: ent.synopsis || found.note || parentItem.summary || '',
+      actions: ent.actions || [],
+      attributes: ent.attributes || {},
+      trailers: ent.trailers || parentExtra.trailers,
+      where_to_watch: ent.where_to_watch || parentExtra.where_to_watch,
+      ratings: ent.ratings || parentExtra.ratings,
+      cast_crew: ent.cast_crew || parentExtra.cast_crew,
+      similar: ent.similar || parentExtra.similar,
+    },
+    savedFrom: parentItem,
+  }
+
+  return {
+    screen: resolvedKind === 'movie' ? 'movie' : resolvedKind,
+    item: syntheticItem,
+    parentItem,
+  }
+}
+
+/**
+ * Apply a child-screen patch without mutating parent post top-level coordinates, location, notes, or progress.
+ * When a matching overview_block.items entry exists on the parent, persists updates inside that nested entry.
+ */
+export function applyNestedEntityPatch(parentItem, activeEntityScreen, patch) {
+  const safePatch = patch && typeof patch === 'object' ? patch : {}
+  const nextChildItem = { ...(activeEntityScreen?.item || {}), ...safePatch }
+  const parentExtra = parseObjectField(parentItem?.extra_data)
+  const overviewBlock =
+    (parentItem?.overview_block && typeof parentItem.overview_block === 'object'
+      ? parentItem.overview_block
+      : null) ||
+    (parentExtra.overview_block && typeof parentExtra.overview_block === 'object'
+      ? parentExtra.overview_block
+      : null)
+
+  const items = Array.isArray(overviewBlock?.items) ? overviewBlock.items : null
+  if (!items || items.length === 0) {
+    return {
+      nextActiveEntityScreen: activeEntityScreen ? { ...activeEntityScreen, item: nextChildItem } : null,
+      parentPatch: null,
+      remotePatch: null,
+    }
+  }
+
+  const targetKey = activeEntityScreen?.item?.entityKey
+  const targetNormTitle = normalizeEntityKey(
+    activeEntityScreen?.item?.entityTitle || activeEntityScreen?.item?.title || '',
+  )
+  const matchIdx = items.findIndex((entry) => {
+    if (!entry || typeof entry !== 'object') return false
+    if (targetKey && entry.id && entry.id === targetKey) return true
+    if (targetNormTitle) {
+      return normalizeEntityKey(entry.title || entry.name || '') === targetNormTitle
+    }
+    return false
+  })
+
+  if (matchIdx < 0) {
+    return {
+      nextActiveEntityScreen: activeEntityScreen ? { ...activeEntityScreen, item: nextChildItem } : null,
+      parentPatch: null,
+      remotePatch: null,
+    }
+  }
+
+  const entryPatch = {}
+  for (const [key, value] of Object.entries(safePatch)) {
+    if (key === 'notes') {
+      entryPatch.user_notes = value
+    } else {
+      entryPatch[key] = value
+    }
+  }
+
+  const nextItems = items.map((entry, idx) => {
+    if (idx !== matchIdx) return entry
+    const prevEntityData = parseObjectField(entry.entity_data)
+    const geoEntityUpdates = {}
+    if ('latitude' in safePatch) geoEntityUpdates.latitude = safePatch.latitude
+    if ('longitude' in safePatch) geoEntityUpdates.longitude = safePatch.longitude
+    if ('location' in safePatch) geoEntityUpdates.location = safePatch.location
+    const hasGeoEntityUpdates = Object.keys(geoEntityUpdates).length > 0
+    return {
+      ...entry,
+      ...entryPatch,
+      ...(hasGeoEntityUpdates || (entry.entity_data && typeof entry.entity_data === 'object')
+        ? { entity_data: { ...prevEntityData, ...geoEntityUpdates } }
+        : {}),
+    }
+  })
+
+  const nextBlock = { ...overviewBlock, items: nextItems }
+  const nextExtra = { ...parentExtra, overview_block: nextBlock }
+  const nextParent = { ...parentItem, extra_data: nextExtra, overview_block: nextBlock }
+
+  return {
+    nextActiveEntityScreen: activeEntityScreen
+      ? {
+          ...activeEntityScreen,
+          item: { ...nextChildItem, savedFrom: nextParent },
+          parentItem: nextParent,
+        }
+      : null,
+    parentPatch: { extra_data: nextExtra, overview_block: nextBlock },
+    remotePatch: { extra_data: nextExtra },
+  }
+}
