@@ -5,7 +5,7 @@ import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import { getLinkPlatform, RealLinkIcon } from '../../linkIcons.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
-import { dedupeEntityEntries, dedupeStoreLinks } from './entityDedup.js'
+import { dedupeEntityEntries, foldSingleProductStoreLinks } from './entityDedup.js'
 
 function formatDate(dateVal) {
   if (!dateVal) return 'Yesterday'
@@ -365,27 +365,7 @@ export default function PostArticleScreen({
       }
     })
 
-    const deduped = dedupeEntityEntries(list)
-    const productEntries = deduped.filter((entry) => entry.kind === 'product')
-    if (productEntries.length === 1) {
-      const storeLinks = dedupedResources
-        .filter((r) => {
-          const rt = String(r?.type || '').toLowerCase()
-          const ru = String(r?.url || '')
-          return ['link', 'site', 'store', 'other', 'product'].includes(rt) &&
-            /^https?:\/\//i.test(ru) &&
-            /(?:amazon|amzn|bestbuy|walmart|target|ebay|bhphotovideo|newegg|costco|apple\.com)/i.test(ru)
-        })
-        .map((r) => ({ label: r.detail || r.name || '', url: r.url, kind: 'store' }))
-      if (storeLinks.length > 0) {
-        const target = productEntries[0]
-        target.entity = {
-          ...(target.entity || {}),
-          actions: dedupeStoreLinks([...(target.entity?.actions || []), ...storeLinks]),
-        }
-      }
-    }
-    return deduped
+    return foldSingleProductStoreLinks(dedupeEntityEntries(list), dedupedResources)
   }, [item, dedupedResources])
 
   const linksCount = (item.url ? 1 : 0) + dedupedResources.length
@@ -832,7 +812,14 @@ export default function PostArticleScreen({
                         <img
                           src={fi.poster}
                           alt={fi.title}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'cover',
+                            zIndex: 1,
+                          }}
                           onError={(e) => { e.currentTarget.style.display = 'none' }}
                         />
                       ) : null}

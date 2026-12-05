@@ -48,7 +48,24 @@ const TRACKING_PARAM_NAMES = new Set([
   'tracking_id',
 ])
 
-const STORE_HOST_PATTERN = /(?:^|\.)(?:amazon|amzn|bestbuy|walmart|target|ebay|bhphotovideo|newegg|costco|homedepot|lowes|etsy|aliexpress|flipkart|myntra)\./i
+const STORE_HOST_PATTERN = /(?:^|\.)(?:amazon|amzn|bestbuy|walmart|target|sony|bose|apple|bhphotovideo|newegg|microcenter|costco|homedepot|lowes|ebay|etsy|aliexpress|flipkart|myntra)\./i
+
+const GENERIC_TITLES = new Set([
+  'link',
+  'site',
+  'website',
+  'webpage',
+  'url',
+  'store',
+  'shop',
+  'product',
+  'entity',
+  'other',
+  'link from content',
+  'related link',
+  'original source',
+  'source',
+])
 
 const STORE_SUFFIX_PAREN_RE = /\s*[\(\[](?:amazon(?:\.[a-z.]+)?|best\s*buy(?:\.[a-z.]+)?|walmart(?:\.[a-z.]+)?|target(?:\.[a-z.]+)?|ebay(?:\.[a-z.]+)?|apple(?:\.[a-z.]+)?|b&h(?:\s*photo)?|bhphotovideo|newegg|costco|etsy|aliexpress|flipkart|steam|store|shop|official(?:\s*(?:store|site))?|website)[\)\]]\s*$/i
 const STORE_SUFFIX_SEP_RE = /\s*(?:[-–|·]|on|at)\s+(?:amazon(?:\.[a-z.]+)?|best\s*buy(?:\.[a-z.]+)?|bestbuy(?:\.[a-z.]+)?|walmart(?:\.[a-z.]+)?|target(?:\.[a-z.]+)?|ebay(?:\.[a-z.]+)?|apple(?:\.[a-z.]+)?|b&h(?:\s*photo)?|bhphotovideo|newegg|costco|etsy|aliexpress|flipkart|steam|official\s*(?:store|site))\s*$/i
@@ -86,6 +103,16 @@ function normalizeKind(raw) {
   const k = String(raw || '').trim().toLowerCase()
   if (GENERIC_KINDS.has(k)) return ''
   return KIND_ALIASES[k] || k
+}
+
+function isGenericOrDomainTitle(title, url = '') {
+  const t = String(title || '').trim()
+  if (!t) return true
+  const lower = t.toLowerCase()
+  if (GENERIC_TITLES.has(lower)) return true
+  const host = url ? hostOf(url).toLowerCase() : ''
+  if (host && (lower === host || lower === `www.${host}`)) return true
+  return !/\s/.test(t) && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(t)
 }
 
 export function normalizeEntityKey(name) {
@@ -190,15 +217,17 @@ function collectActionsFromEntry(entry, parentUrlKey) {
 export function dedupeEntityEntries(entries) {
   const list = Array.isArray(entries) ? entries : []
   const buckets = []
+  const byKey = new Map()
 
   for (const raw of list) {
     if (!raw || typeof raw !== 'object') continue
 
     const rawTitle = String(raw.title || raw.name || raw.entity?.title || '').trim()
-    const normName = normalizeEntityKey(rawTitle)
+    const rawUrl = String(raw.url || '').trim()
+    const isGenericTitle = isGenericOrDomainTitle(rawTitle, rawUrl)
+    const normName = isGenericTitle ? '' : normalizeEntityKey(rawTitle)
     const kind = normalizeKind(raw.kind || raw.type || raw.entity?.category || raw.entity?.type)
     const parentUrlKey = canonicalUrlKey(raw.rawItem?.url || raw.savedFrom?.url || '')
-    const rawUrl = String(raw.url || '').trim()
     const rawUrlKey = canonicalUrlKey(rawUrl)
     const entryActions = collectActionsFromEntry(raw, parentUrlKey)
 
@@ -209,14 +238,16 @@ export function dedupeEntityEntries(entries) {
       if (k && k !== parentUrlKey) entryUrlKeys.add(k)
     }
 
-    let match = null
-    for (const bucket of buckets) {
-      const sharesUrl = [...entryUrlKeys].some((k) => bucket.urlKeys.has(k))
-      const compatibleKind = !kind || !bucket.kind || kind === bucket.kind
-      const sharesName = Boolean(normName && bucket.normName === normName && compatibleKind)
-      if (sharesUrl || sharesName) {
-        match = bucket
-        break
+    let match = (kind && normName) ? (byKey.get(`${kind}::${normName}`) || null) : null
+    if (!match) {
+      for (const bucket of buckets) {
+        const sharesUrl = [...entryUrlKeys].some((k) => bucket.urlKeys.has(k))
+        const compatibleKind = !kind || !bucket.kind || kind === bucket.kind
+        const sharesName = Boolean(normName && bucket.normName === normName && compatibleKind)
+        if (sharesUrl || sharesName) {
+          match = bucket
+          break
+        }
       }
     }
 
@@ -234,33 +265,55 @@ export function dedupeEntityEntries(entries) {
       if (!initialEntry.url && entryActions[0]?.url) {
         initialEntry.url = entryActions[0].url
       }
-      buckets.push({
+      const bucket = {
         entry: initialEntry,
         normName,
         kind,
         urlKeys: new Set(entryUrlKeys),
-      })
+      }
+      buckets.push(bucket)
+      if (kind && normName) {
+        byKey.set(`${kind}::${normName}`, bucket)
+      }
       continue
     }
 
     const existing = match.entry
-    if (!match.kind && kind) {
+    const upgradedFromGenericKind = !match.kind && Boolean(kind)
+    if (upgradedFromGenericKind) {
       match.kind = kind
       if (existing.kind !== undefined) existing.kind = kind
       if (existing.type !== undefined) existing.type = kind
+      if (existing.entity && typeof existing.entity === 'object') {
+        existing.entity.category = kind
+        if (existing.entity.type !== undefined) existing.entity.type = kind
+      }
     }
 
-    const existingTitle = String(existing.title || existing.name || '').trim()
-    if (
-      rawTitle &&
-      (!existingTitle ||
+    const existingTitle = String(existing.title || existing.name || existing.entity?.title || '').trim()
+    const shouldUpgradeTitle =
+      Boolean(rawTitle) &&
+      !isGenericTitle &&
+      (upgradedFromGenericKind ||
+        !existingTitle ||
+        isGenericOrDomainTitle(existingTitle, existing.url) ||
         (STORE_SUFFIX_PAREN_RE.test(existingTitle) && !STORE_SUFFIX_PAREN_RE.test(rawTitle)))
-    ) {
+
+    if (shouldUpgradeTitle) {
       if (existing.title !== undefined) existing.title = rawTitle
       if (existing.name !== undefined) existing.name = rawTitle
       if (existing.entity && typeof existing.entity === 'object') {
         existing.entity.title = rawTitle
       }
+      if (normName) {
+        match.normName = normName
+      }
+    } else if (upgradedFromGenericKind && normName && !match.normName) {
+      match.normName = normName
+    }
+
+    if (match.kind && match.normName && !byKey.has(`${match.kind}::${match.normName}`)) {
+      byKey.set(`${match.kind}::${match.normName}`, match)
     }
 
     if (!existing.poster && raw.poster) existing.poster = raw.poster
@@ -295,4 +348,48 @@ export function dedupeEntityEntries(entries) {
   }
 
   return buckets.map((b) => b.entry)
+}
+
+export function foldSingleProductStoreLinks(entities, resources) {
+  const list = Array.isArray(entities) ? entities : []
+  const resList = Array.isArray(resources) ? resources : []
+  const productIndices = []
+  list.forEach((entry, idx) => {
+    const k = normalizeKind(entry?.kind || entry?.type || entry?.entity?.category || entry?.entity?.type)
+    if (k === 'product') productIndices.push(idx)
+  })
+  if (productIndices.length !== 1) return list
+
+  const targetIdx = productIndices[0]
+  const target = list[targetIdx]
+  const parentUrlKey = canonicalUrlKey(target?.rawItem?.url || target?.savedFrom?.url || '')
+
+  const storeLinks = resList
+    .filter((r) => {
+      if (!r || typeof r !== 'object') return false
+      const rt = String(r.type || '').trim().toLowerCase()
+      const ru = String(r.url || '').trim()
+      const urlKey = canonicalUrlKey(ru)
+      if (!urlKey || urlKey === parentUrlKey) return false
+      const isAllowedType =
+        rt === '' || ['link', 'site', 'store', 'other', 'product', 'hardware', 'gear', 'gadget'].includes(rt)
+      return isAllowedType && STORE_HOST_PATTERN.test(hostOf(ru))
+    })
+    .map((r) => ({
+      label: String(r.detail || r.name || r.title || '').trim() || hostOf(r.url),
+      url: String(r.url).trim(),
+      kind: 'store',
+    }))
+
+  if (storeLinks.length === 0) return list
+
+  const next = [...list]
+  next[targetIdx] = {
+    ...target,
+    entity: {
+      ...(target.entity || {}),
+      actions: dedupeStoreLinks([...(target.entity?.actions || []), ...storeLinks]),
+    },
+  }
+  return next
 }

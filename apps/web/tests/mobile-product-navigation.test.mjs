@@ -8,6 +8,7 @@ import {
   canonicalUrlKey,
   dedupeEntityEntries,
   dedupeStoreLinks,
+  foldSingleProductStoreLinks,
 } from '../src/mobile/components/library/entityDedup.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -87,6 +88,42 @@ test('dedupeEntityEntries collapses duplicate Sony WH-1000XM4 variants and merge
   assert.ok(actionUrls.some((u) => u.includes('bestbuy.com/site/sony-wh-1000xm4/6408356.p')))
 })
 
+test('dedupeEntityEntries upgrades generic link title/kind and merges subsequent differently-hosted product duplicates', () => {
+  const amazonUrl = 'https://www.amazon.com/dp/B0863TXGM3?tag=foo'
+  const bestBuyUrl = 'https://www.bestbuy.com/site/sony-wh-1000xm4/6408356.p'
+  const entries = [
+    { type: 'link', name: 'amazon.com', url: amazonUrl },
+    { type: 'product', name: 'Sony WH-1000XM4', url: amazonUrl },
+    { type: 'product', name: 'Sony WH-1000XM4', url: bestBuyUrl },
+  ]
+
+  const deduped = dedupeEntityEntries(entries)
+  assert.equal(deduped.length, 1)
+  assert.equal(deduped[0].type, 'product')
+  assert.equal(deduped[0].name, 'Sony WH-1000XM4')
+  assert.equal(deduped[0].entity?.title, 'Sony WH-1000XM4')
+  const actionUrls = (deduped[0].entity?.actions || []).map((a) => a.url)
+  assert.equal(actionUrls.length, 2)
+  assert.ok(actionUrls.includes(amazonUrl))
+  assert.ok(actionUrls.includes(bestBuyUrl))
+})
+
+test('foldSingleProductStoreLinks merges shared store-host links into the sole product entity', () => {
+  const entities = [
+    { id: 'ent-1', kind: 'product', title: 'Sony WH-1000XM4', entity: { title: 'Sony WH-1000XM4', actions: [] } },
+  ]
+  const resources = [
+    { type: 'link', name: 'Sony Official', url: 'https://electronics.sony.com/audio/wh-1000xm4' },
+    { type: 'link', name: 'Micro Center', url: 'https://www.microcenter.com/product/123/sony-wh-1000xm4' },
+  ]
+  const folded = foldSingleProductStoreLinks(entities, resources)
+  assert.equal(folded.length, 1)
+  const urls = folded[0].entity.actions.map((a) => a.url)
+  assert.equal(urls.length, 2)
+  assert.ok(urls.some((u) => u.includes('sony.com')))
+  assert.ok(urls.some((u) => u.includes('microcenter.com')))
+})
+
 test('dedupeStoreLinks collapses equivalent store URLs ignoring www, trailing slash, and tracking params', () => {
   const shops = [
     { label: 'amazon.com', url: 'https://www.amazon.com/dp/B0863TXGM3?tag=foo' },
@@ -109,11 +146,13 @@ test('MobileLibraryItem resets scrollTop on entity transitions and passes Saved 
   assert.ok(itemSrc.includes('onBackToParent'), 'MobileLibraryItem must pass onBackToParent')
 })
 
-test('VideoDetailScreen and PostArticleScreen deduplicate entity entries', () => {
+test('VideoDetailScreen and PostArticleScreen deduplicate entity entries and fold store links', () => {
   const videoSrc = readSrc('src/mobile/components/library/VideoDetailScreen.jsx')
   const postSrc = readSrc('src/mobile/components/library/PostArticleScreen.jsx')
   assert.ok(videoSrc.includes('dedupeEntityEntries'), 'VideoDetailScreen must use dedupeEntityEntries')
+  assert.ok(videoSrc.includes('foldSingleProductStoreLinks'), 'VideoDetailScreen must use foldSingleProductStoreLinks')
   assert.ok(postSrc.includes('dedupeEntityEntries'), 'PostArticleScreen must use dedupeEntityEntries')
+  assert.ok(postSrc.includes('foldSingleProductStoreLinks'), 'PostArticleScreen must use foldSingleProductStoreLinks')
 })
 
 test('ProductScreen, BookScreen, GameScreen, and PlaceScreen wire Saved from and safe links without target="_blank"', () => {

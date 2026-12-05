@@ -149,7 +149,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [activeEntityScreen?.item?.id, activeEntityScreen?.screen, item?.id])
+  }, [activeEntityScreen, item?.id])
 
   const handleNavigateToEntity = (found) => {
     if (!found) return
@@ -204,7 +204,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         similar: ent.similar || item.extra_data?.similar,
       },
       savedFrom: item,
-      notes: found.note || item.notes || '',
+      notes: item.notes || '',
     }
     setActiveEntityScreen({
       screen: isMovie ? 'movie' : resolvedKind,

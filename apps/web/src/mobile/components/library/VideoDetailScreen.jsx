@@ -5,7 +5,7 @@ import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import NativeReelPlayer from './NativeReelPlayer.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
-import { dedupeEntityEntries, dedupeStoreLinks } from './entityDedup.js'
+import { dedupeEntityEntries, foldSingleProductStoreLinks } from './entityDedup.js'
 import { extractInstagramTier1 } from '../../instagramExtractor.js'
 import { resolvePlayableMediaUrl } from '../../socialExtractor.js'
 import {
@@ -739,27 +739,7 @@ export default function VideoDetailScreen({
       }
     }
 
-    const deduped = dedupeEntityEntries(list)
-    const productEntries = deduped.filter((entry) => entry.kind === 'product')
-    if (productEntries.length === 1) {
-      const storeLinks = realResources
-        .filter((r) => {
-          const rt = String(r?.type || '').toLowerCase()
-          const ru = String(r?.url || '')
-          return ['link', 'site', 'store', 'other', 'product'].includes(rt) &&
-            /^https?:\/\//i.test(ru) &&
-            /(?:amazon|amzn|bestbuy|walmart|target|ebay|bhphotovideo|newegg|costco|apple\.com)/i.test(ru)
-        })
-        .map((r) => ({ label: r.detail || r.name || '', url: r.url, kind: 'store' }))
-      if (storeLinks.length > 0) {
-        const target = productEntries[0]
-        target.entity = {
-          ...(target.entity || {}),
-          actions: dedupeStoreLinks([...(target.entity?.actions || []), ...storeLinks]),
-        }
-      }
-    }
-    return deduped
+    return foldSingleProductStoreLinks(dedupeEntityEntries(list), realResources)
   }, [item.entity, item.extra_data, item.category, item.kind, item.id, item.title, item.summary, item.caption, item.notes, item.tags, item.thumbnail_url, item.thumbnailUrl, item.slides, item.url, realResources])
 
   // Real tags list

@@ -232,6 +232,7 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
     (savedFrom?.url && /^https?:\/\//i.test(savedFrom.url) ? savedFrom.url : '') ||
     (hasUrl ? item.url : '')
   const showSavedFrom = Boolean(canReturnToParent || savedFromUrl)
+  const showSourceBanner = hasUrl && (canReturnToParent ? savedFrom?.url !== item.url : savedFromUrl !== item.url)
   const savedFromTitle = canReturnToParent
     ? String(savedFrom?.title || 'The post you saved')
     : (hostOf(savedFromUrl) || 'Original source')
@@ -392,7 +393,7 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
         <GameHeader item={item} />
 
         {/* Source Video / Channel Card (§8.8.4) */}
-        {hasUrl && (
+        {showSourceBanner && (
           <Section delay={0.06}>
             <motion.button
               type="button"

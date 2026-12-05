@@ -78,3 +78,24 @@ def test_single_product_consolidates_store_links_without_duplicate_resources():
     res_keys = [canonical_url_key(r["url"]) for r in res.resources if r.get("url")]
     assert len(res_keys) == len(set(res_keys))
 
+
+def test_dedupe_resources_registers_upgraded_key_and_canonicalizes_product_aliases():
+    from backend.library.enrich import dedupe_resources
+
+    amazon_url = "https://www.amazon.com/dp/B0863TXGM3?tag=foo"
+    bestbuy_url = "https://www.bestbuy.com/site/sony-wh-1000xm4/6408356.p"
+    gear_url = "https://www.bhphotovideo.com/c/product/12345"
+
+    resources = [
+        {"type": "link", "name": "amazon.com", "url": amazon_url},
+        {"type": "hardware", "name": "Sony WH-1000XM4", "url": amazon_url, "detail": "Amazon"},
+        {"type": "product", "name": "Sony WH-1000XM4 (Best Buy)", "url": bestbuy_url},
+        {"type": "gadget", "name": "Sony WH-1000XM4", "url": gear_url},
+    ]
+
+    deduped = dedupe_resources(resources)
+    assert len(deduped) == 1
+    assert deduped[0]["type"] == "hardware"
+    assert deduped[0]["name"] == "Sony WH-1000XM4"
+    assert deduped[0]["detail"] == "Amazon"
+

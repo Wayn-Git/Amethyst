@@ -942,6 +942,13 @@ def normalize_entity_key(name: str) -> str:
     return re.sub(r"\s+", " ", clean).strip()
 
 
+_RESOURCE_TYPE_ALIASES = {
+    "hardware": "product",
+    "gear": "product",
+    "gadget": "product",
+}
+
+
 def dedupe_resources(resources: list[dict] | tuple[dict, ...]) -> list[dict]:
     """Deduplicate resources by canonical URL and canonical (type, normalized_name)."""
     if not resources:
@@ -955,6 +962,7 @@ def dedupe_resources(resources: list[dict] | tuple[dict, ...]) -> list[dict]:
             continue
         item = dict(raw)
         r_type = str(item.get("type") or "other").strip().lower()
+        canonical_type = _RESOURCE_TYPE_ALIASES.get(r_type, r_type)
         r_name = str(item.get("name") or item.get("title") or "").strip()
         r_url = str(item.get("url") or "").strip()
 
@@ -965,12 +973,17 @@ def dedupe_resources(resources: list[dict] | tuple[dict, ...]) -> list[dict]:
                 existing["type"] = r_type
                 if r_name:
                     existing["name"] = r_name
+                upgraded_name = r_name or str(existing.get("name") or existing.get("title") or "").strip()
+                upgraded_norm = normalize_entity_key(upgraded_name)
+                if upgraded_norm and canonical_type not in ("slide", "image"):
+                    upgraded_key = (canonical_type, upgraded_norm)
+                    seen_names.setdefault(upgraded_key, seen_urls[url_key])
             if not existing.get("detail") and item.get("detail"):
                 existing["detail"] = item["detail"]
             continue
 
         norm_name = normalize_entity_key(r_name)
-        name_key = (r_type, norm_name) if (norm_name and r_type not in ("slide", "image")) else None
+        name_key = (canonical_type, norm_name) if (norm_name and canonical_type not in ("slide", "image")) else None
         if name_key and name_key in seen_names:
             existing = deduped[seen_names[name_key]]
             if not existing.get("url") and r_url:
