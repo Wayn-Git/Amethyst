@@ -425,11 +425,12 @@ def _fx_entities(tweet_obj: dict | None) -> dict | None:
     """Normalize fxtwitter raw_text.facets into a standard entities dict when needed."""
     if not isinstance(tweet_obj, dict):
         return None
-    if isinstance(tweet_obj.get("entities"), dict):
-        return tweet_obj["entities"]
+    entities = tweet_obj.get("entities")
+    if isinstance(entities, dict) and (entities.get("urls") or entities.get("media")):
+        return entities
     raw_text = tweet_obj.get("raw_text")
     if not isinstance(raw_text, dict):
-        return None
+        return entities if isinstance(entities, dict) else None
     facets = raw_text.get("facets") or []
     urls = [
         {
@@ -440,7 +441,7 @@ def _fx_entities(tweet_obj: dict | None) -> dict | None:
         for f in facets
         if isinstance(f, dict) and f.get("type") == "url" and (f.get("replacement") or f.get("original"))
     ]
-    return {"urls": urls} if urls else None
+    return {"urls": urls} if urls else (entities if isinstance(entities, dict) else None)
 
 
 def _expand_x_entities(
@@ -488,12 +489,20 @@ def _expand_x_entities(
             or (binding.get("title") or {}).get("string_value")
             or ""
         ).strip()
-        card_url = str(
-            card.get("expanded_url")
-            or card.get("url")
-            or (binding.get("card_url") or {}).get("string_value")
-            or ""
-        ).strip()
+        binding_card_url = binding.get("card_url")
+        card_url_candidates = [
+            card.get("expanded_url"),
+            card.get("url"),
+            binding_card_url.get("string_value") if isinstance(binding_card_url, dict) else None,
+        ]
+        card_url = next(
+            (
+                str(u).strip()
+                for u in card_url_candidates
+                if u and str(u).strip().startswith(("http://", "https://"))
+            ),
+            "",
+        )
         card_url = short_to_expanded.get(card_url, card_url)
         if card_url:
             _add_external_link(external_links, seen, card_url, title=card_title)

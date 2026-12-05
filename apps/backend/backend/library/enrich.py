@@ -447,7 +447,7 @@ _NON_DOMAIN_EXTENSIONS = frozenset({
 })
 
 URL_PATTERN = re.compile(
-    r'(?i)\b(?:https?://[^\s<>"\'\)\]`]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,12}\b(?:/[^\s<>"\'\)\]`]*)?)'
+    r'(?i)(?:\bhttps?://[^\s<>"\'\)\]`]+|(?<![@\w.])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,12}\b(?!@)(?:/[^\s<>"\'\)\]`]*)?)'
 )
 
 
@@ -598,8 +598,6 @@ def normalize_url(raw: str) -> str:
                     parts[-1] in _NON_DOMAIN_EXTENSIONS
                     or any(p.isdigit() for p in parts)
                 ):
-                    return ""
-                if all(p.isdigit() for p in parts):
                     return ""
                 if any(sh in host for sh in ("instagram.com", "instagr.am", "threads.net", "threads.com", "tiktok.com", "x.com", "twitter.com")):
                     from urllib.parse import parse_qsl, urlencode, urlunparse

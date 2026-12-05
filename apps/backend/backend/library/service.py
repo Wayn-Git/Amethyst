@@ -778,18 +778,18 @@ class LibraryService:
                     capture_note="",
                     existing_id=existing_id,
                 )
-                ext_res = _external_link_resources((meta or {}).get("external_links"))
-                if not captured.already_logged and ext_res:
+                raw_ext_links = (meta or {}).get("external_links")
+                if not captured.already_logged and raw_ext_links:
                     item_id = captured.item["id"]
                     existing_res = _json_list(captured.item.get("resources"))
-                    merged = existing_res + _external_link_resources(
-                        (meta or {}).get("external_links"), existing=existing_res
-                    )
-                    self.store.update(item_id, resources=json.dumps(merged))
-                    with contextlib.suppress(Exception):
-                        from backend.library.links import harvest_and_store_links
-                        harvest_and_store_links(self.store, item_id, reader_text, merged)
-                    return Captured(as_dict(self.store.get(item_id)))
+                    new_ext_res = _external_link_resources(raw_ext_links, existing=existing_res)
+                    if new_ext_res:
+                        merged = existing_res + new_ext_res
+                        self.store.update(item_id, resources=json.dumps(merged))
+                        with contextlib.suppress(Exception):
+                            from backend.library.links import harvest_and_store_links
+                            harvest_and_store_links(self.store, item_id, reader_text, merged)
+                        return Captured(as_dict(self.store.get(item_id)))
                 return captured
             meta = await x_oembed(url)
             if meta:
@@ -2609,7 +2609,7 @@ class LibraryService:
                 or existing_title == (row.get("url") or "")
                 or (not _source_has_cjk and len(_cjk_re.findall(existing_title)) >= 3)
             )
-            if is_generic_title:
+            if is_generic_title and not extra_dict.get("title_edited"):
                 entity_title = None
                 if is_roundup:
                     roundup_title = (active_overview_block.get("list_title") or "").strip()
@@ -2796,7 +2796,7 @@ class LibraryService:
                         or len(cur_title) > 40
                         or any(w in cur_title.lower() for w in ("funniest", "scene", "scenes", "clip", "pov", "wait for it", "watch till", "crazy", "unbelievable", "reel", "post"))
                     )
-                    if is_social_or_generic or target_kind in ("movie", "book", "game", "recipe"):
+                    if (is_social_or_generic or target_kind in ("movie", "book", "game", "recipe")) and not extra_dict.get("title_edited"):
                         update_fields["title"] = base_entity["title"]
 
             self.store.update(item_id, **update_fields)

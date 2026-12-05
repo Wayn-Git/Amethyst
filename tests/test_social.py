@@ -387,11 +387,11 @@ async def test_reddit_post_keeps_dest_url_with_selftext(monkeypatch):
 
 
 def test_extract_urls_captures_schemeless_custom_tld_and_ignores_files():
-    """extract_urls harvests schemeless custom-TLD domains while rejecting files and versions."""
+    """extract_urls harvests schemeless custom-TLD domains while rejecting files, versions, and emails."""
     from backend.library.enrich import extract_urls
 
     assert extract_urls(
-        "Try http.cats or https.cats/404 not photo.jpg or main.py or v2.1.0 or v2.1.io or 127.0.0.1"
+        "Try http.cats or https.cats/404 not photo.jpg or main.py or v2.1.0 or v2.1.io or 127.0.0.1 or user@http.cats or alice.smith@foo.bar"
     ) == ["https://http.cats", "https://https.cats/404"]
 
 
@@ -545,3 +545,133 @@ async def test_capture_x_and_reddit_persists_external_links_into_resources(
     r_urls = {r.get("url") for r in (r_res or []) if r.get("type") == "link"}
     assert "https://http.cats/200" in r_urls
     assert "https://sony.com/wh1000xm4" in r_urls
+
+
+async def test_x_oembed_card_scheme_prefers_binding_card_url_and_fx_empty_entities(monkeypatch):
+    """card:// URLs do not shadow binding_values.card_url, and empty entities fall back to facets."""
+    from backend.web.reader import x_oembed
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    synd_payload = {
+        "text": "Card post",
+        "user": {"name": "Alice", "screen_name": "alice"},
+        "card": {
+            "url": "card://123456789",
+            "title": "Card Title",
+            "binding_values": {
+                "card_url": {"string_value": "https://http.cats/202"},
+                "title": {"string_value": "Card Title"},
+            },
+        },
+    }
+
+    class SyndClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, **_):
+            if "cdn.syndication.twimg.com" in url:
+                return FakeResp(200, synd_payload)
+            return FakeResp(404, {})
+
+    monkeypatch.setattr("backend.web.reader.httpx.AsyncClient", lambda **_: SyndClient())
+    synd_res = await x_oembed("https://x.com/alice/status/1234567890")
+    assert synd_res is not None
+    assert synd_res["external_links"] == [
+        {"url": "https://http.cats/202", "title": "Card Title", "display_url": "http.cats/202"}
+    ]
+
+    fx_empty_entities_payload = {
+        "tweet": {
+            "text": "See https://t.co/fxempty",
+            "author": {"name": "Alice", "screen_name": "alice"},
+            "entities": {},
+            "raw_text": {
+                "facets": [
+                    {
+                        "type": "url",
+                        "original": "https://t.co/fxempty",
+                        "replacement": "https://https.cats/204",
+                        "display": "https.cats/204",
+                    }
+                ]
+            },
+        }
+    }
+
+    class FxClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, **_):
+            if "api.fxtwitter.com" in url:
+                return FakeResp(200, fx_empty_entities_payload)
+            return FakeResp(404, {})
+
+    monkeypatch.setattr("backend.web.reader.httpx.AsyncClient", lambda **_: FxClient())
+    fx_res = await x_oembed("https://x.com/alice/status/1234567890")
+    assert fx_res is not None
+    assert "https://https.cats/204" in fx_res["text"]
+    assert fx_res["external_links"] == [
+        {"url": "https://https.cats/204", "title": "", "display_url": "https.cats/204"}
+    ]
+
+
+async def test_enrich_preserves_manually_edited_title_even_if_generic(db, amethyst_home, monkeypatch):
+    """enrich() must never overwrite a title when extra_data.title_edited is set."""
+    import json
+    from unittest.mock import AsyncMock, patch
+    from backend.library.enrich import Enrichment
+    from backend.library.service import LibraryService
+    from backend.library.store import LibraryStore
+    from backend.retrieval.indexer import Indexer
+
+    class _FakeEmbedder:
+        provider, model = "ollama", "nomic-embed-text"
+
+        async def embed(self, texts):
+            return [[0.1, 0.2] for _ in texts]
+
+    store = LibraryStore(db)
+    svc = LibraryService(store=store, indexer=Indexer(embedder=_FakeEmbedder()))
+    item_id = store.create(
+        kind="post",
+        title="Post by someone",
+        url="https://example.com/post/abc",
+        consumed_on="2026-12-05",
+    )
+    t_file = amethyst_home / "library" / f"{item_id:06d}-custom.md"
+    t_file.parent.mkdir(parents=True, exist_ok=True)
+    t_file.write_text("Long enough transcript about coffee brewing and espresso extraction. " * 4)
+    store.update(
+        item_id,
+        text_source="caption",
+        text_path=str(t_file),
+        extra_data=json.dumps({"title_edited": True}),
+    )
+
+    mock_enrichment = Enrichment(
+        category="food",
+        summary="A guide to espresso extraction.",
+        tags=("coffee",),
+        entity={"title": "Espresso Guide"},
+    )
+    with patch("backend.library.enrich.enrich_text", new=AsyncMock(return_value=mock_enrichment)), \
+         patch("backend.library.enrichment.summarizer.LibrarySummarizer.summarize_item", new=AsyncMock(return_value={"summary": "A guide to espresso extraction."})):
+        await svc.enrich(item_id)
+
+    saved = store.get(item_id)
+    assert saved["title"] == "Post by someone"
