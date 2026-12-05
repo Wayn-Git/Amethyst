@@ -34,8 +34,7 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
   with "+ Create new list", "Merge lists", and "Auto-Group" actions.
 - Grid and list views with progressive batch rendering and infinite scroll sentinel.
 - Tag rail, kind filter, category filter, sort order.
-- Detail modal with summary, tags, resources, harvested outbound links, source, reading progress, notes
-  and actions.
+- Detail modal (`detailStack` navigation in `Library.jsx`) with summary, tags, resources, harvested outbound links, source, reading progress, notes, `PcEntityChecklist` for curated media/product/place roundups, inline synthetic sub-page drilldown (`PcMovieDetail`, `PcBookDetail`, `PcGameDetail`, `PcProductDetail`, `PcPlaceDetail`), and full-resolution detail media (`?size=full`).
 - Shelves/collections, playlist export, merge lists.
 - Ask/search panel.
 - Shortcuts modal.
@@ -110,8 +109,7 @@ flowchart LR
   to background workers (with no persistent `.mp4` video downloads or Google Drive video sync).
 - Playback uses responsive platform iframe embeds (YouTube nocookie, Instagram, TikTok) or remote streaming URLs.
 - Legacy video files can be cleaned up using `POST /api/library/purge-media`.
-- `backend/library/enrich.py` generates exhaustive, technically dense summaries and
-  grounds resource links against `<known_links>` to avoid hallucinated URLs.
+- `backend/library/enrich.py` and `backend/library/enrichment/` generate structured summaries, ground resource links against `<known_links>`, and detect curated entity roundups (`overview_block.type = "entity_checklist"` for 2+ catalogable `movie`/`book`/`game`/`product`/`place` items, rejecting advice/task lists as `steps`/`takeaways`). Roundup items hydrate concurrently via `ProviderRegistry` without overwriting the parent item title.
 - Polling in `Library.jsx` simultaneously updates grid cards and any open detail modal
   the moment background processing finishes.
 - `backend/library/runner.py` sweeps unsummarized items in the background.
@@ -162,12 +160,14 @@ Rules:
 ## Link unshortening and outbound links resolver
 
 - `backend/library/enrichment/links_resolver.py` automatically follows redirect shortlinks (`t.co`, `bit.ly`, `tinyurl.com`, `buff.ly`, `goo.gl`, etc.) via fast HEAD/GET to resolve canonical destination project URLs (e.g. `t.co/JWsZe5XAoc` → `https://chatcn.dev/docs/icons`).
+- X/Twitter extraction (`backend/web/reader.py:x_oembed` and `apps/web/src/mobile/socialExtractor.js:extractXPost`) expands `entities.urls`, `card` links, and quoted tweets; Reddit extraction harvests `url_overridden_by_dest` and Markdown links; schemeless custom-TLD domains are harvested via `backend/library/enrich.py:URL_PATTERN` and `extractUrlsFromText` in `socialExtractor.js`.
 - Outbound references filter internal media CDNs (`video.twimg.com`, `pbs.twimg.com`, `fbcdn.net`, etc.) and platform self-status links to ensure only real external project links appear in the Links tab and outbound references card.
 
 ## Extractive summaries and grounding
 
 - Extractive fallback summarization in `backend/library/enrich.py` and `backend/library/enrichment/summarizer.py` eliminates synthetic `Executive Overview:` prefixes and strictly deduplicates takeaways against the summary narrative.
-- Entity grounding filters out hallucinated links against document text and `<known_links>`.
+- `summarizer.py` and `backend/library/service.py` generate informative topic-first `suggested_title` headlines for generic captures while preserving user-edited titles via `extra_data.title_edited`.
+- Entity grounding filters out hallucinated links against document text and `<known_links>`, and `backend/library/enrich.py` deduplicates store/product resources via `dedupe_resources` and `consolidate_single_product_links`.
 
 ## Safety, concurrency, and upkeep (Phase 9)
 
@@ -188,6 +188,9 @@ sheet radius 28; see `docs/agent-context/FRONTEND.md` for token conventions).
 | Item detail | `apps/web/src/mobile/views/MobileLibraryItem.jsx` |
 | Per-kind detail cards | `apps/web/src/mobile/views/LibraryTypeDetails.jsx` |
 | Kind→screen mapping | `apps/web/src/mobile/views/libraryPresentation.js` |
+| Kind detail screens | `apps/web/src/mobile/components/library/` (`PlaceScreen.jsx`, `ProductScreen.jsx`, `BookScreen.jsx`, `GameScreen.jsx`, `MovieScreen.jsx`, `VideoDetailScreen.jsx`, `PostArticleScreen.jsx`) |
+| Map & geo engine | `apps/web/src/mobile/components/library/map/AmethystMap.jsx`, `geoEngine.js` |
+| Entity dedup & social | `apps/web/src/mobile/components/library/entityDedup.js`, `apps/web/src/mobile/socialExtractor.js` |
 | Shared UI primitives | `apps/web/src/mobile/components/libraryUi.jsx` |
 | Styles | `apps/web/src/mobile/companion.css` (`lb-*` classes) |
 
@@ -198,6 +201,11 @@ The add-to-collection sheet toggles membership immediately through
 (`POST/DELETE /api/library/lists/{id}/members`). Design markup boards for this
 revamp live in `docs/widget-playground/` reference material and follow the
 "preview is the visual contract" rule.
+
+Mobile Library UX invariants:
+- **Strict `notes` invariant**: `item.notes` stores user-authored notes only, never post `caption` or `summary`.
+- **Place map & fullscreen modal**: `PlaceScreen.jsx` renders an interactive `AmethystMap` with an expandable fullscreen modal; `geoEngine.js` uses a neutral empty fallback when coordinates are missing (never defaulting to a city).
+- **Entity deduplication & navigation**: `entityDedup.js` (`dedupeEntityEntries`, `dedupeStoreLinks`, `foldSingleProductStoreLinks`) collapses duplicate entity/store cards; `MobileLibraryItem.jsx` resets `mainScrollRef` scroll position across entity and item transitions; `ProductScreen`, `BookScreen`, `GameScreen`, `PlaceScreen`, and `MovieScreen` support `Saved from` parent return via `onBackToParent` and external opening via `openUrl`.
 
 The item menu sheet rows (`.lb-act`) and the delete confirm dialog follow the
 design boards; "Archive" is intentionally not wired — `LibraryPatch` has no
@@ -241,4 +249,4 @@ Thumbnails across Mobile Library, Jump Back In cards, grid items, and collection
 - [systems/storage.md](../systems/storage.md)
 - [AGENT-SYSTEM.md](../AGENT-SYSTEM.md)
 
-_Last verified: 2026-11-12 · Mobile liquid-glass revamp; shared primitives in `apps/web/src/mobile/components/libraryUi.jsx`._
+_Last verified: 2026-12-05 · X/Reddit link expansion, topic-first titles, strict notes invariant, fullscreen Place map, and entity dedup/navigation._
