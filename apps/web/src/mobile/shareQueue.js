@@ -13,13 +13,133 @@ import {
   extractUrl,
   DEFAULT_MAX_ARTICLE_CHARS,
 } from './shareJob.js'
-import { summarizeWithLlm, resolveProviderConfig } from './llmClient.js'
+import { summarizeWithLlm, resolveProviderConfig, getOrderedProviders } from './llmClient.js'
 import { writeSummaryToDrive, writeInboxJobToDrive } from './composioClient.js'
 import { extractInstagramTier1, extractInstagramShortcode } from './instagramExtractor.js'
+import { extractPlatformPost } from './socialExtractor.js'
+import { analyzeVideoReel, analyzeCarousel } from './geminiPipeline.js'
 import { generate240pxWebp, loadSavedItems, persistSavedItems } from './capturePipeline.js'
 import { syncItemsBatchToDrive, deleteItemFromDrive, computeItemHash, getTargetDriveFolder } from './driveSync.js'
 import { getSecureKey } from './secureStorage.js'
 import { isTombstoned, clearTombstone } from './tombstones.js'
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/
+const CJK_COUNT_RE = /[\u4e00-\u9fff]/g
+
+function hasSignificantCjk(text) {
+  if (!text) return false
+  const matches = String(text).match(CJK_COUNT_RE)
+  return Boolean(matches && matches.length >= 3)
+}
+
+function cleanDisplayUrl(url) {
+  if (!url) return 'Saved Link'
+  try {
+    const parsed = new URL(url)
+    const pathPart = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.slice(0, 36) : ''
+    return `${parsed.hostname.replace(/^www\./, '')}${pathPart}`
+  } catch {
+    return String(url).slice(0, 48)
+  }
+}
+
+const GENERIC_EXACT_TITLES = new Set([
+  'instagram reel',
+  'instagram post',
+  'an instagram post',
+  'x post',
+  'twitter post',
+  'reddit post',
+  'tiktok video',
+  'youtube video',
+  'threads post',
+  'pinterest pin',
+  'x',
+  'twitter',
+  'reddit',
+  'tiktok',
+  'youtube',
+  'threads',
+  'pinterest',
+  'post',
+  'untitled',
+])
+
+const GENERIC_TITLE_PREFIXES = [
+  'post by ',
+  'video by ',
+  'thread by ',
+  'instagram reel ',
+  'instagram reel (',
+  'post on ',
+  'reddit post in r/',
+  'http://',
+  'https://',
+]
+
+const COMMON_DOMAIN_TLDS = new Set([
+  'com', 'org', 'net', 'io', 'dev', 'co', 'me', 'app', 'ai',
+  'ly', 'it', 'tv', 'fm', 'gg', 'xyz', 'edu', 'gov',
+  'uk', 'de', 'fr', 'jp', 'ca', 'au', 'in',
+])
+
+const SOCIAL_DOMAINS = [
+  'instagram.com',
+  'instagr.am',
+  'x.com',
+  'twitter.com',
+  't.co',
+  'reddit.com',
+  'redd.it',
+  'tiktok.com',
+  'youtube.com',
+  'youtu.be',
+  'threads.net',
+  'threads.com',
+  'pinterest.com',
+  'pin.it',
+]
+
+export function isGenericItemTitle(title, url = '') {
+  const raw = String(title || '').trim()
+  if (!raw) return true
+  const lower = raw.toLowerCase()
+  const cleanUrl = String(url || '').trim()
+  if (cleanUrl && (raw === cleanUrl || lower === cleanUrl.toLowerCase())) return true
+  if (GENERIC_EXACT_TITLES.has(lower)) return true
+  if (GENERIC_TITLE_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true
+  if (/^@[a-z0-9_.-]+(?:\s*:|\s+on\s+x\b|\s*$)/i.test(lower)) return true
+  if (lower.includes('t.co/') || lower.includes('instagram.com')) return true
+  if (SOCIAL_DOMAINS.some((dom) => lower.includes(`${dom}/`))) return true
+  if (!lower.includes(' ')) {
+    const domainMatch = lower.match(/^(?:www\.|m\.|old\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:\/\S*)?$/)
+    if (domainMatch) {
+      const host = domainMatch[1]
+      const tld = host.split('.').pop()
+      if (lower.includes('/') || SOCIAL_DOMAINS.includes(host) || COMMON_DOMAIN_TLDS.has(tld)) {
+        return true
+      }
+    }
+  }
+  if (raw.endsWith('…') || raw.endsWith('...')) return true
+  return false
+}
+
+function findGeminiKeyFromBundle(bundle) {
+  const ordered = getOrderedProviders(bundle?.llm)
+  const google = ordered.find((p) => p.provider === 'google' && p.api_key)
+  return google?.api_key || ''
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return typeof btoa === 'function' ? btoa(binary) : Buffer.from(bytes).toString('base64')
+}
 
 export const SHARE_QUEUE_STORAGE_KEY = 'amethyst.mobile.share_queue'
 
@@ -67,11 +187,12 @@ function markJobCompleted(job, progress) {
   job.updatedAt = new Date().toISOString()
   persistQueue()
   notifySubscribers()
-  setTimeout(() => {
+  const pruneTimer = setTimeout(() => {
     pruneCompletedJobs()
     persistQueue()
     notifySubscribers()
   }, COMPLETED_TTL_MS)
+  if (typeof pruneTimer?.unref === 'function') pruneTimer.unref()
 }
 
 /**
@@ -153,7 +274,7 @@ export function getShareJob(id) {
  * Enqueue a shared item.
  * Deduplicates by hash: if the job already exists, returns existing job.
  */
-export async function enqueueShare(sharedText, { autoProcess = true } = {}) {
+export async function enqueueShare(sharedText, { autoProcess = true, title = '' } = {}) {
   if (!sharedText || typeof sharedText !== 'string' || !sharedText.trim()) {
     throw new Error('Shared content is empty.')
   }
@@ -165,6 +286,7 @@ export async function enqueueShare(sharedText, { autoProcess = true } = {}) {
   pruneCompletedJobs()
 
   const rawText = sharedText.trim()
+  const cleanTitle = typeof title === 'string' ? title.trim() : ''
   const id = buildJobId(rawText)
   const routed = routeJob(rawText)
 
@@ -229,6 +351,7 @@ export async function enqueueShare(sharedText, { autoProcess = true } = {}) {
   const job = {
     id,
     rawText,
+    title: cleanTitle || undefined,
     url: routed.targetUrl, // ORIGINAL URL!
     canonicalUrl: routed.canonicalUrl,
     text: routed.rawText,
@@ -343,19 +466,28 @@ export async function summarizeInstagramItem(item, bundle, updateProgress, httpC
   const musicInfo = item.music ? `Audio: ${item.music.songName || ''} by ${item.music.artistName || ''}` : ''
   const creatorInfo = item.owner || item.author ? `Creator: @${item.owner || item.author}` : ''
   const captionText = (item.caption || item.notes || '').trim()
+  const transcriptText = (item.transcript || '').trim()
+  const sourceLabel = item.source ? String(item.source).toUpperCase() : 'Social Post'
 
   const promptText = [
-    `Title: ${item.title || 'Instagram Reel'}`,
+    `Platform: ${sourceLabel}`,
+    `Title: ${item.title || `${sourceLabel} Post`}`,
     creatorInfo,
     musicInfo,
     `Post URL: ${item.url || ''}`,
     `Caption / Description:`,
     captionText || 'No caption provided.',
+    transcriptText ? `Video Audio / Visual Transcript:\n${transcriptText}` : '',
   ].filter(Boolean).join('\n')
 
   const systemInstruction = `You are an expert AI content curator and knowledge analyst for Amethyst Library.
-Analyze this Instagram Reel / video thoroughly from the title, creator, audio, and caption/transcript.
-Extract deep, actionable knowledge into structured JSON.
+Analyze this saved post or video thoroughly from its title, creator, audio, transcript, and caption.
+Extract accurate, structured knowledge into valid JSON.
+
+CRITICAL LANGUAGE & GROUNDING RULES:
+- ALWAYS write "title", "summary", "items", "key_points", and "tags" in ENGLISH, unless the source caption/transcript is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse posts.
+- Ground every claim strictly in the provided title, caption, creator, music, or transcript.
+- If the caption and transcript are minimal or missing, give a concise, honest description based only on the creator/URL/audio—NEVER invent fake plotlines, unrelated tutorials, or hallucinated facts!
 
 CRITICAL INSTRUCTIONS FOR PRINCIPLES, RULES, STEPS, OR LAWS:
 If this video describes rules, laws, principles, steps, tools, tips, recipes, or mental models (e.g. "Laws of UX", "3 Rules for Clean Code", "Top 5 Tools"):
@@ -443,6 +575,13 @@ Return ONLY valid JSON matching this exact structure:
         }
       }
 
+      const sourceHasCjk = CJK_CHAR_RE.test(`${captionText} ${transcriptText} ${item.title || ''}`)
+
+      // Reject unexpected Chinese hallucination when source text contains no CJK
+      if (!sourceHasCjk && hasSignificantCjk(summary)) {
+        summary = captionText || item.summary || `Saved ${sourceLabel} post${item.author ? ` by @${item.author}` : ''}.`
+      }
+
       const structuredItems = Array.isArray(parsed?.items)
         ? parsed.items.filter((it) => it && (it.label || it.name || it.detail || it.description))
         : []
@@ -450,8 +589,11 @@ Return ONLY valid JSON matching this exact structure:
         ? parsed.key_points.filter(Boolean)
         : (Array.isArray(parsed?.takeaways) ? parsed.takeaways.filter(Boolean) : [])
       const layoutType = parsed?.layout_type || (structuredItems.length > 0 ? 'principles' : 'takeaways')
-      const refinedTitle = parsed?.title && parsed.title.length > 5 && !item.title?.includes(parsed.title)
-        ? parsed.title
+      const candidateTitle = parsed?.title && typeof parsed.title === 'string' ? parsed.title.trim() : ''
+      const titleIsClean = candidateTitle && candidateTitle.length > 5 && (!hasSignificantCjk(candidateTitle) || sourceHasCjk)
+      const titleEdited = Boolean(item.extra_data?.title_edited)
+      const refinedTitle = !titleEdited && titleIsClean && (isGenericItemTitle(item.title, item.url) || !item.title?.includes(candidateTitle))
+        ? candidateTitle
         : item.title
 
       const extraTags = Array.isArray(parsed?.tags)
@@ -498,7 +640,7 @@ Return ONLY valid JSON matching this exact structure:
         key_points: resolvedKeyPoints,
         takeaways: resolvedKeyPoints, // alias for backwards compatibility
         tags: combinedTags,
-        notes: item.notes || summary,
+        notes: item.notes || '',
         extra_data: {
           ...(item.extra_data || {}),
           entity: detectedEntity || item.extra_data?.entity || null,
@@ -528,6 +670,7 @@ export async function processJob(job, {
   httpClientGet = httpGet,
   httpClientPost = httpPost,
   maxArticleChars = DEFAULT_MAX_ARTICLE_CHARS,
+  backendSync = typeof document !== 'undefined',
 } = {}) {
   job.state = 'processing'
   job.attempts += 1
@@ -626,6 +769,34 @@ export async function processJob(job, {
       })
 
       job.summary = summaryText
+      try {
+        const canonical = job.canonicalUrl || (job.url ? normalizeUrl(job.url) : `text:${job.id}`)
+        const savedId = computeItemHash(canonical)
+        const domain = job.url ? (() => { try { return new URL(job.url).hostname.replace(/^www\./, '') } catch { return 'web' } })() : 'note'
+        const savedArticle = {
+          id: savedId,
+          url: job.url || '',
+          canonicalUrl: canonical,
+          title: pageTitle || job.title || (job.url ? cleanDisplayUrl(job.url) : 'Shared Note'),
+          summary: summaryText,
+          notes: job.url ? '' : contentToSummarize,
+          caption: pageTitle || '',
+          kind: job.url ? 'article' : 'note',
+          source: domain,
+          domain,
+          status: 'ready',
+          local_only: true,
+          savedAt: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          tags: [job.url ? '#article' : '#note'],
+        }
+        const currentItems = loadSavedItems()
+        persistSavedItems([savedArticle, ...currentItems.filter((i) => i.id !== savedId && (!job.url || i.url !== job.url))])
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: savedArticle }))
+        }
+      } catch {}
       markJobCompleted(
         job,
         driveRes.alreadyExists
@@ -677,7 +848,7 @@ export async function processJob(job, {
             media_type: tier1.mediaType || 'video',
             embedUrl: tier1.embedUrl || (shortcode ? `https://www.instagram.com/reel/${shortcode}/embed/` : job.url),
             caption: tier1.caption || '',
-            notes: tier1.caption || '',
+            notes: job.notes || '',
             summary: '',
             author: (typeof tier1.owner === 'object' ? tier1.owner?.username : tier1.owner) || '',
             author_image: tier1.authorAvatar || tier1.owner?.profilePic || tier1.owner?.profile_pic_url || null,
@@ -692,6 +863,7 @@ export async function processJob(job, {
             music: tier1.music || null,
             video_url: tier1.videoUrl || null,
             videoUrl: tier1.videoUrl || null,
+            carouselMedia: tier1.carouselMedia || null,
             thumbnail_url: webpData || rawThumb || tier1.thumbnailUrl,
             thumbnailUrl: webpData || rawThumb || tier1.thumbnailUrl,
             tags: ['#instagram', '#reel'],
@@ -756,7 +928,80 @@ export async function processJob(job, {
         window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
       }
 
-      // 2. Generate AI summary on device if LLM configured
+      // 2. Multimodal video / carousel inspection when Gemini key is available and caption is sparse
+      const geminiKey = findGeminiKeyFromBundle(bundle)
+      const captionTrimmed = (item.caption || '').trim()
+      const captionLooksEmpty = !captionTrimmed || isGenericItemTitle(captionTrimmed) || captionTrimmed.length < 40
+      if (geminiKey && captionLooksEmpty) {
+        try {
+          if (item.carouselMedia && item.carouselMedia.length > 1) {
+            updateJobProgress(job.id, 'Reading carousel slides…')
+            const slideInputs = []
+            for (const slide of item.carouselMedia.slice(0, 6)) {
+              const sUrl = slide.displayUrl || slide.thumbnailUrl
+              if (!sUrl || typeof fetch !== 'function') continue
+              const sRes = await fetch(sUrl)
+              if (!sRes.ok) continue
+              const buf = await sRes.arrayBuffer()
+              if (buf.byteLength > 0 && buf.byteLength <= 4 * 1024 * 1024) {
+                slideInputs.push({
+                  inlineData: arrayBufferToBase64(buf),
+                  mimeType: sRes.headers.get('content-type') || 'image/jpeg',
+                })
+              }
+            }
+            if (slideInputs.length > 0) {
+              const carouselAnalysis = await analyzeCarousel({
+                slideImages: slideInputs,
+                caption: captionTrimmed,
+                apiKey: geminiKey,
+              })
+              if (carouselAnalysis?.title && !item.extra_data?.title_edited && isGenericItemTitle(item.title, item.url)) {
+                item.title = carouselAnalysis.title
+              }
+              if (carouselAnalysis?.summary) {
+                item.summary = carouselAnalysis.summary
+              }
+              if (Array.isArray(carouselAnalysis?.slides)) {
+                item.transcript = carouselAnalysis.slides
+                  .map((s) => `Slide ${s.slideIndex}: ${s.ocrText || s.description || ''}`)
+                  .join('\n')
+              }
+              if (Array.isArray(carouselAnalysis?.tags) && carouselAnalysis.tags.length > 0) {
+                item.tags = Array.from(new Set([...(item.tags || []), ...carouselAnalysis.tags.map((t) => (t.startsWith('#') ? t.toLowerCase() : `#${t.toLowerCase()}`))]))
+              }
+            }
+          } else if (item.video_url && typeof fetch === 'function') {
+            updateJobProgress(job.id, 'Analyzing video context…')
+            const vRes = await fetch(item.video_url)
+            if (vRes.ok) {
+              const buf = await vRes.arrayBuffer()
+              if (buf.byteLength > 0 && buf.byteLength <= 12 * 1024 * 1024) {
+                const videoAnalysis = await analyzeVideoReel({
+                  inlineData: arrayBufferToBase64(buf),
+                  mimeType: 'video/mp4',
+                  caption: captionTrimmed,
+                  music: item.music || null,
+                  apiKey: geminiKey,
+                })
+                if (videoAnalysis?.title && !item.extra_data?.title_edited && isGenericItemTitle(item.title, item.url)) {
+                  item.title = videoAnalysis.title
+                }
+                if (videoAnalysis?.transcript) {
+                  item.transcript = videoAnalysis.transcript
+                }
+                if (videoAnalysis?.summary) {
+                  item.summary = videoAnalysis.summary
+                }
+              }
+            }
+          }
+        } catch (visionErr) {
+          console.warn('[shareQueue] Multimodal reel inspection skipped:', visionErr?.message || visionErr)
+        }
+      }
+
+      // 3. Generate AI summary on device if LLM configured
       if (hasLlm) {
         updateJobProgress(job.id, 'Writing summary and tags…')
         const enriched = await summarizeInstagramItem(
@@ -833,13 +1078,15 @@ export async function processJob(job, {
       }
 
       // 3. Best-effort PC backend sync (non-blocking if offline)
-      try {
+      if (backendSync) try {
         const { api } = await import('../api.js')
         if (api && typeof api.createLibraryItem === 'function') {
+          const userNotes = item.notes && String(item.notes).trim() ? String(item.notes).trim() : undefined
           const res = await api.createLibraryItem({
             url: item.url,
-            title: item.title,
-            notes: item.caption,
+            title: item.title || undefined,
+            ...(userNotes ? { notes: userNotes } : {}),
+            caption: item.caption || undefined,
             force: true,
           })
           if (res?.id) {
@@ -864,72 +1111,232 @@ export async function processJob(job, {
       markJobCompleted(job, 'Saved to Library')
       return true
     } else if (job.route === 'inbox') {
-      // 4. PC Inbox route (YouTube, Reddit, Twitter, Threads, etc.)
-      updateJobProgress(job.id, 'Saving link…')
+      // 4. Universal social & media route (X/Twitter, Reddit, YouTube, TikTok, Threads, Pinterest, MP4)
+      const itemUrl = job.url || extractUrl(job.rawText) || ''
+      const canonical = job.canonicalUrl || (itemUrl ? normalizeUrl(itemUrl) : `inbox:${job.id}`)
+      const hash = computeItemHash(canonical || itemUrl || String(job.id))
 
+      updateJobProgress(job.id, 'Extracting post details…')
+      let meta = null
       try {
+        meta = await extractPlatformPost(itemUrl, {
+          http: httpClientGet,
+          rawText: job.rawText,
+          fallbackTitle: job.title,
+        })
+      } catch (extErr) {
+        console.warn('[shareQueue] Social extractor notice:', extErr?.message || extErr)
+      }
+
+      let webpData = null
+      const rawThumb = meta?.thumbnailUrl || null
+      if (rawThumb) {
+        try {
+          webpData = await generate240pxWebp(rawThumb)
+        } catch {}
+      }
+
+      const sourcePlatform = meta?.platform || meta?.source || 'web'
+      const domain = meta?.site || meta?.domain || (() => { try { return new URL(itemUrl).hostname.replace(/^www\./, '') } catch { return 'web' } })()
+      const avatarPic = meta?.avatarUrl || meta?.authorAvatar || null
+      const displayTitle = (meta?.title && !isGenericItemTitle(meta.title, itemUrl))
+        ? meta.title
+        : ((job.title && !isGenericItemTitle(job.title, itemUrl))
+          ? job.title
+          : (meta?.title || job.title || cleanDisplayUrl(itemUrl || job.rawText)))
+      const baseTags = Array.isArray(meta?.tags) && meta.tags.length > 0 ? meta.tags : [`#${sourcePlatform}`]
+
+      let item = {
+        id: hash,
+        url: itemUrl,
+        canonicalUrl: canonical,
+        savedAt: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        status: 'ready',
+        local_only: true,
+        is_optimistic: false,
+        progress: 'unstarted',
+        route: sourcePlatform,
+        source: sourcePlatform,
+        domain,
+        kind: meta?.kind || job.kind || 'post',
+        mediaType: meta?.mediaType || (meta?.videoUrl ? 'video' : 'post'),
+        media_type: meta?.mediaType || (meta?.videoUrl ? 'video' : 'post'),
+        title: displayTitle,
+        caption: meta?.caption || meta?.text || '',
+        notes: job.notes || '',
+        summary: meta?.text && meta.text.length > 40 ? meta.text : '',
+        author: meta?.author || '',
+        author_avatar: avatarPic,
+        author_image: avatarPic,
+        embed_url: meta?.embedUrl || null,
+        embedUrl: meta?.embedUrl || null,
+        video_url: meta?.videoUrl || null,
+        videoUrl: meta?.videoUrl || null,
+        thumbnail_url: webpData || rawThumb || null,
+        thumbnailUrl: webpData || rawThumb || null,
+        threads_slides: Array.isArray(meta?.slideUrls) ? meta.slideUrls : [],
+        resources: Array.isArray(meta?.resources) ? meta.resources : [],
+        extra_data: {
+          subreddit: meta?.subreddit || null,
+          platform: sourcePlatform,
+          author_avatar: avatarPic,
+          author_image: avatarPic,
+          threads_slides: Array.isArray(meta?.slideUrls) ? meta.slideUrls : [],
+        },
+        tags: baseTags,
+        drive_file_id: null,
+      }
+
+      if (isTombstoned(job.id, itemUrl) || isTombstoned(item.id, item.url)) {
+        job.state = 'completed'
+        job.progress = 'Cancelled'
+        persistQueue()
+        notifySubscribers()
+        return true
+      }
+
+      const hasLlm = Boolean(bundle?.llm && resolveProviderConfig(bundle.llm)?.api_key)
+      item.is_enriching = hasLlm
+      const currentItems = loadSavedItems()
+      persistSavedItems([item, ...currentItems.filter((i) => i.id !== hash && (!itemUrl || i.url !== itemUrl))])
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
+      }
+
+      // Multimodal or text AI summary if LLM configured on phone
+      if (hasLlm) {
+        const geminiKey = findGeminiKeyFromBundle(bundle)
+        const textTrimmed = (item.caption || item.notes || '').trim()
+        if (geminiKey && item.video_url && textTrimmed.length < 40 && typeof fetch === 'function') {
+          try {
+            updateJobProgress(job.id, 'Analyzing video context…')
+            const vRes = await fetch(item.video_url)
+            if (vRes.ok) {
+              const buf = await vRes.arrayBuffer()
+              if (buf.byteLength > 0 && buf.byteLength <= 12 * 1024 * 1024) {
+                const videoAnalysis = await analyzeVideoReel({
+                  inlineData: arrayBufferToBase64(buf),
+                  mimeType: 'video/mp4',
+                  caption: textTrimmed,
+                  apiKey: geminiKey,
+                })
+                if (videoAnalysis?.title && !item.extra_data?.title_edited && isGenericItemTitle(item.title, item.url)) {
+                  item.title = videoAnalysis.title
+                }
+                if (videoAnalysis?.transcript) item.transcript = videoAnalysis.transcript
+                if (videoAnalysis?.summary) item.summary = videoAnalysis.summary
+              }
+            }
+          } catch {}
+        }
+
+        const enriched = await summarizeInstagramItem(
+          item,
+          bundle,
+          (msg) => updateJobProgress(job.id, msg),
+          httpClientPost
+        )
+
+        if (isTombstoned(job.id, itemUrl) || isTombstoned(item.id, item.url)) {
+          job.state = 'completed'
+          job.progress = 'Cancelled'
+          persistQueue()
+          notifySubscribers()
+          return true
+        }
+
+        item = { ...item, ...enriched, is_enriching: false }
+        const cur = loadSavedItems()
+        persistSavedItems(cur.map((i) => (i.id === item.id || (item.url && i.url === item.url) ? item : i)))
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
+        }
+      }
+
+      // Sync saved item to Google Drive if Composio is connected
+      const composioKey =
+        (await getSecureKey('COMPOSIO_API_KEY')) || bundle?.composio?.api_key
+      const folderConfig = getTargetDriveFolder(bundle)
+      if (composioKey) {
+        try {
+          const driveResult = await syncItemsBatchToDrive({
+            items: [item],
+            folderId: folderConfig.folderId,
+            folderName: folderConfig.fallbackFolderName,
+            apiKey: composioKey,
+          })
+          const itemRes = driveResult?.results?.find(
+            (r) => r.id === item.id || r.hash === hash
+          )
+          if (itemRes?.fileId) {
+            item.drive_file_id = itemRes.fileId
+            item.drive_web_url = itemRes.webUrl || `https://drive.google.com/file/d/${itemRes.fileId}/view`
+            item.drive_sync_status = 'synced'
+            const curSaved = loadSavedItems()
+            persistSavedItems(
+              curSaved.map((i) =>
+                (i.id === item.id || (item.url && i.url === item.url))
+                  ? { ...i, drive_file_id: item.drive_file_id, drive_web_url: item.drive_web_url, drive_sync_status: 'synced' }
+                  : i
+              )
+            )
+          }
+        } catch (driveErr) {
+          console.warn('[shareQueue] Google Drive sync deferred:', driveErr)
+        }
+      }
+
+      // Best-effort PC backend sync (non-blocking if offline)
+      let syncedToBackend = false
+      if (backendSync) try {
         const { api } = await import('../api.js')
         if (api && typeof api.createLibraryItem === 'function') {
-          const itemUrl = job.url || extractUrl(job.rawText)
+          const userNotes = item.notes && String(item.notes).trim() ? String(item.notes).trim() : undefined
           const res = await api.createLibraryItem({
             url: itemUrl,
-            title: job.title || undefined,
-            notes: (job.rawText && job.rawText !== itemUrl) ? job.rawText : undefined,
+            title: item.title || undefined,
+            ...(userNotes ? { notes: userNotes } : {}),
+            caption: item.caption || undefined,
             force: true,
           })
           if (res && res.id) {
             job.backendId = res.id
-            markJobCompleted(job, 'Saved to Library')
-            return true
+            syncedToBackend = true
+            const curSaved = loadSavedItems()
+            persistSavedItems(
+              curSaved.map((i) => (i.id === item.id || (item.url && i.url === item.url)) ? { ...i, backend_id: res.id } : i)
+            )
           }
         }
       } catch {
-        // Fall back to Drive inbox or local item when backend not reachable
+        // PC backend offline; item is already extracted & saved locally
       }
 
-      if (!bundle?.composio && !bundle?.drive?.folder_id) {
-        const itemUrl = job.url || extractUrl(job.rawText) || ''
-        const hash = computeItemHash(itemUrl || String(job.id))
-        const item = {
-          id: hash,
-          url: itemUrl,
-          canonicalUrl: job.canonicalUrl || itemUrl,
-          title: job.title || cleanDisplayUrl(itemUrl || job.rawText),
-          kind: job.kind || 'video',
-          status: 'ready',
-          savedAt: new Date().toISOString(),
-          tags: ['#saved'],
+      // Optionally drop an inbox job to Drive for deeper PC desktop processing (if Drive configured & PC offline)
+      if (!syncedToBackend && (bundle?.composio || bundle?.drive?.folder_id)) {
+        try {
+          updateJobProgress(job.id, 'Syncing to PC inbox…')
+          const inboxJob = formatInboxJob({
+            id: job.id,
+            kind: item.kind || job.kind || 'video',
+            url: itemUrl,
+            text: job.rawText,
+            createdAt: job.createdAt,
+          })
+          await writeInboxJobToDrive({
+            composioConfig: bundle.composio,
+            driveConfig: bundle.drive,
+            inboxJob,
+            http: httpClientPost,
+          })
+        } catch {
+          // Non-blocking: local item is already saved and usable on phone
         }
-        const currentItems = loadSavedItems()
-        persistSavedItems([item, ...currentItems.filter((i) => i.id !== hash && i.url !== item.url)])
-
-        markJobCompleted(job, 'Saved locally')
-        return true
       }
 
-      updateJobProgress(job.id, 'Uploading to PC inbox…')
-
-      const inboxJob = formatInboxJob({
-        id: job.id,
-        kind: job.kind || 'video',
-        url: job.url, // ORIGINAL URL!
-        text: job.rawText,
-        createdAt: job.createdAt,
-      })
-
-      const driveRes = await writeInboxJobToDrive({
-        composioConfig: bundle.composio,
-        driveConfig: bundle.drive,
-        inboxJob,
-        http: httpClientPost,
-      })
-
-      markJobCompleted(
-        job,
-        driveRes.alreadyExists
-          ? `Found existing inbox/${job.id}.json (skipped)`
-          : 'Sent to PC inbox for video processing'
-      )
+      markJobCompleted(job, 'Saved to Library')
       return true
     } else {
       throw new Error(job.error || 'Unsupported job route')

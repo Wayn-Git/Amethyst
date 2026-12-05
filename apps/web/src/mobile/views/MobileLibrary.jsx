@@ -89,6 +89,35 @@ export function getResolvedBase() {
   return ''
 }
 
+function mapSavedPipelineItem(p) {
+  return {
+    id: p.id,
+    url: p.canonicalUrl || p.url,
+    title: p.title ? p.title : (p.caption ? p.caption.slice(0, 80) : (p.url || 'Saved item')),
+    kind: p.mediaType === 'video' ? 'video' : (p.kind || 'article'),
+    mediaType: p.mediaType || (p.kind === 'video' ? 'video' : 'article'),
+    thumbnail_url: p.thumbnail_url || resolveWebOrFallbackThumbnail(p),
+    created_at: resolveItemDate(p),
+    status: p.status || 'ready',
+    notes: p.notes || '',
+    summary: p.summary || '',
+    caption: p.caption || '',
+    tags: p.tags || [],
+    resources: p.resources || p.slides || [],
+    progress: p.status === 'processing' ? 'in_progress' : (p.progress || 'unstarted'),
+    is_optimistic: p.status === 'processing' || p.status === 'queued',
+    local_only: Boolean(!p.backend_id),
+    embedUrl: p.embedUrl || '',
+    drive_file_id: p.drive_file_id || null,
+    drive_web_url: p.drive_web_url || null,
+    drive_sync_status: p.drive_sync_status || null,
+    is_enriching: Boolean(p.is_enriching),
+    is_deleting: Boolean(p.is_deleting),
+    is_favorite: Boolean(p.is_favorite || p.favorite),
+    favorite: Boolean(p.is_favorite || p.favorite),
+  }
+}
+
 export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
   // Navigation & View Mode State
   const [mainTab, setMainTab] = useState('library') // 'library' | 'collections'
@@ -133,31 +162,7 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
   // Format pipeline items (saved offline/on-device) to Library schema
   const formatPipelineItem = useCallback((p) => {
     if (!p || isTombstoned(p.id, p.canonicalUrl || p.url)) return null
-    return {
-      id: p.id,
-      url: p.canonicalUrl || p.url,
-      title: p.title ? p.title : (p.caption ? p.caption.slice(0, 80) : (p.url || 'Saved item')),
-      kind: p.mediaType === 'video' ? 'video' : (p.kind || 'article'),
-      mediaType: p.mediaType || (p.kind === 'video' ? 'video' : 'article'),
-      thumbnail_url: p.thumbnail_url || resolveWebOrFallbackThumbnail(p),
-      created_at: resolveItemDate(p),
-      status: p.status || 'ready',
-      notes: p.summary || p.caption || '',
-      caption: p.caption || '',
-      tags: p.tags || [],
-      resources: p.resources || p.slides || [],
-      progress: p.status === 'processing' ? 'in_progress' : (p.progress || 'unstarted'),
-      is_optimistic: p.status === 'processing' || p.status === 'queued',
-      local_only: Boolean(!p.backend_id),
-      embedUrl: p.embedUrl || '',
-      drive_file_id: p.drive_file_id || null,
-      drive_web_url: p.drive_web_url || null,
-      drive_sync_status: p.drive_sync_status || null,
-      is_enriching: Boolean(p.is_enriching),
-      is_deleting: Boolean(p.is_deleting),
-      is_favorite: Boolean(p.is_favorite || p.favorite),
-      favorite: Boolean(p.is_favorite || p.favorite),
-    }
+    return mapSavedPipelineItem(p)
   }, [])
 
   // Data & Toast
@@ -173,31 +178,7 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     try {
       const saved = loadSavedItems()
       if (Array.isArray(saved) && saved.length > 0) {
-        const mapped = saved.map((p) => ({
-          id: p.id,
-          url: p.canonicalUrl || p.url,
-          title: p.title ? p.title : (p.caption ? p.caption.slice(0, 80) : (p.url || 'Saved item')),
-          kind: p.mediaType === 'video' ? 'video' : (p.kind || 'article'),
-          mediaType: p.mediaType || (p.kind === 'video' ? 'video' : 'article'),
-          thumbnail_url: p.thumbnail_url || resolveWebOrFallbackThumbnail(p),
-          created_at: resolveItemDate(p),
-          status: p.status || 'ready',
-          notes: p.summary || p.caption || '',
-          caption: p.caption || '',
-          tags: p.tags || [],
-          resources: p.resources || p.slides || [],
-          progress: p.status === 'processing' ? 'in_progress' : (p.progress || 'unstarted'),
-          is_optimistic: p.status === 'processing' || p.status === 'queued',
-          local_only: Boolean(!p.backend_id),
-          embedUrl: p.embedUrl || '',
-          drive_file_id: p.drive_file_id || null,
-          drive_web_url: p.drive_web_url || null,
-          drive_sync_status: p.drive_sync_status || null,
-          is_enriching: Boolean(p.is_enriching),
-          is_deleting: Boolean(p.is_deleting),
-          is_favorite: Boolean(p.is_favorite || p.favorite),
-          favorite: Boolean(p.is_favorite || p.favorite),
-        }))
+        const mapped = saved.map(mapSavedPipelineItem)
         baseList = mergeOptimisticItems(mapped, baseList)
       }
     } catch {}
@@ -492,7 +473,16 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
           !it.progress
         )
       } else if (statusFilter === 'planned' || statusFilter === 'in_progress') {
-        list = list.filter((it) => it.progress === 'in_progress' || it.progress === 'planned' || it.progress === 'reading' || it.progress === 'watching')
+        const resumeIds = new Set((resumeItems || []).map((r) => String(r.id)))
+        list = list.filter((it) =>
+          it.progress === 'in_progress' ||
+          it.progress === 'planned' ||
+          it.progress === 'reading' ||
+          it.progress === 'watching' ||
+          it.progress === 'playing' ||
+          it.progress === 'cooking' ||
+          resumeIds.has(String(it.id))
+        )
       } else if (statusFilter === 'visited' || statusFilter === 'completed') {
         list = list.filter((it) => it.progress === 'completed' || it.progress === 'visited' || it.progress === 'finished' || it.progress === 'watched')
       } else {
@@ -510,12 +500,18 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     }
 
     return list
-  }, [items, activeFilter, selectedTag, statusFilter, sortOrder])
+  }, [items, resumeItems, activeFilter, selectedTag, statusFilter, sortOrder])
 
   // Jump items (in-progress items)
   const jumpItems = useMemo(() => {
     if (resumeItems.length > 0) return resumeItems.slice(0, 6)
-    return items.filter((it) => it.progress === 'in_progress' || it.progress === 'watching' || it.progress === 'reading' || it.progress === 'playing').slice(0, 6)
+    return items.filter((it) =>
+      it.progress === 'in_progress' ||
+      it.progress === 'watching' ||
+      it.progress === 'reading' ||
+      it.progress === 'playing' ||
+      it.progress === 'cooking'
+    ).slice(0, 6)
   }, [resumeItems, items])
 
   // Multi-Select Handlers
@@ -1124,7 +1120,19 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
         {mainTab === 'library' && statusFilter !== 'all' && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 14px', background: '#E4EDFC', borderRadius: 14, marginBottom: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 650, color: '#0A55C4' }}>
-              Filtered by: {statusFilter === 'favorites' ? '★ Favorites' : statusFilter === 'wishlist' ? '🔖 Wishlist & watchlist' : statusFilter === 'unopened' ? '⏱ Not opened yet' : statusFilter}
+              Filtered by: {statusFilter === 'favorites'
+                ? '★ Favorites'
+                : statusFilter === 'wishlist' || statusFilter === 'want_to_go'
+                ? '🔖 Wishlist & watchlist'
+                : statusFilter === 'unopened'
+                ? '⏱ Not opened yet'
+                : statusFilter === 'in_progress'
+                ? '⏳ In progress'
+                : statusFilter === 'planned'
+                ? '🗓 Planned'
+                : statusFilter === 'completed' || statusFilter === 'visited'
+                ? '✓ Completed'
+                : statusFilter}
             </span>
             <button
               type="button"
@@ -1206,7 +1214,13 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
             <LibraryGridView
               items={processedItems}
               activeFilter={activeFilter}
+              statusFilter={statusFilter}
               onFilterChange={setActiveFilter}
+              onResetFilters={() => {
+                setActiveFilter('all')
+                setStatusFilter('all')
+                setSelectedTag(null)
+              }}
               onOpenItem={onSelectItem}
               onOpenActions={(it) => setActionItem(it)}
               selectMode={selectMode}
@@ -1218,7 +1232,19 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
               items={processedItems}
               jumpItems={jumpItems}
               activeFilter={activeFilter}
+              statusFilter={statusFilter}
               onFilterChange={setActiveFilter}
+              onStatusFilterChange={setStatusFilter}
+              onSeeAllInProgress={() => {
+                setActiveFilter('all')
+                setSelectedTag(null)
+                setStatusFilter('in_progress')
+              }}
+              onResetFilters={() => {
+                setActiveFilter('all')
+                setStatusFilter('all')
+                setSelectedTag(null)
+              }}
               onRefresh={loadData}
               onOpenItem={onSelectItem}
               onOpenActions={(it) => setActionItem(it)}
