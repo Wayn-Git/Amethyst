@@ -6,6 +6,7 @@ import {
   clampToBounds,
   coordDistance,
 } from './geoEngine.js'
+import { openUrl } from '../../../../api.js'
 import workerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw'
 import './map.css'
 
@@ -171,6 +172,17 @@ function MoonDarkIcon({ size = 15 }) {
   )
 }
 
+function Maximize2Icon({ size = 17 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="15 3 21 3 21 9" />
+      <polyline points="9 21 3 21 3 15" />
+      <line x1="21" y1="3" x2="14" y2="10" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+    </svg>
+  )
+}
+
 function CompassIcon({ size = 18, bearing = 0 }) {
   return (
     <svg
@@ -193,10 +205,12 @@ export default function AmethystMap({
   locations = [],
   selectedId = null,
   onSelectLocation,
+  onExpand = null,
   initialStyle = 'liberty',
   showControls = true,
   showRecenter = true,
   showStyleSwitcher = true,
+  showPreviewSheet = true,
   externalLink = null,
   className = '',
   style = {},
@@ -256,12 +270,17 @@ export default function AmethystMap({
     return calculateContextBounds(normalizedLocations)
   }, [normalizedLocations])
 
-  // Update preview when selectedId changes externally
+  // Update preview & marker selection state when selectedId changes externally
   useEffect(() => {
     if (selectedId && normalizedLocations.length > 1) {
       const match = normalizedLocations.find((l) => l.id === selectedId)
       if (match) setActivePreview(match)
     }
+    markersRef.current.forEach(({ marker, id }) => {
+      const el = marker?.getElement?.()
+      if (!el) return
+      el.classList.toggle('selected', selectedId === id)
+    })
   }, [selectedId, normalizedLocations])
 
   // Recenter handler
@@ -334,7 +353,7 @@ export default function AmethystMap({
           }
 
           // Populate markers
-          markersRef.current.forEach((m) => m.remove())
+          markersRef.current.forEach(({ marker }) => marker.remove())
           markersRef.current = []
 
           normalizedLocations.forEach((loc) => {
@@ -363,7 +382,7 @@ export default function AmethystMap({
               .setLngLat(loc.lngLat)
               .addTo(map)
 
-            markersRef.current.push(marker)
+            markersRef.current.push({ marker, id: loc.id })
           })
 
           // Event: Camera movement & soft geographic resistance
@@ -476,6 +495,22 @@ export default function AmethystMap({
     <div className={`amethyst-map-wrapper ${className}`} style={style}>
       <div ref={containerRef} className="amethyst-map-container" />
 
+      {/* Top Left: Expand Control */}
+      {showControls && typeof onExpand === 'function' && (
+        <button
+          type="button"
+          className="amethyst-map-btn amethyst-map-expand-btn"
+          title="Expand map"
+          aria-label="Expand map"
+          onClick={(e) => {
+            e.stopPropagation()
+            onExpand()
+          }}
+        >
+          <Maximize2Icon size={17} />
+        </button>
+      )}
+
       {/* Top Right: Style Switcher Control */}
       {showControls && showStyleSwitcher && (
         <div ref={styleControlRef} className="amethyst-map-style-control">
@@ -565,29 +600,35 @@ export default function AmethystMap({
         </AnimatePresence>
 
         {externalLink?.url && (
-          <motion.a
+          <motion.button
+            type="button"
             className="amethyst-map-pill-btn"
-            href={externalLink.url}
-            target="_blank"
-            rel="noreferrer"
             whileTap={{ scale: 0.95 }}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (typeof externalLink.onClick === 'function') {
+                externalLink.onClick(externalLink.url)
+              } else {
+                openUrl(externalLink.url)
+              }
+            }}
           >
             <span>{externalLink.label || 'Open in Maps'}</span>
             <ArrowUpRightIcon size={14} width={2.2} />
-          </motion.a>
+          </motion.button>
         )}
       </div>
 
       {/* Compass indicator when rotated */}
       {Math.abs(bearing) > 2 && (
-        <div className="amethyst-map-compass">
+        <div className={`amethyst-map-compass${onExpand ? ' with-expand' : ''}`}>
           <CompassIcon bearing={bearing} />
         </div>
       )}
 
       {/* Location Preview Card (collections / multi-location) */}
       <AnimatePresence>
-        {activePreview && normalizedLocations.length > 1 && (
+        {showPreviewSheet && activePreview && normalizedLocations.length > 1 && (
           <motion.div
             className="amethyst-map-preview-sheet"
             initial={{ opacity: 0, y: 20 }}

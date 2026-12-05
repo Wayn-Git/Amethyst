@@ -537,3 +537,195 @@
   color: #636366;
   z-index: 2;
 }
+
+/* ---- Unlocated Place Hero Empty State ---- */
+.pl-hero-empty {
+  background: linear-gradient(155deg, #F0EFEA 0%, #E4E3DC 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pl-hero-empty-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(21, 21, 23, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(21, 21, 23, 0.045) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.9) 25%, transparent 85%);
+  -webkit-mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.9) 25%, transparent 85%);
+  pointer-events: none;
+}
+
+.pl-hero-empty-body {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 300px;
+  padding: 18px 16px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.pl-hero-empty-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.85);
+  color: #636366;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+}
+
+.pl-hero-empty-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #151517;
+}
+
+.pl-hero-empty-sub {
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: #636366;
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.pl-hero-empty-btn {
+  margin-top: 4px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 19px;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #151517;
+  cursor: pointer;
+}
+
+/* ---- Fullscreen Expand Map Modal ---- */
+.pl-fullscreen-modal {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  z-index: 220;
+  background: #E8E7E1;
+  overflow: hidden;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+.pl-fullscreen-close {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  left: 16px;
+  z-index: 40;
+}
+
+.pl-fullscreen-modal .amethyst-map-style-control {
+  top: max(16px, env(safe-area-inset-top));
+  right: 16px;
+}
+
+.pl-fullscreen-modal .amethyst-map-bottom-left {
+  left: 16px;
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 100px);
+}
+
+.pl-fullscreen-card {
+  z-index: 40;
+  box-sizing: border-box;
+}
+
+/* ---- Button Reset for Safe Link Rows ---- */
+.pl-row-btn {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.pl-row-val.pl-row-btn {
+  padding: 0;
+  width: auto;
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---- Saved from Card ---- */
+.pl-saved-from-card {
+  width: 100%;
+  border: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 22px;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pl-saved-from-ic {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: #E4EDFC;
+  color: #0A55C4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.pl-saved-from-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pl-saved-from-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #151517;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pl-saved-from-sub {
+  font-size: 13px;
+  font-weight: 500;
+  color: #636366;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pl-saved-from-arrow {
+  flex: none;
+  color: #8E8E93;
+  display: flex;
+  align-items: center;
+}

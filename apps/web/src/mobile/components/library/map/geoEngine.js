@@ -1,63 +1,168 @@
 /**
  * Amethyst Library Geographic Engine
- * Reusable geographic calculations, bounding-box sizing, and soft resistance physics.
+ * Reusable geographic calculations, bounding-box sizing, soft resistance physics,
+ * and PlaceScreen discovery/geocoding/action helpers.
  */
+
+const PLACE_TYPES = new Set([
+  'place',
+  'destination',
+  'restaurant',
+  'cafe',
+  'travel',
+  'food',
+  'spot',
+  'hotel',
+  'landmark',
+  'park',
+  'museum',
+  'bar',
+  'bakery',
+])
+
+const SOCIAL_POST_HOST_RE =
+  /(?:^|\.)(?:instagram\.com|x\.com|twitter\.com|reddit\.com|tiktok\.com|threads\.net)$/i
+
+const GENERIC_PLACE_LABELS = new Set([
+  'place',
+  'places',
+  'saved place',
+  'untitled',
+  'untitled place',
+  'plain link',
+  'instagram reel',
+  'instagram post',
+  'reddit post',
+  'x post',
+  'post',
+  'destination',
+  'restaurant',
+  'cafe',
+  'travel',
+  'food',
+])
+
+function parseJsonObject(value) {
+  if (!value) return {}
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value)
+      return parsed && typeof parsed === 'object' ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
+  return typeof value === 'object' ? value : {}
+}
+
+function attrValue(attributes, name) {
+  const found = Object.entries(attributes || {}).find(([key]) => key.toLowerCase() === name)
+  return found ? String(found[1] ?? '').trim() : ''
+}
+
+function isValidLatLng(lat, lng) {
+  return !isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
+}
+
+function parseCoordinatePair(raw) {
+  if (Array.isArray(raw) && raw.length >= 2) {
+    const lat = parseFloat(raw[0])
+    const lng = parseFloat(raw[1])
+    if (isValidLatLng(lat, lng)) return [lat, lng]
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parts = raw.split(/[,/]/).map((s) => parseFloat(s.trim()))
+    if (parts.length >= 2 && isValidLatLng(parts[0], parts[1])) {
+      return [parts[0], parts[1]]
+    }
+  }
+  return null
+}
+
+function parseCoordsFromUrl(url) {
+  if (!url || typeof url !== 'string') return null
+  const atMatch = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)
+  if (atMatch) {
+    const lat = parseFloat(atMatch[1])
+    const lng = parseFloat(atMatch[2])
+    if (isValidLatLng(lat, lng)) return [lat, lng]
+  }
+  const dMatch = url.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)
+  if (dMatch) {
+    const lat = parseFloat(dMatch[1])
+    const lng = parseFloat(dMatch[2])
+    if (isValidLatLng(lat, lng)) return [lat, lng]
+  }
+  const qMatch = url.match(/[?&](?:q|query|ll)=(-?\d+\.\d+),(-?\d+\.\d+)/)
+  if (qMatch) {
+    const lat = parseFloat(qMatch[1])
+    const lng = parseFloat(qMatch[2])
+    if (isValidLatLng(lat, lng)) return [lat, lng]
+  }
+  return null
+}
+
+function httpUrl(value) {
+  const text = String(value || '').trim()
+  return /^https?:\/\//i.test(text) ? text : ''
+}
+
+function normalizeUrlIdentity(rawUrl) {
+  const valid = httpUrl(rawUrl)
+  if (!valid) return ''
+  try {
+    const parsed = new URL(valid)
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+    const pathname = parsed.pathname.replace(/\/+$/, '') || '/'
+    return `${host}${pathname}`
+  } catch {
+    return ''
+  }
+}
+
+function isUsablePlaceText(value) {
+  const text = String(value || '').trim()
+  if (!text || text.length > 140 || text.includes('\n')) return false
+  if (/^https?:\/\//i.test(text) || /https?:\/\//i.test(text)) return false
+  if (/^@[\w.-]+$/i.test(text)) return false
+  if (GENERIC_PLACE_LABELS.has(text.toLowerCase())) return false
+  return true
+}
 
 /**
  * Extracts normalized [lat, lng] from an item or its entity attributes.
  * Returns null if no valid coordinates are found.
  */
 export function extractCoords(item) {
-  if (!item) return null
+  if (!item || typeof item !== 'object') return null
 
-  // Direct numeric or string lat/lng properties
   const latProp = item.latitude ?? item.lat
   const lngProp = item.longitude ?? item.lng
   if (latProp != null && lngProp != null) {
     const lat = parseFloat(latProp)
     const lng = parseFloat(lngProp)
-    if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+    if (isValidLatLng(lat, lng)) {
       return [lat, lng]
     }
   }
 
-  // Entity attributes coordinates string, e.g. "18.5204, 73.8567"
-  const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
-  const attributes = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
-  const rawCoord = Object.entries(attributes).find(([k]) => k.toLowerCase() === 'coordinates')?.[1]
-  if (rawCoord && typeof rawCoord === 'string') {
-    const parts = rawCoord.split(/[,/]/).map((s) => parseFloat(s.trim()))
-    if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-      if (parts[0] >= -90 && parts[0] <= 90 && parts[1] >= -180 && parts[1] <= 180) {
-        return [parts[0], parts[1]]
-      }
-    }
+  const directPair = parseCoordinatePair(item.coords) || parseCoordinatePair(item.coordinates)
+  if (directPair) return directPair
+
+  const entity = parseJsonObject(item.entity)
+  const entityLat = entity.latitude ?? entity.lat
+  const entityLng = entity.longitude ?? entity.lng
+  if (entityLat != null && entityLng != null) {
+    const lat = parseFloat(entityLat)
+    const lng = parseFloat(entityLng)
+    if (isValidLatLng(lat, lng)) return [lat, lng]
   }
 
-  // URL parsing fallback (Google Maps @lat,lng or !3dlat!4dlng)
-  const url = item.url || ''
-  if (url) {
-    const atMatch = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)
-    if (atMatch) {
-      const lat = parseFloat(atMatch[1])
-      const lng = parseFloat(atMatch[2])
-      if (!isNaN(lat) && !isNaN(lng)) return [lat, lng]
-    }
-    const dMatch = url.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)
-    if (dMatch) {
-      const lat = parseFloat(dMatch[1])
-      const lng = parseFloat(dMatch[2])
-      if (!isNaN(lat) && !isNaN(lng)) return [lat, lng]
-    }
-    const qMatch = url.match(/[?&](?:q|query|ll)=(-?\d+\.\d+),(-?\d+\.\d+)/)
-    if (qMatch) {
-      const lat = parseFloat(qMatch[1])
-      const lng = parseFloat(qMatch[2])
-      if (!isNaN(lat) && !isNaN(lng)) return [lat, lng]
-    }
-  }
+  const attributes = parseJsonObject(entity.attributes)
+  const attrPair = parseCoordinatePair(attrValue(attributes, 'coordinates'))
+  if (attrPair) return attrPair
 
-  return null
+  return parseCoordsFromUrl(item.url) || parseCoordsFromUrl(entity.url) || null
 }
 
 /**
@@ -67,13 +172,13 @@ export function extractLocationItem(item) {
   const coords = extractCoords(item)
   if (!coords) return null
 
-  const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
-  const attributes = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
-  const address = item.location || attributes.location || attributes.address || ''
+  const entity = parseJsonObject(item.entity)
+  const attributes = parseJsonObject(entity.attributes)
+  const address = item.location || attrValue(attributes, 'location') || attrValue(attributes, 'address') || ''
 
   return {
     id: item.id,
-    title: item.title || 'Saved Place',
+    title: item.title || entity.title || 'Saved Place',
     coords, // [lat, lng]
     lngLat: [coords[1], coords[0]], // MapLibre convention [lng, lat]
     address,
@@ -84,20 +189,214 @@ export function extractLocationItem(item) {
 }
 
 /**
+ * Collects all coordinate-bearing locations from a place item, place-typed resources,
+ * and overview_block.places / overview_block.items.
+ */
+export function collectPlaceLocations(item, resources = []) {
+  const collected = []
+  const seenCoords = new Set()
+
+  const pushLocation = (entry) => {
+    if (!entry || !Array.isArray(entry.coords) || entry.coords.length !== 2) return
+    const [lat, lng] = entry.coords
+    if (!isValidLatLng(lat, lng)) return
+    const coordKey = `${lat.toFixed(4)},${lng.toFixed(4)}`
+    if (seenCoords.has(coordKey)) return
+    seenCoords.add(coordKey)
+    collected.push({
+      ...entry,
+      lngLat: [lng, lat],
+    })
+  }
+
+  if (item && typeof item === 'object') {
+    const entity = parseJsonObject(item.entity)
+    const attributes = parseJsonObject(entity.attributes)
+    const primaryCoords = extractCoords(item)
+    if (primaryCoords) {
+      const rawTitle = String(entity.title || item.title || '').trim()
+      const title = rawTitle && !/^https?:\/\//i.test(rawTitle) ? rawTitle : 'Saved Place'
+      const address =
+        attrValue(attributes, 'location') ||
+        attrValue(attributes, 'address') ||
+        String(item.location || '').trim()
+      pushLocation({
+        id: item.id ?? 'place-primary',
+        title,
+        coords: primaryCoords,
+        address,
+        url: item.url || '',
+        type: item.type || item.kind || 'place',
+        isPrimary: true,
+        rawItem: item,
+      })
+    }
+  }
+
+  if (Array.isArray(resources)) {
+    resources.forEach((res, idx) => {
+      if (!res || typeof res !== 'object') return
+      const resType = String(res.type || '').trim().toLowerCase()
+      if (resType && !PLACE_TYPES.has(resType)) return
+      const coords = extractCoords(res)
+      if (!coords) return
+      pushLocation({
+        id: res.id ?? `res-place-${idx}`,
+        title: String(res.name || res.title || 'Place').trim(),
+        coords,
+        address: String(res.location || res.address || res.detail || '').trim(),
+        url: res.url || '',
+        type: resType || 'place',
+        isPrimary: false,
+        rawItem: res,
+      })
+    })
+  }
+
+  const extra = parseJsonObject(item?.extra_data)
+  const overviewBlock =
+    item?.overview_block && typeof item.overview_block === 'object'
+      ? item.overview_block
+      : parseJsonObject(extra.overview_block)
+
+  if (Array.isArray(overviewBlock.places)) {
+    overviewBlock.places.forEach((place, idx) => {
+      if (!place || typeof place !== 'object') return
+      const coords = extractCoords(place)
+      if (!coords) return
+      pushLocation({
+        id: place.id ?? `ob-place-${idx}`,
+        title: String(place.name || place.title || 'Place').trim(),
+        coords,
+        address: String(place.location || place.address || place.note || '').trim(),
+        url: place.url || '',
+        type: 'place',
+        isPrimary: false,
+        rawItem: place,
+      })
+    })
+  }
+
+  if (Array.isArray(overviewBlock.items)) {
+    overviewBlock.items.forEach((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return
+      const kind = String(entry.kind || entry.type || overviewBlock.list_kind || '').trim().toLowerCase()
+      if (!PLACE_TYPES.has(kind)) return
+      const entityData = parseJsonObject(entry.entity_data)
+      const merged = { ...entityData, ...entry }
+      const coords = extractCoords(merged)
+      if (!coords) return
+      pushLocation({
+        id: entry.id ?? `ob-item-${idx}`,
+        title: String(entry.title || entry.name || entityData.title || 'Place').trim(),
+        coords,
+        address: String(
+          entityData.location ||
+            entityData.address ||
+            entry.location ||
+            entry.address ||
+            entry.subtitle ||
+            '',
+        ).trim(),
+        url: entry.url || entityData.url || '',
+        type: kind || 'place',
+        isPrimary: false,
+        rawItem: entry,
+      })
+    })
+  }
+
+  return collected
+}
+
+/**
+ * Builds a structured Nominatim geocoding query strictly from place identifiers:
+ * [attributes.location || attributes.address || item.location, item.title, entity.subtitle].
+ * Never reads item.notes or long item.text captions.
+ */
+export function buildGeocodeQuery(item, attributes = {}) {
+  if (!item || typeof item !== 'object') return ''
+  const entity = parseJsonObject(item.entity)
+  const attrs =
+    attributes && typeof attributes === 'object' && Object.keys(attributes).length > 0
+      ? attributes
+      : parseJsonObject(entity.attributes)
+
+  const candidates = [
+    attrValue(attrs, 'location') || attrValue(attrs, 'address') || String(item.location || '').trim(),
+    entity.title || item.title,
+    entity.subtitle,
+  ]
+
+  const parts = []
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim()
+    if (!isUsablePlaceText(clean)) continue
+    const lower = clean.toLowerCase()
+    if (parts.some((existing) => existing.toLowerCase().includes(lower))) continue
+    parts.push(clean)
+  }
+
+  return parts.join(', ')
+}
+
+/**
+ * Filters entity.actions to keep only genuine place links (website, menu, reservation),
+ * dropping links pointing to item.url, item.savedFrom.url, or social post URLs.
+ */
+export function filterPlaceActions(actions = [], item = null) {
+  if (!Array.isArray(actions)) return []
+
+  const excludedIdentities = new Set(
+    [normalizeUrlIdentity(item?.url), normalizeUrlIdentity(item?.savedFrom?.url)].filter(Boolean),
+  )
+  const seenUrls = new Set()
+  const filtered = []
+
+  for (const action of actions) {
+    const rawUrl = httpUrl(action?.url)
+    if (!rawUrl) continue
+
+    let parsed
+    try {
+      parsed = new URL(rawUrl)
+    } catch {
+      continue
+    }
+
+    const host = parsed.hostname.toLowerCase()
+    if (SOCIAL_POST_HOST_RE.test(host)) continue
+
+    const identity = normalizeUrlIdentity(rawUrl)
+    if (identity && excludedIdentities.has(identity)) continue
+
+    const exactKey = `${host.replace(/^www\./, '')}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`
+    if (seenUrls.has(exactKey)) continue
+    seenUrls.add(exactKey)
+
+    filtered.push({
+      ...action,
+      url: rawUrl,
+    })
+  }
+
+  return filtered
+}
+
+/**
  * Calculates dynamic geographic bounds, center, zoom levels, and resistance constraints
  * for a list of locations or a single location.
  */
 export function calculateContextBounds(locations = [], options = {}) {
   const valid = locations.filter((loc) => loc && Array.isArray(loc.coords) && loc.coords.length === 2)
 
-  // Fallback if no valid locations
+  // Neutral world fallback if no valid locations
   if (valid.length === 0) {
-    const fallbackCenter = [73.8567, 18.5204] // Default center [lng, lat]
     return {
       type: 'empty',
-      center: fallbackCenter,
-      initialZoom: 12,
-      minZoom: 2,
+      center: [0, 20],
+      initialZoom: 1.5,
+      minZoom: 1,
       maxZoom: 18,
       bounds: null,
       allowedBounds: null,
@@ -177,8 +476,8 @@ export function calculateContextBounds(locations = [], options = {}) {
   const overLat = paddingLat * 1.6
   const overLng = paddingLng * 1.6
   const rubberbandBounds = [
-    [minLng - overLat, minLat - overLat],
-    [maxLng + overLat, maxLat + overLat],
+    [minLng - overLng, minLat - overLat],
+    [maxLng + overLng, maxLat + overLat],
   ]
 
   // Adaptive zoom scale
@@ -253,4 +552,3 @@ export function coordDistance(p1, p2) {
   const y2 = p2.lat ?? p2[1]
   return Math.hypot(x1 - x2, y1 - y2)
 }
-

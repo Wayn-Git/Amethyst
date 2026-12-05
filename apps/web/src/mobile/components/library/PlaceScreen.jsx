@@ -1,8 +1,9 @@
 /* Place detail screen — library revamp §8.10 (docs/agent-context/sections/library-revamp-design.md).
    Renders live item data only: sections without data are hidden. */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { AnimatePresence, motion } from 'framer-motion'
 import {
   BLUE,
   CARD_SHADOW,
@@ -14,13 +15,30 @@ import {
   canonicalKind,
   statusLabelFor,
 } from './tokens.js'
-import { useItemThumbnail } from '../../thumbnailLoader.jsx'
+import { openUrl } from '../../../api.js'
 import AmethystMap from './map/AmethystMap.jsx'
+import {
+  buildGeocodeQuery,
+  collectPlaceLocations,
+  filterPlaceActions,
+} from './map/geoEngine.js'
 import './place.css'
 
+export { buildGeocodeQuery, filterPlaceActions }
+
 const httpUrl = (value) => {
-  const text = String(value || '')
+  const text = String(value || '').trim()
   return /^https?:\/\//i.test(text) ? text : ''
+}
+
+const hostOf = (value) => {
+  const valid = httpUrl(value)
+  if (!valid) return ''
+  try {
+    return new URL(valid).hostname.replace(/^www\./i, '')
+  } catch {
+    return ''
+  }
 }
 
 const PROGRESS_ORDER = ['unstarted', 'in_progress', 'completed']
@@ -129,131 +147,190 @@ function ArrowUpRightIcon({ size = 16, width = 2.4 }) {
   )
 }
 
+function ChevronRightIcon({ size = 18, width = 2.4 }) {
+  return (
+    <svg {...svgProps} width={size} height={size} strokeWidth={width}>
+      <path d="M9 18l6-6-6-6" />
+    </svg>
+  )
+}
+
+function CloseIcon({ size = 18, width = 2.4 }) {
+  return (
+    <svg {...svgProps} width={size} height={size} strokeWidth={width}>
+      <path d="M18 6L6 18" />
+      <path d="M6 6l12 12" />
+    </svg>
+  )
+}
+
+function LinkIcon({ size = 20, width = 2 }) {
+  return (
+    <svg {...svgProps} width={size} height={size} strokeWidth={width}>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  )
+}
+
 function attrValue(attributes, name) {
   const found = Object.entries(attributes || {}).find(([key]) => key.toLowerCase() === name)
   return found ? String(found[1] ?? '').trim() : ''
 }
 
-function parseCoordsFromUrl(url) {
-  if (!url) return null
-  const atMatch = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)
-  if (atMatch) return [parseFloat(atMatch[1]), parseFloat(atMatch[2])]
-  const dMatch = url.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)
-  if (dMatch) return [parseFloat(dMatch[1]), parseFloat(dMatch[2])]
-  const qMatch = url.match(/[?&](?:q|query|ll)=(-?\d+\.\d+),(-?\d+\.\d+)/)
-  if (qMatch) return [parseFloat(qMatch[1]), parseFloat(qMatch[2])]
-  return null
-}
-
-function parseStoredCoords(item, attributes) {
-  if (item?.latitude && item?.longitude) {
-    const lat = parseFloat(item.latitude)
-    const lng = parseFloat(item.longitude)
-    if (!isNaN(lat) && !isNaN(lng)) return [lat, lng]
-  }
-  if (item?.lat && item?.lng) {
-    const lat = parseFloat(item.lat)
-    const lng = parseFloat(item.lng)
-    if (!isNaN(lat) && !isNaN(lng)) return [lat, lng]
-  }
-  const raw = attrValue(attributes, 'coordinates')
-  if (raw) {
-    const parts = raw.split(/[,/]/).map((s) => parseFloat(s.trim()))
-    if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-      return [parts[0], parts[1]]
-    }
-  }
-  const fromUrl = parseCoordsFromUrl(item?.url)
-  if (fromUrl) return fromUrl
-  return null
-}
-
-function pickDirectionsLink(item, actions, coords) {
+function pickDirectionsLink(actions, coords, queryFallback) {
   const mapAction = (actions || []).find((action) => /direction|route/i.test(`${action?.label || ''} ${action?.url || ''}`))
   if (httpUrl(mapAction?.url)) return mapAction.url
-  if (coords) {
+  if (Array.isArray(coords) && coords.length === 2) {
     return `https://www.google.com/maps/dir/?api=1&destination=${coords[0]},${coords[1]}`
   }
-  const query = [item?.title, item?.notes, item?.text].filter(Boolean).join(', ')
-  if (query.trim()) {
-    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(query.trim())}`
+  const cleanQuery = String(queryFallback || '').trim()
+  if (cleanQuery) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(cleanQuery)}`
   }
   return ''
 }
 
-function pickMapLink(item, actions, coords) {
+function pickMapLink(item, actions, coords, queryFallback) {
   const mapAction = (actions || []).find((action) => /map/i.test(`${action?.label || ''} ${action?.url || ''}`))
   if (httpUrl(mapAction?.url)) return mapAction.url
   if (httpUrl(item?.url) && /maps|goo\.gl|openstreetmap|waze/i.test(item.url)) return item.url
-  if (coords) {
+  if (Array.isArray(coords) && coords.length === 2) {
     return `https://www.google.com/maps/search/?api=1&query=${coords[0]},${coords[1]}`
   }
-  const query = [item?.title, item?.notes, item?.text].filter(Boolean).join(', ')
-  if (query.trim()) {
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query.trim())}`
+  const cleanQuery = String(queryFallback || '').trim()
+  if (cleanQuery) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanQuery)}`
   }
-  return httpUrl(item?.url) || ''
+  return ''
 }
 
-function InteractiveMapHero({ coords, placeName, mapLink, item }) {
-  const locations = useMemo(() => {
-    if (!coords) return []
-    return [
-      {
-        id: item?.id || 'place-1',
-        title: placeName,
-        coords,
-      },
-    ]
-  }, [coords, placeName, item?.id])
+function InteractiveMapHero({
+  locations,
+  selectedId,
+  onSelectLocation,
+  onExpand,
+  mapLink,
+  onOpenLink,
+  placeName,
+  subtitle,
+  locationText,
+}) {
+  if (!locations || locations.length === 0) {
+    const contextLine = locationText || subtitle || (placeName && placeName !== 'Untitled place' ? placeName : '')
+    return (
+      <div className="pl-hero pl-hero-empty">
+        <div className="pl-hero-empty-grid" aria-hidden="true" />
+        <div className="pl-hero-empty-body">
+          <div className="pl-hero-empty-badge">
+            <PinIcon size={20} width={2.1} />
+          </div>
+          <div className="pl-hero-empty-title">Location pin unavailable</div>
+          {contextLine && (
+            <div className="pl-hero-empty-sub">{contextLine}</div>
+          )}
+          {mapLink && (
+            <motion.button
+              type="button"
+              className="pl-glass pl-hero-empty-btn"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => onOpenLink(mapLink)}
+            >
+              <span>Search in Maps</span>
+              <ArrowUpRightIcon size={14} width={2.3} />
+            </motion.button>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <div className="pl-hero" style={{ position: 'relative', overflow: 'hidden' }}>
+    <div className="pl-hero">
       <AmethystMap
         locations={locations}
+        selectedId={selectedId}
+        onSelectLocation={onSelectLocation}
+        onExpand={onExpand}
         initialStyle="liberty"
         showControls={true}
         showRecenter={true}
         showStyleSwitcher={true}
-        externalLink={mapLink ? { url: mapLink, label: 'Open in Maps' } : null}
+        showPreviewSheet={false}
+        externalLink={mapLink ? { url: mapLink, label: 'Open in Maps', onClick: onOpenLink } : null}
       />
     </div>
   )
 }
 
-export default function PlaceScreen({ item, resources = [], isEnriching = false, onUpdate, onReEnrich, showToast }) {
+export default function PlaceScreen({
+  item,
+  resources = [],
+  isEnriching = false,
+  onUpdate,
+  onReEnrich,
+  onOpenLink,
+  onBackToParent,
+  showToast,
+}) {
   const toast = showToast || (() => {})
-  let entity = item?.entity
-  if (typeof entity === 'string') {
-    try { entity = JSON.parse(entity) } catch { entity = {} }
+  const handleOpenLink = (url) => {
+    const valid = httpUrl(url)
+    if (!valid) return
+    if (onOpenLink) {
+      onOpenLink(valid)
+    } else {
+      openUrl(valid)
+    }
   }
-  if (!entity || typeof entity !== 'object') entity = {}
 
-  const attributes = {
-    ...(entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}),
-    ...Object.fromEntries(
-      Object.entries(entity).filter(([k]) => !['attributes', 'actions', 'subtitle', 'title'].includes(k))
-    ),
-  }
-  const actions = (Array.isArray(entity.actions) ? entity.actions : []).filter((action) => httpUrl(action?.url))
-  const kind = KIND_META[canonicalKind(item?.type || 'place')] || KIND_META.place
+  const entity = useMemo(() => {
+    let raw = item?.entity
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw) } catch { raw = {} }
+    }
+    return raw && typeof raw === 'object' ? raw : {}
+  }, [item?.entity])
+
+  const attributes = useMemo(
+    () => ({
+      ...(entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}),
+      ...Object.fromEntries(
+        Object.entries(entity).filter(([k]) => !['attributes', 'actions', 'subtitle', 'title'].includes(k))
+      ),
+    }),
+    [entity],
+  )
+
+  const actions = useMemo(() => filterPlaceActions(entity.actions, item), [entity.actions, item])
+  const kind = KIND_META[canonicalKind(item?.type || item?.kind || 'place')] || KIND_META.place
   const subtitle = String(entity.subtitle || '').trim()
   const canUpdate = Boolean(onUpdate && item?.id != null)
+  const locationFromAttr = attrValue(attributes, 'location') || attrValue(attributes, 'address')
 
-  // Parse or detect coordinates & location
-  const initialCoords = useMemo(() => parseStoredCoords(item, attributes), [item, attributes])
-  const [coords, setCoords] = useState(initialCoords)
-  const [detectedAddress, setDetectedAddress] = useState('')
+  const baseLocations = useMemo(() => collectPlaceLocations(item, resources), [item, resources])
+  const geocodeQuery = useMemo(() => buildGeocodeQuery(item, attributes), [item, attributes])
 
-  // Geocoding effect if no coordinates yet
+  const itemKey = `${item?.id ?? ''}:${item?.title ?? ''}`
+  const [geocodeState, setGeocodeState] = useState(null)
+  const [selectionState, setSelectionState] = useState({ key: itemKey, id: null })
+  const [expandedKey, setExpandedKey] = useState(null)
+
+  const geocodedCoords = geocodeState?.key === itemKey ? geocodeState.coords : null
+  const detectedAddress = geocodeState?.key === itemKey ? geocodeState.address : ''
+  const selectedLocationId = selectionState.key === itemKey ? selectionState.id : null
+  const setSelectedLocationId = (id) => setSelectionState({ key: itemKey, id })
+  const mapExpanded = expandedKey === itemKey
+  const setMapExpanded = (open) => setExpandedKey(open ? itemKey : null)
+
+  // Structured geocoding effect when no stored or resource coordinates exist
   useEffect(() => {
-    if (coords) return
-    const query = [item?.title, item?.notes, item?.text].filter(Boolean).join(' ')
-    if (!query.trim() || query.length < 3) return
+    if (baseLocations.length > 0 || geocodedCoords) return
+    if (!geocodeQuery || geocodeQuery.length < 3) return
 
     let active = true
     const timer = setTimeout(() => {
-      fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`, {
+      fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(geocodeQuery)}&limit=1`, {
         headers: { 'Accept-Language': 'en' },
       })
         .then((res) => res.json())
@@ -262,11 +339,11 @@ export default function PlaceScreen({ item, resources = [], isEnriching = false,
           const lat = parseFloat(data[0].lat)
           const lon = parseFloat(data[0].lon)
           if (!isNaN(lat) && !isNaN(lon)) {
-            const newCoords = [lat, lon]
-            setCoords(newCoords)
-            if (data[0].display_name) {
-              setDetectedAddress(data[0].display_name)
-            }
+            setGeocodeState({
+              key: itemKey,
+              coords: [lat, lon],
+              address: data[0].display_name || '',
+            })
             if (canUpdate && !item?.latitude) {
               onUpdate({
                 latitude: lat,
@@ -283,27 +360,65 @@ export default function PlaceScreen({ item, resources = [], isEnriching = false,
       active = false
       clearTimeout(timer)
     }
-  }, [coords, item?.title, item?.notes, item?.text, canUpdate, onUpdate])
+  }, [baseLocations.length, geocodedCoords, geocodeQuery, itemKey, canUpdate, item?.latitude, onUpdate])
 
-  const mapLink = pickMapLink(item, actions, coords)
-  const directionsLink = pickDirectionsLink(item, actions, coords)
+  const effectiveLocation = locationFromAttr || String(item?.location || '').trim() || detectedAddress || ''
+
+  const discoveredLocations = useMemo(() => {
+    if (baseLocations.length > 0) return baseLocations
+    if (geocodedCoords) {
+      return [
+        {
+          id: item?.id ?? 'place-primary',
+          title: String(entity.title || item?.title || 'Place').trim(),
+          coords: geocodedCoords,
+          lngLat: [geocodedCoords[1], geocodedCoords[0]],
+          address: effectiveLocation,
+          url: item?.url || '',
+          type: item?.type || item?.kind || 'place',
+          isPrimary: true,
+        },
+      ]
+    }
+    return []
+  }, [baseLocations, geocodedCoords, item, entity.title, effectiveLocation])
+
+  const selectedLocation = useMemo(() => {
+    if (discoveredLocations.length === 0) return null
+    return discoveredLocations.find((loc) => loc.id === selectedLocationId) || discoveredLocations[0]
+  }, [discoveredLocations, selectedLocationId])
+
+  const activeCoords = selectedLocation?.coords || discoveredLocations[0]?.coords || null
+  const mapQueryFallback = selectedLocation?.address || effectiveLocation || geocodeQuery
+  const mapLink = pickMapLink(item, actions, activeCoords, mapQueryFallback)
+  const directionsLink = pickDirectionsLink(actions, activeCoords, mapQueryFallback)
+
+  useEffect(() => {
+    if (!mapExpanded) return
+    const handleKey = (event) => {
+      if (event.key === 'Escape') setMapExpanded(false)
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [mapExpanded])
 
   /* Your status (§8.10.5): Want to go / Planned / Visited — optimistic with rollback. */
   const labels = STATUS_LABELS.place
   const normalized = PROGRESS_ORDER.includes(item?.progress) ? item.progress : 'unstarted'
-  const [override, setOverride] = useState(null)
+  const [overrideState, setOverrideState] = useState({ id: item?.id, value: null })
   const [busy, setBusy] = useState(false)
+  const override = overrideState.id === item?.id ? overrideState.value : null
   const progress = override || normalized
 
   const choose = async (next) => {
     if (busy || next === progress || !canUpdate) return
     const previous = progress
-    setOverride(next)
+    setOverrideState({ id: item?.id, value: next })
     setBusy(true)
     try {
       await onUpdate({ progress: next })
     } catch (error) {
-      setOverride(previous)
+      setOverrideState({ id: item?.id, value: previous })
       toast(`Could not save status: ${error.message}`)
     } finally {
       setBusy(false)
@@ -331,10 +446,7 @@ export default function PlaceScreen({ item, resources = [], isEnriching = false,
     }
   }
 
-  // Info rows
-  const locationFromAttr = attrValue(attributes, 'location') || attrValue(attributes, 'address')
-  const effectiveLocation = locationFromAttr || detectedAddress || (typeof item?.notes === 'string' && item.notes.length < 90 && !item.notes.includes('\n') ? item.notes : '')
-
+  // Info rows (structured attributes + resolved location only, never item.notes)
   const infoRows = INFO_ROWS.map(([name, icon]) => {
     if (name === 'location') {
       return [name, icon, effectiveLocation]
@@ -345,7 +457,9 @@ export default function PlaceScreen({ item, resources = [], isEnriching = false,
   /* Details (§8.10.9): Type + Coordinates, plus matched resources when present. */
   const typeValue = attrValue(attributes, 'type') || kind.label
   const detailsRows = [['Type', typeValue]]
-  const coordinatesStr = coords ? `${coords[0].toFixed(5)}, ${coords[1].toFixed(5)}` : attrValue(attributes, 'coordinates')
+  const coordinatesStr = activeCoords
+    ? `${activeCoords[0].toFixed(5)}, ${activeCoords[1].toFixed(5)}`
+    : attrValue(attributes, 'coordinates')
   if (coordinatesStr) detailsRows.push(['Coordinates', coordinatesStr])
   if (effectiveLocation && !infoRows.some(([n]) => n === 'location')) {
     detailsRows.push(['Address', effectiveLocation])
@@ -357,222 +471,366 @@ export default function PlaceScreen({ item, resources = [], isEnriching = false,
       (resource?.name || resource?.detail || resource?.url),
   )
 
-  return (
-    <motion.div
-      className="pl-screen"
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, ease: 'easeOut' }}
-    >
-      <InteractiveMapHero
-        coords={coords}
-        placeName={item?.title || 'Place'}
-        mapLink={mapLink}
-        item={item}
-      />
+  const savedFrom = item?.savedFrom
+  const savedFromUrl = httpUrl(savedFrom?.url) || httpUrl(item?.url)
+  const canReturnToParent = Boolean(savedFrom && onBackToParent)
+  const showSavedFrom = Boolean(canReturnToParent || savedFromUrl)
+  const savedFromTitle = canReturnToParent
+    ? String(savedFrom?.title || 'The post you saved')
+    : (hostOf(savedFromUrl) || 'Original source')
+  const savedFromSub = canReturnToParent
+    ? (hostOf(savedFrom?.url) ? `Back to post · ${hostOf(savedFrom.url)}` : 'Back to saved post')
+    : 'Open the original'
 
-      <h1 className="pl-h1">{item?.title || 'Untitled place'}</h1>
-      <p className="pl-meta" style={{ color: MUTED }}>
-        {kind.label}
-        {subtitle ? ` · ${subtitle}` : ''}
-      </p>
+  const fullscreenDirectionsUrl = selectedLocation
+    ? pickDirectionsLink(
+        actions,
+        selectedLocation.coords,
+        selectedLocation.address || selectedLocation.title,
+      )
+    : directionsLink
 
-      {directionsLink && (
-        <div className="pl-actions">
-          <motion.a
-            className="pl-btn pl-btn-blue"
-            href={directionsLink}
-            target="_blank"
-            rel="noreferrer"
-            whileTap={{ scale: 0.97 }}
-            style={{ background: BLUE, textDecoration: 'none' }}
-          >
-            <SendIcon />
-            Directions
-          </motion.a>
-        </div>
-      )}
-
-      <section>
-        <h2 className="pl-lbl">Your status</h2>
-        <div className="pl-status" role="group" aria-label="Your status">
-          {PROGRESS_ORDER.map((value) => (
-            <motion.button
-              key={value}
-              type="button"
-              className={`pl-st${progress === value ? ' on' : ''}`}
-              aria-pressed={progress === value}
-              aria-label={statusLabelFor('place', value)}
-              disabled={busy || !canUpdate}
-              whileTap={{ scale: 0.96 }}
-              onClick={() => choose(value)}
-            >
-              {labels[value]}
-            </motion.button>
-          ))}
-        </div>
-      </section>
-
-      {infoRows.length > 0 && (
-        <section>
-          <h2 className="pl-lbl">Info</h2>
-          <div className="pl-grp">
-            {infoRows.map(([name, icon, value]) => {
-              const Icon = INFO_ICONS[icon]
-              const isLink = name === 'website' && /^https?:\/\//i.test(value)
-              return (
-                <div className="pl-row" key={name}>
-                  <span className="pl-ic">
-                    <Icon />
-                  </span>
-                  {isLink ? (
-                    <a className="pl-row-val" href={value} target="_blank" rel="noreferrer" style={{ color: DEEP_BLUE }}>
-                      {value}
-                    </a>
-                  ) : (
-                    <span className="pl-row-val">{value}</span>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
-
-      {(entity.synopsis || item?.summary || isEnriching) && (
-        <section>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '18px 0 8px' }}>
-            <h2 className="pl-lbl" style={{ margin: 0 }}>Synopsis</h2>
-            {onReEnrich && (
-              <button
-                type="button"
-                onClick={onReEnrich}
-                disabled={isEnriching}
-                style={{
-                  height: 38,
-                  padding: '0 16px',
-                  borderRadius: 19,
-                  border: 0,
-                  background: isEnriching ? '#D3E3FD' : '#E4EDFC',
-                  color: '#0A55C4',
-                  fontSize: 14,
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  cursor: isEnriching ? 'default' : 'pointer',
-                  opacity: isEnriching ? 0.8 : 1,
-                }}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className={isEnriching ? 'libi-spin' : ''}
-                >
-                  <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
-                </svg>
-                {isEnriching ? 'Enriching…' : 'Re-enrich'}
-              </button>
-            )}
-          </div>
-          <div className="pl-card" style={{ boxShadow: CARD_SHADOW }}>
-            {isEnriching ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '4px 0 6px' }}>
-                <div className="libi-shimmer" style={{ height: 16, width: '92%', borderRadius: 8 }} />
-                <div className="libi-shimmer" style={{ height: 16, width: '100%', borderRadius: 8 }} />
-                <div className="libi-shimmer" style={{ height: 16, width: '74%', borderRadius: 8 }} />
-              </div>
-            ) : (
-              <p className="pl-synopsis">{String(entity.synopsis || item?.summary || '')}</p>
-            )}
-          </div>
-        </section>
-      )}
-
-      {actions.length > 0 && (
-        <section>
-          <h2 className="pl-lbl">Actions</h2>
-          <div className="pl-grp">
-            {actions.map((action, index) => (
-              <a
-                className="pl-row pl-row-link"
-                key={`${action.label || 'open'}-${action.url}-${index}`}
-                href={action.url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <span className="pl-ic">
-                  <GlobeIcon />
-                </span>
-                <span className="pl-row-val" style={{ flex: 1 }}>
-                  {action.label || 'Open'}
-                </span>
-                <ArrowUpRightIcon />
-              </a>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <section>
-        <h2 className="pl-lbl">Your notes</h2>
-        <div className="pl-note" style={{ boxShadow: CARD_SHADOW }}>
-          <textarea
-            aria-label="Notes for this place"
-            placeholder="Add what you want to try here, like stalls, food or opening times…"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={commitNotes}
-            disabled={noteBusy || !canUpdate}
-            style={{ color: INK }}
+  const modalNode = (
+    <AnimatePresence>
+      {mapExpanded && discoveredLocations.length > 0 && (
+        <motion.div
+          key="pl-fullscreen-map-modal"
+          className="pl-fullscreen-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Expanded place map"
+          initial={{ opacity: 0, scale: 0.97 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.97 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            height: '100dvh',
+            zIndex: 220,
+          }}
+        >
+          <AmethystMap
+            locations={discoveredLocations}
+            selectedId={selectedLocation?.id}
+            onSelectLocation={(loc) => {
+              if (loc?.id != null) setSelectedLocationId(loc.id)
+            }}
+            initialStyle="liberty"
+            showControls={true}
+            showRecenter={true}
+            showStyleSwitcher={true}
+            showPreviewSheet={false}
           />
-        </div>
-      </section>
 
-      {(detailsRows.length > 0 || matchedResources.length > 0) && (
-        <section>
-          <h2 className="pl-lbl">Details</h2>
-          <div className="pl-grp">
-            {detailsRows.map(([label, value]) => (
-              <div className="pl-kv" key={label}>
-                <span style={{ color: MUTED }}>{label}</span>
-                <span style={{ fontWeight: 600, color: INK, textAlign: 'right' }}>{value}</span>
+          <button
+            type="button"
+            className="amethyst-map-btn pl-fullscreen-close"
+            aria-label="Close map"
+            title="Close map"
+            onClick={() => setMapExpanded(false)}
+          >
+            <CloseIcon size={18} />
+          </button>
+
+          {selectedLocation && (
+            <div className="pl-map-card pl-glass pl-fullscreen-card">
+              <div className="pl-map-thumb" style={{ background: '#E4EDFC', color: '#0A55C4' }}>
+                <ShopIcon size={24} />
               </div>
+              <div className="pl-map-body">
+                <span className="pl-map-name">{selectedLocation.title}</span>
+                <span className="pl-map-sub">
+                  {selectedLocation.address ||
+                    `${selectedLocation.coords[0].toFixed(4)}, ${selectedLocation.coords[1].toFixed(4)}`}
+                  {discoveredLocations.length > 1
+                    ? ` · ${discoveredLocations.findIndex((l) => l.id === selectedLocation.id) + 1}/${discoveredLocations.length}`
+                    : ''}
+                </span>
+              </div>
+              {fullscreenDirectionsUrl && (
+                <motion.button
+                  type="button"
+                  className="pl-map-dir"
+                  whileTap={{ scale: 0.95 }}
+                  style={{ background: BLUE, border: 0, cursor: 'pointer' }}
+                  onClick={() => handleOpenLink(fullscreenDirectionsUrl)}
+                >
+                  Directions
+                </motion.button>
+              )}
+            </div>
+          )}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+
+  return (
+    <>
+      <motion.div
+        className="pl-screen"
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.28, ease: 'easeOut' }}
+      >
+        <InteractiveMapHero
+          locations={discoveredLocations}
+          selectedId={selectedLocation?.id}
+          onSelectLocation={(loc) => {
+            if (loc?.id != null) setSelectedLocationId(loc.id)
+          }}
+          onExpand={() => setMapExpanded(true)}
+          mapLink={mapLink}
+          onOpenLink={handleOpenLink}
+          placeName={item?.title || 'Untitled place'}
+          subtitle={subtitle}
+          locationText={effectiveLocation}
+        />
+
+        <h1 className="pl-h1">{item?.title || 'Untitled place'}</h1>
+        <p className="pl-meta" style={{ color: MUTED }}>
+          {kind.label}
+          {subtitle ? ` · ${subtitle}` : ''}
+        </p>
+
+        {directionsLink && (
+          <div className="pl-actions">
+            <motion.button
+              type="button"
+              className="pl-btn pl-btn-blue"
+              whileTap={{ scale: 0.97 }}
+              onClick={() => handleOpenLink(directionsLink)}
+              style={{ background: BLUE }}
+            >
+              <SendIcon />
+              Directions
+            </motion.button>
+          </div>
+        )}
+
+        <section>
+          <h2 className="pl-lbl">Your status</h2>
+          <div className="pl-status" role="group" aria-label="Your status">
+            {PROGRESS_ORDER.map((value) => (
+              <motion.button
+                key={value}
+                type="button"
+                className={`pl-st${progress === value ? ' on' : ''}`}
+                aria-pressed={progress === value}
+                aria-label={statusLabelFor('place', value)}
+                disabled={busy || !canUpdate}
+                whileTap={{ scale: 0.96 }}
+                onClick={() => choose(value)}
+              >
+                {labels[value]}
+              </motion.button>
             ))}
-            {matchedResources.map((resource, index) => {
-              const Icon = FOOD_TYPES.includes(String(resource?.type || '').toLowerCase()) ? UtensilsIcon : PinIcon
-              const href = httpUrl(resource?.url)
-              const content = (
-                <>
-                  <span className="pl-ic pl-ic-lg">
-                    <Icon />
-                  </span>
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    {resource?.name && <span className="pl-res-name">{String(resource.name)}</span>}
-                    {resource?.detail && <span className="pl-res-detail">{String(resource.detail)}</span>}
-                  </span>
-                  {href && <ArrowUpRightIcon />}
-                </>
-              )
-              return href ? (
-                <a className="pl-row pl-row-link" key={`res-${index}`} href={href} target="_blank" rel="noreferrer">
-                  {content}
-                </a>
-              ) : (
-                <div className="pl-row" key={`res-${index}`}>
-                  {content}
-                </div>
-              )
-            })}
           </div>
         </section>
-      )}
-    </motion.div>
+
+        {infoRows.length > 0 && (
+          <section>
+            <h2 className="pl-lbl">Info</h2>
+            <div className="pl-grp">
+              {infoRows.map(([name, icon, value]) => {
+                const Icon = INFO_ICONS[icon]
+                const linkUrl = name === 'website' ? httpUrl(value) : ''
+                return (
+                  <div className="pl-row" key={name}>
+                    <span className="pl-ic">
+                      <Icon />
+                    </span>
+                    {linkUrl ? (
+                      <button
+                        type="button"
+                        className="pl-row-val pl-row-btn"
+                        onClick={() => handleOpenLink(linkUrl)}
+                        style={{ color: DEEP_BLUE }}
+                      >
+                        {value}
+                      </button>
+                    ) : (
+                      <span className="pl-row-val">{value}</span>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )}
+
+        {(entity.synopsis || item?.summary || isEnriching) && (
+          <section>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '18px 0 8px' }}>
+              <h2 className="pl-lbl" style={{ margin: 0 }}>Synopsis</h2>
+              {onReEnrich && (
+                <button
+                  type="button"
+                  onClick={onReEnrich}
+                  disabled={isEnriching}
+                  style={{
+                    height: 38,
+                    padding: '0 16px',
+                    borderRadius: 19,
+                    border: 0,
+                    background: isEnriching ? '#D3E3FD' : '#E4EDFC',
+                    color: '#0A55C4',
+                    fontSize: 14,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    cursor: isEnriching ? 'default' : 'pointer',
+                    opacity: isEnriching ? 0.8 : 1,
+                  }}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className={isEnriching ? 'libi-spin' : ''}
+                  >
+                    <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
+                  </svg>
+                  {isEnriching ? 'Enriching…' : 'Re-enrich'}
+                </button>
+              )}
+            </div>
+            <div className="pl-card" style={{ boxShadow: CARD_SHADOW }}>
+              {isEnriching ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '4px 0 6px' }}>
+                  <div className="libi-shimmer" style={{ height: 16, width: '92%', borderRadius: 8 }} />
+                  <div className="libi-shimmer" style={{ height: 16, width: '100%', borderRadius: 8 }} />
+                  <div className="libi-shimmer" style={{ height: 16, width: '74%', borderRadius: 8 }} />
+                </div>
+              ) : (
+                <p className="pl-synopsis">{String(entity.synopsis || item?.summary || '')}</p>
+              )}
+            </div>
+          </section>
+        )}
+
+        {actions.length > 0 && (
+          <section>
+            <h2 className="pl-lbl">Actions</h2>
+            <div className="pl-grp">
+              {actions.map((action, index) => (
+                <button
+                  type="button"
+                  className="pl-row pl-row-link pl-row-btn"
+                  key={`${action.label || 'open'}-${action.url}-${index}`}
+                  onClick={() => handleOpenLink(action.url)}
+                >
+                  <span className="pl-ic">
+                    <GlobeIcon />
+                  </span>
+                  <span className="pl-row-val" style={{ flex: 1 }}>
+                    {action.label || 'Open'}
+                  </span>
+                  <ArrowUpRightIcon />
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section>
+          <h2 className="pl-lbl">Your notes</h2>
+          <div className="pl-note" style={{ boxShadow: CARD_SHADOW }}>
+            <textarea
+              aria-label="Notes for this place"
+              placeholder="Add what you want to try here, like stalls, food or opening times…"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onBlur={commitNotes}
+              disabled={noteBusy || !canUpdate}
+              style={{ color: INK }}
+            />
+          </div>
+        </section>
+
+        {(detailsRows.length > 0 || matchedResources.length > 0) && (
+          <section>
+            <h2 className="pl-lbl">Details</h2>
+            <div className="pl-grp">
+              {detailsRows.map(([label, value]) => (
+                <div className="pl-kv" key={label}>
+                  <span style={{ color: MUTED }}>{label}</span>
+                  <span style={{ fontWeight: 600, color: INK, textAlign: 'right' }}>{value}</span>
+                </div>
+              ))}
+              {matchedResources.map((resource, index) => {
+                const Icon = FOOD_TYPES.includes(String(resource?.type || '').toLowerCase()) ? UtensilsIcon : PinIcon
+                const href = httpUrl(resource?.url)
+                const content = (
+                  <>
+                    <span className="pl-ic pl-ic-lg">
+                      <Icon />
+                    </span>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      {resource?.name && <span className="pl-res-name">{String(resource.name)}</span>}
+                      {resource?.detail && <span className="pl-res-detail">{String(resource.detail)}</span>}
+                    </span>
+                    {href && <ArrowUpRightIcon />}
+                  </>
+                )
+                return href ? (
+                  <button
+                    type="button"
+                    className="pl-row pl-row-link pl-row-btn"
+                    key={`res-${index}`}
+                    onClick={() => handleOpenLink(href)}
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <div className="pl-row" key={`res-${index}`}>
+                    {content}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )}
+
+        {showSavedFrom && (
+          <section>
+            <h2 className="pl-lbl">Saved from</h2>
+            <motion.button
+              type="button"
+              className="pl-card pl-saved-from-card"
+              whileTap={{ scale: 0.985 }}
+              style={{ boxShadow: CARD_SHADOW }}
+              onClick={() => {
+                if (canReturnToParent) {
+                  onBackToParent()
+                } else if (savedFromUrl) {
+                  handleOpenLink(savedFromUrl)
+                }
+              }}
+            >
+              <span className="pl-saved-from-ic">
+                <LinkIcon size={20} width={2} />
+              </span>
+              <span className="pl-saved-from-body">
+                <span className="pl-saved-from-title">{savedFromTitle}</span>
+                <span className="pl-saved-from-sub">{savedFromSub}</span>
+              </span>
+              <span className="pl-saved-from-arrow">
+                <ChevronRightIcon />
+              </span>
+            </motion.button>
+          </section>
+        )}
+      </motion.div>
+
+      {typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode}
+    </>
   )
 }
