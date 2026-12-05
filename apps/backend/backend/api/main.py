@@ -8859,6 +8859,8 @@ class LibraryBody(BaseModel):
     collection: str | None = None
     collection_id: int | None = None
     tags: list[str] | None = None
+    entity: dict | None = None
+    thumbnail_url: str | None = None
     fast: bool = False
     force: bool = False
 
@@ -9634,6 +9636,7 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
             "remind_action": body.remind_action,
             "private_notes": body.private_notes,
             "checklist": json.dumps(body.checklist) if body.checklist else None,
+            "entity": json.dumps(body.entity) if body.entity else None,
         }.items()
         if value is not None
     }
@@ -9649,6 +9652,11 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                 service.store.bulk_tag([item_id], body.tags)
             except Exception as exc:
                 log.warning("library tags not applied: %s", exc)
+        if body.thumbnail_url and isinstance(body.thumbnail_url, str) and body.thumbnail_url.startswith(("http://", "https://")):
+            try:
+                await service._save_thumb(item_id, body.thumbnail_url)
+            except Exception as exc:
+                log.debug("library thumbnail_url save skipped: %s", exc)
         if body.collection_id:
             try:
                 service.store.add_list_member(body.collection_id, item_id=item_id)
@@ -9966,8 +9974,16 @@ def update_library_item(
             extra_data_dict = json.loads(row["extra_data"])
         except Exception:
             pass
+    explicit_title_edited = isinstance(body.extra_data, dict) and "title_edited" in body.extra_data
     if "extra_data" in fields and isinstance(fields["extra_data"], dict):
         extra_data_dict.update(fields.pop("extra_data"))
+    if (
+        "title" in fields
+        and isinstance(fields["title"], str)
+        and fields["title"].strip()
+        and not explicit_title_edited
+    ):
+        extra_data_dict["title_edited"] = True
     for meta_key in ("key_points", "items", "layout_type", "takeaways"):
         if meta_key in fields:
             val = fields.pop(meta_key)
@@ -10480,9 +10496,10 @@ async def enrich_library_item(
 
     provider = body.get("provider") if isinstance(body, dict) else None
     model = body.get("model") if isinstance(body, dict) else None
+    force = bool(body.get("force", True)) if isinstance(body, dict) else True
 
     try:
-        res = await LibraryService().enrich(item_id, provider=provider, model=model)
+        res = await LibraryService().enrich(item_id, provider=provider, model=model, force=force)
         if res and not res.get("summary") and res.get("enrichment_note"):
             note = str(res["enrichment_note"])
             if any(k in note.lower() for k in ("deadline", "timed out", "timeout", "503", "504")):
@@ -10499,20 +10516,23 @@ async def enrich_library_item(
 
 
 @app.api_route("/api/library/{item_id}/thumbnail", methods=["GET", "HEAD"])
-async def library_thumbnail(item_id: int) -> FileResponse:
+async def library_thumbnail(item_id: int, size: str = "card", full: bool = False) -> FileResponse:
     """The still, by id. The browser is never handed a filesystem path."""
+    import mimetypes
     from backend.library.service import LibraryService
     from backend.library.store import LibraryStore, opt_thumbnail_path, thumbnail_path
 
     cache_headers = {"Cache-Control": "public, max-age=604800, stale-while-revalidate=86400"}
+    want_full = full or str(size or "").strip().lower() in ("full", "original", "raw")
     opt_cand = opt_thumbnail_path(item_id)
-    if opt_cand.is_file():
-        return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
 
     store = LibraryStore()
-    row = store.get(item_id)
-    if row is None:
+    raw_row = store.get(item_id)
+    if raw_row is None:
+        if not want_full and opt_cand.is_file():
+            return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
         raise HTTPException(404, f"no library item {item_id}")
+    row = dict(raw_row)
 
     path = None
     if row["thumbnail_path"]:
@@ -10544,21 +10564,29 @@ async def library_thumbnail(item_id: int) -> FileResponse:
             if cache_thumb.is_file():
                 path = cache_thumb
 
+    if not want_full and opt_cand.is_file():
+        if not path or not path.is_file() or opt_cand.stat().st_mtime >= path.stat().st_mtime:
+            return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
+
     # If missing or not yet downloaded, try on-demand fetch once with a short timeout
     if not path and not any(d in (row.get("url") or "") for d in ("drive.google.com", "127.0.0.1", "localhost")):
         service = LibraryService(store)
         try:
             fetched = await asyncio.wait_for(service.fetch_thumbnail_for_item(item_id), timeout=4.0)
             if fetched:
-                row = store.get(item_id)
-                if row and row["thumbnail_path"]:
-                    p = Path(row["thumbnail_path"])
-                    if p.is_file():
-                        path = p
+                refreshed_row = store.get(item_id)
+                if refreshed_row:
+                    row = dict(refreshed_row)
+                    if row.get("thumbnail_path"):
+                        p = Path(row["thumbnail_path"])
+                        if p.is_file():
+                            path = p
         except Exception:
             pass
 
     if not path or not path.is_file():
+        if not want_full and opt_cand.is_file():
+            return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
         if row and row.get("thumbnail_url") and isinstance(row["thumbnail_url"], str) and row["thumbnail_url"].startswith("http"):
             from fastapi.responses import RedirectResponse
             return RedirectResponse(row["thumbnail_url"], status_code=307)
@@ -10588,7 +10616,11 @@ async def library_thumbnail(item_id: int) -> FileResponse:
                 return RedirectResponse(f"https://img.youtube.com/vi/{m.group(1)}/hqdefault.jpg", status_code=307)
         raise HTTPException(404, "there is no thumbnail for that item")
 
-    # Compress and cache on the fly
+    if want_full:
+        mime, _ = mimetypes.guess_type(str(path))
+        return FileResponse(path, media_type=mime or "image/jpeg", headers=cache_headers)
+
+    # Compress and cache card thumbnail on the fly
     try:
         from PIL import Image
         with Image.open(path) as img:
@@ -10604,7 +10636,6 @@ async def library_thumbnail(item_id: int) -> FileResponse:
             img.save(opt_cand, 'JPEG', quality=84, optimize=True)
             return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
     except Exception:
-        import mimetypes
         mime, _ = mimetypes.guess_type(str(path))
         return FileResponse(path, media_type=mime or "image/jpeg", headers=cache_headers)
 

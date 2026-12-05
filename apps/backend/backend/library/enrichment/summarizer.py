@@ -21,20 +21,40 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from typing import Any
 
 from backend.library.enrichment.grounding import filter_grounded_entities
 from backend.library.enrichment.overview_block import (
     build_overview_block,
     detect_overview_block_type,
+    normalize_catalog_kind,
     render_overview_block_markdown,
 )
 from backend.library.providers.cache import ProviderCache
 
 log = logging.getLogger(__name__)
 
-MAX_INPUT_CHARS = 6_000
-SUMMARIZER_TIMEOUT = 12.0
+MAX_INPUT_CHARS = 16_000
+SUMMARIZER_TIMEOUT = 30.0
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _clean_suggested_title(raw_title: object, source_text: str) -> str | None:
+    """Sanitize LLM-generated headline: strip whitespace/quotes, drop CJK hallucinations, cap at 120 chars."""
+    if not isinstance(raw_title, str):
+        return None
+    cleaned = re.sub(r"\s+", " ", raw_title).strip().strip('"\'')
+    if not cleaned:
+        return None
+    if cleaned.lower().startswith(("http://", "https://")) and " " not in cleaned:
+        return None
+    source_has_cjk = bool(_CJK_RE.search(source_text or ""))
+    if not source_has_cjk and len(_CJK_RE.findall(cleaned)) >= 3:
+        return None
+    if len(cleaned) > 120:
+        cleaned = cleaned[:119].rstrip() + "…"
+    return cleaned
 
 STRUCTURED_SYSTEM_PROMPT = """\
 You are an expert knowledge curator analyzing saved content.
@@ -42,19 +62,28 @@ Your outputs must be strictly grounded in the provided source text.
 NEVER invent entities, names, ingredients, or places not mentioned in the source.
 
 Rules:
+- language: ALWAYS write your entire JSON response ("title", "summary", "tags", "entities", "overview_block") in ENGLISH, unless the source text is clearly written in another language. NEVER hallucinate Chinese characters for English, music-only, or sparse inputs.
+- title: Write a concise 5-9 word informative headline describing the topic or entity (no @handle prefix, no raw URL).
 - summary: Write a high-quality, comprehensive, and engaging narrative synthesis (3-5 rich, detailed sentences or 1-2 informative paragraphs). Fully explain the core topic, the background, what happens or what is discussed, key insights, and context. Do NOT write a 1-sentence or overly concise blurb. Do NOT copy-paste the raw tweet, title, or post verbatim. Never start with meta-phrases like "The tweet announces" or "In this video". State the facts, insights, and concepts directly as established knowledge.
-- overview_block: Must extract structured details from the text. For general topics, tech, software, tools, humor, or posts, provide 3-5 distinct, concrete, high-information bullet points in `takeaways`. Each takeaway must be an informative point (metrics, core features, key steps, comedic premise, or capabilities).
+- overview_block: Must extract structured details from the text.
+  * When the text recommends or ranks 2 or more discrete, external catalogable works (movies, books, games, products, or places — e.g. "Top 10 Sci-Fi Movies", "5 Must-Read Books", "7 Best Desk Gadgets"), set `overview_block.type = "entity_checklist"` with `list_title`, `list_kind`, and `items` (every single enumerated work, never truncated).
+  * NEVER use `entity_checklist` for bug lists, app fixes ("10 things to fix"), engineering tasks, habits, advice, or tutorials — use `steps` or `takeaways` instead.
+  * For general topics, tech, software, tools, humor, or posts, provide 3-5 distinct, concrete, high-information bullet points in `takeaways`. Each takeaway must be an informative point (metrics, core features, key steps, comedic premise, or capabilities).
 
 Respond with valid JSON only, using this schema:
 {
+  "title": "Concise 5-9 word informative headline describing the topic or entity (no @handle prefix)",
   "summary": "3-5 rich, detailed, informative sentences synthesizing the core topic, insights, and context.",
   "category": "movie|travel|food|tool|book|music|general",
   "tags": ["3-5 lowercase relevant tags"],
   "entities": [
-    {"name": "Exact Name Mentioned in Text", "type": "movie|game|book|place|tool|app|music|website"}
+    {"name": "Exact Name Mentioned in Text", "type": "movie|game|book|place|tool|app|music|website|product"}
   ],
   "overview_block": {
-    "type": "ingredients_and_steps|places_and_tips|pros_and_cons|steps|takeaways",
+    "type": "entity_checklist|ingredients_and_steps|places_and_tips|pros_and_cons|steps|takeaways",
+    "list_title": "Optional roundup heading",
+    "list_kind": "movie|book|game|product|place",
+    "items": [{"title": "Exact Name Mentioned in Text", "kind": "movie|book|game|product|place", "subtitle": "creator or year if mentioned", "note": "brief context from text"}],
     "ingredients": [{"name": "ingredient", "amount": "e.g. 2 cups"}],
     "steps": [{"step": 1, "instruction": "instruction step"}],
     "places": [{"name": "place name", "location": "city or area"}],
@@ -103,6 +132,7 @@ class LibrarySummarizer:
         client=None,
         provider: str | None = None,
         model: str | None = None,
+        bypass_cache: bool = False,
     ) -> dict[str, Any]:
         """Summarize content with strict grounding and zero-failure fallback."""
         source_body = (text or "").strip()
@@ -111,9 +141,9 @@ class LibrarySummarizer:
 
         # 1. Check cache
         cache_key = hashlib.sha256(
-            f"{title}:{source_body[:4000]}:{model or 'default'}".encode("utf-8")
+            f"v4-title:{title}:{source_body[:4000]}:{model or 'default'}".encode("utf-8")
         ).hexdigest()
-        cached = self.cache.get("summarizer", cache_key)
+        cached = None if bypass_cache else self.cache.get("summarizer", cache_key)
         if cached:
             return cached
 
@@ -162,7 +192,7 @@ class LibrarySummarizer:
                     ]
                     retry_resp = await asyncio.wait_for(
                         active_client.complete(retry_messages, tools=None),
-                        timeout=5.0,
+                        timeout=15.0,
                     )
                     parsed = self._parse_json_response(getattr(retry_resp, "text", ""))
 
@@ -178,7 +208,53 @@ class LibrarySummarizer:
             # 6. Build normalized overview block
             raw_block = parsed.get("overview_block") or {}
             block_type = raw_block.get("type") or detect_overview_block_type(kind, parsed.get("category") or category, source_body, title)
-            overview_block = build_overview_block(block_type, raw_block, source_attribution=text_source or "source")
+            overview_block = build_overview_block(
+                block_type,
+                raw_block,
+                source_attribution=text_source or "source",
+                source_text=source_body,
+            )
+
+            # Recover catalogable roundups if LLM emitted empty non-checklist block
+            # (e.g. {"type": "steps", "steps": []}) alongside >=2 catalog entities.
+            _block_has_entries = any(
+                isinstance(overview_block.get(k), list) and len(overview_block.get(k) or []) > 0
+                for k in ("items", "steps", "places", "ingredients", "pros", "cons", "takeaways", "tools")
+            )
+            if overview_block.get("type") != "entity_checklist" and not _block_has_entries and grounded_entities:
+                from collections import Counter
+
+                catalog_hits: list[tuple[str, dict[str, Any]]] = []
+                for ent in grounded_entities:
+                    if not isinstance(ent, dict) or not (ent.get("name") or "").strip():
+                        continue
+                    c_kind = normalize_catalog_kind(ent.get("type"))
+                    if c_kind:
+                        catalog_hits.append((c_kind, ent))
+                if len(catalog_hits) >= 2:
+                    dominant_kind, dominant_count = Counter(k for k, _ in catalog_hits).most_common(1)[0]
+                    if dominant_count >= 2:
+                        recovered_raw = {
+                            "type": "entity_checklist",
+                            "list_kind": dominant_kind,
+                            "list_title": raw_block.get("list_title") or raw_block.get("title") or title,
+                            "items": [
+                                {
+                                    "title": ent["name"].strip(),
+                                    "kind": c_kind,
+                                    "note": ent.get("note") or ent.get("detail") or "",
+                                }
+                                for c_kind, ent in catalog_hits
+                            ],
+                        }
+                        candidate_block = build_overview_block(
+                            "entity_checklist",
+                            recovered_raw,
+                            source_attribution=text_source or "source",
+                            source_text=source_body,
+                        )
+                        if len(candidate_block.get("items") or []) >= 2:
+                            overview_block = candidate_block
 
             # 7. Format clean summary narrative with overview section
             summary_narrative = (parsed.get("summary") or "").strip()
@@ -190,14 +266,28 @@ class LibrarySummarizer:
             else:
                 full_summary = summary_narrative
 
+            suggested_title = _clean_suggested_title(parsed.get("title"), source_body)
+
             result = {
+                "suggested_title": suggested_title,
                 "summary": full_summary,
                 "executive_summary": summary_narrative,
                 "category": parsed.get("category") or category,
                 "tags": parsed.get("tags") or [],
                 "entities": grounded_entities,
                 "overview_block": overview_block,
-                "takeaways": overview_block.get("takeaways") or [ing["name"] for ing in overview_block.get("ingredients", [])] or overview_block.get("tips") or overview_block.get("pros") or [],
+                "takeaways": (
+                    overview_block.get("takeaways")
+                    or [
+                        f"{it['title']} — {it['note']}" if it.get("note") else it["title"]
+                        for it in overview_block.get("items", [])
+                        if it.get("title")
+                    ]
+                    or [ing["name"] for ing in overview_block.get("ingredients", [])]
+                    or overview_block.get("tips")
+                    or overview_block.get("pros")
+                    or []
+                ),
                 "provider": provider,
                 "model": model,
                 "grounded": True,
@@ -208,9 +298,10 @@ class LibrarySummarizer:
             return result
 
         except Exception as exc:
-            log.warning("summarization model call failed: %s; using deterministic fallback", exc)
+            err_msg = f"{type(exc).__name__}: {exc}".strip(": ")
+            log.warning("summarization model call failed: %s; using deterministic fallback", err_msg)
             fallback = self._build_extractive_fallback(title, source_body, kind, category)
-            fallback["note"] = f"model fallback: {exc}"
+            fallback["note"] = f"model fallback: {err_msg}"
             return fallback
 
     def _resolve_client(self, provider: str | None, model: str | None):
@@ -234,7 +325,6 @@ class LibrarySummarizer:
         if not body:
             return None
         if body.startswith("```"):
-            import re
             body = re.sub(r"^```[a-z]*\s*", "", body)
             body = re.sub(r"\s*```$", "", body)
         if not body.startswith("{"):
@@ -253,6 +343,7 @@ class LibrarySummarizer:
     def _build_empty_fallback(self, reason: str) -> dict[str, Any]:
         """Return clean empty state."""
         return {
+            "suggested_title": None,
             "summary": "",
             "executive_summary": "",
             "category": "general",
@@ -279,6 +370,7 @@ class LibrarySummarizer:
         overview_block = build_overview_block(block_type, {}, source_attribution="content")
 
         return {
+            "suggested_title": None,
             "summary": summary_text,
             "executive_summary": summary_text,
             "category": category,

@@ -65,6 +65,96 @@ _SWEEP_ATTEMPTS: dict[int, float] = {}
 #: article, and indexing it would pollute the index with a page nobody read.
 MIN_INDEXABLE_CHARS = 200
 
+_GENERIC_EXACT_TITLES = frozenset({
+    "instagram",
+    "reel",
+    "an instagram post",
+    "instagram reel",
+    "saved link",
+    "x post",
+    "twitter post",
+    "reddit post",
+    "threads post",
+    "tiktok video",
+    "youtube video",
+    "pinterest pin",
+    "x",
+    "twitter",
+    "reddit",
+    "tiktok",
+    "youtube",
+    "threads",
+    "pinterest",
+    "post",
+    "untitled",
+})
+
+_GENERIC_TITLE_PREFIXES = (
+    "post by ",
+    "video by ",
+    "thread by ",
+    "instagram reel ",
+    "instagram reel (",
+    "post on ",
+    "reddit post in r/",
+    "http://",
+    "https://",
+)
+
+_COMMON_DOMAIN_TLDS = frozenset({
+    "com", "org", "net", "io", "dev", "co", "me", "app", "ai",
+    "ly", "it", "tv", "fm", "gg", "xyz", "edu", "gov",
+    "uk", "de", "fr", "jp", "ca", "au", "in",
+})
+
+_SOCIAL_DOMAINS = (
+    "instagram.com",
+    "instagr.am",
+    "x.com",
+    "twitter.com",
+    "t.co",
+    "reddit.com",
+    "redd.it",
+    "tiktok.com",
+    "youtube.com",
+    "youtu.be",
+    "threads.net",
+    "threads.com",
+    "pinterest.com",
+    "pin.it",
+)
+
+
+def is_generic_social_or_url_title(title: str, url: str = "") -> bool:
+    """Return True when title is a placeholder, social handle/prefix, bare URL/domain, or truncated slice."""
+    t = (title or "").strip()
+    if not t:
+        return True
+    lower = t.lower()
+    clean_url = (url or "").strip()
+    if clean_url and (t == clean_url or lower == clean_url.lower()):
+        return True
+    if lower in _GENERIC_EXACT_TITLES:
+        return True
+    if lower.startswith(_GENERIC_TITLE_PREFIXES):
+        return True
+    if re.match(r"^@[a-z0-9_.-]+(?:\s*:|\s+on\s+x\b|\s*$)", lower):
+        return True
+    if "t.co/" in lower or "instagram.com" in lower:
+        return True
+    if any(f"{dom}/" in lower for dom in _SOCIAL_DOMAINS):
+        return True
+    if " " not in lower:
+        domain_m = re.match(r"^(?:www\.|m\.|old\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:/\S*)?$", lower)
+        if domain_m:
+            host = domain_m.group(1)
+            tld = host.rsplit(".", 1)[-1]
+            if "/" in lower or host in _SOCIAL_DOMAINS or tld in _COMMON_DOMAIN_TLDS:
+                return True
+    if t.endswith("…") or t.endswith("..."):
+        return True
+    return False
+
 _KIND_BY_HOST = {
     "youtube.com": "video",
     "www.youtube.com": "video",
@@ -2601,26 +2691,32 @@ class LibraryService:
                 is_roundup and prev_entity_title and existing_lower == prev_entity_title
             )
             is_generic_title = (
-                not existing_title
+                is_generic_social_or_url_title(existing_title, row.get("url") or "")
                 or is_hijacked_roundup_title
-                or existing_lower in ("instagram", "reel", "an instagram post", "instagram reel", "saved link")
-                or existing_lower.startswith(("post by ", "video by ", "instagram reel ", "instagram reel (", "post on ", "http://", "https://"))
-                or "instagram.com" in existing_lower
-                or existing_title == (row.get("url") or "")
                 or (not _source_has_cjk and len(_cjk_re.findall(existing_title)) >= 3)
             )
             if is_generic_title and not extra_dict.get("title_edited"):
-                entity_title = None
-                if is_roundup:
-                    roundup_title = (active_overview_block.get("list_title") or "").strip()
-                    if roundup_title:
-                        entity_title = roundup_title
-                elif result and isinstance(getattr(result, "entity", None), dict):
-                    cand = (result.entity.get("title") or "").strip()
-                    if cand and (_source_has_cjk or len(_cjk_re.findall(cand)) < 3):
-                        entity_title = cand
-                if entity_title:
-                    update_fields["title"] = entity_title
+                chosen_title = None
+                cand_suggested = (sum_res.get("suggested_title") or "").strip() if isinstance(sum_res, dict) else ""
+                if (
+                    cand_suggested
+                    and (_source_has_cjk or len(_cjk_re.findall(cand_suggested)) < 3)
+                    and not is_generic_social_or_url_title(cand_suggested, row.get("url") or "")
+                ):
+                    chosen_title = cand_suggested
+
+                if not chosen_title:
+                    if is_roundup:
+                        roundup_title = (active_overview_block.get("list_title") or "").strip()
+                        if roundup_title:
+                            chosen_title = roundup_title
+                    elif result and isinstance(getattr(result, "entity", None), dict):
+                        cand = (result.entity.get("title") or "").strip()
+                        if cand and (_source_has_cjk or len(_cjk_re.findall(cand)) < 3):
+                            chosen_title = cand
+
+                if chosen_title:
+                    update_fields["title"] = chosen_title
                 elif clean_summary:
                     first_sentence = re.split(r"(?<=[.!?])\s+|\n", clean_summary.strip(), maxsplit=1)[0].strip()
                     first_sentence = re.sub(r"\s+", " ", first_sentence).rstrip(".,;:")
@@ -2630,8 +2726,10 @@ class LibraryService:
                         update_fields["title"] = first_sentence[:80].rstrip() + "…"
             elif row.get("title") and (
                 not update_fields.get("title")
-                or "instagram.com" in (update_fields.get("title") or "").lower()
-                or update_fields.get("title") in ("Instagram", "reel", row.get("url"))
+                or (
+                    not extra_dict.get("title_edited")
+                    and is_generic_social_or_url_title(update_fields.get("title") or "", row.get("url") or "")
+                )
             ):
                 update_fields["title"] = row["title"]
             # Authoritative Provider Registry enrichment for all structured media types
@@ -2654,6 +2752,7 @@ class LibraryService:
                         break
 
             base_entity = {} if is_roundup else (dict(result.entity) if (result and getattr(result, "entity", None)) else {})
+            provider_matched = False
             if is_roundup:
                 update_fields["entity"] = None
             elif target_kind:
@@ -2718,6 +2817,7 @@ class LibraryService:
                                     p_res = await reg.lookup(target_kind, str(chosen_id))
 
                     if p_res and p_res.get("fields"):
+                        provider_matched = True
                         f_map = {}
                         for k, f_val in p_res["fields"].items():
                             f_map[k] = f_val.get("value") if isinstance(f_val, dict) else f_val
@@ -2790,13 +2890,22 @@ class LibraryService:
                 if base_entity.get("title"):
                     cur_title = (row.get("title") or "").strip()
                     is_social_or_generic = (
-                        not cur_title
-                        or cur_title in ("Instagram", "YouTube", "TikTok", "Reddit", "Twitter", "X", row.get("url"))
-                        or "instagram.com" in cur_title.lower()
+                        is_generic_social_or_url_title(cur_title, row.get("url") or "")
                         or len(cur_title) > 40
                         or any(w in cur_title.lower() for w in ("funniest", "scene", "scenes", "clip", "pov", "wait for it", "watch till", "crazy", "unbelievable", "reel", "post"))
                     )
-                    if (is_social_or_generic or target_kind in ("movie", "book", "game", "recipe")) and not extra_dict.get("title_edited"):
+                    already_improved_title = (
+                        bool(update_fields.get("title"))
+                        and update_fields["title"] != row.get("title")
+                        and not is_generic_social_or_url_title(update_fields["title"], row.get("url") or "")
+                    )
+                    if (
+                        not extra_dict.get("title_edited")
+                        and (
+                            (provider_matched and target_kind in ("movie", "book", "game", "recipe"))
+                            or (not already_improved_title and (is_social_or_generic or target_kind in ("movie", "book", "game", "recipe")))
+                        )
+                    ):
                         update_fields["title"] = base_entity["title"]
 
             self.store.update(item_id, **update_fields)
