@@ -53,7 +53,8 @@ def _clean_suggested_title(raw_title: object, source_text: str) -> str | None:
     if not source_has_cjk and len(_CJK_RE.findall(cleaned)) >= 3:
         return None
     if len(cleaned) > 120:
-        cleaned = cleaned[:119].rstrip() + "…"
+        word_cut = cleaned[:120].rsplit(" ", 1)[0].rstrip(".,;:-— ")
+        cleaned = word_cut if len(word_cut) >= 40 else cleaned[:120].rstrip()
     return cleaned
 
 STRUCTURED_SYSTEM_PROMPT = """\

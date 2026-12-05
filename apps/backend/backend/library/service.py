@@ -2695,13 +2695,19 @@ class LibraryService:
                 or is_hijacked_roundup_title
                 or (not _source_has_cjk and len(_cjk_re.findall(existing_title)) >= 3)
             )
+            used_chosen_title = False
             if is_generic_title and not extra_dict.get("title_edited"):
                 chosen_title = None
                 cand_suggested = (sum_res.get("suggested_title") or "").strip() if isinstance(sum_res, dict) else ""
+                cand_check = (
+                    cand_suggested.rstrip("…").rstrip()
+                    if len(cand_suggested.split()) >= 2
+                    else cand_suggested
+                )
                 if (
                     cand_suggested
                     and (_source_has_cjk or len(_cjk_re.findall(cand_suggested)) < 3)
-                    and not is_generic_social_or_url_title(cand_suggested, row.get("url") or "")
+                    and not is_generic_social_or_url_title(cand_check, row.get("url") or "")
                 ):
                     chosen_title = cand_suggested
 
@@ -2717,6 +2723,7 @@ class LibraryService:
 
                 if chosen_title:
                     update_fields["title"] = chosen_title
+                    used_chosen_title = True
                 elif clean_summary:
                     first_sentence = re.split(r"(?<=[.!?])\s+|\n", clean_summary.strip(), maxsplit=1)[0].strip()
                     first_sentence = re.sub(r"\s+", " ", first_sentence).rstrip(".,;:")
@@ -2724,13 +2731,7 @@ class LibraryService:
                         update_fields["title"] = first_sentence
                     elif len(first_sentence) > 84:
                         update_fields["title"] = first_sentence[:80].rstrip() + "…"
-            elif row.get("title") and (
-                not update_fields.get("title")
-                or (
-                    not extra_dict.get("title_edited")
-                    and is_generic_social_or_url_title(update_fields.get("title") or "", row.get("url") or "")
-                )
-            ):
+            elif row.get("title"):
                 update_fields["title"] = row["title"]
             # Authoritative Provider Registry enrichment for all structured media types
             # (movie, game, book, podcast, recipe, product, place, app)
@@ -2895,9 +2896,9 @@ class LibraryService:
                         or any(w in cur_title.lower() for w in ("funniest", "scene", "scenes", "clip", "pov", "wait for it", "watch till", "crazy", "unbelievable", "reel", "post"))
                     )
                     already_improved_title = (
-                        bool(update_fields.get("title"))
+                        used_chosen_title
+                        and bool(update_fields.get("title"))
                         and update_fields["title"] != row.get("title")
-                        and not is_generic_social_or_url_title(update_fields["title"], row.get("url") or "")
                     )
                     if (
                         not extra_dict.get("title_edited")

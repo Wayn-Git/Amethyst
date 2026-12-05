@@ -9971,7 +9971,9 @@ def update_library_item(
     extra_data_dict = {}
     if row["extra_data"]:
         try:
-            extra_data_dict = json.loads(row["extra_data"])
+            parsed_extra = json.loads(row["extra_data"])
+            if isinstance(parsed_extra, dict):
+                extra_data_dict = parsed_extra
         except Exception:
             pass
     explicit_title_edited = isinstance(body.extra_data, dict) and "title_edited" in body.extra_data

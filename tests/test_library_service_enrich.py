@@ -204,6 +204,60 @@ async def test_enrich_replaces_at_handle_title_with_suggested_title(db, amethyst
 
 
 @pytest.mark.asyncio
+async def test_enrich_applies_long_130_char_suggested_title(db, amethyst_home):
+    from types import SimpleNamespace
+
+    long_130 = (
+        "Comprehensive Architecture Guide for Building Reliable Offline First Sync Engines "
+        "with Deterministic Conflict Resolution Today"
+    )
+    assert len(long_130) >= 125
+
+    mock_enrichment = Enrichment(
+        category="tool",
+        summary="Offline first sync architecture guide.",
+        tags=("sync", "architecture"),
+        entity={"title": "Sync Engine"},
+    )
+
+    class _LongTitleClient:
+        async def complete(self, messages, **kwargs):
+            return SimpleNamespace(
+                text=json.dumps({
+                    "title": long_130,
+                    "summary": "A comprehensive guide to offline-first sync engines and conflict resolution.",
+                    "category": "tool",
+                    "tags": ["sync", "architecture"],
+                    "entities": [],
+                    "overview_block": {"type": "takeaways", "takeaways": ["Deterministic HLC ordering"]},
+                })
+            )
+
+    store = LibraryStore(db)
+    svc = LibraryService(store=store, indexer=Indexer(embedder=FakeEmbedder()))
+    item_id = store.create(
+        kind="post",
+        title="@dev: check https://t.co/xyz…",
+        url="https://x.com/dev/status/54321",
+        consumed_on="2026-12-05",
+    )
+    t_file = amethyst_home / "library" / f"{item_id:06d}-sync-guide.md"
+    t_file.parent.mkdir(parents=True, exist_ok=True)
+    t_file.write_text("Comprehensive architecture guide for building reliable offline first sync engines. " * 3)
+    store.update(item_id, text_source="thread text", text_path=str(t_file))
+
+    with patch("backend.library.enrich.enrich_text", new=AsyncMock(return_value=mock_enrichment)), \
+         patch("backend.library.enrichment.summarizer.LibrarySummarizer._resolve_client", return_value=_LongTitleClient()):
+        await svc.enrich(item_id)
+        saved = svc.store.get(item_id)
+        assert saved["title"] != "@dev: check https://t.co/xyz…"
+        assert saved["title"] != "Sync Engine"
+        assert saved["title"].startswith("Comprehensive Architecture Guide")
+        assert not saved["title"].endswith("…")
+        assert len(saved["title"]) <= 120
+
+
+@pytest.mark.asyncio
 async def test_enrich_preserves_user_edited_title(db, amethyst_home):
     mock_enrichment = Enrichment(
         category="tool",
