@@ -1,6 +1,76 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 
 let customHttpHandler = null
+const pendingWorkerRequests = new Map()
+let workerRequestSeq = 0
+
+function getWorkerBridge() {
+  return typeof window !== 'undefined' && typeof window.AmethystWorkerBridge?.httpRequest === 'function'
+    ? window.AmethystWorkerBridge
+    : null
+}
+
+function ensureWorkerResultHandler() {
+  if (typeof window === 'undefined' || typeof window.__onWorkerHttpResult === 'function') return
+  window.__onWorkerHttpResult = (requestId, payloadJson) => {
+    const pending = pendingWorkerRequests.get(requestId)
+    if (!pending) return
+    pendingWorkerRequests.delete(requestId)
+    clearTimeout(pending.timer)
+
+    let payload
+    try {
+      payload = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson
+    } catch (err) {
+      pending.reject(new Error(`Invalid worker HTTP payload: ${err.message}`))
+      return
+    }
+
+    if (payload?.error) {
+      pending.reject(new Error(payload.error))
+      return
+    }
+
+    pending.resolve({
+      status: payload?.status,
+      data: payload?.data,
+      headers: payload?.headers || {},
+      url: payload?.url,
+    })
+  }
+}
+
+function workerHttpRequest({ method, url, headers = {}, data, timeout }) {
+  const bridge = getWorkerBridge()
+  if (!bridge) {
+    return Promise.reject(new Error('AmethystWorkerBridge.httpRequest is unavailable'))
+  }
+
+  ensureWorkerResultHandler()
+  const requestId = `worker_req_${++workerRequestSeq}`
+  const timeoutMs = Number.isFinite(timeout) ? timeout : 25000
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingWorkerRequests.delete(requestId)
+      reject(new Error(`Worker HTTP request timed out after ${timeoutMs}ms`))
+    }, timeoutMs + 2000)
+
+    pendingWorkerRequests.set(requestId, { resolve, reject, timer })
+
+    try {
+      const reqPayload = { method, url, headers, timeout: timeoutMs }
+      if (data !== undefined) {
+        reqPayload.data = data
+      }
+      bridge.httpRequest(requestId, JSON.stringify(reqPayload))
+    } catch (err) {
+      pendingWorkerRequests.delete(requestId)
+      clearTimeout(timer)
+      reject(err)
+    }
+  })
+}
 
 /**
  * Configure a custom HTTP handler (used for test fakes and dependency injection).
@@ -28,6 +98,10 @@ export async function httpGet({ url, headers = {}, timeout = 25000, retryOnNetwo
   while (attempt < maxAttempts) {
     attempt++
     try {
+      if (getWorkerBridge()) {
+        return await workerHttpRequest({ method: 'GET', url, headers, timeout })
+      }
+
       if (Capacitor.isNativePlatform()) {
         const res = await CapacitorHttp.get({
           url,
@@ -86,10 +160,16 @@ export async function httpPost({ url, headers = {}, data = {}, timeout = 40000 }
     return customHttpHandler({ method: 'POST', url, headers, data, timeout })
   }
 
+  const postHeaders = { 'Content-Type': 'application/json', ...headers }
+
+  if (getWorkerBridge()) {
+    return workerHttpRequest({ method: 'POST', url, headers: postHeaders, data, timeout })
+  }
+
   if (Capacitor.isNativePlatform()) {
     const res = await CapacitorHttp.post({
       url,
-      headers: { 'Content-Type': 'application/json', ...headers },
+      headers: postHeaders,
       data,
       connectTimeout: timeout,
       readTimeout: timeout,
@@ -107,7 +187,7 @@ export async function httpPost({ url, headers = {}, data = {}, timeout = 40000 }
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...headers },
+      headers: postHeaders,
       body: typeof data === 'string' ? data : JSON.stringify(data),
       signal: controller.signal,
     })

@@ -9,6 +9,20 @@ const KEY_PREFIX = 'amethyst_'
  * Falls back to AES-256-GCM encrypted cryptoStorage if native storage is unavailable.
  */
 export async function getSecureKey(key) {
+  if (typeof window !== 'undefined' && typeof window.AmethystWorkerBridge?.getSecureKey === 'function') {
+    try {
+      const raw = window.AmethystWorkerBridge.getSecureKey(key)
+      if (raw) {
+        try {
+          return JSON.parse(raw)
+        } catch {
+          return raw
+        }
+      }
+    } catch (e) {
+      console.warn(`[SecureStorage] Worker bridge error getting ${key}:`, e.message)
+    }
+  }
   if (Capacitor.isNativePlatform() && window.Capacitor?.Plugins?.SecureStorage) {
     try {
       const plugin = window.Capacitor.Plugins.SecureStorage
