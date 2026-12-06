@@ -14,6 +14,7 @@ import { setCustomHttpHandler, clearCustomHttpHandler } from '../src/mobile/nati
 import { saveBundle, clearBundle } from '../src/mobile/bundle.js'
 import { loadSavedItems, SAVED_ITEMS_STORAGE_KEY } from '../src/mobile/capturePipeline.js'
 import { safeStorage } from '../src/lib/storage.js'
+import { startShareWorker, drainPendingShares } from '../src/mobile/shareWorkerMain.js'
 
 const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
 const prevLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -455,4 +456,118 @@ test('instagram and inbox routes persist local item on 429 / missing LLM key', a
 
   assert.ok(inboxJob.itemId)
   assert.ok(loadSavedItems().some((it) => it.id === inboxJob.itemId))
+})
+
+test('startShareWorker drains rapid back-to-back shares sequentially and calls completeJob + onQueueDrained', async () => {
+  const queue = [
+    [{ text: 'First quick note', title: '', url: '' }],
+    [{ text: 'Second quick note', title: '', url: '' }],
+  ]
+  const progressCalls = []
+  const completedCalls = []
+  let drainedCount = 0
+
+  const bridge = {
+    consumePendingShares: () => JSON.stringify(queue.shift() || []),
+    updateProgress: (jobId, pct, stage, title) => {
+      progressCalls.push({ jobId, pct, stage, title })
+      if (completedCalls.length === 0 && queue.length === 1) {
+        globalThis.window.__drainPendingShares?.()
+      }
+    },
+    completeJob: (jobId, itemId, title) => completedCalls.push({ jobId, itemId, title }),
+    failJob: () => assert.fail('unexpected failJob'),
+    onQueueDrained: () => { drainedCount += 1 },
+  }
+
+  await startShareWorker({ bridge })
+  assert.equal(globalThis.window.__AMETHYST_SHARE_WORKER, true)
+  assert.equal(completedCalls.length, 2)
+  assert.ok(progressCalls.length >= 2)
+  assert.equal(drainedCount, 1)
+})
+
+test('startShareWorker ignores empty and whitespace shares safely and invokes onQueueDrained', async () => {
+  const progressCalls = []
+  const completedCalls = []
+  const failedCalls = []
+  let drainedCount = 0
+
+  const bridge = {
+    consumePendingShares: () =>
+      JSON.stringify([
+        null,
+        {},
+        { text: '   \n\t  ', title: '  ', url: '' },
+        { text: '', subject: '   ', url: '   ' },
+      ]),
+    updateProgress: (jobId, pct, stage, title) => progressCalls.push({ jobId, pct, stage, title }),
+    completeJob: (jobId, itemId, title) => completedCalls.push({ jobId, itemId, title }),
+    failJob: (jobId, errorMsg) => failedCalls.push({ jobId, errorMsg }),
+    onQueueDrained: () => { drainedCount += 1 },
+  }
+
+  await startShareWorker({ bridge })
+  assert.equal(progressCalls.length, 0)
+  assert.equal(completedCalls.length, 0)
+  assert.equal(failedCalls.length, 0)
+  assert.equal(drainedCount, 1)
+})
+
+test('startShareWorker forwards failed job events to bridge.failJob and invokes onQueueDrained', async () => {
+  setCustomHttpHandler(
+    createOfflineHttpHandler({
+      onRequest: async ({ url }) => {
+        if (url.includes('api.anthropic.com')) {
+          return { status: 401, data: { error: { message: 'invalid_x_api_key' } } }
+        }
+        return null
+      },
+    })
+  )
+
+  const progressCalls = []
+  const failedCalls = []
+  let drainedCount = 0
+
+  const bridge = {
+    consumePendingShares: () =>
+      JSON.stringify([{ text: 'https://example.com/worker-auth-fail', title: 'Fail Test', url: '' }]),
+    updateProgress: (jobId, pct, stage, title) => progressCalls.push({ jobId, pct, stage, title }),
+    completeJob: () => assert.fail('unexpected completeJob'),
+    failJob: (jobId, errorMsg) => failedCalls.push({ jobId, errorMsg }),
+    onQueueDrained: () => { drainedCount += 1 },
+  }
+
+  await startShareWorker({ bridge })
+  assert.ok(progressCalls.length >= 1)
+  assert.equal(failedCalls.length, 1)
+  assert.equal(failedCalls[0].errorMsg, 'Re-scan QR on your PC')
+  assert.equal(drainedCount, 1)
+})
+
+test('drainPendingShares invokes onQueueDrained on invalid JSON and top-level bridge errors', async () => {
+  let drainedOnInvalid = 0
+  await drainPendingShares({
+    bridge: {
+      consumePendingShares: () => '{not-valid-json',
+      onQueueDrained: () => { drainedOnInvalid += 1 },
+    },
+  })
+  assert.equal(drainedOnInvalid, 1)
+
+  let drainedOnThrow = 0
+  await assert.rejects(
+    () =>
+      drainPendingShares({
+        bridge: {
+          consumePendingShares: () => {
+            throw new Error('Bridge disconnected')
+          },
+          onQueueDrained: () => { drainedOnThrow += 1 },
+        },
+      }),
+    /Bridge disconnected/
+  )
+  assert.equal(drainedOnThrow, 1)
 })
