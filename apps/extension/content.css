@@ -12,6 +12,8 @@
 }
 
 .amethyst-saved-pill {
+  position: static;
+  top: auto;
   font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   font-size: 10px;
   font-weight: 700;
@@ -27,11 +29,11 @@
   vertical-align: super;
   line-height: 1;
   user-select: none;
-  transition: background-color 120ms ease, opacity 120ms ease;
+  transition: transform 120ms ease, opacity 120ms ease;
 }
 
 .amethyst-saved-pill:hover {
-  background: #2563EB;
+  opacity: 0.88;
 }
 
 .amethyst-saved-pill:focus-visible {

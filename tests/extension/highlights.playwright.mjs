@@ -312,6 +312,24 @@ test("TextQuote context scoring disambiguates duplicate occurrences and ignores 
 test("Element-anchored Range capture and content.css styles, focus-visible, and motion constraints", async () => {
   assert.doesNotMatch(contentCss, /transition\s*:\s*all\b/i);
   assert.doesNotMatch(contentCss, /transition[^;]*\b(width|height|top|left)\b/i);
+  assert.doesNotMatch(
+    contentCss,
+    /transition-property\s*:\s*(?!(?:none|transform|opacity)(?:\s*,\s*(?:transform|opacity))*\s*;)/i
+  );
+  const transitionMatches = [...contentCss.matchAll(/transition\s*:\s*([^;]+);/gi)];
+  assert.ok(transitionMatches.length > 0, "expected explicit transition rule");
+  for (const [, rawValue] of transitionMatches) {
+    const trimmed = rawValue.trim().toLowerCase();
+    if (trimmed === "none") continue;
+    const withoutParens = trimmed.replace(/\([^)]*\)/g, "");
+    for (const part of withoutParens.split(",")) {
+      const prop = part.trim().split(/\s+/)[0];
+      assert.ok(
+        prop === "transform" || prop === "opacity",
+        `disallowed CSS transition property "${prop}" in "${rawValue.trim()}"`
+      );
+    }
+  }
   assert.match(contentCss, /#amethyst-ext-root\s*\{[^}]*all\s*:\s*initial/i);
   assert.match(contentCss, /\.amethyst-saved-pill:focus-visible/);
   assert.match(contentCss, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/);
@@ -342,6 +360,8 @@ test("Element-anchored Range capture and content.css styles, focus-visible, and 
         pillFontWeight: pillStyle.fontWeight,
         pillCursor: pillStyle.cursor,
         pillFontStyle: pillStyle.fontStyle,
+        pillPosition: pillStyle.position,
+        pillTop: pillStyle.top,
       };
     });
 
@@ -356,6 +376,8 @@ test("Element-anchored Range capture and content.css styles, focus-visible, and 
     assert.equal(wrapInfo.pillFontWeight, "700");
     assert.equal(wrapInfo.pillCursor, "pointer");
     assert.equal(wrapInfo.pillFontStyle, "normal");
+    assert.equal(wrapInfo.pillPosition, "static");
+    assert.equal(wrapInfo.pillTop, "auto");
 
     await page.keyboard.press("Tab");
     const focusInfo = await page.evaluate(() => {
@@ -431,6 +453,62 @@ test("partial mid-node cross-element slice splits and normalizes cleanly", async
     assert.equal(res.restoredText, originalText);
     assert.equal(res.emChildCount, 1);
     assert.equal(res.strongChildCount, 1);
+  } finally {
+    await page.close();
+  }
+});
+
+test("restoreHighlights with matchUrl: true normalizes hash/trailing-slash and skips non-matching URLs", async () => {
+  const page = await setupFixturePage(
+    `<article><p id="p1">Alpha sentence stays unmatched.</p><p id="p2">Beta sentence matches across hash.</p><p id="p3">Gamma sentence matches across slash.</p></article>`
+  );
+
+  try {
+    const res = await page.evaluate(() => {
+      const records = [
+        {
+          highlightId: "hl-other-url",
+          url: "https://example.com/essays/different",
+          exact: "Alpha sentence",
+          prefix: "",
+          suffix: " stays unmatched.",
+        },
+        {
+          highlightId: "hl-hash-match",
+          url: "https://example.com/essays/quiet#section-2",
+          exact: "Beta sentence",
+          prefix: "",
+          suffix: " matches across hash.",
+        },
+        {
+          highlightId: "hl-slash-match",
+          url: "https://example.com/essays/quiet/",
+          exact: "Gamma sentence",
+          prefix: "",
+          suffix: " matches across slash.",
+        },
+      ];
+
+      const restoredCount = globalThis.AmethystHighlights.restoreHighlights(records, {
+        matchUrl: true,
+        currentUrl: "https://example.com/essays/quiet#top",
+      });
+
+      return {
+        restoredCount,
+        otherFound: globalThis.AmethystHighlights.findHighlightById("hl-other-url") !== null,
+        hashFound: globalThis.AmethystHighlights.findHighlightById("hl-hash-match")?.textContent || null,
+        slashFound:
+          globalThis.AmethystHighlights.findHighlightById("hl-slash-match")?.textContent || null,
+        pillCount: document.querySelectorAll(".amethyst-saved-pill").length,
+      };
+    });
+
+    assert.equal(res.restoredCount, 2);
+    assert.equal(res.otherFound, false);
+    assert.equal(res.hashFound, "Beta sentence");
+    assert.equal(res.slashFound, "Gamma sentence");
+    assert.equal(res.pillCount, 2);
   } finally {
     await page.close();
   }
