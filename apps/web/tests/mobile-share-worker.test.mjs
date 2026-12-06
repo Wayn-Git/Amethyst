@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   enqueueShare,
   processQueue,
+  processJob,
   clearQueue,
   clearAllShareJobs,
   subscribeQueue,
@@ -14,10 +15,10 @@ import { saveBundle, clearBundle } from '../src/mobile/bundle.js'
 import { loadSavedItems, SAVED_ITEMS_STORAGE_KEY } from '../src/mobile/capturePipeline.js'
 import { safeStorage } from '../src/lib/storage.js'
 
-const hadWindow = typeof globalThis.window !== 'undefined'
-const prevWindow = hadWindow ? globalThis.window : undefined
+const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
+const prevLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
 
-if (!hadWindow) {
+if (typeof globalThis.window === 'undefined') {
   const store = new Map()
   const mockLocalStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -127,11 +128,15 @@ after(async () => {
   await clearBundle()
   safeStorage.clear()
 
-  if (!hadWindow) {
-    delete globalThis.window
-    delete globalThis.localStorage
+  if (prevWindowDesc) {
+    Object.defineProperty(globalThis, 'window', prevWindowDesc)
   } else {
-    globalThis.window = prevWindow
+    delete globalThis.window
+  }
+  if (prevLocalStorageDesc) {
+    Object.defineProperty(globalThis, 'localStorage', prevLocalStorageDesc)
+  } else {
+    delete globalThis.localStorage
   }
 })
 
@@ -282,4 +287,172 @@ test('subscribeQueue continues notifying subscribers while onProgress fires', as
 
   assert.ok(snapshots.length >= 2)
   assert.equal(events.at(-1).state, 'completed')
+})
+
+test('concurrent processQueue() without onProgress does not clobber processQueue({ onProgress }) listener', async () => {
+  let releaseLlm
+  const llmGate = new Promise((resolve) => {
+    releaseLlm = resolve
+  })
+
+  setCustomHttpHandler(
+    createOfflineHttpHandler({
+      onRequest: async ({ url }) => {
+        if (url.includes('api.anthropic.com')) {
+          await llmGate
+          return {
+            status: 200,
+            data: {
+              content: [{ type: 'text', text: JSON.stringify({ title: 'Concurrent', summary: 'Done' }) }],
+            },
+          }
+        }
+        return null
+      },
+    })
+  )
+
+  await enqueueShare('https://example.com/concurrent-1', { autoProcess: false })
+  await enqueueShare('https://example.com/concurrent-2', { autoProcess: false })
+
+  const eventsA = []
+  const eventsB = []
+
+  // Start background processQueue() without onProgress, then overlap with processQueue({ onProgress })
+  const runNoListener = processQueue()
+  const runWithListenerA = processQueue({ onProgress: (ev) => eventsA.push(ev) })
+  const runWithListenerB = processQueue({ onProgress: (ev) => eventsB.push(ev) })
+
+  releaseLlm()
+  await Promise.all([runNoListener, runWithListenerA, runWithListenerB])
+
+  const completedA = eventsA.filter((e) => e.state === 'completed')
+  const completedB = eventsB.filter((e) => e.state === 'completed')
+  assert.equal(completedA.length, 2)
+  assert.equal(completedB.length, 2)
+  assert.ok(completedA.every((e) => e.percent === 100 && e.itemId))
+
+  // Also verify direct processJob(job, onProgress) does not clobber unrelated runs
+  const directEvents = []
+  const job3 = await enqueueShare('https://example.com/direct-listener', { autoProcess: false })
+  const ok = await processJob(job3, (ev) => directEvents.push(ev))
+  assert.equal(ok, true)
+  assert.equal(directEvents.at(-1).state, 'completed')
+  assert.equal(directEvents.at(-1).percent, 100)
+})
+
+test('summary route persists fallback local item on 429, network error, and missing LLM key while emitting failed', async () => {
+  // 1. 429 rate limit
+  setCustomHttpHandler(
+    createOfflineHttpHandler({
+      onRequest: async ({ url }) => {
+        if (url.includes('api.anthropic.com')) {
+          return {
+            status: 429,
+            headers: { 'retry-after': '15' },
+            data: { error: { message: 'rate limited' } },
+          }
+        }
+        return null
+      },
+    })
+  )
+
+  const events429 = []
+  const job429 = await enqueueShare('https://example.com/summary-429', { autoProcess: false })
+  await processQueue({ onProgress: (ev) => events429.push(ev) })
+
+  assert.equal(events429.at(-1).state, 'failed')
+  assert.ok(events429.at(-1).error)
+  assert.ok(job429.itemId)
+  assert.ok(loadSavedItems().some((it) => it.id === job429.itemId && it.url === 'https://example.com/summary-429'))
+
+  // 2. Network error during LLM call
+  clearQueue()
+  safeStorage.removeItem(SAVED_ITEMS_STORAGE_KEY)
+  setCustomHttpHandler(
+    createOfflineHttpHandler({
+      onRequest: async ({ url }) => {
+        if (url.includes('api.anthropic.com')) {
+          throw new Error('ECONNREFUSED offline')
+        }
+        return null
+      },
+    })
+  )
+
+  const eventsNet = []
+  const jobNet = await enqueueShare('https://example.com/summary-net-err', { autoProcess: false })
+  await processQueue({ onProgress: (ev) => eventsNet.push(ev) })
+
+  assert.equal(eventsNet.at(-1).state, 'failed')
+  assert.ok(eventsNet.at(-1).error.includes('ECONNREFUSED'))
+  assert.ok(loadSavedItems().some((it) => it.id === jobNet.itemId && it.url === 'https://example.com/summary-net-err'))
+
+  // 3. Missing LLM key
+  clearQueue()
+  safeStorage.removeItem(SAVED_ITEMS_STORAGE_KEY)
+  setCustomHttpHandler(createOfflineHttpHandler())
+
+  const eventsNoKey = []
+  const jobNoKey = await enqueueShare('Buy sparkling water', { autoProcess: false })
+  await processQueue({
+    bundleResolver: async () => ({
+      device_id: 'test_worker_no_llm',
+      llm: {},
+      composio: TEST_BUNDLE.composio,
+      drive: TEST_BUNDLE.drive,
+      prompts: TEST_BUNDLE.prompts,
+    }),
+    onProgress: (ev) => eventsNoKey.push(ev),
+  })
+
+  assert.equal(eventsNoKey.at(-1).state, 'failed')
+  assert.ok(eventsNoKey.at(-1).error)
+  assert.ok(loadSavedItems().some((it) => it.id === jobNoKey.itemId && it.notes === 'Buy sparkling water'))
+})
+
+test('instagram and inbox routes persist local item on 429 / missing LLM key', async () => {
+  // Missing LLM key on instagram
+  const igEvents = []
+  const igJob = await enqueueShare('https://www.instagram.com/reel/NOKEY12345/', { autoProcess: false })
+  await processQueue({
+    bundleResolver: async () => ({
+      device_id: 'test_worker_no_llm',
+      llm: {},
+      composio: TEST_BUNDLE.composio,
+      drive: TEST_BUNDLE.drive,
+      prompts: TEST_BUNDLE.prompts,
+    }),
+    onProgress: (ev) => igEvents.push(ev),
+  })
+
+  assert.equal(igEvents.at(-1).state, 'completed')
+  assert.ok(loadSavedItems().some((it) => it.id === igJob.id))
+
+  // 429 rate limit during LLM enrichment on inbox route
+  clearQueue()
+  safeStorage.removeItem(SAVED_ITEMS_STORAGE_KEY)
+  await saveBundle(TEST_BUNDLE)
+  setCustomHttpHandler(
+    createOfflineHttpHandler({
+      onRequest: async ({ url }) => {
+        if (url.includes('api.anthropic.com')) {
+          return {
+            status: 429,
+            headers: { 'retry-after': '10' },
+            data: { error: { message: 'rate limited' } },
+          }
+        }
+        return null
+      },
+    })
+  )
+
+  const inboxEvents = []
+  const inboxJob = await enqueueShare('https://x.com/alice/status/429999', { autoProcess: false })
+  await processQueue({ onProgress: (ev) => inboxEvents.push(ev) })
+
+  assert.ok(inboxJob.itemId)
+  assert.ok(loadSavedItems().some((it) => it.id === inboxJob.itemId))
 })

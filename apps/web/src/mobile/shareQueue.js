@@ -151,7 +151,7 @@ let queueLoaded = false
 const subscribers = new Set()
 let isProcessing = false
 let tickTimer = null
-let activeProgressListener = null
+const activeProgressListeners = new Set()
 let activeProcessingPromise = null
 let activeProcessingJob = null
 let externalProcessingGuard = null
@@ -165,20 +165,59 @@ export function setExternalProcessingGuard(fn) {
 }
 
 function emitJobProgress(job) {
-  if (!activeProgressListener || !job) return
-  try {
-    activeProgressListener({
-      id: job.id,
-      percent: typeof job.percent === 'number' ? job.percent : null,
-      progress: job.progress || '',
-      title: job.title || '',
-      itemId: job.itemId || null,
-      state: job.state,
-      error: job.error || job.lastError || null,
-    })
-  } catch {
-    // Ignore listener callback errors
+  if (activeProgressListeners.size === 0 || !job) return
+  const payload = {
+    id: job.id,
+    percent: typeof job.percent === 'number' ? job.percent : null,
+    progress: job.progress || '',
+    title: job.title || '',
+    itemId: job.itemId || null,
+    state: job.state,
+    error: job.error || job.lastError || null,
   }
+  for (const listener of [...activeProgressListeners]) {
+    try {
+      listener(payload)
+    } catch {
+      // Ignore listener callback errors
+    }
+  }
+}
+
+function buildSummaryLocalItem(job, { canonical, savedId, title, summaryText, contentToSummarize, pageTitle }) {
+  const domain = job.url ? (() => { try { return new URL(job.url).hostname.replace(/^www\./, '') } catch { return 'web' } })() : 'note'
+  const now = new Date().toISOString()
+  return {
+    id: savedId,
+    url: job.url || '',
+    canonicalUrl: canonical,
+    title,
+    summary: summaryText,
+    notes: job.url ? '' : contentToSummarize,
+    caption: pageTitle || '',
+    kind: job.url ? 'article' : 'note',
+    source: domain,
+    domain,
+    status: 'ready',
+    local_only: true,
+    savedAt: now,
+    created_at: now,
+    updated_at: now,
+    tags: [job.url ? '#article' : '#note'],
+  }
+}
+
+function upsertLocalLibraryItem(item, urlForDedupe = '') {
+  try {
+    const currentItems = loadSavedItems()
+    persistSavedItems([
+      item,
+      ...currentItems.filter((i) => i.id !== item.id && (!urlForDedupe || i.url !== urlForDedupe)),
+    ])
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
+    }
+  } catch {}
 }
 
 /**
@@ -766,19 +805,28 @@ Return ONLY valid JSON matching this exact structure:
 /**
  * Process a single share job.
  */
-export async function processJob(job, {
-  bundleResolver = getBundle,
-  httpClientGet = httpGet,
-  httpClientPost = httpPost,
-  maxArticleChars = DEFAULT_MAX_ARTICLE_CHARS,
-  backendSync = typeof document !== 'undefined',
-  onProgress = null,
-} = {}) {
+export async function processJob(job, optionsOrListener = {}) {
+  const opts =
+    typeof optionsOrListener === 'function'
+      ? { onProgress: optionsOrListener }
+      : optionsOrListener || {}
+  const {
+    bundleResolver = getBundle,
+    httpClientGet = httpGet,
+    httpClientPost = httpPost,
+    maxArticleChars = DEFAULT_MAX_ARTICLE_CHARS,
+    backendSync = typeof document !== 'undefined',
+    onProgress = null,
+  } = opts
+
   const prevJob = activeProcessingJob
-  const prevListener = activeProgressListener
   activeProcessingJob = job
-  if (typeof onProgress === 'function' && activeProgressListener !== onProgress) {
-    activeProgressListener = onProgress
+  const ownListener =
+    typeof onProgress === 'function' && !activeProgressListeners.has(onProgress)
+      ? onProgress
+      : null
+  if (ownListener) {
+    activeProgressListeners.add(ownListener)
   }
 
   job.state = 'processing'
@@ -905,74 +953,78 @@ export async function processJob(job, {
         updateJobProgress(job.id, 'Preparing note…', 15)
       }
 
-      const activeLlm = resolveProviderConfig(bundle.llm)
-      const modelName = activeLlm?.model || bundle.llm?.model || 'LLM'
-      updateJobProgress(job.id, `Generating summary with ${modelName}…`, 40)
-
-      const summaryText = await summarizeWithLlm({
-        llmConfig: bundle.llm,
-        prompt: bundle.prompts?.summary,
-        text: contentToSummarize,
-        title: pageTitle,
-        url: job.url || '',
-        http: httpClientPost,
-      })
-
-      if (!summaryText || !summaryText.trim()) {
-        throw new Error('LLM returned an empty summary.')
-      }
-
-      updateJobProgress(job.id, 'Saving summary to Google Drive…', 70)
-      const markdown = formatSummaryMarkdown({
-        title: pageTitle,
-        url: job.url || '',
-        summaryText,
-        processedAt: new Date().toUTCString(),
-        wasTruncated,
-        maxChars: maxArticleChars,
-      })
-
-      const driveRes = await writeSummaryToDrive({
-        composioConfig: bundle.composio,
-        driveConfig: bundle.drive,
-        jobId: job.id,
-        content: markdown,
-        http: httpClientPost,
-      })
-
-      job.summary = summaryText
       const canonical = job.canonicalUrl || (job.url ? normalizeUrl(job.url) : `text:${job.id}`)
       const savedId = computeItemHash(canonical)
       const resolvedTitle = pageTitle || job.title || (job.url ? cleanDisplayUrl(job.url) : 'Shared Note')
       if (!job.title && resolvedTitle) {
         job.title = resolvedTitle
       }
+
+      const activeLlm = resolveProviderConfig(bundle.llm)
+      const modelName = activeLlm?.model || bundle.llm?.model || 'LLM'
+      updateJobProgress(job.id, `Generating summary with ${modelName}…`, 40)
+
+      let summaryText = ''
+      let driveRes = null
       try {
-        const domain = job.url ? (() => { try { return new URL(job.url).hostname.replace(/^www\./, '') } catch { return 'web' } })() : 'note'
-        const savedArticle = {
-          id: savedId,
+        summaryText = await summarizeWithLlm({
+          llmConfig: bundle.llm,
+          prompt: bundle.prompts?.summary,
+          text: contentToSummarize,
+          title: pageTitle,
           url: job.url || '',
-          canonicalUrl: canonical,
+          http: httpClientPost,
+        })
+
+        if (!summaryText || !summaryText.trim()) {
+          throw new Error('LLM returned an empty summary.')
+        }
+
+        updateJobProgress(job.id, 'Saving summary to Google Drive…', 70)
+        const markdown = formatSummaryMarkdown({
+          title: pageTitle,
+          url: job.url || '',
+          summaryText,
+          processedAt: new Date().toUTCString(),
+          wasTruncated,
+          maxChars: maxArticleChars,
+        })
+
+        driveRes = await writeSummaryToDrive({
+          composioConfig: bundle.composio,
+          driveConfig: bundle.drive,
+          jobId: job.id,
+          content: markdown,
+          http: httpClientPost,
+        })
+      } catch (summaryErr) {
+        job.itemId = savedId
+        upsertLocalLibraryItem(
+          buildSummaryLocalItem(job, {
+            canonical,
+            savedId,
+            title: resolvedTitle,
+            summaryText: '',
+            contentToSummarize,
+            pageTitle,
+          }),
+          job.url
+        )
+        throw summaryErr
+      }
+
+      job.summary = summaryText
+      upsertLocalLibraryItem(
+        buildSummaryLocalItem(job, {
+          canonical,
+          savedId,
           title: resolvedTitle,
-          summary: summaryText,
-          notes: job.url ? '' : contentToSummarize,
-          caption: pageTitle || '',
-          kind: job.url ? 'article' : 'note',
-          source: domain,
-          domain,
-          status: 'ready',
-          local_only: true,
-          savedAt: new Date().toISOString(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          tags: [job.url ? '#article' : '#note'],
-        }
-        const currentItems = loadSavedItems()
-        persistSavedItems([savedArticle, ...currentItems.filter((i) => i.id !== savedId && (!job.url || i.url !== job.url))])
-        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-          window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: savedArticle }))
-        }
-      } catch {}
+          summaryText,
+          contentToSummarize,
+          pageTitle,
+        }),
+        job.url
+      )
       updateJobProgress(job.id, 'Finalizing saved item…', 90, { itemId: savedId })
       markJobCompleted(
         job,
@@ -1292,7 +1344,7 @@ export async function processJob(job, {
             } catch {}
           }
         }
-      } catch (pcErr) {
+      } catch {
         console.info('[shareQueue] PC offline; reel saved locally and to Google Drive.')
       }
 
@@ -1578,7 +1630,9 @@ export async function processJob(job, {
     return false
   } finally {
     activeProcessingJob = prevJob
-    activeProgressListener = prevListener
+    if (ownListener) {
+      activeProgressListeners.delete(ownListener)
+    }
   }
 }
 
@@ -1586,18 +1640,22 @@ export async function processJob(job, {
  * Drain pending jobs in the queue sequentially.
  */
 export async function processQueue(options = {}) {
-  if (isProcessing) {
-    if (typeof options?.onProgress === 'function' && !activeProgressListener) {
-      activeProgressListener = options.onProgress
-    }
-    return activeProcessingPromise
-  }
-  isProcessing = true
-  const prevListener = activeProgressListener
-  if (typeof options?.onProgress === 'function') {
-    activeProgressListener = options.onProgress
+  const listener = typeof options?.onProgress === 'function' ? options.onProgress : null
+  if (listener) {
+    activeProgressListeners.add(listener)
   }
 
+  if (isProcessing) {
+    try {
+      return await activeProcessingPromise
+    } finally {
+      if (listener) {
+        activeProgressListeners.delete(listener)
+      }
+    }
+  }
+
+  isProcessing = true
   activeProcessingPromise = (async () => {
     try {
       if (!queueLoaded) loadPersistedQueue()
@@ -1620,7 +1678,9 @@ export async function processQueue(options = {}) {
         await processJob(job, options)
       }
     } finally {
-      activeProgressListener = prevListener
+      if (listener) {
+        activeProgressListeners.delete(listener)
+      }
       activeProcessingPromise = null
       isProcessing = false
     }
