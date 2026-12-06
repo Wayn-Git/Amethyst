@@ -151,6 +151,35 @@ let queueLoaded = false
 const subscribers = new Set()
 let isProcessing = false
 let tickTimer = null
+let activeProgressListener = null
+let activeProcessingPromise = null
+let activeProcessingJob = null
+let externalProcessingGuard = null
+
+/**
+ * Register a guard predicate `(job) => boolean` so MainActivity periodic ticks
+ * or queue runs skip jobs owned by an external worker (e.g. ShareSaveService).
+ */
+export function setExternalProcessingGuard(fn) {
+  externalProcessingGuard = typeof fn === 'function' ? fn : null
+}
+
+function emitJobProgress(job) {
+  if (!activeProgressListener || !job) return
+  try {
+    activeProgressListener({
+      id: job.id,
+      percent: typeof job.percent === 'number' ? job.percent : null,
+      progress: job.progress || '',
+      title: job.title || '',
+      itemId: job.itemId || null,
+      state: job.state,
+      error: job.error || job.lastError || null,
+    })
+  } catch {
+    // Ignore listener callback errors
+  }
+}
 
 /**
  * Notify all UI subscribers of queue changes.
@@ -177,8 +206,11 @@ export function pruneCompletedJobs() {
   })
 }
 
-function markJobCompleted(job, progress) {
+export function markJobCompleted(job, progress, itemId = null) {
+  if (!job) return
   job.state = 'completed'
+  job.percent = 100
+  job.itemId = itemId || job.itemId || null
   job.completedAt = new Date().toISOString()
   job.progress = progress || 'Saved to Library'
   job.error = null
@@ -187,12 +219,25 @@ function markJobCompleted(job, progress) {
   job.updatedAt = new Date().toISOString()
   persistQueue()
   notifySubscribers()
+  emitJobProgress(job)
   const pruneTimer = setTimeout(() => {
     pruneCompletedJobs()
     persistQueue()
     notifySubscribers()
   }, COMPLETED_TTL_MS)
   if (typeof pruneTimer?.unref === 'function') pruneTimer.unref()
+}
+
+export function markJobFailed(job, errorMsg) {
+  if (!job) return
+  job.state = 'failed'
+  if (errorMsg !== undefined) {
+    job.error = errorMsg
+  }
+  job.updatedAt = new Date().toISOString()
+  persistQueue()
+  notifySubscribers()
+  emitJobProgress(job)
 }
 
 /**
@@ -274,8 +319,29 @@ export function getShareJob(id) {
  * Enqueue a shared item.
  * Deduplicates by hash: if the job already exists, returns existing job.
  */
-export async function enqueueShare(sharedText, { autoProcess = true, title = '' } = {}) {
-  if (!sharedText || typeof sharedText !== 'string' || !sharedText.trim()) {
+export async function enqueueShare(sharedText, options = {}) {
+  let resolvedText = sharedText
+  let resolvedOptions = options && typeof options === 'object' ? options : {}
+
+  if (sharedText && typeof sharedText === 'object') {
+    const objText = typeof sharedText.text === 'string' ? sharedText.text.trim() : ''
+    const objUrl = typeof sharedText.url === 'string' ? sharedText.url.trim() : ''
+    const objTitle = typeof sharedText.title === 'string' ? sharedText.title.trim() : ''
+    if (objUrl && objText && !objText.includes(objUrl)) {
+      resolvedText = `${objText}\n${objUrl}`
+    } else {
+      resolvedText = objText || objUrl || objTitle
+    }
+    resolvedOptions = {
+      ...sharedText,
+      ...resolvedOptions,
+      title: resolvedOptions.title !== undefined ? resolvedOptions.title : objTitle,
+    }
+  }
+
+  const { autoProcess = true, title = '', route: routeOverride = '' } = resolvedOptions
+
+  if (!resolvedText || typeof resolvedText !== 'string' || !resolvedText.trim()) {
     throw new Error('Shared content is empty.')
   }
 
@@ -285,10 +351,19 @@ export async function enqueueShare(sharedText, { autoProcess = true, title = '' 
 
   pruneCompletedJobs()
 
-  const rawText = sharedText.trim()
+  const rawText = resolvedText.trim()
   const cleanTitle = typeof title === 'string' ? title.trim() : ''
   const id = buildJobId(rawText)
-  const routed = routeJob(rawText)
+  const routed =
+    routeOverride === 'note'
+      ? {
+          route: 'note',
+          kind: 'note',
+          targetUrl: null,
+          canonicalUrl: `text:${id}`,
+          rawText,
+        }
+      : routeJob(rawText)
 
   clearTombstone(id, routed.targetUrl || rawText)
 
@@ -311,6 +386,8 @@ export async function enqueueShare(sharedText, { autoProcess = true, title = '' 
       ...existing,
       state: 'queued',
       progress: 'Processing shared content…',
+      percent: null,
+      error: null,
       nextRetryAt: 0,
       updatedAt: new Date().toISOString(),
     }
@@ -333,6 +410,8 @@ export async function enqueueShare(sharedText, { autoProcess = true, title = '' 
       kind: 'unknown',
       state: 'failed',
       progress: routed.error || 'Unsupported content',
+      percent: null,
+      itemId: null,
       error: routed.error || 'Unsupported content',
       authError: false,
       attempts: 1,
@@ -359,6 +438,8 @@ export async function enqueueShare(sharedText, { autoProcess = true, title = '' 
     kind: routed.kind,
     state: 'queued',
     progress: 'Queued for processing…',
+    percent: null,
+    itemId: null,
     error: null,
     authError: false,
     authSource: null,
@@ -390,6 +471,7 @@ export async function retryShareJob(id) {
   job.authError = false
   job.authSource = null
   job.error = null
+  job.percent = null
   job.nextRetryAt = 0
   job.progress = 'Retrying…'
   job.updatedAt = new Date().toISOString()
@@ -429,6 +511,8 @@ export function clearAllShareJobs() {
   notifySubscribers()
 }
 
+export const clearQueue = clearAllShareJobs
+
 /**
  * Subscribe to queue changes.
  * Returns unsubscribe function.
@@ -440,17 +524,34 @@ export function subscribeShareQueue(listener) {
   return () => subscribers.delete(listener)
 }
 
+export const subscribeQueue = subscribeShareQueue
+
 /**
  * Update job progress helper.
  */
-function updateJobProgress(id, progress) {
-  const job = queueState.find((j) => j.id === id)
-  if (job) {
-    job.progress = progress
-    job.updatedAt = new Date().toISOString()
-    persistQueue()
-    notifySubscribers()
+export function updateJobProgress(id, progress, percent = null, extra = {}) {
+  const job =
+    typeof id === 'object' && id !== null
+      ? id
+      : queueState.find((j) => j.id === id) ||
+        (activeProcessingJob?.id === id ? activeProcessingJob : null)
+  if (!job) return
+  job.progress = progress
+  if (typeof percent === 'number' && !Number.isNaN(percent)) {
+    job.percent = percent
   }
+  if (extra && typeof extra === 'object') {
+    if (extra.itemId !== undefined && extra.itemId !== null) {
+      job.itemId = extra.itemId
+    }
+    if (extra.title !== undefined && extra.title !== null) {
+      job.title = extra.title
+    }
+  }
+  job.updatedAt = new Date().toISOString()
+  persistQueue()
+  notifySubscribers()
+  emitJobProgress(job)
 }
 
 /**
@@ -671,22 +772,32 @@ export async function processJob(job, {
   httpClientPost = httpPost,
   maxArticleChars = DEFAULT_MAX_ARTICLE_CHARS,
   backendSync = typeof document !== 'undefined',
+  onProgress = null,
 } = {}) {
+  const prevJob = activeProcessingJob
+  const prevListener = activeProgressListener
+  activeProcessingJob = job
+  if (typeof onProgress === 'function' && activeProgressListener !== onProgress) {
+    activeProgressListener = onProgress
+  }
+
   job.state = 'processing'
   job.attempts += 1
   job.updatedAt = new Date().toISOString()
 
-  if (isTombstoned(job.id, job.url)) {
-    job.state = 'completed'
-    job.progress = 'Cancelled'
-    persistQueue()
-    notifySubscribers()
-    return true
-  }
-
-  updateJobProgress(job.id, 'Starting share job…')
-
   try {
+    if (isTombstoned(job.id, job.url)) {
+      job.state = 'completed'
+      job.percent = 100
+      job.progress = 'Cancelled'
+      persistQueue()
+      notifySubscribers()
+      emitJobProgress(job)
+      return true
+    }
+
+    updateJobProgress(job.id, 'Starting share job…')
+
     // 1. Check pairing bundle
     const bundle = await bundleResolver()
     if (!bundle || !bundle.device_id) {
@@ -696,17 +807,76 @@ export async function processJob(job, {
       job.authError = false
       persistQueue()
       notifySubscribers()
+      emitJobProgress(job)
       return false
     }
 
-    if (job.route === 'summary') {
+    if (job.route === 'note') {
+      updateJobProgress(job.id, 'Saving note…', 20)
+      const canonical = job.canonicalUrl || `text:${job.id}`
+      const savedId = computeItemHash(canonical)
+      const noteText = (job.rawText || job.text || '').trim()
+      const firstLine = noteText.split('\n')[0]?.trim() || ''
+      const noteTitle =
+        job.title ||
+        (firstLine.length > 70 ? `${firstLine.slice(0, 70)}…` : firstLine) ||
+        'Shared Note'
+
+      if (!job.title && noteTitle) {
+        job.title = noteTitle
+      }
+
+      const savedNote = {
+        id: savedId,
+        url: '',
+        canonicalUrl: canonical,
+        title: noteTitle,
+        summary: '',
+        notes: noteText,
+        caption: '',
+        kind: 'note',
+        source: 'note',
+        domain: 'note',
+        status: 'ready',
+        local_only: true,
+        savedAt: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        tags: ['#note'],
+      }
+      try {
+        const currentItems = loadSavedItems()
+        persistSavedItems([savedNote, ...currentItems.filter((i) => i.id !== savedId)])
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: savedNote }))
+        }
+      } catch {}
+
+      if (backendSync) try {
+        const { api } = await import('../api.js')
+        if (api && typeof api.createLibraryItem === 'function') {
+          const res = await api.createLibraryItem({
+            title: savedNote.title,
+            notes: savedNote.notes,
+            kind: 'note',
+            force: true,
+          })
+          if (res?.id) {
+            job.backendId = res.id
+          }
+        }
+      } catch {}
+
+      markJobCompleted(job, 'Saved to Library', savedId)
+      return true
+    } else if (job.route === 'summary') {
       // 2. Summary route (articles or plain text)
       let contentToSummarize = job.rawText
       let pageTitle = ''
       let wasTruncated = false
 
       if (job.url) {
-        updateJobProgress(job.id, 'Fetching article text…')
+        updateJobProgress(job.id, 'Fetching article text…', 15)
         try {
           // Fetch with ORIGINAL URL (Item 6)
           const pageRes = await httpClientGet({ url: job.url })
@@ -731,11 +901,13 @@ export async function processJob(job, {
           // Network timeout or unreachable: fall back to raw URL
           updateJobProgress(job.id, 'Page fetch unreachable; summarizing link…')
         }
+      } else {
+        updateJobProgress(job.id, 'Preparing note…', 15)
       }
 
       const activeLlm = resolveProviderConfig(bundle.llm)
       const modelName = activeLlm?.model || bundle.llm?.model || 'LLM'
-      updateJobProgress(job.id, `Generating summary with ${modelName}…`)
+      updateJobProgress(job.id, `Generating summary with ${modelName}…`, 40)
 
       const summaryText = await summarizeWithLlm({
         llmConfig: bundle.llm,
@@ -750,7 +922,7 @@ export async function processJob(job, {
         throw new Error('LLM returned an empty summary.')
       }
 
-      updateJobProgress(job.id, 'Saving summary to Google Drive…')
+      updateJobProgress(job.id, 'Saving summary to Google Drive…', 70)
       const markdown = formatSummaryMarkdown({
         title: pageTitle,
         url: job.url || '',
@@ -769,15 +941,19 @@ export async function processJob(job, {
       })
 
       job.summary = summaryText
+      const canonical = job.canonicalUrl || (job.url ? normalizeUrl(job.url) : `text:${job.id}`)
+      const savedId = computeItemHash(canonical)
+      const resolvedTitle = pageTitle || job.title || (job.url ? cleanDisplayUrl(job.url) : 'Shared Note')
+      if (!job.title && resolvedTitle) {
+        job.title = resolvedTitle
+      }
       try {
-        const canonical = job.canonicalUrl || (job.url ? normalizeUrl(job.url) : `text:${job.id}`)
-        const savedId = computeItemHash(canonical)
         const domain = job.url ? (() => { try { return new URL(job.url).hostname.replace(/^www\./, '') } catch { return 'web' } })() : 'note'
         const savedArticle = {
           id: savedId,
           url: job.url || '',
           canonicalUrl: canonical,
-          title: pageTitle || job.title || (job.url ? cleanDisplayUrl(job.url) : 'Shared Note'),
+          title: resolvedTitle,
           summary: summaryText,
           notes: job.url ? '' : contentToSummarize,
           caption: pageTitle || '',
@@ -797,16 +973,18 @@ export async function processJob(job, {
           window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: savedArticle }))
         }
       } catch {}
+      updateJobProgress(job.id, 'Finalizing saved item…', 90, { itemId: savedId })
       markJobCompleted(
         job,
         driveRes.alreadyExists
           ? `Found existing summaries/${job.id}.md (skipped)`
-          : `Saved to summaries/${job.id}.md`
+          : `Saved to summaries/${job.id}.md`,
+        savedId
       )
       return true
     } else if (job.route === 'instagram' || (job.url && isInstagramUrl(job.url))) {
       // 3. Instagram Reel Mobile Extraction & Google Drive Sync
-      updateJobProgress(job.id, 'Reading Instagram Reel…')
+      updateJobProgress(job.id, 'Reading Instagram Reel…', 15)
 
       let item = null
       const shortcode = extractInstagramShortcode(job.url)
@@ -913,20 +1091,26 @@ export async function processJob(job, {
       // In-flight cancellation/deletion guard
       if (isTombstoned(job.id, job.url) || (item && isTombstoned(item.id, item.url))) {
         job.state = 'completed'
+        job.percent = 100
         job.progress = 'Cancelled'
         persistQueue()
         notifySubscribers()
+        emitJobProgress(job)
         return true
       }
 
       // 1. Save locally first (guaranteed zero loss) with initial is_enriching flag
       const hasLlm = Boolean(bundle?.llm && resolveProviderConfig(bundle.llm)?.api_key)
       item.is_enriching = hasLlm
+      if (!job.title && item.title) {
+        job.title = item.title
+      }
       const currentItems = loadSavedItems()
       persistSavedItems([item, ...currentItems.filter((i) => i.id !== item.id && i.url !== item.url)])
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
       }
+      updateJobProgress(job.id, 'Saved locally…', 40, { itemId: item.id })
 
       // 2. Multimodal video / carousel inspection when Gemini key is available and caption is sparse
       const geminiKey = findGeminiKeyFromBundle(bundle)
@@ -1003,33 +1187,37 @@ export async function processJob(job, {
 
       // 3. Generate AI summary on device if LLM configured
       if (hasLlm) {
-        updateJobProgress(job.id, 'Writing summary and tags…')
         const enriched = await summarizeInstagramItem(
           item,
           bundle,
-          (msg) => updateJobProgress(job.id, msg),
+          (msg) => updateJobProgress(job.id, msg, 70, { itemId: item.id }),
           httpClientPost
         )
 
         // Abort if item deleted/tombstoned while LLM was running
         if (isTombstoned(job.id, job.url) || isTombstoned(item.id, item.url)) {
           job.state = 'completed'
+          job.percent = 100
           job.progress = 'Cancelled'
           persistQueue()
           notifySubscribers()
+          emitJobProgress(job)
           return true
         }
 
         item = { ...item, ...enriched, is_enriching: false }
+        if ((!job.title || isGenericItemTitle(job.title, job.url)) && item.title) {
+          job.title = item.title
+        }
         const cur = loadSavedItems()
         persistSavedItems(cur.map((i) => (i.id === item.id || i.url === item.url ? item : i)))
-        if (typeof window !== 'undefined') {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
           window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
         }
       }
 
       // 3. Sync to Google Drive
-      updateJobProgress(job.id, 'Saving to Google Drive…')
+      updateJobProgress(job.id, 'Saving to Google Drive…', 90, { itemId: item.id })
       const composioKey =
         (await getSecureKey('COMPOSIO_API_KEY')) || bundle?.composio?.api_key
       const folderConfig = getTargetDriveFolder(bundle)
@@ -1065,7 +1253,7 @@ export async function processJob(job, {
                     : i
                 )
               )
-              if (typeof window !== 'undefined') {
+              if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
                 window.dispatchEvent(
                   new CustomEvent('amethyst:library:item-updated', { detail: item })
                 )
@@ -1108,7 +1296,7 @@ export async function processJob(job, {
         console.info('[shareQueue] PC offline; reel saved locally and to Google Drive.')
       }
 
-      markJobCompleted(job, 'Saved to Library')
+      markJobCompleted(job, 'Saved to Library', item.id)
       return true
     } else if (job.route === 'inbox') {
       // 4. Universal social & media route (X/Twitter, Reddit, YouTube, TikTok, Threads, Pinterest, MP4)
@@ -1116,7 +1304,7 @@ export async function processJob(job, {
       const canonical = job.canonicalUrl || (itemUrl ? normalizeUrl(itemUrl) : `inbox:${job.id}`)
       const hash = computeItemHash(canonical || itemUrl || String(job.id))
 
-      updateJobProgress(job.id, 'Extracting post details…')
+      updateJobProgress(job.id, 'Extracting post details…', 15)
       let meta = null
       try {
         meta = await extractPlatformPost(itemUrl, {
@@ -1191,19 +1379,25 @@ export async function processJob(job, {
 
       if (isTombstoned(job.id, itemUrl) || isTombstoned(item.id, item.url)) {
         job.state = 'completed'
+        job.percent = 100
         job.progress = 'Cancelled'
         persistQueue()
         notifySubscribers()
+        emitJobProgress(job)
         return true
       }
 
       const hasLlm = Boolean(bundle?.llm && resolveProviderConfig(bundle.llm)?.api_key)
       item.is_enriching = hasLlm
+      if (!job.title && item.title) {
+        job.title = item.title
+      }
       const currentItems = loadSavedItems()
       persistSavedItems([item, ...currentItems.filter((i) => i.id !== hash && (!itemUrl || i.url !== itemUrl))])
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: item }))
       }
+      updateJobProgress(job.id, 'Saved locally…', 40, { itemId: item.id })
 
       // Multimodal or text AI summary if LLM configured on phone
       if (hasLlm) {
@@ -1235,19 +1429,24 @@ export async function processJob(job, {
         const enriched = await summarizeInstagramItem(
           item,
           bundle,
-          (msg) => updateJobProgress(job.id, msg),
+          (msg) => updateJobProgress(job.id, msg, 70, { itemId: item.id }),
           httpClientPost
         )
 
         if (isTombstoned(job.id, itemUrl) || isTombstoned(item.id, item.url)) {
           job.state = 'completed'
+          job.percent = 100
           job.progress = 'Cancelled'
           persistQueue()
           notifySubscribers()
+          emitJobProgress(job)
           return true
         }
 
         item = { ...item, ...enriched, is_enriching: false }
+        if ((!job.title || isGenericItemTitle(job.title, item.url)) && item.title) {
+          job.title = item.title
+        }
         const cur = loadSavedItems()
         persistSavedItems(cur.map((i) => (i.id === item.id || (item.url && i.url === item.url) ? item : i)))
         if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
@@ -1256,6 +1455,7 @@ export async function processJob(job, {
       }
 
       // Sync saved item to Google Drive if Composio is connected
+      updateJobProgress(job.id, 'Syncing to Library…', 90, { itemId: item.id })
       const composioKey =
         (await getSecureKey('COMPOSIO_API_KEY')) || bundle?.composio?.api_key
       const folderConfig = getTargetDriveFolder(bundle)
@@ -1336,7 +1536,7 @@ export async function processJob(job, {
         }
       }
 
-      markJobCompleted(job, 'Saved to Library')
+      markJobCompleted(job, 'Saved to Library', item.id)
       return true
     } else {
       throw new Error(job.error || 'Unsupported job route')
@@ -1374,10 +1574,11 @@ export async function processJob(job, {
       job.progress = `Failed: ${job.error}. Retrying in ${seconds}s…`
     }
 
-    job.updatedAt = new Date().toISOString()
-    persistQueue()
-    notifySubscribers()
+    markJobFailed(job, job.error)
     return false
+  } finally {
+    activeProcessingJob = prevJob
+    activeProgressListener = prevListener
   }
 }
 
@@ -1385,27 +1586,47 @@ export async function processJob(job, {
  * Drain pending jobs in the queue sequentially.
  */
 export async function processQueue(options = {}) {
-  if (isProcessing) return
-  isProcessing = true
-
-  try {
-    if (!queueLoaded) loadPersistedQueue()
-
-    const now = Date.now()
-    const eligibleJobs = queueState.filter((job) => {
-      if (job.state === 'queued') return true
-      if (job.state === 'failed' && !job.authError && job.nextRetryAt <= now) {
-        return true
-      }
-      return false
-    })
-
-    for (const job of eligibleJobs) {
-      await processJob(job, options)
+  if (isProcessing) {
+    if (typeof options?.onProgress === 'function' && !activeProgressListener) {
+      activeProgressListener = options.onProgress
     }
-  } finally {
-    isProcessing = false
+    return activeProcessingPromise
   }
+  isProcessing = true
+  const prevListener = activeProgressListener
+  if (typeof options?.onProgress === 'function') {
+    activeProgressListener = options.onProgress
+  }
+
+  activeProcessingPromise = (async () => {
+    try {
+      if (!queueLoaded) loadPersistedQueue()
+
+      const now = Date.now()
+      const eligibleJobs = queueState.filter((job) => {
+        if (externalProcessingGuard && !options?.bypassExternalGuard) {
+          try {
+            if (externalProcessingGuard(job)) return false
+          } catch {}
+        }
+        if (job.state === 'queued') return true
+        if (job.state === 'failed' && !job.authError && job.nextRetryAt <= now) {
+          return true
+        }
+        return false
+      })
+
+      for (const job of eligibleJobs) {
+        await processJob(job, options)
+      }
+    } finally {
+      activeProgressListener = prevListener
+      activeProcessingPromise = null
+      isProcessing = false
+    }
+  })()
+
+  return activeProcessingPromise
 }
 
 function triggerQueueProcessing() {
@@ -1422,9 +1643,14 @@ export function initShareQueue(options = {}) {
   if (!tickTimer && typeof setInterval !== 'undefined') {
     tickTimer = setInterval(() => {
       const now = Date.now()
-      const hasDue = queueState.some(
-        (j) => j.state === 'failed' && !j.authError && j.nextRetryAt > 0 && j.nextRetryAt <= now
-      )
+      const hasDue = queueState.some((j) => {
+        if (externalProcessingGuard) {
+          try {
+            if (externalProcessingGuard(j)) return false
+          } catch {}
+        }
+        return j.state === 'failed' && !j.authError && j.nextRetryAt > 0 && j.nextRetryAt <= now
+      })
       if (hasDue) {
         processQueue(options).catch(() => {})
       }
