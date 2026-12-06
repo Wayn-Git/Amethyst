@@ -70,7 +70,7 @@ export async function checkIncomingShare() {
         title: (item.subject || item.title || '').trim(),
       })
       requestTabSwitch('library', { resetFilters: true })
-      await plugin?.clearSharedItem?.()
+      await Promise.resolve(plugin?.clearSharedItem?.()).catch(() => {})
       return item
     }
   } catch {
@@ -88,7 +88,7 @@ export async function checkOpenItemTarget() {
     const res = await plugin?.getOpenItemId?.()
     const itemId = extractOpenItemId(res)
     if (itemId) {
-      await plugin?.clearOpenItemId?.().catch(() => {})
+      await Promise.resolve(plugin?.clearOpenItemId?.()).catch(() => {})
       requestTabSwitch('library', { openItemId: itemId })
       return itemId
     }
@@ -136,7 +136,7 @@ export function initShareTarget() {
             title: (item.subject || item.title || '').trim(),
           })
           requestTabSwitch('library', { resetFilters: true })
-          await plugin.clearSharedItem?.().catch(() => {})
+          await Promise.resolve(plugin.clearSharedItem?.()).catch(() => {})
         }
       })
     ).catch(() => {})
@@ -144,7 +144,7 @@ export function initShareTarget() {
       plugin.addListener('openItemRequested', async (data) => {
         const itemId = extractOpenItemId(data)
         if (itemId) {
-          await plugin.clearOpenItemId?.().catch(() => {})
+          await Promise.resolve(plugin.clearOpenItemId?.()).catch(() => {})
           requestTabSwitch('library', { openItemId: itemId })
         } else {
           await checkOpenItemTarget().catch(() => {})

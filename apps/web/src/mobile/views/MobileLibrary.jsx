@@ -15,7 +15,7 @@ import {
   formatLastSyncedTime,
   subscribeCollections,
 } from '../collectionsSync.js'
-import { mergeOptimisticItems } from '../libraryMerge.js'
+import { mergeOptimisticItems, reconcileHydratedLibraryItems } from '../libraryMerge.js'
 import { loadSavedItems, persistSavedItems, subscribePipeline, enqueueSave, initCapturePipeline } from '../capturePipeline.js'
 import { resolveWebOrFallbackThumbnail, preloadThumbnails } from '../thumbnailLoader.jsx'
 import { deleteLibraryItemEverywhere, flushPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
@@ -325,11 +325,8 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
 
     setItems((prev) => {
       const base = prev.length > 0 ? prev : fallbackCached
-      const merged = mergeOptimisticItems(mappedSaved, base)
-      const mergedIds = new Set(merged.map((it) => String(it.id)))
-      const extraSaved = mappedSaved.filter((it) => !mergedIds.has(String(it.id)))
-      const combined = extraSaved.length > 0 ? [...extraSaved, ...merged] : merged
-      return combined.filter((it) => !isTombstoned(it.id, it.url))
+      const reconciled = reconcileHydratedLibraryItems(mappedSaved, base)
+      return reconciled.filter((it) => !isTombstoned(it.id, it.url))
     })
   }, [formatPipelineItem])
 
@@ -359,6 +356,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('amethyst:library:refresh', handleRefresh)
 
+    let disposed = false
     let appStateHandle = null
     try {
       const maybePromise = App.addListener('appStateChange', ({ isActive }) => {
@@ -368,7 +366,11 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       })
       if (maybePromise && typeof maybePromise.then === 'function') {
         maybePromise.then((handle) => {
-          appStateHandle = handle
+          if (disposed) {
+            try { handle?.remove?.() } catch {}
+          } else {
+            appStateHandle = handle
+          }
         }).catch(() => {})
       } else {
         appStateHandle = maybePromise
@@ -376,6 +378,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     } catch {}
 
     return () => {
+      disposed = true
       document.removeEventListener('visibilitychange', handleVisibility)
       window.removeEventListener('amethyst:library:refresh', handleRefresh)
       try {

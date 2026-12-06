@@ -17,6 +17,7 @@ import { safeStorage } from '../src/lib/storage.js'
 import { startShareWorker, drainPendingShares } from '../src/mobile/shareWorkerMain.js'
 import { checkOpenItemTarget, requestNotificationPermissionIfNeeded, initShareTarget } from '../src/mobile/shareTarget.js'
 import { requestTabSwitch, consumePendingTab } from '../src/mobile/tabNav.js'
+import { reconcileHydratedLibraryItems, resolveLibraryItemById } from '../src/mobile/libraryMerge.js'
 
 const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
 const prevLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -727,4 +728,139 @@ test('initShareTarget handles openItemRequested and appStateChange active resume
     globalThis.window = prevWindow
     consumePendingTab()
   }
+})
+
+test('reconcileHydratedLibraryItems upgrades processing items with backend_id + ready and prevents duplicates', () => {
+  const base = [
+    {
+      id: 'local_1',
+      url: 'https://example.com/article-one',
+      title: 'https://example.com/article-one',
+      status: 'processing',
+      is_optimistic: true,
+      local_only: true,
+      created_at: '2026-12-06T10:00:00Z',
+    },
+    {
+      id: 42,
+      url: 'https://example.com/backend-item/',
+      title: 'Old Cached Title',
+      summary: '',
+      status: 'ready',
+      local_only: false,
+      created_at: '2026-12-05T10:00:00Z',
+    },
+    {
+      id: 99,
+      url: 'https://example.com/url-dedupe/',
+      title: 'URL Matched Item',
+      summary: '',
+      status: 'processing',
+      is_optimistic: true,
+      created_at: '2026-12-04T10:00:00Z',
+    },
+  ]
+
+  const mappedSaved = [
+    {
+      id: 'local_1',
+      backend_id: 101,
+      url: 'https://example.com/article-one',
+      title: 'Article One Ready',
+      summary: 'AI summary for article one.',
+      status: 'ready',
+      is_optimistic: false,
+      local_only: false,
+      created_at: '2026-12-06T10:00:00Z',
+    },
+    {
+      id: 'local_42_alias',
+      backend_id: 42,
+      url: 'https://example.com/backend-item/',
+      title: 'Old Cached Title',
+      summary: 'Enriched in background worker.',
+      status: 'ready',
+      is_optimistic: false,
+      local_only: false,
+      created_at: '2026-12-05T10:00:00Z',
+    },
+    {
+      id: 'local_url_alias',
+      url: 'https://example.com/url-dedupe',
+      title: 'URL Matched Ready',
+      summary: 'Ready via URL match.',
+      status: 'ready',
+      is_optimistic: false,
+      local_only: false,
+      created_at: '2026-12-04T10:00:00Z',
+    },
+    {
+      id: 'brand_new_bg',
+      backend_id: 202,
+      url: 'https://example.com/brand-new',
+      title: 'Brand New Background Save',
+      summary: 'Saved while app was closed.',
+      status: 'ready',
+      is_optimistic: false,
+      local_only: false,
+      created_at: '2026-12-06T11:00:00Z',
+    },
+  ]
+
+  const reconciled = reconcileHydratedLibraryItems(mappedSaved, base)
+  assert.equal(reconciled.length, 4)
+
+  const item1 = reconciled.find((i) => i.id === 'local_1')
+  assert.equal(item1.status, 'ready')
+  assert.equal(item1.is_optimistic, false)
+  assert.equal(item1.backend_id, 101)
+  assert.equal(item1.title, 'Article One Ready')
+  assert.equal(item1.summary, 'AI summary for article one.')
+
+  const item42 = reconciled.find((i) => i.id === 42)
+  assert.ok(item42)
+  assert.equal(item42.summary, 'Enriched in background worker.')
+  assert.equal(reconciled.filter((i) => String(i.url).includes('backend-item')).length, 1)
+
+  const item99 = reconciled.find((i) => i.id === 99)
+  assert.ok(item99)
+  assert.equal(item99.status, 'ready')
+  assert.equal(item99.summary, 'Ready via URL match.')
+  assert.equal(reconciled.filter((i) => String(i.url).includes('url-dedupe')).length, 1)
+
+  assert.equal(reconciled[0].id, 'brand_new_bg')
+})
+
+test('resolveLibraryItemById prefers ready IndexedDB record over stale processing localStorage match', async () => {
+  const resolved = await resolveLibraryItemById('bg-item-55', {
+    loadSavedItems: () => [
+      {
+        id: 'bg-item-55',
+        url: 'https://example.com/deep-open',
+        title: 'https://example.com/deep-open',
+        status: 'processing',
+        is_optimistic: true,
+      },
+    ],
+    readStorageArray: () => [],
+    loadSavedItemsFromDb: async () => [
+      {
+        id: 'bg-item-55',
+        backend_id: 555,
+        url: 'https://example.com/deep-open',
+        title: 'Finished Deep-Open Article',
+        summary: 'Fresh summary from IndexedDB.',
+        status: 'ready',
+        is_optimistic: false,
+      },
+    ],
+    loadCachedLibraryFromDb: async () => [],
+  })
+
+  assert.ok(resolved)
+  assert.equal(resolved.id, 'bg-item-55')
+  assert.equal(resolved.status, 'ready')
+  assert.equal(resolved.backend_id, 555)
+  assert.equal(resolved.title, 'Finished Deep-Open Article')
+  assert.equal(resolved.summary, 'Fresh summary from IndexedDB.')
 })

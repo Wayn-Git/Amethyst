@@ -38,6 +38,7 @@ import { parseRecipe } from './views/recipeParser.js'
 import { consumePendingTab } from './tabNav.js'
 import { requestNotificationPermissionIfNeeded } from './shareTarget.js'
 import { loadSavedItemsFromDb, loadCachedLibraryFromDb } from './storageDb.js'
+import { resolveLibraryItemById } from './libraryMerge.js'
 import './companion.css'
 
 const AppUpdates = registerPlugin('AppUpdates')
@@ -145,12 +146,8 @@ export default function Companion({ onUnpair }) {
   const openLibraryItemById = useCallback(async (openItemId) => {
     if (!openItemId) return
     const seq = ++openItemSeqRef.current
-    const targetId = String(openItemId)
 
-    const findMatch = (list) =>
-      Array.isArray(list) ? list.find((it) => it && String(it.id) === targetId) : null
-
-    const readJsonArray = (key) => {
+    const readStorageArray = (key) => {
       try {
         const raw = safeStorage.getItem(key)
         if (!raw) return []
@@ -161,30 +158,15 @@ export default function Companion({ onUnpair }) {
       }
     }
 
-    let found =
-      findMatch(loadSavedItems()) ||
-      findMatch(readJsonArray('amethyst_saved_items')) ||
-      findMatch(readJsonArray('amethyst.cached_library'))
+    const resolved = await resolveLibraryItemById(openItemId, {
+      loadSavedItems,
+      readStorageArray,
+      loadSavedItemsFromDb,
+      loadCachedLibraryFromDb,
+    })
 
-    if (!found) {
-      try {
-        const [idbSaved, idbCached] = await Promise.all([
-          loadSavedItemsFromDb().catch(() => []),
-          loadCachedLibraryFromDb().catch(() => []),
-        ])
-        found = findMatch(idbSaved) || findMatch(idbCached)
-      } catch {}
-    }
-
-    if (seq !== openItemSeqRef.current || !active.current || !found) return
-    const normalized = {
-      ...found,
-      url: found.canonicalUrl || found.url,
-      title: found.title || (found.caption ? found.caption.slice(0, 80) : (found.url || 'Saved item')),
-      kind: found.mediaType === 'video' ? 'video' : (found.kind || 'article'),
-      resources: found.resources || found.slides || [],
-    }
-    handleSelectLibraryItem(normalized)
+    if (seq !== openItemSeqRef.current || !active.current || !resolved) return
+    handleSelectLibraryItem(resolved)
   }, [handleSelectLibraryItem])
 
   useEffect(() => {
@@ -210,7 +192,10 @@ export default function Companion({ onUnpair }) {
         setSelectedLibraryItem(null)
       }
     }
-    const handleSwitchTab = (e) => applyTabSwitch(e.detail)
+    const handleSwitchTab = (e) => {
+      consumePendingTab()
+      applyTabSwitch(e.detail)
+    }
     const pending = consumePendingTab()
     if (pending) applyTabSwitch(pending)
     window.addEventListener('amethyst:switch_tab', handleSwitchTab)
