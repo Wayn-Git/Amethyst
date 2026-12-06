@@ -38,9 +38,22 @@ const PROBE_TIMEOUT_MS = 1200;
 const WRITE_TIMEOUT_MS = 10000;
 
 let menuSetupQueue = Promise.resolve();
-let flushQueueMutex = Promise.resolve();
+let queueWorkMutex = Promise.resolve();
+let queueStorageMutex = Promise.resolve();
 let badgeTimer = null;
 let lastMenuCollections = [];
+
+function withQueueStorageLock(fn) {
+  const next = queueStorageMutex.then(fn, fn);
+  queueStorageMutex = next.catch(() => {});
+  return next;
+}
+
+function withQueueWorkLock(fn) {
+  const next = queueWorkMutex.then(fn, fn);
+  queueWorkMutex = next.catch(() => {});
+  return next;
+}
 
 function getChrome() {
   return typeof globalThis !== "undefined" && globalThis.chrome ? globalThis.chrome : undefined;
@@ -363,7 +376,7 @@ async function probeServer(url, token) {
 /**
  * Resolve a reachable server URL, auto-probing default local ports if needed.
  */
-async function resolveServerUrl(preferredUrl, token) {
+async function resolveServerWithStatus(preferredUrl, token) {
   const preferred = normalizeBaseUrl(preferredUrl);
   const candidates = [preferred, ...DEFAULT_SERVERS].filter(Boolean);
   const seen = new Set();
@@ -375,10 +388,18 @@ async function resolveServerUrl(preferredUrl, token) {
       if (url !== preferred) {
         await storageSet({ serverUrl: url });
       }
-      return url;
+      return { serverUrl: url, connected: true };
     }
   }
-  return preferred || DEFAULT_SERVERS[0];
+  return { serverUrl: preferred || DEFAULT_SERVERS[0], connected: false };
+}
+
+/**
+ * Resolve a reachable server URL, auto-probing default local ports if needed.
+ */
+async function resolveServerUrl(preferredUrl, token) {
+  const { serverUrl } = await resolveServerWithStatus(preferredUrl, token);
+  return serverUrl;
 }
 
 /**
@@ -386,10 +407,12 @@ async function resolveServerUrl(preferredUrl, token) {
  */
 async function checkConnection() {
   const config = await getConfig();
-  const serverUrl = await resolveServerUrl(config.serverUrl, config.deviceToken);
-  const ok = await probeServer(serverUrl, config.deviceToken);
+  const { serverUrl, connected } = await resolveServerWithStatus(
+    config.serverUrl,
+    config.deviceToken
+  );
   return {
-    connected: ok,
+    connected,
     serverUrl,
     appUrl: resolveAppUrl(config, serverUrl),
   };
@@ -528,6 +551,7 @@ async function captureContent(payload = {}, tabId, options = {}) {
   const endpoint = `${serverUrl}/api/library`;
   const headers = buildHeaders(config.deviceToken, true);
   const meta = resolveCaptureMeta(payload, options);
+  const suppressTabNotify = Boolean(options && options.suppressTabNotify);
 
   try {
     const response = await fetchWithTimeout(
@@ -541,32 +565,45 @@ async function captureContent(payload = {}, tabId, options = {}) {
     );
 
     if (response.ok) {
-      const data = await response.json();
+      let data = {};
+      try {
+        const parsed = await response.json();
+        if (parsed && typeof parsed === "object") {
+          data = parsed;
+        }
+      } catch {
+        data = {};
+      }
       const itemId = extractItemIdSafe(data);
       const item = data && data.item && typeof data.item === "object" ? data.item : data;
       flashBadge("OK", "#10B981");
 
-      if (tabId !== undefined && tabId !== null) {
-        const applyMsg = buildApplyHighlightMessage(meta, payload, data, { itemId, queuedKey: null });
-        if (applyMsg) {
-          await tabsSendMessage(tabId, applyMsg);
+      if (!suppressTabNotify) {
+        if (tabId !== undefined && tabId !== null) {
+          const applyMsg = buildApplyHighlightMessage(meta, payload, data, {
+            itemId,
+            queuedKey: null,
+          });
+          if (applyMsg) {
+            await tabsSendMessage(tabId, applyMsg);
+          }
         }
-      }
 
-      await notifyTabToast(tabId, {
-        status: "success",
-        message: "Saved to Amethyst Library",
-        title: (data && data.title) || payload.title || payload.url || "Saved",
-        preview: meta.selectionText || payload.notes || payload.title || payload.url || "",
-        kind: payload.kind || "note",
-        collectionTitle: meta.collectionTitle,
-        item,
-        itemId,
-        queuedKey: null,
-        highlightId: meta.highlightId,
-        pageUrl: meta.pageUrl,
-        selectionText: meta.selectionText,
-      });
+        await notifyTabToast(tabId, {
+          status: "success",
+          message: "Saved to Amethyst Library",
+          title: (data && data.title) || payload.title || payload.url || "Saved",
+          preview: meta.selectionText || payload.notes || payload.title || payload.url || "",
+          kind: payload.kind || "note",
+          collectionTitle: meta.collectionTitle,
+          item,
+          itemId,
+          queuedKey: null,
+          highlightId: meta.highlightId,
+          pageUrl: meta.pageUrl,
+          selectionText: meta.selectionText,
+        });
+      }
 
       const qRes = await storageGet(["offlineQueue"]);
       if (Array.isArray(qRes.offlineQueue) && qRes.offlineQueue.length > 0) {
@@ -585,12 +622,14 @@ async function captureContent(payload = {}, tabId, options = {}) {
 
     const msg = await readErrorMessage(response, "Could not save to Amethyst");
     flashBadge("ERR", "#EF4444");
-    await notifyTabToast(tabId, {
-      status: "error",
-      message: msg,
-      title: "Could not save to Amethyst",
-      preview: msg,
-    });
+    if (!suppressTabNotify) {
+      await notifyTabToast(tabId, {
+        status: "error",
+        message: msg,
+        title: "Could not save to Amethyst",
+        preview: msg,
+      });
+    }
     return {
       success: false,
       item: null,
@@ -608,29 +647,31 @@ async function captureContent(payload = {}, tabId, options = {}) {
     });
     flashBadge("Q", "#F59E0B");
 
-    if (tabId !== undefined && tabId !== null) {
-      const applyMsg = buildApplyHighlightMessage(meta, payload, null, {
+    if (!suppressTabNotify) {
+      if (tabId !== undefined && tabId !== null) {
+        const applyMsg = buildApplyHighlightMessage(meta, payload, null, {
+          itemId: null,
+          queuedKey: queuedEntry.queuedKey,
+        });
+        if (applyMsg) {
+          await tabsSendMessage(tabId, applyMsg);
+        }
+      }
+
+      await notifyTabToast(tabId, {
+        status: "queued",
+        message: "Amethyst is offline. Item queued to save later.",
+        title: payload.title || payload.url || "Queued",
+        preview: meta.selectionText || payload.notes || payload.title || payload.url || "",
+        kind: payload.kind || "note",
+        collectionTitle: meta.collectionTitle,
         itemId: null,
         queuedKey: queuedEntry.queuedKey,
+        highlightId: meta.highlightId,
+        pageUrl: meta.pageUrl,
+        selectionText: meta.selectionText,
       });
-      if (applyMsg) {
-        await tabsSendMessage(tabId, applyMsg);
-      }
     }
-
-    await notifyTabToast(tabId, {
-      status: "queued",
-      message: "Amethyst is offline. Item queued to save later.",
-      title: payload.title || payload.url || "Queued",
-      preview: meta.selectionText || payload.notes || payload.title || payload.url || "",
-      kind: payload.kind || "note",
-      collectionTitle: meta.collectionTitle,
-      itemId: null,
-      queuedKey: queuedEntry.queuedKey,
-      highlightId: meta.highlightId,
-      pageUrl: meta.pageUrl,
-      selectionText: meta.selectionText,
-    });
 
     return {
       success: false,
@@ -644,8 +685,14 @@ async function captureContent(payload = {}, tabId, options = {}) {
   }
 }
 
-async function removeHighlightRecordFromStorage({ highlightId, queuedKey, pageUrl }) {
-  if (!highlightId && !queuedKey) return false;
+async function removeHighlightRecordFromStorage({
+  highlightId = null,
+  queuedKey = null,
+  itemId = null,
+  pageUrl = "",
+}) {
+  const hasItemId = itemId !== null && itemId !== undefined && itemId !== "";
+  if (!highlightId && !queuedKey && !hasItemId) return false;
   const data = await storageGet(["savedHighlightsByUrl"]);
   const map =
     data && data.savedHighlightsByUrl && typeof data.savedHighlightsByUrl === "object"
@@ -666,6 +713,15 @@ async function removeHighlightRecordFromStorage({ highlightId, queuedKey, pageUr
       if (!rec) return false;
       if (highlightId && rec.highlightId === highlightId) return false;
       if (queuedKey && rec.queuedKey === queuedKey) return false;
+      if (
+        hasItemId &&
+        rec.itemId !== null &&
+        rec.itemId !== undefined &&
+        rec.itemId !== "" &&
+        String(rec.itemId) === String(itemId)
+      ) {
+        return false;
+      }
       return true;
     });
     if (filtered.length !== list.length) {
@@ -709,6 +765,31 @@ async function findHydratedItemIdInStorage({ highlightId, queuedKey, pageUrl }) 
   return null;
 }
 
+async function removeQueuedKeysFromStorage(keysSet, legacyEntriesSet = null) {
+  return withQueueStorageLock(async () => {
+    const data = await storageGet(["offlineQueue"]);
+    const queue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
+    const nextQueue = queue.filter((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      if (entry.queuedKey && keysSet && keysSet.has(entry.queuedKey)) {
+        return false;
+      }
+      if (!entry.queuedKey && legacyEntriesSet && legacyEntriesSet.has(entry)) {
+        return false;
+      }
+      return true;
+    });
+    if (nextQueue.length !== queue.length) {
+      await storageSet({ offlineQueue: nextQueue });
+    }
+    updateQueueBadge(nextQueue.length);
+    return {
+      removedCount: queue.length - nextQueue.length,
+      remaining: nextQueue.length,
+    };
+  });
+}
+
 /**
  * Undo a capture either by deleting the server item or removing a queued offline entry.
  */
@@ -716,12 +797,8 @@ async function undoCapture({ itemId = null, queuedKey = null, highlightId = null
   let resolvedItemId = itemId;
 
   if (queuedKey) {
-    const data = await storageGet(["offlineQueue"]);
-    const queue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
-    const nextQueue = queue.filter((entry) => entry && entry.queuedKey !== queuedKey);
-    if (nextQueue.length !== queue.length) {
-      await storageSet({ offlineQueue: nextQueue });
-      updateQueueBadge(nextQueue.length);
+    const removal = await removeQueuedKeysFromStorage(new Set([queuedKey]));
+    if (removal.removedCount > 0) {
       await removeHighlightRecordFromStorage({ highlightId, queuedKey, pageUrl });
       if (tabId !== undefined && tabId !== null) {
         await tabsSendMessage(tabId, {
@@ -760,7 +837,12 @@ async function undoCapture({ itemId = null, queuedKey = null, highlightId = null
       return { success: false, error: msg };
     }
 
-    await removeHighlightRecordFromStorage({ highlightId, queuedKey, pageUrl });
+    await removeHighlightRecordFromStorage({
+      highlightId,
+      queuedKey,
+      itemId: resolvedItemId,
+      pageUrl,
+    });
     if (tabId !== undefined && tabId !== null) {
       await tabsSendMessage(tabId, {
         action: "remove-highlight",
@@ -781,30 +863,33 @@ async function undoCapture({ itemId = null, queuedKey = null, highlightId = null
 /**
  * Queue capture payload offline with a unique queuedKey.
  */
-async function enqueueOffline(payload, meta = {}) {
-  const data = await storageGet(["offlineQueue"]);
-  const offlineQueue = Array.isArray(data.offlineQueue) ? data.offlineQueue.slice() : [];
-  const queuedKey = meta.queuedKey || createId("q");
-  const entry = {
-    queuedKey,
-    payload,
-    queuedAt: Date.now(),
-    highlightId: meta.highlightId || null,
-    pageUrl:
-      meta.pageUrl ||
-      (payload && payload.extra_data && payload.extra_data.source_url) ||
-      (payload && payload.url) ||
-      "",
-    title: (payload && (payload.title || payload.url)) || "Untitled",
-    collectionTitle:
-      meta.collectionTitle ||
-      (payload && (payload.collection || (payload.extra_data && payload.extra_data.collection_title))) ||
-      "",
-  };
-  offlineQueue.push(entry);
-  await storageSet({ offlineQueue });
-  updateQueueBadge(offlineQueue.length);
-  return entry;
+function enqueueOffline(payload, meta = {}) {
+  return withQueueStorageLock(async () => {
+    const data = await storageGet(["offlineQueue"]);
+    const offlineQueue = Array.isArray(data.offlineQueue) ? data.offlineQueue.slice() : [];
+    const queuedKey = meta.queuedKey || createId("q");
+    const entry = {
+      queuedKey,
+      payload,
+      queuedAt: Date.now(),
+      highlightId: meta.highlightId || null,
+      pageUrl:
+        meta.pageUrl ||
+        (payload && payload.extra_data && payload.extra_data.source_url) ||
+        (payload && payload.url) ||
+        "",
+      title: (payload && (payload.title || payload.url)) || "Untitled",
+      collectionTitle:
+        meta.collectionTitle ||
+        (payload &&
+          (payload.collection || (payload.extra_data && payload.extra_data.collection_title))) ||
+        "",
+    };
+    offlineQueue.push(entry);
+    await storageSet({ offlineQueue });
+    updateQueueBadge(offlineQueue.length);
+    return entry;
+  });
 }
 
 function normalizeQueuedPayload(rawPayload) {
@@ -893,29 +978,32 @@ async function hydrateHighlightInStorageAndTabs({
  * Flush offline queued items serially when the server is reachable.
  */
 function flushOfflineQueue() {
-  const run = async () => {
-    const data = await storageGet(["offlineQueue"]);
-    const offlineQueue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
-    if (offlineQueue.length === 0) {
+  return withQueueWorkLock(async () => {
+    const snapshot = await withQueueStorageLock(async () => {
+      const data = await storageGet(["offlineQueue"]);
+      return Array.isArray(data.offlineQueue) ? data.offlineQueue.slice() : [];
+    });
+    if (snapshot.length === 0) {
       updateQueueBadge(0);
       return { flushed: 0, remaining: 0 };
     }
 
     const conn = await checkConnection();
     if (!conn.connected) {
-      updateQueueBadge(offlineQueue.length);
-      return { flushed: 0, remaining: offlineQueue.length, pending: offlineQueue.length };
+      updateQueueBadge(snapshot.length);
+      return { flushed: 0, remaining: snapshot.length, pending: snapshot.length };
     }
 
     const config = await getConfig();
     const endpoint = `${conn.serverUrl}/api/library`;
     const headers = buildHeaders(config.deviceToken, true);
 
-    const remaining = [];
+    const processedKeys = new Set();
+    const processedLegacyEntries = new Set();
     let flushedCount = 0;
 
-    for (let i = 0; i < offlineQueue.length; i += 1) {
-      const entry = offlineQueue[i];
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const entry = snapshot[i];
       if (!entry || typeof entry !== "object") continue;
       const p = normalizeQueuedPayload(entry.payload);
 
@@ -931,6 +1019,9 @@ function flushOfflineQueue() {
         );
         if (res.ok) {
           flushedCount += 1;
+          if (entry.queuedKey) processedKeys.add(entry.queuedKey);
+          else processedLegacyEntries.add(entry);
+
           let resData = null;
           try {
             resData = await res.json();
@@ -954,104 +1045,112 @@ function flushOfflineQueue() {
           res.status !== 429
         ) {
           console.warn("Dropping invalid item returning 4xx from queue:", res.status);
-        } else {
-          remaining.push(entry);
+          if (entry.queuedKey) processedKeys.add(entry.queuedKey);
+          else processedLegacyEntries.add(entry);
         }
       } catch {
-        remaining.push(...offlineQueue.slice(i));
         break;
       }
     }
 
-    await storageSet({ offlineQueue: remaining });
-    updateQueueBadge(remaining.length);
-    return { flushed: flushedCount, remaining: remaining.length };
-  };
-
-  const next = flushQueueMutex.then(run, run);
-  flushQueueMutex = next.catch(() => ({ flushed: 0, remaining: 0 }));
-  return next;
+    const commit = await removeQueuedKeysFromStorage(processedKeys, processedLegacyEntries);
+    return { flushed: flushedCount, remaining: commit.remaining };
+  });
 }
 
 /**
  * Retry a single queued item by queuedKey (used by Options UI).
  */
-async function retryQueueItem(queuedKey) {
-  if (!queuedKey) return { success: false, error: "Missing queuedKey" };
-  const data = await storageGet(["offlineQueue"]);
-  const queue = Array.isArray(data.offlineQueue) ? data.offlineQueue.slice() : [];
-  const idx = queue.findIndex((entry) => entry && entry.queuedKey === queuedKey);
-  if (idx === -1) {
-    return { success: false, error: "Queue item not found", remaining: queue.length };
-  }
-
-  const entry = queue[idx];
-  const config = await getConfig();
-  const serverUrl = await resolveServerUrl(config.serverUrl, config.deviceToken);
-  const headers = buildHeaders(config.deviceToken, true);
-  const p = normalizeQueuedPayload(entry.payload);
-
-  try {
-    const res = await fetchWithTimeout(
-      `${serverUrl}/api/library`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify(p),
-      },
-      WRITE_TIMEOUT_MS
-    );
-
-    if (!res.ok) {
-      const msg = await readErrorMessage(res, "Failed to sync queued item");
-      return { success: false, error: msg, remaining: queue.length };
+function retryQueueItem(queuedKey) {
+  if (!queuedKey) return Promise.resolve({ success: false, error: "Missing queuedKey" });
+  return withQueueWorkLock(async () => {
+    const queue = await withQueueStorageLock(async () => {
+      const data = await storageGet(["offlineQueue"]);
+      return Array.isArray(data.offlineQueue) ? data.offlineQueue.slice() : [];
+    });
+    const entry = queue.find((item) => item && item.queuedKey === queuedKey);
+    if (!entry) {
+      return { success: false, error: "Queue item not found", remaining: queue.length };
     }
 
-    const resData = await res.json();
-    const itemId = extractItemIdSafe(resData);
-    const item = resData && resData.item && typeof resData.item === "object" ? resData.item : resData;
+    const config = await getConfig();
+    const serverUrl = await resolveServerUrl(config.serverUrl, config.deviceToken);
+    const headers = buildHeaders(config.deviceToken, true);
+    const p = normalizeQueuedPayload(entry.payload);
 
-    const nextQueue = queue.filter((q) => q && q.queuedKey !== queuedKey);
-    await storageSet({ offlineQueue: nextQueue });
-    updateQueueBadge(nextQueue.length);
+    try {
+      const res = await fetchWithTimeout(
+        `${serverUrl}/api/library`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(p),
+        },
+        WRITE_TIMEOUT_MS
+      );
 
-    await hydrateHighlightInStorageAndTabs({
-      queuedKey: entry.queuedKey || null,
-      highlightId: entry.highlightId || null,
-      itemId,
-      collectionTitle: entry.collectionTitle || "",
-      pageUrl: entry.pageUrl || p.url || (p.extra_data && p.extra_data.source_url) || "",
-    });
+      if (!res.ok) {
+        const msg = await readErrorMessage(res, "Failed to sync queued item");
+        const latest = await storageGet(["offlineQueue"]);
+        const latestLen = Array.isArray(latest.offlineQueue) ? latest.offlineQueue.length : 0;
+        return { success: false, error: msg, remaining: latestLen };
+      }
 
-    return {
-      success: true,
-      item,
-      itemId,
-      remaining: nextQueue.length,
-    };
-  } catch (error) {
-    return {
-      success: false,
-      error: String(error && error.message ? error.message : error),
-      remaining: queue.length,
-    };
-  }
+      let resData = {};
+      try {
+        const parsed = await res.json();
+        if (parsed && typeof parsed === "object") resData = parsed;
+      } catch {
+        resData = {};
+      }
+      const itemId = extractItemIdSafe(resData);
+      const item =
+        resData && resData.item && typeof resData.item === "object" ? resData.item : resData;
+
+      const commit = await removeQueuedKeysFromStorage(new Set([queuedKey]));
+
+      await hydrateHighlightInStorageAndTabs({
+        queuedKey: entry.queuedKey || null,
+        highlightId: entry.highlightId || null,
+        itemId,
+        collectionTitle: entry.collectionTitle || "",
+        pageUrl: entry.pageUrl || p.url || (p.extra_data && p.extra_data.source_url) || "",
+      });
+
+      return {
+        success: true,
+        item,
+        itemId,
+        remaining: commit.remaining,
+      };
+    } catch (error) {
+      const latest = await storageGet(["offlineQueue"]);
+      const latestLen = Array.isArray(latest.offlineQueue) ? latest.offlineQueue.length : 0;
+      return {
+        success: false,
+        error: String(error && error.message ? error.message : error),
+        remaining: latestLen,
+      };
+    }
+  });
 }
 
 /**
  * Remove a single queued item by queuedKey (used by Options UI).
  */
-async function removeQueueItem(queuedKey) {
-  if (!queuedKey) return { success: false, error: "Missing queuedKey" };
-  const data = await storageGet(["offlineQueue"]);
-  const queue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
-  const nextQueue = queue.filter((entry) => entry && entry.queuedKey !== queuedKey);
-  if (nextQueue.length === queue.length) {
-    return { success: false, error: "Queue item not found", remaining: queue.length };
-  }
-  await storageSet({ offlineQueue: nextQueue });
-  updateQueueBadge(nextQueue.length);
-  return { success: true, remaining: nextQueue.length };
+function removeQueueItem(queuedKey) {
+  if (!queuedKey) return Promise.resolve({ success: false, error: "Missing queuedKey" });
+  return withQueueStorageLock(async () => {
+    const data = await storageGet(["offlineQueue"]);
+    const queue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
+    const nextQueue = queue.filter((entry) => entry && entry.queuedKey !== queuedKey);
+    if (nextQueue.length === queue.length) {
+      return { success: false, error: "Queue item not found", remaining: queue.length };
+    }
+    await storageSet({ offlineQueue: nextQueue });
+    updateQueueBadge(nextQueue.length);
+    return { success: true, remaining: nextQueue.length };
+  });
 }
 
 function normalizeCollections(raw) {
@@ -1530,6 +1629,7 @@ async function handleContextMenuClick(info, tab) {
 
   if (menuId.startsWith(COLLECTION_MENU_PREFIX)) {
     const rawColId = menuId.slice(COLLECTION_MENU_PREFIX.length);
+    if (!rawColId) return null;
     let cols = lastMenuCollections;
     if (!cols || cols.length === 0) {
       const stored = await storageGet(["cachedCollections"]);
@@ -1568,11 +1668,12 @@ async function handleContextMenuClick(info, tab) {
     }
 
     if (info.srcUrl) {
+      const isVideoOrAudio = info.mediaType === "video" || info.mediaType === "audio";
       return captureContent(
         {
           url: info.srcUrl,
           title: (tab && tab.title) || info.srcUrl,
-          kind: "other",
+          kind: isVideoOrAudio ? "video" : "other",
           collection_id: collectionId,
           ...(collectionTitle ? { collection: collectionTitle } : {}),
           notes: pageUrl ? `Media source: ${pageUrl}` : undefined,
@@ -1628,6 +1729,7 @@ async function handleRuntimeMessage(message, sender) {
     case "capture":
       return captureContent(message.payload || {}, tabId, {
         highlight: message.highlight || null,
+        suppressTabNotify: message.notifyTab === true ? false : Boolean(sender && sender.tab),
         selectionText:
           message.selectionText ||
           (message.payload &&

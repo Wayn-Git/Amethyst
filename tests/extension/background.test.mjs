@@ -625,3 +625,184 @@ test("background.js imports cleanly in Node without globalThis.chrome", () => {
   );
   assert.equal(out.trim(), "function");
 });
+
+test("flushOfflineQueue preserves items enqueued concurrently mid-flush and serializes with retryQueueItem", async () => {
+  chromeMock.__reset({
+    serverUrl: "http://127.0.0.1:8000",
+    offlineQueue: [
+      { queuedKey: "q-initial", payload: { kind: "note", title: "Initial", text: "1" } },
+    ],
+  });
+
+  const postedTitles = [];
+  let triggeredMidFlushEnqueue = false;
+
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url.endsWith("/api/ping")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith("/api/library") && opts.method === "POST") {
+      const body = JSON.parse(opts.body);
+      postedTitles.push(body.title);
+      if (!triggeredMidFlushEnqueue) {
+        triggeredMidFlushEnqueue = true;
+        // Enqueue a brand new item while flushOfflineQueue is awaiting network I/O
+        await bg.enqueueOffline({ kind: "note", title: "Concurrent", text: "2" }, { queuedKey: "q-concurrent" });
+      }
+      return { ok: true, status: 201, json: async () => ({ id: 501, title: body.title }) };
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const [flushRes, retryRes] = await Promise.all([
+    bg.flushOfflineQueue(),
+    bg.retryQueueItem("q-initial"),
+  ]);
+
+  assert.equal(flushRes.flushed, 1);
+  assert.equal(flushRes.remaining, 1);
+  assert.equal(retryRes.success, false, "retryQueueItem should see q-initial already flushed, not double-POST");
+  assert.deepEqual(postedTitles, ["Initial"]);
+
+  const remainingKeys = chromeMock.__state().storage.offlineQueue.map((q) => q.queuedKey);
+  assert.deepEqual(remainingKeys, ["q-concurrent"]);
+});
+
+test("runtime capture from sender.tab suppresses duplicate apply-highlight and show-toast while direct/context-menu capture notifies tab", async () => {
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url.endsWith("/api/ping")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith("/api/library") && opts.method === "POST") {
+      return { ok: true, status: 201, json: async () => ({ id: 601, title: "From content" }) };
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const res = await bg.handleRuntimeMessage(
+    {
+      action: "capture",
+      payload: shared.buildCapturePayload({
+        mode: "highlight",
+        selectionText: "Content script owns its own toast",
+        pageUrl: "https://example.com/post",
+        pageTitle: "From content",
+      }),
+      highlight: {
+        highlightId: "hl-content-1",
+        exact: "Content script owns its own toast",
+        prefix: "",
+        suffix: "",
+        url: "https://example.com/post",
+      },
+    },
+    { tab: { id: 33 } }
+  );
+
+  assert.equal(res.success, true);
+  assert.equal(res.itemId, 601);
+  assert.equal(
+    chromeMock.__state().sentMessages.length,
+    0,
+    "runtime capture from sender.tab must not double-send apply-highlight or show-toast"
+  );
+
+  const directRes = await bg.captureContent(
+    shared.buildCapturePayload({
+      mode: "highlight",
+      selectionText: "Direct capture notifies tab",
+      pageUrl: "https://example.com/post",
+      pageTitle: "Direct",
+    }),
+    33
+  );
+  assert.equal(directRes.success, true);
+  const actions = chromeMock.__state().sentMessages.map((m) => m.message.action);
+  assert.deepEqual(actions, ["apply-highlight", "show-toast"]);
+});
+
+test("malformed 2xx JSON does not enqueue offline, undoCapture prunes by itemId, and checkConnection avoids redundant probe", async () => {
+  let pingCount = 0;
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url.endsWith("/api/ping")) {
+      pingCount += 1;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith("/api/library") && opts.method === "POST") {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => {
+          throw new SyntaxError("Unexpected end of JSON input");
+        },
+      };
+    }
+    if (url.endsWith("/api/library/777") && opts.method === "DELETE") {
+      return { ok: true, status: 200, json: async () => ({ status: "deleted", id: 777 }) };
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const conn = await bg.checkConnection();
+  assert.equal(conn.connected, true);
+  assert.equal(pingCount, 1, "checkConnection should not probe twice");
+
+  const capRes = await bg.captureContent({ kind: "note", title: "Empty 201" });
+  assert.equal(capRes.success, true);
+  assert.equal(capRes.queued, false);
+  assert.equal((chromeMock.__state().storage.offlineQueue || []).length, 0);
+
+  const pageUrl = "https://example.com/undo-by-id";
+  const urlKey = shared.normalizeUrlKey(pageUrl);
+  chromeMock.__reset({
+    serverUrl: "http://127.0.0.1:8000",
+    savedHighlightsByUrl: {
+      [urlKey]: [
+        { highlightId: "hl-777", itemId: 777, url: pageUrl, exact: "keep" },
+        { highlightId: "hl-888", itemId: 888, url: pageUrl, exact: "other" },
+      ],
+    },
+  });
+
+  const undoRes = await bg.undoCapture({ itemId: 777, pageUrl }, 5);
+  assert.equal(undoRes.success, true);
+  const remaining = chromeMock.__state().storage.savedHighlightsByUrl[urlKey];
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].itemId, 888);
+});
+
+test("collection submenu respects mediaType video and ignores empty collection suffix", async () => {
+  const posted = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url.endsWith("/api/ping")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith("/api/library") && opts.method === "POST") {
+      posted.push(JSON.parse(opts.body));
+      return { ok: true, status: 201, json: async () => ({ id: 909, title: "Video" }) };
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  chromeMock.__reset({
+    serverUrl: "http://127.0.0.1:8000",
+    cachedCollections: [{ id: 2, title: "Ideas" }],
+  });
+  await bg.setupContextMenus([{ id: 2, title: "Ideas" }]);
+
+  const ignored = await bg.handleContextMenuClick({ menuItemId: "amethyst-collection-" }, { id: 1 });
+  assert.equal(ignored, null);
+
+  const vidRes = await bg.handleContextMenuClick(
+    {
+      menuItemId: "amethyst-collection-2",
+      srcUrl: "https://example.com/clip.mp4",
+      mediaType: "video",
+      pageUrl: "https://example.com/watch",
+    },
+    { id: 1, title: "Watch page", url: "https://example.com/watch" }
+  );
+  assert.equal(vidRes.success, true);
+  assert.equal(posted[0].kind, "video");
+  assert.equal(posted[0].collection_id, 2);
+});
