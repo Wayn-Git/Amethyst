@@ -1,18 +1,36 @@
 package app.amethyst.companion;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
-import java.util.ArrayList;
+import android.os.Build;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import java.util.ArrayList;
 
-@CapacitorPlugin(name = "ShareTarget")
+@CapacitorPlugin(
+    name = "ShareTarget",
+    permissions = {
+        @Permission(
+            strings = { Manifest.permission.POST_NOTIFICATIONS },
+            alias = "notifications"
+        )
+    }
+)
 public class ShareTargetPlugin extends Plugin {
 
+    public static final String EXTRA_OPEN_ITEM_ID = "openItemId";
+
     private JSObject lastSharedItem = null;
+    private String pendingOpenItemId = null;
 
     @Override
     public void load() {
@@ -30,6 +48,16 @@ public class ShareTargetPlugin extends Plugin {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+
+        String openItemId = intent.getStringExtra(EXTRA_OPEN_ITEM_ID);
+        if (openItemId != null && !openItemId.trim().isEmpty()) {
+            String trimmedId = openItemId.trim();
+            pendingOpenItemId = trimmedId;
+            JSObject ret = new JSObject();
+            ret.put("itemId", trimmedId);
+            notifyListeners("openItemRequested", ret, true);
+        }
+
         String action = intent.getAction();
         String type = intent.getType();
 
@@ -105,5 +133,63 @@ public class ShareTargetPlugin extends Plugin {
             }
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void getOpenItemId(PluginCall call) {
+        if ((pendingOpenItemId == null || pendingOpenItemId.isEmpty()) && getActivity() != null) {
+            Intent intent = getActivity().getIntent();
+            if (intent != null) {
+                String fromIntent = intent.getStringExtra(EXTRA_OPEN_ITEM_ID);
+                if (fromIntent != null && !fromIntent.trim().isEmpty()) {
+                    pendingOpenItemId = fromIntent.trim();
+                }
+            }
+        }
+        JSObject ret = new JSObject();
+        if (pendingOpenItemId != null && !pendingOpenItemId.isEmpty()) {
+            ret.put("itemId", pendingOpenItemId);
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearOpenItemId(PluginCall call) {
+        pendingOpenItemId = null;
+        if (getActivity() != null && getActivity().getIntent() != null) {
+            getActivity().getIntent().removeExtra(EXTRA_OPEN_ITEM_ID);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void ensureNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        if (getContext() != null
+            && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "notificationsPermsCallback");
+    }
+
+    @PermissionCallback
+    private void notificationsPermsCallback(PluginCall call) {
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+            || getPermissionState("notifications") == PermissionState.GRANTED
+            || (getContext() != null
+                && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED);
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
     }
 }

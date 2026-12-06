@@ -2,6 +2,7 @@ import test, { afterEach, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { httpGet, httpPost, setCustomHttpHandler } from '../src/mobile/nativeHttp.js'
 import { getSecureKey } from '../src/mobile/secureStorage.js'
+import { getBundle, BUNDLE_KEY, clearBundle } from '../src/mobile/bundle.js'
 import { encryptPayload } from '../src/lib/cryptoStorage.js'
 
 let hadWindow = false
@@ -214,4 +215,35 @@ test('getSecureKey uses window.AmethystWorkerBridge.getSecureKey (JSON & raw) an
   assert.equal(await getSecureKey('RAW_TOKEN'), 'plain-raw-token')
   assert.equal(await getSecureKey('FALLBACK_KEY'), 'fallback-secret-value')
   assert.equal(await getSecureKey('MISSING_KEY'), '')
+})
+
+test('getBundle reads amethyst.v2.bundle via AmethystWorkerBridge.getSecureKey when Capacitor is absent', async () => {
+  const store = new Map()
+  const expectedBundle = {
+    device_id: 'dev_worker_123',
+    llm: { provider: 'google', model: 'gemini-2.5-flash', api_key: 'AIza-bundle-key' },
+    prompts: { summary: 'Summarize.' },
+  }
+
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+      clear: () => store.clear(),
+    },
+    AmethystWorkerBridge: {
+      getSecureKey(key) {
+        if (key === BUNDLE_KEY) return JSON.stringify(expectedBundle)
+        return ''
+      },
+    },
+  }
+
+  const bundle = await getBundle()
+  assert.deepEqual(bundle, expectedBundle)
+
+  globalThis.window.AmethystWorkerBridge.getSecureKey = () => ''
+  await clearBundle()
+  assert.equal(await getBundle(), null)
 })

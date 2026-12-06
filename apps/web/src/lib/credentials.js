@@ -13,6 +13,22 @@ export function _setSecureStoreForTest(store) {
 }
 
 export async function nativeVault() {
+  if (typeof window !== 'undefined' && typeof window.AmethystWorkerBridge?.getSecureKey === 'function') {
+    return {
+      get: async (key) => {
+        const raw = window.AmethystWorkerBridge.getSecureKey(key)
+        if (!raw) return null
+        if (typeof raw !== 'string') return raw
+        try {
+          return JSON.parse(raw)
+        } catch {
+          return raw
+        }
+      },
+      set: async () => false,
+      remove: async () => false,
+    }
+  }
   if (secureStore) return secureStore
   if (!isNativeMobile()) return null
   if (!secureStore) {
