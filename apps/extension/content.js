@@ -1,225 +1,927 @@
-// Amethyst Browser Extension - Content Script
+// Amethyst Browser Extension - Content Coordinator
 
 (() => {
-  let activeChip = null;
-  let activeToast = null;
-  let toastTimer = null;
-  let isFloatingEnabled = true;
+  "use strict";
 
-  // Load user preference for floating button
-  chrome.storage.local.get(["enableFloatingButton"], (res) => {
-    isFloatingEnabled = res.enableFloatingButton !== false;
-  });
+  const Shared = globalThis.AmethystExtShared || {};
+  const Highlights = globalThis.AmethystHighlights || {};
+  const Overlays = globalThis.AmethystOverlays || {};
 
-  // Listen for storage changes
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.enableFloatingButton) {
-      isFloatingEnabled = changes.enableFloatingButton.newValue !== false;
-      if (!isFloatingEnabled) removeChip();
+  const prefs = {
+    enableFloatingButton: true,
+    enableInlineHighlights: true,
+    blockedDomains: [],
+    defaultCollectionId: null,
+    savedHighlightsByUrl: {},
+    cachedCollections: [],
+    cachedTags: [],
+  };
+
+  let activeRange = null;
+  let selectionTimer = null;
+  let lastLocalToast = null;
+
+  function escapeSelectorValue(value) {
+    const str = String(value);
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+      return CSS.escape(str);
     }
-  });
-
-  // SVG Amethyst Icon markup
-  const AMETHYST_ICON_SVG = `
-    <svg viewBox="0 0 24 24" fill="none" class="amethyst-chip-icon" xmlns="http://www.w3.org/2000/svg">
-      <polygon points="12,2 21,12 12,22 3,12" fill="#8B5CF6"/>
-      <polygon points="12,2 3,12 12,12" fill="#A78BFA"/>
-      <polygon points="3,12 12,22 12,12" fill="#6D28D9"/>
-      <polygon points="21,12 12,22 12,12" fill="#5B21B6"/>
-      <polygon points="12,2 8,7 6,12 12,12" fill="#C4B5FD" fill-opacity="0.8"/>
-    </svg>
-  `;
-
-  const AMETHYST_HUD_ICON_SVG = `
-    <svg viewBox="0 0 24 24" fill="none" class="amethyst-hud-icon" xmlns="http://www.w3.org/2000/svg">
-      <polygon points="12,2 21,12 12,22 3,12" fill="#8B5CF6"/>
-      <polygon points="12,2 3,12 12,12" fill="#A78BFA"/>
-      <polygon points="3,12 12,22 12,12" fill="#6D28D9"/>
-      <polygon points="21,12 12,22 12,12" fill="#5B21B6"/>
-      <polygon points="12,2 8,7 6,12 12,12" fill="#C4B5FD" fill-opacity="0.8"/>
-    </svg>
-  `;
-
-  /**
-   * Listen for text selection on page
-   */
-  document.addEventListener("mouseup", (e) => {
-    if (!isFloatingEnabled) return;
-    if (activeChip && activeChip.contains(e.target)) return;
-
-    // Small delay to allow selection range to stabilize
-    setTimeout(handleSelectionChange, 20);
-  });
-
-  document.addEventListener("mousedown", (e) => {
-    if (activeChip && !activeChip.contains(e.target)) {
-      removeChip();
-    }
-  });
-
-  window.addEventListener("scroll", () => {
-    if (activeChip) removeChip();
-  }, { passive: true });
-
-  /**
-   * Check selection and show chip if eligible
-   */
-  function handleSelectionChange() {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed) {
-      removeChip();
-      return;
-    }
-
-    const text = selection.toString().trim();
-    if (text.length < 10) {
-      removeChip();
-      return;
-    }
-
-    const range = selection.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) {
-      removeChip();
-      return;
-    }
-
-    showChip(rect, text);
+    return str.replace(/["\\]/g, "\\$&");
   }
 
-  /**
-   * Render floating Amethyst action chip above or below selection
-   */
-  function showChip(rect, selectedText) {
-    removeChip();
-
-    const chip = document.createElement("div");
-    chip.className = "amethyst-highlight-chip";
-    chip.innerHTML = `${AMETHYST_ICON_SVG}<span>Save to Amethyst</span>`;
-
-    // Position above selection if space permits, else below
-    const scrollX = window.scrollX || window.pageXOffset;
-    const scrollY = window.scrollY || window.pageYOffset;
-
-    let top = scrollY + rect.top - 36;
-    if (rect.top < 44) {
-      top = scrollY + rect.bottom + 8;
-    }
-    const left = Math.max(10, Math.min(window.innerWidth - 170, scrollX + rect.left + (rect.width / 2) - 65));
-
-    chip.style.top = `${top}px`;
-    chip.style.left = `${left}px`;
-
-    chip.addEventListener("click", (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-
-      const pageMetadata = extractPageMetadata();
-      chrome.runtime.sendMessage({
-        action: "capture",
-        payload: {
-          title: pageMetadata.title ? `Quote: ${pageMetadata.title}` : "Quote",
-          text: `> ${selectedText}\n\nSource: [${pageMetadata.title || window.location.href}](${window.location.href})`,
-          kind: "note",
-          notes: `Selection from ${pageMetadata.siteName || window.location.hostname}`,
-        },
-      });
-
-      removeChip();
+  function storageGet(keys) {
+    return new Promise((resolve) => {
+      if (
+        typeof chrome === "undefined" ||
+        !chrome.storage ||
+        !chrome.storage.local ||
+        typeof chrome.storage.local.get !== "function"
+      ) {
+        resolve({});
+        return;
+      }
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res || {});
+      };
+      try {
+        const maybePromise = chrome.storage.local.get(keys, (res) => finish(res));
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(finish, () => finish({}));
+        }
+      } catch {
+        finish({});
+      }
     });
-
-    document.body.appendChild(chip);
-    activeChip = chip;
   }
 
-  function removeChip() {
-    if (activeChip) {
-      activeChip.remove();
-      activeChip = null;
+  function storageSet(items) {
+    return new Promise((resolve) => {
+      if (
+        typeof chrome === "undefined" ||
+        !chrome.storage ||
+        !chrome.storage.local ||
+        typeof chrome.storage.local.set !== "function"
+      ) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      try {
+        const maybePromise = chrome.storage.local.set(items, () => finish());
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(finish, finish);
+        }
+      } catch {
+        finish();
+      }
+    });
+  }
+
+  function sendRuntimeMessage(message) {
+    return new Promise((resolve) => {
+      if (
+        typeof chrome === "undefined" ||
+        !chrome.runtime ||
+        typeof chrome.runtime.sendMessage !== "function"
+      ) {
+        resolve(null);
+        return;
+      }
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res === undefined ? null : res);
+      };
+      try {
+        const maybePromise = chrome.runtime.sendMessage(message, (res) => {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            finish(null);
+            return;
+          }
+          finish(res);
+        });
+        if (maybePromise && typeof maybePromise.then === "function") {
+          maybePromise.then(finish, () => finish(null));
+        }
+      } catch {
+        finish(null);
+      }
+    });
+  }
+
+  function currentUrlKey(rawUrl) {
+    const target = rawUrl || window.location.href;
+    return typeof Shared.normalizeUrlKey === "function"
+      ? Shared.normalizeUrlKey(target)
+      : String(target).split("#")[0];
+  }
+
+  function normalizeBlockedList(list) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((d) => String(d || "").trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function isDomainBlocked() {
+    const host = (window.location.hostname || "").toLowerCase();
+    if (!host) return false;
+    return prefs.blockedDomains.includes(host);
+  }
+
+  function isEditableNode(node) {
+    if (!node) return false;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (!el) return false;
+    if (el.id === "amethyst-ext-root" || (el.closest && el.closest("#amethyst-ext-root"))) {
+      return true;
     }
+    if (el.isContentEditable) return true;
+    if (!el.closest) {
+      return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
+    }
+    if (el.closest("input, textarea, select")) return true;
+    const ceHost = el.closest("[contenteditable]");
+    return Boolean(ceHost && ceHost.getAttribute("contenteditable") !== "false");
   }
 
-  /**
-   * Extract basic OpenGraph and meta tags from page
-   */
   function extractPageMetadata() {
     const getMeta = (prop) => {
       const el = document.querySelector(`meta[property="${prop}"], meta[name="${prop}"]`);
       return el ? el.getAttribute("content") : null;
     };
 
+    let favicon = "";
+    const iconEl = document.querySelector(
+      'link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]'
+    );
+    if (iconEl) {
+      const href = iconEl.getAttribute("href");
+      if (href) {
+        try {
+          favicon = new URL(href, window.location.href).toString();
+        } catch {
+          favicon = "";
+        }
+      }
+    }
+
     return {
-      title: getMeta("og:title") || getMeta("twitter:title") || document.title,
-      description: getMeta("og:description") || getMeta("description"),
-      image: getMeta("og:image") || getMeta("twitter:image"),
-      siteName: getMeta("og:site_name"),
-      author: getMeta("author") || getMeta("article:author"),
+      title: getMeta("og:title") || getMeta("twitter:title") || document.title || window.location.href,
+      description: getMeta("og:description") || getMeta("description") || "",
+      image: getMeta("og:image") || getMeta("twitter:image") || "",
+      siteName: getMeta("og:site_name") || window.location.hostname || "",
+      author: getMeta("author") || getMeta("article:author") || "",
+      url: window.location.href,
+      favicon,
     };
   }
 
-  /**
-   * Show in-page transient HUD Toast
-   */
-  function showToast(data) {
-    if (activeToast) {
-      clearTimeout(toastTimer);
-      activeToast.remove();
-      activeToast = null;
+  function buildSelectionContext(text) {
+    const meta = extractPageMetadata();
+    return {
+      text: String(text || "").trim(),
+      title: meta.title,
+      url: meta.url,
+      siteName: meta.siteName,
+      favicon: meta.favicon,
+    };
+  }
+
+  function applyStorageSnapshot(res) {
+    if (!res || typeof res !== "object") return;
+    if ("enableFloatingButton" in res) {
+      prefs.enableFloatingButton = res.enableFloatingButton !== false;
+    }
+    if ("enableInlineHighlights" in res) {
+      prefs.enableInlineHighlights = res.enableInlineHighlights !== false;
+    }
+    if ("blockedDomains" in res) {
+      prefs.blockedDomains = normalizeBlockedList(res.blockedDomains);
+    }
+    if ("defaultCollectionId" in res) {
+      prefs.defaultCollectionId =
+        res.defaultCollectionId !== undefined ? res.defaultCollectionId : null;
+    }
+    if ("savedHighlightsByUrl" in res && res.savedHighlightsByUrl) {
+      prefs.savedHighlightsByUrl = res.savedHighlightsByUrl;
+    }
+    if ("cachedCollections" in res && Array.isArray(res.cachedCollections)) {
+      prefs.cachedCollections = res.cachedCollections;
+    }
+    if ("cachedTags" in res && Array.isArray(res.cachedTags)) {
+      prefs.cachedTags = res.cachedTags;
+    }
+  }
+
+  async function persistHighlightRecord(record) {
+    if (!record || !record.highlightId) return;
+    const key = currentUrlKey(record.url);
+    const data = await storageGet(["savedHighlightsByUrl"]);
+    const map =
+      data && data.savedHighlightsByUrl && typeof data.savedHighlightsByUrl === "object"
+        ? { ...data.savedHighlightsByUrl }
+        : { ...prefs.savedHighlightsByUrl };
+    const list = Array.isArray(map[key]) ? map[key].slice() : [];
+    const existingIdx = list.findIndex((item) => item && item.highlightId === record.highlightId);
+    if (existingIdx >= 0) {
+      list[existingIdx] = { ...list[existingIdx], ...record };
+    } else {
+      list.push(record);
+    }
+    map[key] = list;
+    prefs.savedHighlightsByUrl = map;
+    await storageSet({ savedHighlightsByUrl: map });
+  }
+
+  async function removeHighlightAndPersist(highlightId, pageUrl) {
+    if (highlightId && typeof Highlights.removeHighlight === "function") {
+      Highlights.removeHighlight(highlightId);
+    }
+    if (!highlightId) return;
+    const key = currentUrlKey(pageUrl);
+    const data = await storageGet(["savedHighlightsByUrl"]);
+    const map =
+      data && data.savedHighlightsByUrl && typeof data.savedHighlightsByUrl === "object"
+        ? { ...data.savedHighlightsByUrl }
+        : { ...prefs.savedHighlightsByUrl };
+    if (!Array.isArray(map[key])) return;
+    const nextList = map[key].filter((item) => item && item.highlightId !== highlightId);
+    if (nextList.length === 0) {
+      delete map[key];
+    } else {
+      map[key] = nextList;
+    }
+    prefs.savedHighlightsByUrl = map;
+    await storageSet({ savedHighlightsByUrl: map });
+  }
+
+  async function hydrateStoredHighlight({ queuedKey, highlightId, itemId, collectionTitle, pageUrl }) {
+    if (!itemId && !collectionTitle) return false;
+    const data = await storageGet(["savedHighlightsByUrl"]);
+    const map =
+      data && data.savedHighlightsByUrl && typeof data.savedHighlightsByUrl === "object"
+        ? { ...data.savedHighlightsByUrl }
+        : null;
+    if (!map) return false;
+
+    let changed = false;
+    const targetKeys = pageUrl ? [currentUrlKey(pageUrl)] : Object.keys(map);
+    for (const key of targetKeys) {
+      const list = map[key];
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i += 1) {
+        const rec = list[i];
+        if (!rec) continue;
+        const matchesQueue = queuedKey && rec.queuedKey === queuedKey;
+        const matchesId = highlightId && rec.highlightId === highlightId;
+        if (matchesQueue || matchesId) {
+          list[i] = {
+            ...rec,
+            ...(itemId ? { itemId, queuedKey: null } : {}),
+            ...(collectionTitle ? { collectionTitle } : {}),
+          };
+          changed = true;
+        }
+      }
     }
 
-    const toast = document.createElement("div");
-    toast.className = "amethyst-hud-toast";
+    if (changed) {
+      prefs.savedHighlightsByUrl = map;
+      await storageSet({ savedHighlightsByUrl: map });
+    }
+    return changed;
+  }
 
-    const badgeText = data.kind ? data.kind.toUpperCase() : "ITEM";
-    const statusText = data.status === "success" ? "Saved to Amethyst" : "Queued in Amethyst";
+  function restorePageHighlights() {
+    if (!prefs.enableInlineHighlights || typeof Highlights.restoreHighlights !== "function") {
+      return 0;
+    }
+    const key = currentUrlKey(window.location.href);
+    const records = prefs.savedHighlightsByUrl && prefs.savedHighlightsByUrl[key];
+    if (!Array.isArray(records) || records.length === 0) return 0;
+    return Highlights.restoreHighlights(records, {
+      matchUrl: true,
+      currentUrl: window.location.href,
+    });
+  }
 
-    toast.innerHTML = `
-      ${AMETHYST_HUD_ICON_SVG}
-      <div class="amethyst-hud-body">
-        <div class="amethyst-hud-status">
-          <span>${statusText}</span>
-          <span class="amethyst-hud-badge">${badgeText}</span>
-        </div>
-        <div class="amethyst-hud-title">${escapeHtml(data.title || data.message || "Page captured")}</div>
-      </div>
-    `;
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
 
-    toast.addEventListener("click", () => {
-      closeToast(toast);
+  async function performCapture({ mode, collectionId, collectionTitle, tags, context, range }) {
+    const ctx = context || buildSelectionContext("");
+    const captureRange = range || activeRange;
+
+    let descriptor = null;
+    if (
+      captureRange &&
+      ctx.text &&
+      typeof Highlights.captureDescriptorFromRange === "function"
+    ) {
+      descriptor = Highlights.captureDescriptorFromRange(captureRange);
+    }
+
+    const highlightId = descriptor
+      ? `hl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      : null;
+
+    const payload =
+      typeof Shared.buildCapturePayload === "function"
+        ? Shared.buildCapturePayload({
+            mode: mode || "note",
+            selectionText: ctx.text,
+            pageUrl: ctx.url,
+            pageTitle: ctx.title,
+            siteName: ctx.siteName,
+            tags: tags || [],
+            collectionId,
+            collectionTitle,
+          })
+        : {
+            kind: "note",
+            title: ctx.title,
+            text: ctx.text,
+            tags: tags || [],
+          };
+
+    const res = await sendRuntimeMessage({
+      action: "capture",
+      payload,
+      highlight: descriptor
+        ? {
+            highlightId,
+            ...descriptor,
+            url: ctx.url,
+            collectionTitle: collectionTitle || "",
+          }
+        : null,
     });
 
-    document.body.appendChild(toast);
-    activeToast = toast;
+    if (!res || (!res.success && !res.queued)) {
+      if (typeof Overlays.showSavedToast === "function") {
+        Overlays.showSavedToast({
+          status: "error",
+          title: "Could not save",
+          preview: (res && res.error) || "Amethyst desktop is unreachable",
+        });
+      }
+      return res;
+    }
 
-    toastTimer = setTimeout(() => {
-      closeToast(toast);
-    }, 2800);
+    const itemId =
+      (typeof Shared.extractItemId === "function" ? Shared.extractItemId(res) : null) ||
+      res.itemId ||
+      null;
+    const resolvedCollectionTitle = res.collectionTitle || collectionTitle || "";
+    const status = res.queued ? "queued" : "success";
+
+    if (
+      prefs.enableInlineHighlights &&
+      captureRange &&
+      descriptor &&
+      highlightId &&
+      typeof Highlights.wrapRange === "function"
+    ) {
+      const wrapped = Highlights.wrapRange(captureRange, {
+        highlightId,
+        collectionTitle: resolvedCollectionTitle,
+      });
+      if (wrapped) {
+        await persistHighlightRecord({
+          highlightId,
+          itemId,
+          queuedKey: res.queuedKey || null,
+          url: ctx.url,
+          exact: descriptor.exact,
+          prefix: descriptor.prefix,
+          suffix: descriptor.suffix,
+          collectionTitle: resolvedCollectionTitle,
+          title: payload.title,
+          preview: ctx.text,
+          selectionText: ctx.text,
+          createdAt: Date.now(),
+        });
+      }
+    }
+
+    if (typeof Overlays.showSavedToast === "function") {
+      const toastPayload = {
+        status,
+        collectionTitle: resolvedCollectionTitle,
+        title: payload.title,
+        preview: ctx.text || payload.title,
+        itemId,
+        queuedKey: res.queuedKey || null,
+        highlightId,
+        pageUrl: ctx.url,
+        selectionText: ctx.text,
+      };
+      lastLocalToast = { at: Date.now(), payload: toastPayload };
+      Overlays.showSavedToast(toastPayload);
+    }
+
+    return res;
   }
 
-  function closeToast(toast) {
-    if (!toast) return;
-    toast.classList.add("amethyst-toast-closing");
-    setTimeout(() => {
-      if (toast.parentNode) toast.parentNode.removeChild(toast);
-      if (activeToast === toast) activeToast = null;
-    }, 200);
+  async function openPopoverForContext(rect, context) {
+    const bundle = await sendRuntimeMessage({ action: "get-metadata-bundle" });
+    const collections =
+      bundle && Array.isArray(bundle.collections)
+        ? bundle.collections
+        : prefs.cachedCollections;
+    const tags =
+      bundle && Array.isArray(bundle.tags) ? bundle.tags : prefs.cachedTags;
+
+    if (typeof Overlays.showSavePopover === "function") {
+      Overlays.showSavePopover(rect, context, {
+        collections,
+        tags,
+        defaultCollectionId: prefs.defaultCollectionId,
+      });
+    }
   }
 
-  function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str;
-    return div.innerHTML;
+  function isEditableSelection(selection, range) {
+    if (
+      isEditableNode(selection.anchorNode) ||
+      isEditableNode(selection.focusNode) ||
+      isEditableNode(range.commonAncestorContainer)
+    ) {
+      return true;
+    }
+
+    const active = document.activeElement;
+    if (!active || !isEditableNode(active)) {
+      return false;
+    }
+
+    if (active.tagName === "INPUT" || active.tagName === "TEXTAREA") {
+      if (
+        typeof active.selectionStart === "number" &&
+        typeof active.selectionEnd === "number" &&
+        active.selectionStart !== active.selectionEnd &&
+        range.startContainer.nodeType === Node.ELEMENT_NODE &&
+        range.commonAncestorContainer === active.parentNode
+      ) {
+        return true;
+      }
+    }
+
+    if (typeof range.intersectsNode === "function") {
+      try {
+        if (range.intersectsNode(active)) return true;
+      } catch {
+        return true;
+      }
+    }
+
+    return false;
   }
 
-  /**
-   * Listen for messages from background script
-   */
-  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg.action === "show-toast") {
-      showToast(msg.data);
-      sendResponse({ received: true });
-    } else if (msg.action === "get-metadata") {
-      sendResponse(extractPageMetadata());
+  function handleSelectionChange() {
+    if (!prefs.enableFloatingButton || isDomainBlocked()) {
+      return;
+    }
+
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+      return;
+    }
+
+    const text = selection.toString().trim();
+    if (text.length < 3) {
+      return;
+    }
+
+    const range = selection.getRangeAt(0);
+    if (isEditableSelection(selection, range)) {
+      return;
+    }
+
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      return;
+    }
+
+    activeRange = range.cloneRange();
+    const context = buildSelectionContext(text);
+    if (typeof Overlays.showToolbar === "function") {
+      Overlays.showToolbar(rect, context);
+    }
+  }
+
+  async function blockCurrentSite() {
+    const host = (window.location.hostname || "").toLowerCase();
+    if (!host) return;
+    const data = await storageGet(["blockedDomains"]);
+    const current = normalizeBlockedList(
+      data && data.blockedDomains ? data.blockedDomains : prefs.blockedDomains
+    );
+    if (!current.includes(host)) {
+      current.push(host);
+      prefs.blockedDomains = current;
+      await storageSet({ blockedDomains: current });
+    }
+    if (typeof Overlays.hideSelectionUI === "function") {
+      Overlays.hideSelectionUI();
+    }
+  }
+
+  function findStoredHighlightRecord(highlightId) {
+    const key = currentUrlKey(window.location.href);
+    const records = prefs.savedHighlightsByUrl && prefs.savedHighlightsByUrl[key];
+    if (Array.isArray(records)) {
+      const match = records.find((r) => r && r.highlightId === highlightId);
+      if (match) return match;
+    }
+    return null;
+  }
+
+  function openToastForPill(pill) {
+    const highlightId = pill && pill.dataset ? pill.dataset.amethystPill : "";
+    if (!highlightId || typeof Overlays.showSavedToast !== "function") return;
+    const record = findStoredHighlightRecord(highlightId);
+    const escapedId = escapeSelectorValue(highlightId);
+    const marks = Array.from(
+      document.querySelectorAll(`mark.amethyst-saved-mark[data-amethyst-id="${escapedId}"]`)
+    );
+    const markText = marks.map((m) => m.textContent).join("") || (record && record.exact) || "";
+    const collectionTitle =
+      (record && record.collectionTitle) ||
+      (pill.dataset && pill.dataset.amethystCollection) ||
+      "";
+    const status = record && record.queuedKey && !record.itemId ? "queued" : "success";
+
+    Overlays.showSavedToast({
+      status,
+      collectionTitle,
+      title: (record && record.title) || document.title,
+      preview: (record && (record.preview || record.exact)) || markText,
+      itemId: record ? record.itemId || null : null,
+      queuedKey: record ? record.queuedKey || null : null,
+      highlightId,
+      pageUrl: (record && record.url) || window.location.href,
+      selectionText: (record && record.selectionText) || markText,
+    });
+  }
+
+  async function initialize() {
+    const loaded = await storageGet([
+      "enableFloatingButton",
+      "enableInlineHighlights",
+      "blockedDomains",
+      "defaultCollectionId",
+      "savedHighlightsByUrl",
+      "cachedCollections",
+      "cachedTags",
+    ]);
+    applyStorageSnapshot(loaded);
+
+    if (typeof Overlays.init === "function") {
+      await Overlays.init({
+        onQuickSave(context) {
+          return performCapture({
+            mode: "highlight",
+            collectionId: prefs.defaultCollectionId,
+            collectionTitle: "",
+            tags: [],
+            context,
+            range: activeRange,
+          });
+        },
+        onAskAgent(context) {
+          const prompt =
+            typeof Shared.buildAskAgentPrompt === "function"
+              ? Shared.buildAskAgentPrompt({
+                  selectionText: context.text,
+                  pageTitle: context.title,
+                  pageUrl: context.url,
+                })
+              : context.text;
+          sendRuntimeMessage({
+            action: "open-ask-agent",
+            prompt,
+            selectionText: context.text,
+            pageTitle: context.title,
+            pageUrl: context.url,
+          });
+        },
+        onOpenPopover(rect, context) {
+          return openPopoverForContext(rect, context);
+        },
+        async onOverflowAction(action, context) {
+          if (action === "save-with-link") {
+            await performCapture({
+              mode: "quote",
+              collectionId: prefs.defaultCollectionId,
+              collectionTitle: "",
+              tags: [],
+              context,
+              range: activeRange,
+            });
+          } else if (action === "save-page") {
+            const meta = extractPageMetadata();
+            const res = await sendRuntimeMessage({
+              action: "capture",
+              payload: {
+                url: meta.url,
+                title: meta.title,
+                kind: "article",
+                ...(prefs.defaultCollectionId ? { collection_id: prefs.defaultCollectionId } : {}),
+              },
+            });
+            if (res && (res.success || res.queued) && typeof Overlays.showSavedToast === "function") {
+              Overlays.showSavedToast({
+                status: res.queued ? "queued" : "success",
+                collectionTitle: res.collectionTitle || "",
+                title: meta.title,
+                preview: meta.title,
+                itemId:
+                  (typeof Shared.extractItemId === "function"
+                    ? Shared.extractItemId(res)
+                    : null) || res.itemId || null,
+                queuedKey: res.queuedKey || null,
+                pageUrl: meta.url,
+              });
+            }
+          } else if (action === "copy-quote") {
+            const quoteStr = `> "${context.text}" — ${context.title} (${context.url})`;
+            await copyTextToClipboard(quoteStr);
+          } else if (action === "disable-site") {
+            await blockCurrentSite();
+          } else if (action === "open-options") {
+            sendRuntimeMessage({ action: "open-options" });
+          }
+        },
+        onSubmitPopover({ mode, collectionId, collectionTitle, tags, context }) {
+          return performCapture({
+            mode,
+            collectionId,
+            collectionTitle,
+            tags,
+            context,
+            range: activeRange,
+          });
+        },
+        onCreateCollection(title) {
+          return sendRuntimeMessage({ action: "create-collection", title });
+        },
+        async onToastUndo(toastData) {
+          await sendRuntimeMessage({
+            action: "undo-capture",
+            itemId: toastData && toastData.itemId ? toastData.itemId : null,
+            queuedKey: toastData && toastData.queuedKey ? toastData.queuedKey : null,
+            highlightId: toastData && toastData.highlightId ? toastData.highlightId : null,
+            pageUrl: (toastData && toastData.pageUrl) || window.location.href,
+          });
+          await removeHighlightAndPersist(
+            toastData && toastData.highlightId,
+            toastData && toastData.pageUrl
+          );
+        },
+        onToastOpen(toastData) {
+          sendRuntimeMessage({
+            action: "open-in-amethyst",
+            itemId: toastData && toastData.itemId ? toastData.itemId : null,
+          });
+        },
+        onToastAskAgent(toastData) {
+          const prompt =
+            typeof Shared.buildAskAgentPrompt === "function"
+              ? Shared.buildAskAgentPrompt({
+                  selectionText:
+                    (toastData && (toastData.selectionText || toastData.preview)) || "",
+                  pageTitle: (toastData && toastData.title) || document.title,
+                  pageUrl: (toastData && toastData.pageUrl) || window.location.href,
+                })
+              : (toastData && toastData.preview) || "";
+          sendRuntimeMessage({
+            action: "open-ask-agent",
+            prompt,
+          });
+        },
+      });
+    }
+
+    restorePageHighlights();
+    setTimeout(restorePageHighlights, 600);
+  }
+
+  document.addEventListener("mouseup", (e) => {
+    if (e.target && e.target.id === "amethyst-ext-root") return;
+    const el = e.target && e.target.nodeType === 1 ? e.target : null;
+    if (el && el.closest && el.closest(".amethyst-saved-pill")) return;
+
+    if (selectionTimer) clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(handleSelectionChange, 20);
+  });
+
+  document.addEventListener("click", (e) => {
+    const el = e.target && e.target.nodeType === 1 ? e.target : null;
+    const pill = el && el.closest ? el.closest(".amethyst-saved-pill") : null;
+    if (pill) {
+      e.preventDefault();
+      e.stopPropagation();
+      openToastForPill(pill);
     }
   });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const el = e.target && e.target.nodeType === 1 ? e.target : null;
+    const pill = el && el.closest ? el.closest(".amethyst-saved-pill") : null;
+    if (pill) {
+      e.preventDefault();
+      openToastForPill(pill);
+    }
+  });
+
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (changes.enableFloatingButton) {
+        prefs.enableFloatingButton = changes.enableFloatingButton.newValue !== false;
+        if (!prefs.enableFloatingButton && typeof Overlays.hideSelectionUI === "function") {
+          Overlays.hideSelectionUI();
+        }
+      }
+      if (changes.enableInlineHighlights) {
+        prefs.enableInlineHighlights = changes.enableInlineHighlights.newValue !== false;
+        if (prefs.enableInlineHighlights) restorePageHighlights();
+      }
+      if (changes.blockedDomains) {
+        prefs.blockedDomains = normalizeBlockedList(changes.blockedDomains.newValue);
+        if (isDomainBlocked() && typeof Overlays.hideSelectionUI === "function") {
+          Overlays.hideSelectionUI();
+        }
+      }
+      if (changes.defaultCollectionId) {
+        prefs.defaultCollectionId =
+          changes.defaultCollectionId.newValue !== undefined
+            ? changes.defaultCollectionId.newValue
+            : null;
+      }
+      if (changes.savedHighlightsByUrl) {
+        prefs.savedHighlightsByUrl = changes.savedHighlightsByUrl.newValue || {};
+      }
+    });
+  }
+
+  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+      if (!msg || !msg.action) return false;
+
+      if (msg.action === "show-toast") {
+        if (typeof Overlays.showSavedToast === "function") {
+          const incoming = msg.data || msg;
+          if (
+            lastLocalToast &&
+            Date.now() - lastLocalToast.at < 800 &&
+            !incoming.highlightId &&
+            lastLocalToast.payload.highlightId &&
+            ((incoming.itemId && String(incoming.itemId) === String(lastLocalToast.payload.itemId)) ||
+              (incoming.queuedKey && incoming.queuedKey === lastLocalToast.payload.queuedKey))
+          ) {
+            Overlays.showSavedToast({
+              ...lastLocalToast.payload,
+              ...incoming,
+              highlightId: lastLocalToast.payload.highlightId,
+              selectionText: incoming.selectionText || lastLocalToast.payload.selectionText,
+            });
+          } else {
+            Overlays.showSavedToast(incoming);
+          }
+        }
+        sendResponse({ received: true });
+        return false;
+      }
+
+      if (msg.action === "apply-highlight") {
+        const handleApply = async () => {
+          if (!prefs.enableInlineHighlights) return { applied: false };
+          if (msg.record && typeof Highlights.restoreHighlights === "function") {
+            const count = Highlights.restoreHighlights([msg.record], { matchUrl: false });
+            if (count > 0 && msg.persist !== false) {
+              await persistHighlightRecord(msg.record);
+            }
+            return { applied: count > 0 };
+          }
+          if (msg.highlightId && activeRange && typeof Highlights.wrapRange === "function") {
+            const desc =
+              typeof Highlights.captureDescriptorFromRange === "function"
+                ? Highlights.captureDescriptorFromRange(activeRange)
+                : null;
+            const wrapped = Highlights.wrapRange(activeRange, {
+              highlightId: msg.highlightId,
+              collectionTitle: msg.collectionTitle || "",
+            });
+            if (wrapped && desc && msg.persist !== false) {
+              await persistHighlightRecord({
+                highlightId: msg.highlightId,
+                itemId: msg.itemId || null,
+                queuedKey: msg.queuedKey || null,
+                url: window.location.href,
+                ...desc,
+                collectionTitle: msg.collectionTitle || "",
+                title: msg.title || document.title,
+                preview: desc.exact,
+                selectionText: desc.exact,
+                createdAt: Date.now(),
+              });
+            }
+            return { applied: Boolean(wrapped) };
+          }
+          return { applied: false };
+        };
+        handleApply().then(sendResponse);
+        return true;
+      }
+
+      if (msg.action === "remove-highlight") {
+        removeHighlightAndPersist(msg.highlightId, msg.pageUrl).then(() => {
+          sendResponse({ removed: true });
+        });
+        return true;
+      }
+
+      if (msg.action === "hydrate-highlight") {
+        hydrateStoredHighlight(msg).then((hydrated) => {
+          sendResponse({ hydrated });
+        });
+        return true;
+      }
+
+      if (msg.action === "open-save-popover") {
+        const sel = window.getSelection();
+        const text =
+          (msg.selectionText && String(msg.selectionText).trim()) ||
+          (sel && !sel.isCollapsed ? sel.toString().trim() : "");
+        let rect = null;
+        if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+          const r = sel.getRangeAt(0);
+          activeRange = r.cloneRange();
+          rect = r.getBoundingClientRect();
+        }
+        openPopoverForContext(rect, buildSelectionContext(text)).then(() => {
+          sendResponse({ opened: true });
+        });
+        return true;
+      }
+
+      if (msg.action === "get-metadata") {
+        sendResponse(extractPageMetadata());
+        return false;
+      }
+
+      if (msg.action === "get-selection") {
+        const sel = window.getSelection();
+        const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+        const meta = extractPageMetadata();
+        sendResponse({
+          text,
+          title: meta.title,
+          url: meta.url,
+          siteName: meta.siteName,
+          favicon: meta.favicon,
+        });
+        return false;
+      }
+
+      return false;
+    });
+  }
+
+  initialize();
 })();
