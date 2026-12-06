@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { App } from '@capacitor/app'
 import { api } from '../../api.js'
 import { safeStorage } from '../../lib/storage.js'
 import { storedIdentity } from '../../lib/credentials.js'
@@ -118,7 +119,7 @@ function mapSavedPipelineItem(p) {
   }
 }
 
-export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
+const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
   // Navigation & View Mode State
   const [mainTab, setMainTab] = useState('library') // 'library' | 'collections'
   const [mainTabDirection, setMainTabDirection] = useState(1)
@@ -208,10 +209,15 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     } catch {}
   }, [])
 
+  const scrollSaveTimerRef = useRef(null)
   const handleScroll = useCallback((e) => {
-    try {
-      sessionStorage.setItem('amethyst.library_scroll_top', String(e.currentTarget.scrollTop))
-    } catch {}
+    const top = e.currentTarget.scrollTop
+    if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current)
+    scrollSaveTimerRef.current = setTimeout(() => {
+      try {
+        sessionStorage.setItem('amethyst.library_scroll_top', String(top))
+      } catch {}
+    }, 180)
   }, [])
 
   const showToast = useCallback((message, status = 'success', actionLabel = null, onAction = null) => {
@@ -272,27 +278,111 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     }
   }, [loadData, formatPipelineItem])
 
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const hydrateFromLocalAndDb = useCallback(async () => {
+    const readJsonArray = (key) => {
+      try {
+        const raw = safeStorage.getItem(key)
+        if (!raw) return []
+        const parsed = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed : []
+      } catch {
+        return []
+      }
+    }
+
+    const localSaved = loadSavedItems()
+    const rawLocalSaved = readJsonArray('amethyst_saved_items')
+    const [idbSaved, idbCached] = await Promise.all([
+      loadSavedItemsFromDb().catch(() => []),
+      loadCachedLibraryFromDb().catch(() => []),
+    ])
+    if (!mountedRef.current) return
+
+    const byId = new Map()
+    for (const arr of [localSaved, rawLocalSaved, idbSaved]) {
+      if (!Array.isArray(arr)) continue
+      for (const entry of arr) {
+        if (entry && entry.id != null) {
+          byId.set(String(entry.id), entry)
+        }
+      }
+    }
+    const combinedSaved = Array.from(byId.values())
+    const rawCached = idbCached.length > 0 ? [] : readJsonArray('amethyst.cached_library')
+
+    if (combinedSaved.length === 0 && idbCached.length === 0 && rawCached.length === 0) {
+      return
+    }
+
+    const mappedSaved = combinedSaved.map(formatPipelineItem).filter(Boolean)
+    const fallbackCached = idbCached.length > 0 ? idbCached : rawCached
+
+    setItems((prev) => {
+      const base = prev.length > 0 ? prev : fallbackCached
+      const merged = mergeOptimisticItems(mappedSaved, base)
+      const mergedIds = new Set(merged.map((it) => String(it.id)))
+      const extraSaved = mappedSaved.filter((it) => !mergedIds.has(String(it.id)))
+      const combined = extraSaved.length > 0 ? [...extraSaved, ...merged] : merged
+      return combined.filter((it) => !isTombstoned(it.id, it.url))
+    })
+  }, [formatPipelineItem])
+
   // One-time IndexedDB migration & boot hydration
   useEffect(() => {
     let cancelled = false
     migrateLegacyLocalStorageToIdb().then(async () => {
       if (cancelled) return
       await Promise.all([initCapturePipeline(), preloadThumbnails()])
-      const [idbSaved, idbCached] = await Promise.all([
-        loadSavedItemsFromDb(),
-        loadCachedLibraryFromDb(),
-      ])
       if (cancelled) return
-      if (idbSaved.length > 0 || idbCached.length > 0) {
-        const mappedSaved = idbSaved.map(formatPipelineItem).filter(Boolean)
-        setItems((prev) => {
-          const merged = mergeOptimisticItems(mappedSaved, idbCached.length ? idbCached : prev)
-          return merged.filter((it) => !isTombstoned(it.id, it.url))
-        })
-      }
+      await hydrateFromLocalAndDb()
     }).catch(() => {})
     return () => { cancelled = true }
-  }, [formatPipelineItem])
+  }, [hydrateFromLocalAndDb])
+
+  // Re-hydrate from IndexedDB / localStorage on app resume or background-save refresh
+  useEffect(() => {
+    const handleRefresh = () => {
+      hydrateFromLocalAndDb().catch(() => {})
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleRefresh()
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('amethyst:library:refresh', handleRefresh)
+
+    let appStateHandle = null
+    try {
+      const maybePromise = App.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          handleRefresh()
+        }
+      })
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then((handle) => {
+          appStateHandle = handle
+        }).catch(() => {})
+      } else {
+        appStateHandle = maybePromise
+      }
+    } catch {}
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility)
+      window.removeEventListener('amethyst:library:refresh', handleRefresh)
+      try {
+        appStateHandle?.remove?.()
+      } catch {}
+    }
+  }, [hydrateFromLocalAndDb])
 
   // Sanitize transient flags on mount & trigger pending deletes flush
   useEffect(() => {
@@ -343,10 +433,12 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     if (!updated?.id) return
     setItems((prev) => {
       const next = prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
-      persistCachedLibraryToDb(next).catch(() => {})
-      try {
-        safeStorage.setItem('amethyst.cached_library', JSON.stringify(next.slice(0, 100)))
-      } catch {}
+      queueMicrotask(() => {
+        persistCachedLibraryToDb(next).catch(() => {})
+        try {
+          safeStorage.setItem('amethyst.cached_library', JSON.stringify(next.slice(0, 100)))
+        } catch {}
+      })
       return next
     })
   }, [])
@@ -550,9 +642,11 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
     }
     setItems((prev) => {
       const next = [optItem, ...prev.filter((it) => it.id !== tempId)]
-      try {
-        safeStorage.setItem('amethyst.cached_library', JSON.stringify(next.slice(0, 200)))
-      } catch {}
+      queueMicrotask(() => {
+        try {
+          safeStorage.setItem('amethyst.cached_library', JSON.stringify(next.slice(0, 200)))
+        } catch {}
+      })
       return next
     })
     showToast('Saved to Library', 'success', 'Undo', async () => {
@@ -1168,8 +1262,8 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
           </>
         )}
 
-        {/* Collections Tab */}
-        <div style={{ display: mainTab === 'collections' ? 'block' : 'none' }}>
+        {/* Collections Tab (mounted only when active) */}
+        {mainTab === 'collections' && (
           <LibraryCollectionsView
             collections={collections}
             items={items}
@@ -1206,11 +1300,10 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
             onOpenActions={(it) => setActionItem(it)}
             showToast={showToast}
           />
-        </div>
+        )}
 
         {/* Saved (Library) Tab */}
-        <div style={{ display: mainTab === 'library' ? 'block' : 'none' }}>
-          {viewMode === 'grid' ? (
+        {mainTab === 'library' && (viewMode === 'grid' ? (
             <LibraryGridView
               items={processedItems}
               activeFilter={activeFilter}
@@ -1253,167 +1346,186 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
               selectedIds={selectedIds}
               onToggleSelect={handleToggleSelect}
             />
-          )}
-        </div>
+          ))}
       </main>
 
-      {/* Modals & Action Sheets */}
-      <CreateItemSheet
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onSave={handleSaveItem}
-        onSavedOpen={(it) => onSelectItem?.(it)}
-        showToast={showToast}
-      />
+      {/* Modals & Action Sheets (mounted only when active) */}
+      {createOpen && (
+        <CreateItemSheet
+          open={createOpen}
+          onClose={() => setCreateOpen(false)}
+          onSave={handleSaveItem}
+          onSavedOpen={(it) => onSelectItem?.(it)}
+          showToast={showToast}
+        />
+      )}
 
-      <ShareExtensionSheet
-        open={Boolean(shareSheetData)}
-        shareData={shareSheetData}
-        onClose={() => setShareSheetData(null)}
-        onOpenItem={(it) => onSelectItem?.(it)}
-        onUndo={(id) => {
-          setItems((prev) => prev.filter((it) => it.id !== id))
-        }}
-        showToast={showToast}
-      />
+      {Boolean(shareSheetData) && (
+        <ShareExtensionSheet
+          open={Boolean(shareSheetData)}
+          shareData={shareSheetData}
+          onClose={() => setShareSheetData(null)}
+          onOpenItem={(it) => onSelectItem?.(it)}
+          onUndo={(id) => {
+            setItems((prev) => prev.filter((it) => it.id !== id))
+          }}
+          showToast={showToast}
+        />
+      )}
 
-      <FilterSortSheet
-        open={filterOpen}
-        onClose={() => setFilterOpen(false)}
-        filters={{
-          types: activeFilter !== 'all' ? [activeFilter] : [],
-          tags: selectedTag ? [selectedTag] : [],
-          status: statusFilter !== 'all' ? statusFilter : '',
-          sort: sortOrder,
-        }}
-        onApply={(applied) => {
-          if (applied.types && applied.types.length > 0) {
-            setActiveFilter(applied.types[0])
-          } else {
-            setActiveFilter('all')
-          }
-          if (applied.tags && applied.tags.length > 0) {
-            setSelectedTag(applied.tags[0])
-          } else {
-            setSelectedTag(null)
-          }
-          if (applied.status) {
-            setStatusFilter(applied.status)
-          } else {
-            setStatusFilter('all')
-          }
-          if (applied.sort) {
-            setSortOrder(applied.sort)
-          }
-        }}
-        activeType={activeFilter}
-        onTypeChange={setActiveFilter}
-        sortOrder={sortOrder}
-        onSortChange={setSortOrder}
-        statusFilter={statusFilter}
-        onStatusChange={setStatusFilter}
-        allTags={allTags}
-        selectedTag={selectedTag}
-        onTagChange={setSelectedTag}
-        resultCount={processedItems.length}
-        onReset={() => {
-          setActiveFilter('all')
-          setSortOrder('new')
-          setStatusFilter('all')
-          setSelectedTag(null)
-        }}
-      />
-
-      <ItemActionSheet
-        isOpen={Boolean(actionItem)}
-        item={actionItem}
-        onClose={() => setActionItem(null)}
-        onShare={(it) => {
-          if (navigator.share) {
-            navigator.share({ title: it.title, url: it.url }).catch(() => {})
-          } else {
-            showToast('Link copied to clipboard')
-          }
-        }}
-        onAddToCollection={(it) => setCollectionSheetItem(it)}
-        onToggleFavorite={handleToggleFavorite}
-        onRemind={(it) => setReminderItem(it)}
-        onEditTags={() => setTagManagerOpen(true)}
-        onReEnrich={(it) => {
-          showToast('Enriching item with AI…')
-          setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'enriching' } : item))
-          api.enrichLibraryItem?.(it.id).then((res) => {
-            if (res && res.id) {
-              setItems((prev) => prev.map((item) => item.id === res.id ? { ...item, ...res, status: 'ready' } : item))
+      {filterOpen && (
+        <FilterSortSheet
+          open={filterOpen}
+          onClose={() => setFilterOpen(false)}
+          filters={{
+            types: activeFilter !== 'all' ? [activeFilter] : [],
+            tags: selectedTag ? [selectedTag] : [],
+            status: statusFilter !== 'all' ? statusFilter : '',
+            sort: sortOrder,
+          }}
+          onApply={(applied) => {
+            if (applied.types && applied.types.length > 0) {
+              setActiveFilter(applied.types[0])
             } else {
-              api.libraryItem?.(it.id).then((latest) => {
-                if (latest) setItems((prev) => prev.map((item) => item.id === latest.id ? { ...item, ...latest, status: 'ready' } : item))
-              }).catch(() => {})
+              setActiveFilter('all')
             }
-          }).catch(() => {
-            setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'ready' } : item))
-          })
-        }}
-        onOpenOriginal={(it) => {
-          if (it.url) window.open(it.url, '_blank')
-        }}
-        onDelete={(it) => setDeleteModal({ open: true, item: it, count: 1 })}
-      />
+            if (applied.tags && applied.tags.length > 0) {
+              setSelectedTag(applied.tags[0])
+            } else {
+              setSelectedTag(null)
+            }
+            if (applied.status) {
+              setStatusFilter(applied.status)
+            } else {
+              setStatusFilter('all')
+            }
+            if (applied.sort) {
+              setSortOrder(applied.sort)
+            }
+          }}
+          activeType={activeFilter}
+          onTypeChange={setActiveFilter}
+          sortOrder={sortOrder}
+          onSortChange={setSortOrder}
+          statusFilter={statusFilter}
+          onStatusChange={setStatusFilter}
+          allTags={allTags}
+          selectedTag={selectedTag}
+          onTagChange={setSelectedTag}
+          resultCount={processedItems.length}
+          onReset={() => {
+            setActiveFilter('all')
+            setSortOrder('new')
+            setStatusFilter('all')
+            setSelectedTag(null)
+          }}
+        />
+      )}
 
-      <RecipeReminderSheet
-        open={Boolean(reminderItem)}
-        item={reminderItem}
-        onClose={() => setReminderItem(null)}
-        onSaved={handleItemUpdated}
-        showToast={showToast}
-      />
+      {Boolean(actionItem) && (
+        <ItemActionSheet
+          isOpen={Boolean(actionItem)}
+          item={actionItem}
+          onClose={() => setActionItem(null)}
+          onShare={(it) => {
+            if (navigator.share) {
+              navigator.share({ title: it.title, url: it.url }).catch(() => {})
+            } else {
+              showToast('Link copied to clipboard')
+            }
+          }}
+          onAddToCollection={(it) => setCollectionSheetItem(it)}
+          onToggleFavorite={handleToggleFavorite}
+          onRemind={(it) => setReminderItem(it)}
+          onEditTags={() => setTagManagerOpen(true)}
+          onReEnrich={(it) => {
+            showToast('Enriching item with AI…')
+            setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'enriching' } : item))
+            api.enrichLibraryItem?.(it.id).then((res) => {
+              if (res && res.id) {
+                setItems((prev) => prev.map((item) => item.id === res.id ? { ...item, ...res, status: 'ready' } : item))
+              } else {
+                api.libraryItem?.(it.id).then((latest) => {
+                  if (latest) setItems((prev) => prev.map((item) => item.id === latest.id ? { ...item, ...latest, status: 'ready' } : item))
+                }).catch(() => {})
+              }
+            }).catch(() => {
+              setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'ready' } : item))
+            })
+          }}
+          onOpenOriginal={(it) => {
+            if (it.url) window.open(it.url, '_blank')
+          }}
+          onDelete={(it) => setDeleteModal({ open: true, item: it, count: 1 })}
+        />
+      )}
 
-      <ConfirmDeleteModal
-        isOpen={deleteModal.open}
-        count={deleteModal.count}
-        itemName={deleteModal.item?.title}
-        onConfirm={handleDeleteConfirmed}
-        onCancel={() => setDeleteModal({ open: false, item: null, count: 1 })}
-      />
+      {Boolean(reminderItem) && (
+        <RecipeReminderSheet
+          open={Boolean(reminderItem)}
+          item={reminderItem}
+          onClose={() => setReminderItem(null)}
+          onSaved={handleItemUpdated}
+          showToast={showToast}
+        />
+      )}
 
-      <TagManagerSheet
-        open={tagManagerOpen}
-        onClose={() => setTagManagerOpen(false)}
-        items={items}
-        showToast={showToast}
-      />
+      {deleteModal.open && (
+        <ConfirmDeleteModal
+          isOpen={deleteModal.open}
+          count={deleteModal.count}
+          itemName={deleteModal.item?.title}
+          onConfirm={handleDeleteConfirmed}
+          onCancel={() => setDeleteModal({ open: false, item: null, count: 1 })}
+        />
+      )}
 
-      <AddToCollectionSheet
-        open={Boolean(collectionSheetItem)}
-        item={collectionSheetItem}
-        onClose={() => setCollectionSheetItem(null)}
-        showToast={showToast}
-      />
+      {tagManagerOpen && (
+        <TagManagerSheet
+          open={tagManagerOpen}
+          onClose={() => setTagManagerOpen(false)}
+          items={items}
+          showToast={showToast}
+        />
+      )}
 
-      <MultiSelectBar
-        visible={selectMode}
-        selectedCount={selectedIds.size}
-        isAllSelected={selectedIds.size === processedItems.length && processedItems.length > 0}
-        onSelectAll={handleSelectAll}
-        onCancel={() => {
-          setSelectMode(false)
-          setSelectedIds(new Set())
-        }}
-        onCollect={() => {
-          showToast('Add to collection ready')
-        }}
-        onTag={() => setTagManagerOpen(true)}
-        onShare={() => showToast('Sharing selected items')}
-        onDelete={() => setDeleteModal({ open: true, item: null, count: selectedIds.size })}
-      />
+      {Boolean(collectionSheetItem) && (
+        <AddToCollectionSheet
+          open={Boolean(collectionSheetItem)}
+          item={collectionSheetItem}
+          onClose={() => setCollectionSheetItem(null)}
+          showToast={showToast}
+        />
+      )}
 
-      <SavingToast
-        visible={toast.visible}
-        status={toast.status}
-        message={toast.message}
-        actionLabel={toast.actionLabel}
-        onAction={toast.onAction}
-      />
+      {selectMode && (
+        <MultiSelectBar
+          visible={selectMode}
+          selectedCount={selectedIds.size}
+          isAllSelected={selectedIds.size === processedItems.length && processedItems.length > 0}
+          onSelectAll={handleSelectAll}
+          onCancel={() => {
+            setSelectMode(false)
+            setSelectedIds(new Set())
+          }}
+          onCollect={() => {
+            showToast('Add to collection ready')
+          }}
+          onTag={() => setTagManagerOpen(true)}
+          onShare={() => showToast('Sharing selected items')}
+          onDelete={() => setDeleteModal({ open: true, item: null, count: selectedIds.size })}
+        />
+      )}
+
+      {toast.visible && (
+        <SavingToast
+          visible={toast.visible}
+          status={toast.status}
+          message={toast.message}
+          actionLabel={toast.actionLabel}
+          onAction={toast.onAction}
+        />
+      )}
 
       {/* Subviews with Apple iOS Push/Slide Transitions */}
       <AnimatePresence>
@@ -1468,4 +1580,6 @@ export default function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, 
       </AnimatePresence>
     </div>
   )
-}
+})
+
+export default MobileLibrary

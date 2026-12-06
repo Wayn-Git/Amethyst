@@ -15,6 +15,8 @@ import { saveBundle, clearBundle } from '../src/mobile/bundle.js'
 import { loadSavedItems, SAVED_ITEMS_STORAGE_KEY } from '../src/mobile/capturePipeline.js'
 import { safeStorage } from '../src/lib/storage.js'
 import { startShareWorker, drainPendingShares } from '../src/mobile/shareWorkerMain.js'
+import { checkOpenItemTarget, requestNotificationPermissionIfNeeded, initShareTarget } from '../src/mobile/shareTarget.js'
+import { requestTabSwitch, consumePendingTab } from '../src/mobile/tabNav.js'
 
 const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
 const prevLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -570,4 +572,159 @@ test('drainPendingShares invokes onQueueDrained on invalid JSON and top-level br
     /Bridge disconnected/
   )
   assert.equal(drainedOnThrow, 1)
+})
+
+test('requestTabSwitch preserves openItemId and checkOpenItemTarget clears native openItemId', async () => {
+  requestTabSwitch('library', { openItemId: 'item-42' })
+  const pending = consumePendingTab()
+  assert.equal(pending.tab, 'library')
+  assert.equal(pending.options.openItemId, 'item-42')
+
+  let cleared = false
+  const dispatched = []
+  const prevWindow = globalThis.window
+  try {
+    globalThis.window = {
+      ...prevWindow,
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          ShareTarget: {
+            getOpenItemId: async () => ({ itemId: 'item-99' }),
+            clearOpenItemId: async () => { cleared = true },
+          },
+        },
+      },
+      dispatchEvent: (ev) => dispatched.push(ev),
+    }
+
+    await checkOpenItemTarget()
+    assert.equal(cleared, true)
+    const consumed = consumePendingTab()
+    assert.equal(consumed.tab, 'library')
+    assert.equal(consumed.options.openItemId, 'item-99')
+    assert.ok(dispatched.some((ev) => ev.type === 'amethyst:switch_tab' && ev.detail?.options?.openItemId === 'item-99'))
+  } finally {
+    globalThis.window = prevWindow
+    consumePendingTab()
+  }
+})
+
+test('checkOpenItemTarget ignores empty itemId without clearing or switching tabs', async () => {
+  let cleared = false
+  const dispatched = []
+  const prevWindow = globalThis.window
+  try {
+    globalThis.window = {
+      ...prevWindow,
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          ShareTarget: {
+            getOpenItemId: async () => ({}),
+            clearOpenItemId: async () => { cleared = true },
+          },
+        },
+      },
+      dispatchEvent: (ev) => dispatched.push(ev),
+    }
+
+    const res = await checkOpenItemTarget()
+    assert.equal(res, null)
+    assert.equal(cleared, false)
+    assert.equal(consumePendingTab(), null)
+    assert.equal(dispatched.length, 0)
+  } finally {
+    globalThis.window = prevWindow
+    consumePendingTab()
+  }
+})
+
+test('requestNotificationPermissionIfNeeded calls ShareTarget.ensureNotificationPermission once per session', async () => {
+  let callCount = 0
+  const prevWindow = globalThis.window
+  try {
+    globalThis.window = {
+      ...prevWindow,
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          ShareTarget: {
+            ensureNotificationPermission: async () => {
+              callCount += 1
+              return { granted: true }
+            },
+          },
+        },
+      },
+    }
+
+    const first = await requestNotificationPermissionIfNeeded()
+    const second = await requestNotificationPermissionIfNeeded()
+    assert.deepEqual(first, { granted: true })
+    assert.equal(second, null)
+    assert.equal(callCount, 1)
+  } finally {
+    globalThis.window = prevWindow
+  }
+})
+
+test('initShareTarget handles openItemRequested and appStateChange active resume', async () => {
+  const listeners = new Map()
+  const appListeners = new Map()
+  const dispatched = []
+  let cleared = false
+  let pendingOpenId = ''
+  const prevWindow = globalThis.window
+  try {
+    globalThis.window = {
+      ...prevWindow,
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          ShareTarget: {
+            getSharedItem: async () => ({}),
+            getOpenItemId: async () => (pendingOpenId ? { itemId: pendingOpenId } : {}),
+            clearOpenItemId: async () => {
+              cleared = true
+              pendingOpenId = ''
+            },
+            addListener: (eventName, cb) => {
+              listeners.set(eventName, cb)
+              return { remove: async () => {} }
+            },
+          },
+          App: {
+            addListener: (eventName, cb) => {
+              appListeners.set(eventName, cb)
+              return { remove: async () => {} }
+            },
+          },
+        },
+      },
+      dispatchEvent: (ev) => dispatched.push(ev),
+    }
+
+    initShareTarget()
+    assert.ok(listeners.has('openItemRequested'))
+    assert.ok(appListeners.has('appStateChange'))
+
+    await listeners.get('openItemRequested')({ itemId: 'bg-item-77' })
+    assert.equal(cleared, true)
+    let consumed = consumePendingTab()
+    assert.equal(consumed.tab, 'library')
+    assert.equal(consumed.options.openItemId, 'bg-item-77')
+
+    cleared = false
+    pendingOpenId = 'bg-item-88'
+    appListeners.get('appStateChange')({ isActive: true })
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(cleared, true)
+    consumed = consumePendingTab()
+    assert.equal(consumed.options.openItemId, 'bg-item-88')
+    assert.ok(dispatched.some((ev) => ev.type === 'amethyst:library:refresh'))
+  } finally {
+    globalThis.window = prevWindow
+    consumePendingTab()
+  }
 })

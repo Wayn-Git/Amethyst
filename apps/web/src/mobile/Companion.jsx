@@ -36,6 +36,8 @@ import { getBundle, saveBundle, validateBundle } from './bundle.js'
 import { loadConnections, saveConnections } from './connectionStatus.js'
 import { parseRecipe } from './views/recipeParser.js'
 import { consumePendingTab } from './tabNav.js'
+import { requestNotificationPermissionIfNeeded } from './shareTarget.js'
+import { loadSavedItemsFromDb, loadCachedLibraryFromDb } from './storageDb.js'
 import './companion.css'
 
 const AppUpdates = registerPlugin('AppUpdates')
@@ -67,6 +69,65 @@ export default function Companion({ onUnpair }) {
   const [updateStatus, setUpdateStatus] = useState('')
   const [navForcedHidden, setNavForcedHidden] = useState(false)
   const [libraryOverlay, setLibraryOverlay] = useState(false)
+  const [overlayClosing, setOverlayClosing] = useState(false)
+  const [libraryBgHidden, setLibraryBgHidden] = useState(false)
+  const closeOverlayTimerRef = useRef(null)
+
+  const handleSelectLibraryItem = useCallback((item) => {
+    if (closeOverlayTimerRef.current) {
+      clearTimeout(closeOverlayTimerRef.current)
+      closeOverlayTimerRef.current = null
+    }
+    setOverlayClosing(false)
+    setSelectedLibraryItem(item)
+    setLibrarySubView('item')
+  }, [])
+
+  const handleOpenLibraryAsk = useCallback(() => {
+    if (closeOverlayTimerRef.current) {
+      clearTimeout(closeOverlayTimerRef.current)
+      closeOverlayTimerRef.current = null
+    }
+    setOverlayClosing(false)
+    setLibrarySubView('ask')
+  }, [])
+
+  const handleOpenQuickCapture = useCallback(() => {
+    setQuickCaptureOpen(true)
+  }, [])
+
+  const finishCloseLibrarySubView = useCallback(() => {
+    if (closeOverlayTimerRef.current) {
+      clearTimeout(closeOverlayTimerRef.current)
+      closeOverlayTimerRef.current = null
+    }
+    setOverlayClosing(false)
+    setLibraryBgHidden(false)
+    setLibrarySubView(null)
+    setSelectedLibraryItem(null)
+  }, [])
+
+  const handleCloseLibrarySubView = useCallback(() => {
+    setLibraryBgHidden(false)
+    setOverlayClosing(true)
+    if (closeOverlayTimerRef.current) clearTimeout(closeOverlayTimerRef.current)
+    closeOverlayTimerRef.current = setTimeout(finishCloseLibrarySubView, 230)
+  }, [finishCloseLibrarySubView])
+
+  useEffect(() => {
+    if (!librarySubView || overlayClosing) {
+      setLibraryBgHidden(false)
+      return undefined
+    }
+    const timer = setTimeout(() => setLibraryBgHidden(true), 260)
+    return () => clearTimeout(timer)
+  }, [librarySubView, overlayClosing])
+
+  useEffect(() => {
+    return () => {
+      if (closeOverlayTimerRef.current) clearTimeout(closeOverlayTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     const handleHide = () => setNavForcedHidden(true)
@@ -79,27 +140,82 @@ export default function Companion({ onUnpair }) {
     }
   }, [])
 
+  const openItemSeqRef = useRef(0)
+
+  const openLibraryItemById = useCallback(async (openItemId) => {
+    if (!openItemId) return
+    const seq = ++openItemSeqRef.current
+    const targetId = String(openItemId)
+
+    const findMatch = (list) =>
+      Array.isArray(list) ? list.find((it) => it && String(it.id) === targetId) : null
+
+    const readJsonArray = (key) => {
+      try {
+        const raw = safeStorage.getItem(key)
+        if (!raw) return []
+        const parsed = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed : []
+      } catch {
+        return []
+      }
+    }
+
+    let found =
+      findMatch(loadSavedItems()) ||
+      findMatch(readJsonArray('amethyst_saved_items')) ||
+      findMatch(readJsonArray('amethyst.cached_library'))
+
+    if (!found) {
+      try {
+        const [idbSaved, idbCached] = await Promise.all([
+          loadSavedItemsFromDb().catch(() => []),
+          loadCachedLibraryFromDb().catch(() => []),
+        ])
+        found = findMatch(idbSaved) || findMatch(idbCached)
+      } catch {}
+    }
+
+    if (seq !== openItemSeqRef.current || !active.current || !found) return
+    const normalized = {
+      ...found,
+      url: found.canonicalUrl || found.url,
+      title: found.title || (found.caption ? found.caption.slice(0, 80) : (found.url || 'Saved item')),
+      kind: found.mediaType === 'video' ? 'video' : (found.kind || 'article'),
+      resources: found.resources || found.slides || [],
+    }
+    handleSelectLibraryItem(normalized)
+  }, [handleSelectLibraryItem])
+
   useEffect(() => {
-    const handleSwitchTab = (e) => {
-      const target = typeof e.detail === 'string' ? e.detail : e.detail?.tab
-      if (target) {
-        setTab(target)
+    if (tab === 'library') {
+      requestNotificationPermissionIfNeeded().catch(() => {})
+    }
+  }, [tab])
+
+  useEffect(() => {
+    const applyTabSwitch = (detail) => {
+      const target = typeof detail === 'string' ? detail : detail?.tab
+      const openItemId =
+        typeof detail === 'object' && detail !== null
+          ? (detail.openItemId || detail.options?.openItemId || null)
+          : null
+      if (!target) return
+      setTab(target)
+      if (target === 'library' && openItemId) {
+        openLibraryItemById(openItemId)
+      } else {
+        openItemSeqRef.current += 1
         setLibrarySubView(null)
         setSelectedLibraryItem(null)
       }
     }
+    const handleSwitchTab = (e) => applyTabSwitch(e.detail)
     const pending = consumePendingTab()
-    if (pending) {
-      const target = typeof pending === 'string' ? pending : pending.tab
-      if (target) {
-        setTab(target)
-        setLibrarySubView(null)
-        setSelectedLibraryItem(null)
-      }
-    }
+    if (pending) applyTabSwitch(pending)
     window.addEventListener('amethyst:switch_tab', handleSwitchTab)
     return () => window.removeEventListener('amethyst:switch_tab', handleSwitchTab)
-  }, [])
+  }, [openLibraryItemById])
 
   const checkMobileUpdate = useCallback(async () => {
     if (Capacitor.getPlatform() !== 'android') return null
@@ -681,84 +797,60 @@ export default function Companion({ onUnpair }) {
           )}
 
           {tab === 'library' && (
-            <motion.div
+            <div
               key="library"
               style={{ flex: 1, height: '100%', position: 'relative', display: 'flex', flexDirection: 'column' }}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16, ease: 'easeOut' }}
             >
-              <MobileLibrary
-                onSelectItem={(item) => {
-                  setSelectedLibraryItem(item)
-                  setLibrarySubView('item')
+              <div
+                style={{
+                  flex: 1,
+                  height: '100%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  visibility: libraryBgHidden ? 'hidden' : 'visible',
+                  pointerEvents: librarySubView ? 'none' : 'auto',
                 }}
-                onOpenAsk={() => setLibrarySubView('ask')}
-                onOpenCapture={() => setQuickCaptureOpen(true)}
-                onOverlayChange={setLibraryOverlay}
-              />
+              >
+                <MobileLibrary
+                  onSelectItem={handleSelectLibraryItem}
+                  onOpenAsk={handleOpenLibraryAsk}
+                  onOpenCapture={handleOpenQuickCapture}
+                  onOverlayChange={setLibraryOverlay}
+                />
+              </div>
 
-              <AnimatePresence>
-                {librarySubView === 'ask' && (
-                  <motion.div
-                    key="library-ask-overlay"
-                    style={{
-                      position: 'fixed',
-                      inset: 0,
-                      zIndex: 120,
-                      background: '#F2F2F7',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      boxShadow: '-8px 0 32px rgba(0, 0, 0, 0.12)',
-                      willChange: 'transform',
-                    }}
-                    initial={{ x: '100%' }}
-                    animate={{ x: 0 }}
-                    exit={{ x: '100%' }}
-                    transition={{ type: 'spring', damping: 32, stiffness: 360, mass: 0.8 }}
-                  >
-                    <MobileAskLibrary
-                      key="library-ask"
-                      onBack={() => setLibrarySubView(null)}
-                      onSelectItem={(item) => {
-                        setSelectedLibraryItem(item)
-                        setLibrarySubView('item')
-                      }}
-                    />
-                  </motion.div>
-                )}
+              {librarySubView === 'ask' && (
+                <div
+                  key="library-ask-overlay"
+                  className={`m-overlay-push${overlayClosing ? ' closing' : ''}`}
+                  onTransitionEnd={(e) => {
+                    if (overlayClosing && e.target === e.currentTarget) finishCloseLibrarySubView()
+                  }}
+                >
+                  <MobileAskLibrary
+                    key="library-ask"
+                    onBack={handleCloseLibrarySubView}
+                    onSelectItem={handleSelectLibraryItem}
+                  />
+                </div>
+              )}
 
-                {librarySubView === 'item' && (
-                  <motion.div
-                    key={`library-item-overlay-${selectedLibraryItem?.id || 'selected'}`}
-                    style={{
-                      position: 'fixed',
-                      inset: 0,
-                      zIndex: 120,
-                      background: '#F2F2F7',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      boxShadow: '0 -8px 32px rgba(0, 0, 0, 0.12)',
-                      willChange: 'transform',
+              {librarySubView === 'item' && (
+                <div
+                  key={`library-item-overlay-${selectedLibraryItem?.id || 'selected'}`}
+                  className={`m-overlay-sheet${overlayClosing ? ' closing' : ''}`}
+                  onTransitionEnd={(e) => {
+                    if (overlayClosing && e.target === e.currentTarget) finishCloseLibrarySubView()
+                  }}
+                >
+                  <MobileLibraryItem
+                    key={`library-item-${selectedLibraryItem?.id || 'selected'}`}
+                    item={selectedLibraryItem}
+                    onBack={handleCloseLibrarySubView}
+                    onDeleteItem={() => {
+                      finishCloseLibrarySubView()
+                      refresh()
                     }}
-                    initial={{ y: '100%' }}
-                    animate={{ y: 0 }}
-                    exit={{ y: '100%' }}
-                    transition={{ type: 'spring', damping: 32, stiffness: 380, mass: 0.65 }}
-                  >
-                    <MobileLibraryItem
-                      key={`library-item-${selectedLibraryItem?.id || 'selected'}`}
-                      item={selectedLibraryItem}
-                      onBack={() => {
-                        setLibrarySubView(null)
-                        setSelectedLibraryItem(null)
-                      }}
-                      onDeleteItem={() => {
-                        setLibrarySubView(null)
-                        setSelectedLibraryItem(null)
-                        refresh()
-                      }}
                       onAskAgent={(item) => {
                         const isRecipe = item?.kind === 'recipe' || item?.category === 'food'
                         let recipeDetails = ''
@@ -831,15 +923,13 @@ export default function Companion({ onUnpair }) {
                           item,
                           initialMessage: parts.join('\n\n'),
                         })
-                        setLibrarySubView(null)
-                        setSelectedLibraryItem(null)
+                        finishCloseLibrarySubView()
                         setTab('agent')
                       }}
                     />
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </motion.div>
+                </div>
+              )}
+            </div>
           )}
 
           {tab === 'devices' && (
@@ -861,7 +951,7 @@ export default function Companion({ onUnpair }) {
         </AnimatePresence>
       </main>
 
-      {/* Bottom Gradient Fade to seamlessly blend into phone navigation bar */}
+      {/* Subtle Bottom Edge Fade (keeps phone system nav bar transparent) */}
       {!librarySubView && !activeSession && !pcSubView && (
         <div
           aria-hidden="true"
@@ -870,8 +960,8 @@ export default function Companion({ onUnpair }) {
             left: 0,
             right: 0,
             bottom: 0,
-            height: 96,
-            background: 'linear-gradient(180deg, rgba(242,242,247,0) 0%, rgba(242,242,247,0.85) 50%, #F2F2F7 100%)',
+            height: 76,
+            background: 'linear-gradient(180deg, rgba(242,242,247,0) 0%, rgba(242,242,247,0.45) 60%, rgba(242,242,247,0.72) 100%)',
             pointerEvents: 'none',
             zIndex: 90,
           }}
