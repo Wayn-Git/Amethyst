@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { httpGet, httpPost, setCustomHttpHandler } from '../src/mobile/nativeHttp.js'
 import { getSecureKey } from '../src/mobile/secureStorage.js'
 import { getBundle, BUNDLE_KEY, clearBundle } from '../src/mobile/bundle.js'
+import { _setSecureStoreForTest } from '../src/lib/credentials.js'
 import { encryptPayload } from '../src/lib/cryptoStorage.js'
 
 let hadWindow = false
@@ -246,4 +247,22 @@ test('getBundle reads amethyst.v2.bundle via AmethystWorkerBridge.getSecureKey w
   globalThis.window.AmethystWorkerBridge.getSecureKey = () => ''
   await clearBundle()
   assert.equal(await getBundle(), null)
+
+  // _setSecureStoreForTest must take precedence over window.AmethystWorkerBridge
+  const overrideBundle = {
+    device_id: 'dev_test_override',
+    llm: { provider: 'openai', model: 'gpt-4o-mini', api_key: 'sk-override' },
+    prompts: { summary: 'Summarize.' },
+  }
+  globalThis.window.AmethystWorkerBridge.getSecureKey = () => JSON.stringify(expectedBundle)
+  _setSecureStoreForTest({
+    get: async (k) => (k === BUNDLE_KEY ? overrideBundle : null),
+    set: async () => {},
+    remove: async () => {},
+  })
+  try {
+    assert.deepEqual(await getBundle(), overrideBundle)
+  } finally {
+    _setSecureStoreForTest(null)
+  }
 })

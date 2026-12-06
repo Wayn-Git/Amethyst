@@ -13,6 +13,7 @@ export function _setSecureStoreForTest(store) {
 }
 
 export async function nativeVault() {
+  if (secureStore) return secureStore
   if (typeof window !== 'undefined' && typeof window.AmethystWorkerBridge?.getSecureKey === 'function') {
     return {
       get: async (key) => {
@@ -29,7 +30,6 @@ export async function nativeVault() {
       remove: async () => false,
     }
   }
-  if (secureStore) return secureStore
   if (!isNativeMobile()) return null
   if (!secureStore) {
     const { SecureStorage, KeychainAccess } = await import('@aparajita/capacitor-secure-storage')

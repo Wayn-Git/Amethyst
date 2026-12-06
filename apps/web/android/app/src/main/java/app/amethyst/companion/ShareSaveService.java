@@ -63,19 +63,43 @@ public class ShareSaveService extends Service {
     static final int PROGRESS_NOTIF_ID = 4101;
     static final int COMPLETE_NOTIF_BASE = 4200;
     private static final long WATCHDOG_TIMEOUT_MS = 90_000L;
+    private static final long STOP_DELAY_MS = 600L;
     private static final int MAX_HTTP_REDIRECTS = 5;
     private static final int MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024;
+    private static final AtomicInteger COMPLETE_COUNTER = new AtomicInteger(COMPLETE_NOTIF_BASE);
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService httpExecutor = Executors.newFixedThreadPool(3);
-    private final AtomicInteger completeCounter = new AtomicInteger(0);
 
     private WebView workerWebView;
     private volatile boolean pageLoaded = false;
     private volatile boolean destroyed = false;
     private String activeWatchdogJobId = null;
+    private int lastStartId = -1;
+
+    private final Runnable stopRunnable = () -> {
+        if (destroyed) {
+            return;
+        }
+        if (SharePendingStore.size(ShareSaveService.this) > 0) {
+            resetWatchdog();
+            triggerWorkerDrain();
+            return;
+        }
+        stopServiceCleanly();
+    };
 
     private final Runnable watchdogRunnable = () -> {
+        if (destroyed) {
+            return;
+        }
+        if (SharePendingStore.size(ShareSaveService.this) > 0) {
+            Log.i(TAG, "Watchdog found pending shares; resetting watchdog and draining");
+            cancelPendingStop();
+            resetWatchdog();
+            triggerWorkerDrain();
+            return;
+        }
         Log.w(TAG, "Watchdog timeout reached after 90s; stopping ShareSaveService");
         stopServiceCleanly();
     };
@@ -89,6 +113,8 @@ public class ShareSaveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         destroyed = false;
+        lastStartId = startId;
+        cancelPendingStop();
         promoteToForeground(buildProgressNotification(10, "Saving link\u2026", ""));
         resetWatchdog();
 
@@ -255,6 +281,7 @@ public class ShareSaveService extends Service {
 
     private void triggerWorkerDrain() {
         mainHandler.post(() -> {
+            cancelPendingStop();
             if (!destroyed && workerWebView != null) {
                 workerWebView.evaluateJavascript(
                     "window.__drainPendingShares && window.__drainPendingShares()",
@@ -262,6 +289,10 @@ public class ShareSaveService extends Service {
                 );
             }
         });
+    }
+
+    private void cancelPendingStop() {
+        mainHandler.removeCallbacks(stopRunnable);
     }
 
     private void destroyWorkerWebView() {
@@ -291,9 +322,14 @@ public class ShareSaveService extends Service {
         if (destroyed) {
             return;
         }
+        cancelPendingStop();
         mainHandler.removeCallbacks(watchdogRunnable);
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
-        stopSelf();
+        if (lastStartId >= 0) {
+            stopSelf(lastStartId);
+        } else {
+            stopSelf();
+        }
     }
 
     private boolean canPostNotifications() {
@@ -376,7 +412,7 @@ public class ShareSaveService extends Service {
                 method = "GET";
             }
             String urlStr = req.optString("url", "").trim();
-            if (!urlStr.startsWith("http://") && !urlStr.startsWith("https://")) {
+            if (!isAllowedHttpUrl(urlStr)) {
                 throw new IllegalArgumentException("Unsupported URL scheme");
             }
             int rawTimeout = req.optInt("timeout", 25_000);
@@ -410,23 +446,15 @@ public class ShareSaveService extends Service {
         int timeoutMs
     ) throws Exception {
         String currentUrl = initialUrl;
-        URL initialParsed = new URL(initialUrl);
-        String initialOrigin = initialParsed.getProtocol().toLowerCase(Locale.ROOT)
-            + "://" + initialParsed.getHost().toLowerCase(Locale.ROOT)
-            + ":" + (initialParsed.getPort() != -1 ? initialParsed.getPort() : initialParsed.getDefaultPort());
-        boolean followCrossScheme = "GET".equals(method) || "HEAD".equals(method);
 
         for (int redirect = 0; redirect <= MAX_HTTP_REDIRECTS; redirect++) {
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(currentUrl);
-                String currentOrigin = url.getProtocol().toLowerCase(Locale.ROOT)
-                    + "://" + url.getHost().toLowerCase(Locale.ROOT)
-                    + ":" + (url.getPort() != -1 ? url.getPort() : url.getDefaultPort());
-                boolean sameOrigin = initialOrigin.equals(currentOrigin);
+                boolean sameOrigin = isSameOrigin(initialUrl, currentUrl);
 
                 conn = (HttpURLConnection) url.openConnection();
-                conn.setInstanceFollowRedirects(followCrossScheme);
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method);
                 conn.setConnectTimeout(timeoutMs);
                 conn.setReadTimeout(timeoutMs);
@@ -437,8 +465,7 @@ public class ShareSaveService extends Service {
                         String key = keys.next();
                         String val = headersObj.optString(key, "");
                         if (key != null && !key.isEmpty()) {
-                            String lowerKey = key.toLowerCase(Locale.ROOT);
-                            if (!sameOrigin && ("authorization".equals(lowerKey) || "cookie".equals(lowerKey))) {
+                            if (shouldStripHeaderOnRedirect(sameOrigin, key)) {
                                 continue;
                             }
                             conn.setRequestProperty(key, val);
@@ -459,12 +486,11 @@ public class ShareSaveService extends Service {
                 }
 
                 int status = conn.getResponseCode();
-                if (followCrossScheme && isRedirectStatus(status)) {
+                if (shouldFollowRedirect(method, status)) {
                     String location = conn.getHeaderField("Location");
                     if (location != null && !location.trim().isEmpty()) {
                         URL next = new URL(url, location.trim());
-                        String nextProto = next.getProtocol().toLowerCase(Locale.ROOT);
-                        if ("http".equals(nextProto) || "https".equals(nextProto)) {
+                        if (isAllowedHttpUrl(next.toString())) {
                             currentUrl = next.toString();
                             continue;
                         }
@@ -472,11 +498,6 @@ public class ShareSaveService extends Service {
                 }
 
                 InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-                if (stream == null && status >= 400) {
-                    stream = conn.getInputStream();
-                } else if (stream == null) {
-                    stream = conn.getErrorStream();
-                }
                 String rawBody = readUtf8Stream(stream, MAX_HTTP_BODY_BYTES);
 
                 JSONObject responseHeaders = new JSONObject();
@@ -538,6 +559,43 @@ public class ShareSaveService extends Service {
             || status == HttpURLConnection.HTTP_SEE_OTHER
             || status == 307
             || status == 308;
+    }
+
+    static boolean isAllowedHttpUrl(String urlStr) {
+        if (urlStr == null) {
+            return false;
+        }
+        String lower = urlStr.trim().toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
+    static boolean shouldFollowRedirect(String method, int status) {
+        return ("GET".equals(method) || "HEAD".equals(method)) && isRedirectStatus(status);
+    }
+
+    static boolean isSameOrigin(String initialUrl, String currentUrl) {
+        if (initialUrl == null || currentUrl == null) {
+            return false;
+        }
+        try {
+            URL a = new URL(initialUrl);
+            URL b = new URL(currentUrl);
+            int portA = a.getPort() != -1 ? a.getPort() : a.getDefaultPort();
+            int portB = b.getPort() != -1 ? b.getPort() : b.getDefaultPort();
+            return a.getProtocol().equalsIgnoreCase(b.getProtocol())
+                && a.getHost().equalsIgnoreCase(b.getHost())
+                && portA == portB;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static boolean shouldStripHeaderOnRedirect(boolean sameOrigin, String headerName) {
+        if (sameOrigin || headerName == null) {
+            return false;
+        }
+        String lower = headerName.toLowerCase(Locale.ROOT);
+        return "authorization".equals(lower) || "cookie".equals(lower);
     }
 
     private static String readUtf8Stream(InputStream stream, int maxBytes) throws IOException {
@@ -699,7 +757,7 @@ public class ShareSaveService extends Service {
                     return;
                 }
                 SharePendingStore.markCompleted(ShareSaveService.this);
-                int notifId = COMPLETE_NOTIF_BASE + completeCounter.getAndIncrement();
+                int notifId = COMPLETE_COUNTER.getAndIncrement();
                 Notification notification = buildCompletionNotification(
                     buildCompletionTitle(title),
                     "Tap to view in Amethyst Library",
@@ -724,7 +782,7 @@ public class ShareSaveService extends Service {
                     : ((errorMsg != null && !errorMsg.trim().isEmpty())
                         ? errorMsg.trim()
                         : "Saved locally — open Amethyst to retry");
-                int notifId = COMPLETE_NOTIF_BASE + completeCounter.getAndIncrement();
+                int notifId = COMPLETE_COUNTER.getAndIncrement();
                 Notification notification = buildCompletionNotification(
                     notifTitle,
                     notifBody,
@@ -746,11 +804,13 @@ public class ShareSaveService extends Service {
                 if (destroyed) {
                     return;
                 }
+                cancelPendingStop();
                 if (SharePendingStore.size(ShareSaveService.this) > 0) {
+                    resetWatchdog();
                     triggerWorkerDrain();
                     return;
                 }
-                stopServiceCleanly();
+                mainHandler.postDelayed(stopRunnable, STOP_DELAY_MS);
             });
         }
     }

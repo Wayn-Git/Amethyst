@@ -78,4 +78,28 @@ public class ShareHelpersUnitTest {
             ShareSaveService.quoteJsString("a\"b\\c\nd</script>\u2028")
         );
     }
+
+    @Test
+    public void httpSchemeOriginAndRedirectHelpersBehaveCorrectly() {
+        assertTrue(ShareSaveService.isAllowedHttpUrl("HTTPS://EXAMPLE.COM/path"));
+        assertTrue(ShareSaveService.isAllowedHttpUrl("  http://localhost:8000/api "));
+        assertFalse(ShareSaveService.isAllowedHttpUrl("file:///etc/passwd"));
+        assertFalse(ShareSaveService.isAllowedHttpUrl("javascript:alert(1)"));
+        assertFalse(ShareSaveService.isAllowedHttpUrl(null));
+
+        assertTrue(ShareSaveService.isSameOrigin("https://x.com/a", "HTTPS://X.COM:443/b"));
+        assertFalse(ShareSaveService.isSameOrigin("https://t.co/abc", "https://x.com/alice/status/1"));
+        assertFalse(ShareSaveService.isSameOrigin("http://example.com/a", "https://example.com/a"));
+
+        assertFalse(ShareSaveService.shouldStripHeaderOnRedirect(true, "Authorization"));
+        assertTrue(ShareSaveService.shouldStripHeaderOnRedirect(false, "Authorization"));
+        assertTrue(ShareSaveService.shouldStripHeaderOnRedirect(false, "cookie"));
+        assertFalse(ShareSaveService.shouldStripHeaderOnRedirect(false, "User-Agent"));
+
+        assertTrue(ShareSaveService.shouldFollowRedirect("GET", 301));
+        assertTrue(ShareSaveService.shouldFollowRedirect("GET", 302));
+        assertTrue(ShareSaveService.shouldFollowRedirect("HEAD", 308));
+        assertFalse(ShareSaveService.shouldFollowRedirect("POST", 302));
+        assertFalse(ShareSaveService.shouldFollowRedirect("GET", 200));
+    }
 }
