@@ -848,3 +848,133 @@ test("restores persisted highlights on load and handles background messages", as
     await page.close();
   }
 });
+
+test("open-save-popover clears stale activeRange, save-page shows error toast on failure, and rejected collection creation re-enables input", async () => {
+  const page = await setupOverlayPage();
+  try {
+    // 1. First create an earlier selection so activeRange is populated, then collapse selection
+    await selectElementText(page, "#target-span");
+    await page.evaluate(() => {
+      window.getSelection().removeAllRanges();
+      window.__extTest.emitMessage({
+        action: "open-save-popover",
+        selectionText: "Custom prompt snippet",
+      });
+    });
+    await page.waitForTimeout(50);
+
+    // Submit the popover -> must NOT wrap #target-span from stale activeRange
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      root.querySelector('[data-action="submit-popover"]').click();
+    });
+    await page.waitForTimeout(60);
+
+    const staleWrapCheck = await page.evaluate(() => {
+      const captureMsg = window.__extTest.sentMessages.find((m) => m.action === "capture");
+      return {
+        marks: document.querySelectorAll("mark.amethyst-saved-mark").length,
+        pills: document.querySelectorAll("sup.amethyst-saved-pill").length,
+        selectionText: captureMsg?.payload?.extra_data?.selection_text || null,
+      };
+    });
+    assert.equal(staleWrapCheck.marks, 0);
+    assert.equal(staleWrapCheck.pills, 0);
+    assert.equal(staleWrapCheck.selectionText, "Custom prompt snippet");
+
+    // 2. Rejected onCreateCollection re-enables the inline collection input and shows error
+    await page.evaluate(() => {
+      globalThis.AmethystOverlays.showSavePopover(
+        null,
+        { text: "Test", title: "Test", url: "https://example-journal.test/essays/quiet" },
+        { collections: [], tags: [], defaultCollectionId: null }
+      );
+    });
+    await page.evaluate(async () => {
+      // Override init callback for rejected create-collection test
+      await globalThis.AmethystOverlays.init({
+        onCreateCollection() {
+          return Promise.reject(new Error("Network down"));
+        },
+      });
+      globalThis.AmethystOverlays.showSavePopover(
+        null,
+        { text: "Test", title: "Test", url: "https://example-journal.test/essays/quiet" },
+        { collections: [], tags: [], defaultCollectionId: null }
+      );
+    });
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      root.querySelector('[data-action="add-collection-toggle"]').click();
+    });
+    await page.waitForTimeout(20);
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      const input = root.querySelector('[data-role="new-collection-input"]');
+      input.value = "Broken Col";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await page.waitForTimeout(40);
+
+    const inputRecovery = await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      const input = root.querySelector('[data-role="new-collection-input"]');
+      const err = root.querySelector(".inline-error");
+      return {
+        disabled: input ? input.disabled : null,
+        errorVisible: err ? err.style.display !== "none" : false,
+        errorText: err ? err.textContent : "",
+      };
+    });
+    assert.equal(inputRecovery.disabled, false);
+    assert.equal(inputRecovery.errorVisible, true);
+    assert.match(inputRecovery.errorText, /Network down|Could not create collection/);
+  } finally {
+    await page.close();
+  }
+});
+
+test("save-page overflow action shows error toast when capture fails", async () => {
+  const page = await setupOverlayPage();
+  try {
+    await page.evaluate(() => {
+      const origSend = window.chrome.runtime.sendMessage;
+      window.chrome.runtime.sendMessage = (message, callback) => {
+        if (message.action === "capture") {
+          const response = { success: false, error: "Server unreachable" };
+          if (typeof callback === "function") setTimeout(() => callback(response), 0);
+          return Promise.resolve(response);
+        }
+        return origSend(message, callback);
+      };
+    });
+
+    await selectElementText(page, "#target-span");
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      root.querySelector('[data-action="overflow"]').click();
+    });
+    await page.waitForTimeout(20);
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      root.querySelector('[data-overflow="save-page"]').click();
+    });
+    await page.waitForTimeout(50);
+
+    const errorToast = await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      const toast = root.querySelector(".toast");
+      return {
+        exists: Boolean(toast),
+        status: toast?.querySelector("[data-status]")?.dataset?.status || null,
+        text: toast?.textContent || "",
+      };
+    });
+    assert.equal(errorToast.exists, true);
+    assert.equal(errorToast.status, "error");
+    assert.match(errorToast.text, /Could not save page/);
+    assert.match(errorToast.text, /Server unreachable/);
+  } finally {
+    await page.close();
+  }
+});

@@ -1396,16 +1396,24 @@ summary:focus-visible,
             return;
           }
           input.disabled = true;
-          const res = await callbacks.onCreateCollection(name);
-          input.disabled = false;
+          let res = null;
+          let errMsg = "";
+          try {
+            res = await callbacks.onCreateCollection(name);
+          } catch (err) {
+            errMsg = err && err.message ? err.message : "Could not create collection";
+          } finally {
+            input.disabled = false;
+          }
           if (res && res.success && res.collection) {
             collections.push(res.collection);
             selectedCollectionId = res.collection.id;
             showNewColInput = false;
             renderCollections();
           } else {
-            colErrorEl.textContent = (res && res.error) || "Could not create collection";
+            colErrorEl.textContent = (res && res.error) || errMsg || "Could not create collection";
             colErrorEl.style.display = "block";
+            input.focus();
           }
         };
 

@@ -662,19 +662,27 @@
                 ...(prefs.defaultCollectionId ? { collection_id: prefs.defaultCollectionId } : {}),
               },
             });
-            if (res && (res.success || res.queued) && typeof Overlays.showSavedToast === "function") {
-              Overlays.showSavedToast({
-                status: res.queued ? "queued" : "success",
-                collectionTitle: res.collectionTitle || "",
-                title: meta.title,
-                preview: meta.title,
-                itemId:
-                  (typeof Shared.extractItemId === "function"
-                    ? Shared.extractItemId(res)
-                    : null) || res.itemId || null,
-                queuedKey: res.queuedKey || null,
-                pageUrl: meta.url,
-              });
+            if (typeof Overlays.showSavedToast === "function") {
+              if (res && (res.success || res.queued)) {
+                Overlays.showSavedToast({
+                  status: res.queued ? "queued" : "success",
+                  collectionTitle: res.collectionTitle || "",
+                  title: meta.title,
+                  preview: meta.title,
+                  itemId:
+                    (typeof Shared.extractItemId === "function"
+                      ? Shared.extractItemId(res)
+                      : null) || res.itemId || null,
+                  queuedKey: res.queuedKey || null,
+                  pageUrl: meta.url,
+                });
+              } else {
+                Overlays.showSavedToast({
+                  status: "error",
+                  title: "Could not save page",
+                  preview: (res && res.error) || "Connection error",
+                });
+              }
             }
           } else if (action === "copy-quote") {
             const quoteStr = `> "${context.text}" — ${context.title} (${context.url})`;
@@ -893,6 +901,8 @@
           const r = sel.getRangeAt(0);
           activeRange = r.cloneRange();
           rect = r.getBoundingClientRect();
+        } else {
+          activeRange = null;
         }
         openPopoverForContext(rect, buildSelectionContext(text)).then(() => {
           sendResponse({ opened: true });
