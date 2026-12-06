@@ -111,6 +111,8 @@ async function installChromeMock(page, config = {}) {
     const tabSelection = clone(init.tabSelection || null);
     let connected = init.connected !== undefined ? init.connected : true;
     let captureBehavior = init.captureBehavior || "online";
+    const metadataDelayMs = Number(init.metadataDelayMs || 0);
+    const bundleServerUrl = init.bundleServerUrl || "";
     let nextCollectionId = 200;
 
     const sentRuntimeMessages = [];
@@ -167,7 +169,7 @@ async function installChromeMock(page, config = {}) {
               connected,
               collections: clone(collections),
               tags: clone(tags),
-              serverUrl: store.serverUrl || "http://127.0.0.1:8000",
+              serverUrl: bundleServerUrl || store.serverUrl || "http://127.0.0.1:8000",
               appUrl: store.appUrl || "http://127.0.0.1:8000",
             };
           } else if (message?.action === "create-collection") {
@@ -261,9 +263,13 @@ async function installChromeMock(page, config = {}) {
             response = { success: true, remaining: nextQ.length };
           }
 
+          const delay = message?.action === "get-metadata-bundle" ? metadataDelayMs : 0;
           if (typeof callback === "function") {
-            setTimeout(() => callback(clone(response)), 0);
+            setTimeout(() => callback(clone(response)), delay);
             return undefined;
+          }
+          if (delay > 0) {
+            return new Promise((resolve) => setTimeout(() => resolve(clone(response)), delay));
           }
           return Promise.resolve(clone(response));
         },
@@ -407,11 +413,20 @@ test("popup.html renders redesigned layout within 360px, captures selection/coll
   await selExcerpt.waitFor({ state: "visible" });
   assert.match((await selExcerpt.textContent()) || "", /Software that respects you saves what matters/);
 
-  // Verify kind pills: Auto, Article, Video, Paper, Note
+  // Verify kind pills: Auto, Article, Video, Paper, Note & ArrowLeft/ArrowRight navigation
   for (const label of ["Auto", "Article", "Video", "Paper", "Note"]) {
     const pill = page.locator('[data-role="kind-pill"]', { hasText: label });
     assert.equal(await pill.count(), 1, `Missing kind pill: ${label}`);
   }
+  const autoPill = page.locator('[data-role="kind-pill"]', { hasText: "Auto" });
+  await autoPill.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(
+    await page.locator('[data-role="kind-pill"]', { hasText: "Article" }).getAttribute("aria-checked"),
+    "true"
+  );
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await autoPill.getAttribute("aria-checked"), "true");
 
   // Verify collection chips + "+ New" and tag chips + "+ Tag"
   await page.locator('[data-collection-id="1"]').waitFor({ state: "visible" });
@@ -476,6 +491,11 @@ test("popup.html renders redesigned layout within 360px, captures selection/coll
   assert.ok(
     createdTabs.some((t) => String(t.url).includes("options/options.html#queue")),
     "Expected queue badge to open options/options.html#queue"
+  );
+  assert.equal(
+    await page.evaluate(() => window.__extMock.getOptionsPageOpened()),
+    1,
+    "Expected Settings click to invoke openOptionsPage()"
   );
 
   // Confirm scrollWidth remains <= 360 after interactions
@@ -604,6 +624,13 @@ test("options.html renders all settings, blocked sites removal, test connection,
   let store = await page.evaluate(() => window.__extMock.getStore());
   assert.deepEqual(store.blockedDomains, ["news.ycombinator.com"]);
 
+  // Adding a domain with :port strips the port to match window.location.hostname
+  await page.locator("#add-blocked-domain").fill("https://example.org:8080/article");
+  await page.locator("#add-blocked-btn").click();
+  await page.locator('[data-blocked-domain="example.org"]').waitFor({ state: "visible" });
+  store = await page.evaluate(() => window.__extMock.getStore());
+  assert.deepEqual(store.blockedDomains, ["news.ycombinator.com", "example.org"]);
+
   // Verify offline queue items with individual Retry and Remove buttons & XSS safety
   assert.equal(await page.evaluate(() => Boolean(window.__xss)), false);
   assert.match((await page.locator("#queue-count").textContent()) || "", /3/);
@@ -647,4 +674,101 @@ test("options.html renders all settings, blocked sites removal, test connection,
   assert.ok(msgs.some((m) => m.action === "remove-queue-item" && m.queuedKey === "q-102"));
 
   await page.close();
+});
+
+test("popup.html and options.html render cached UI immediately before a delayed get-metadata-bundle resolves", async () => {
+  // 1. Popup non-blocking render check
+  const popupPage = await browser.newPage({ viewport: { width: 360, height: 580 } });
+  await installChromeMock(popupPage, {
+    storage: {
+      defaultCollectionId: 10,
+      cachedCollections: [{ id: 10, title: "Cached Col" }],
+      cachedTags: ["cachedtag"],
+      offlineQueue: [
+        {
+          queuedKey: "q-delay-1",
+          title: "Queued before probe",
+          pageUrl: "https://example.com/q",
+          queuedAt: Date.now(),
+          payload: { url: "https://example.com/q", title: "Queued before probe" },
+        },
+      ],
+    },
+    collections: [
+      { id: 10, title: "Cached Col" },
+      { id: 11, title: "Live Col" },
+    ],
+    tags: ["cachedtag", "livetag"],
+    tabSelection: {
+      text: "Immediate selection excerpt",
+      title: "Instant cached render test",
+      url: "https://example.test/instant",
+      siteName: "Example",
+    },
+    connected: true,
+    metadataDelayMs: 1200,
+  });
+
+  await popupPage.goto(`${baseUrl}/popup/popup.html`, { waitUntil: "domcontentloaded" });
+
+  // Must render cached collections, tags, selection, and queue BEFORE 1200ms metadata delay completes
+  await popupPage.locator('[data-collection-id="10"]').waitFor({ state: "visible", timeout: 450 });
+  await popupPage.locator('[data-tag="cachedtag"]').waitFor({ state: "visible", timeout: 450 });
+  await popupPage.locator("#selection-excerpt").waitFor({ state: "visible", timeout: 450 });
+  assert.match((await popupPage.locator("#queue-badge").textContent()) || "", /1/);
+  // Status pill is still checking while delayed bundle is in flight
+  assert.match((await popupPage.locator("#connection-status").textContent()) || "", /Checking/i);
+
+  // Then hydrates live collections, tags, and Connected status once bundle resolves
+  await popupPage.locator('[data-collection-id="11"]').waitFor({ state: "visible", timeout: 3000 });
+  await popupPage.locator('[data-tag="livetag"]').waitFor({ state: "visible", timeout: 3000 });
+  await popupPage.locator("#connection-status.status-online").waitFor({ state: "visible", timeout: 3000 });
+  await popupPage.close();
+
+  // 2. Options non-blocking render check + auto-discovered serverUrl hydration
+  const optionsPage = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  await installChromeMock(optionsPage, {
+    storage: {
+      cachedCollections: [{ id: 10, title: "Cached Col" }],
+      defaultCollectionId: 10,
+      blockedDomains: ["slow.example.com:8443"],
+      offlineQueue: [
+        {
+          queuedKey: "q-opt-1",
+          title: "Immediate queue item",
+          pageUrl: "https://example.com/immediate",
+          queuedAt: Date.now(),
+          payload: { url: "https://example.com/immediate", title: "Immediate queue item" },
+        },
+      ],
+    },
+    collections: [
+      { id: 10, title: "Cached Col" },
+      { id: 12, title: "Discovered Col" },
+    ],
+    bundleServerUrl: "http://127.0.0.1:4141",
+    connected: true,
+    metadataDelayMs: 1200,
+  });
+
+  await optionsPage.goto(`${baseUrl}/options/options.html`, { waitUntil: "domcontentloaded" });
+
+  // Immediate render from local storage before 1200ms bundle completes
+  await optionsPage.locator('li.queue-item[data-queued-key="q-opt-1"]').waitFor({ state: "visible", timeout: 450 });
+  await optionsPage.locator('[data-blocked-domain="slow.example.com"]').waitFor({ state: "visible", timeout: 450 });
+  assert.equal(await optionsPage.locator("#default-collection-select").inputValue(), "10");
+
+  // Once bundle resolves, auto-discovered serverUrl and newly discovered collection populate
+  await optionsPage.waitForFunction(
+    () => document.getElementById("server-url")?.value === "http://127.0.0.1:4141",
+    undefined,
+    { timeout: 3000 }
+  );
+  await optionsPage.waitForFunction(
+    () => Boolean(document.querySelector('#default-collection-select option[value="12"]')),
+    undefined,
+    { timeout: 3000 }
+  );
+  assert.equal(await optionsPage.locator("#default-collection-select").inputValue(), "10");
+  await optionsPage.close();
 });

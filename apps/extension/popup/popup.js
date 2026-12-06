@@ -271,6 +271,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const isSelected = (pill.dataset.kind || "") === state.selectedKind;
       pill.classList.toggle("selected", isSelected);
       pill.setAttribute("aria-checked", isSelected ? "true" : "false");
+      pill.tabIndex = isSelected ? 0 : -1;
     }
   }
 
@@ -287,6 +288,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       chip.setAttribute("aria-pressed", isSelected ? "true" : "false");
       chip.textContent = col.title;
       chip.addEventListener("click", () => {
+        userChangedCollection = true;
         state.selectedCollectionId = isSelected ? null : col.id;
         renderCollections();
       });
@@ -320,6 +322,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           if (!exists) {
             state.collections.push(res.collection);
           }
+          userChangedCollection = true;
           state.selectedCollectionId = res.collection.id;
           state.showNewColInput = false;
           renderCollections();
@@ -535,12 +538,68 @@ document.addEventListener("DOMContentLoaded", async () => {
     setConnectionStatus(Boolean(res && res.connected), res && res.serverUrl);
   }
 
-  // Bind kind pills
+  let userChangedCollection = false;
+
+  function normalizeCollectionsList(rawCollections) {
+    return Array.isArray(rawCollections)
+      ? rawCollections.filter((c) => c && c.id !== undefined && c.title)
+      : [];
+  }
+
+  function normalizeTagNames(rawTags) {
+    const out = [];
+    if (!Array.isArray(rawTags)) return out;
+    for (const item of rawTags) {
+      const name = typeof item === "string" ? item : item && item.name;
+      const normalized = String(name || "").trim().replace(/^#+/, "").toLowerCase();
+      if (normalized && !out.includes(normalized)) {
+        out.push(normalized);
+      }
+    }
+    return out;
+  }
+
+  function mergeAvailableTags(incomingTags) {
+    for (const tag of normalizeTagNames(incomingTags)) {
+      if (!state.availableTags.includes(tag)) {
+        state.availableTags.push(tag);
+      }
+    }
+  }
+
+  // Bind kind pills (click + ArrowLeft/ArrowRight radiogroup navigation)
   kindRowEl.addEventListener("click", (e) => {
     const pill = e.target.closest('[data-role="kind-pill"]');
     if (!pill) return;
     state.selectedKind = pill.dataset.kind || "";
     renderKindPills();
+  });
+
+  kindRowEl.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") {
+      return;
+    }
+    const pills = Array.from(kindRowEl.querySelectorAll('[data-role="kind-pill"]'));
+    if (pills.length === 0) return;
+    e.preventDefault();
+    const currentIdx = Math.max(
+      0,
+      pills.findIndex((p) => (p.dataset.kind || "") === state.selectedKind)
+    );
+    let nextIdx = currentIdx;
+    if (e.key === "ArrowRight") {
+      nextIdx = (currentIdx + 1) % pills.length;
+    } else if (e.key === "ArrowLeft") {
+      nextIdx = (currentIdx - 1 + pills.length) % pills.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = pills.length - 1;
+    }
+    const nextPill = pills[nextIdx];
+    state.selectedKind = nextPill.dataset.kind || "";
+    renderKindPills();
+    nextPill.focus();
   });
 
   // Bind connection pill re-check
@@ -653,16 +712,34 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
 
-  // Initialize popup data
-  const [tab, stored, bundle] = await Promise.all([
+  // Initialize popup data: render cached state and active tab immediately,
+  // then hydrate live metadata bundle in the background without blocking paint.
+  const bundlePromise = sendRuntimeMessage({ action: "get-metadata-bundle" });
+
+  const [tab, stored] = await Promise.all([
     queryActiveTab(),
     storageGet(["defaultCollectionId", "offlineQueue", "cachedCollections", "cachedTags"]),
-    sendRuntimeMessage({ action: "get-metadata-bundle" }),
   ]);
 
   state.tab = tab;
   updateQueueBadge(stored.offlineQueue);
   renderFromCard();
+
+  state.collections = normalizeCollectionsList(stored.cachedCollections);
+  if (
+    stored.defaultCollectionId !== undefined &&
+    stored.defaultCollectionId !== null &&
+    state.collections.some((c) => String(c.id) === String(stored.defaultCollectionId))
+  ) {
+    state.selectedCollectionId = stored.defaultCollectionId;
+  }
+
+  state.availableTags = [];
+  mergeAvailableTags(stored.cachedTags);
+
+  renderKindPills();
+  renderCollections();
+  renderTags();
 
   if (tab && tab.id !== undefined && tab.id !== null) {
     const selData = await queryTabSelection(tab.id);
@@ -678,44 +755,41 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   renderSelection();
 
-  if (bundle) {
-    setConnectionStatus(Boolean(bundle.connected), bundle.serverUrl);
-  } else {
-    await refreshConnection();
-  }
-
-  const rawCollections =
-    bundle && Array.isArray(bundle.collections)
-      ? bundle.collections
-      : Array.isArray(stored.cachedCollections)
-        ? stored.cachedCollections
-        : [];
-  state.collections = rawCollections.filter((c) => c && c.id !== undefined && c.title);
-
-  if (
-    stored.defaultCollectionId !== undefined &&
-    stored.defaultCollectionId !== null &&
-    state.collections.some((c) => String(c.id) === String(stored.defaultCollectionId))
-  ) {
-    state.selectedCollectionId = stored.defaultCollectionId;
-  }
-
-  const rawTags =
-    bundle && Array.isArray(bundle.tags)
-      ? bundle.tags
-      : Array.isArray(stored.cachedTags)
-        ? stored.cachedTags
-        : [];
-  state.availableTags = [];
-  for (const item of rawTags) {
-    const name = typeof item === "string" ? item : item && item.name;
-    const normalized = String(name || "").trim().replace(/^#+/, "").toLowerCase();
-    if (normalized && !state.availableTags.includes(normalized)) {
-      state.availableTags.push(normalized);
+  bundlePromise.then(async (bundle) => {
+    if (bundle) {
+      setConnectionStatus(Boolean(bundle.connected), bundle.serverUrl);
+    } else {
+      await refreshConnection();
+      return;
     }
-  }
 
-  renderKindPills();
-  renderCollections();
-  renderTags();
+    if (Array.isArray(bundle.collections)) {
+      const merged = normalizeCollectionsList(bundle.collections);
+      for (const existing of state.collections) {
+        if (!merged.some((c) => String(c.id) === String(existing.id))) {
+          merged.push(existing);
+        }
+      }
+      state.collections = merged;
+      if (
+        !userChangedCollection &&
+        state.selectedCollectionId === null &&
+        stored.defaultCollectionId !== undefined &&
+        stored.defaultCollectionId !== null &&
+        state.collections.some((c) => String(c.id) === String(stored.defaultCollectionId))
+      ) {
+        state.selectedCollectionId = stored.defaultCollectionId;
+      }
+      if (!state.showNewColInput) {
+        renderCollections();
+      }
+    }
+
+    if (Array.isArray(bundle.tags)) {
+      mergeAvailableTags(bundle.tags);
+      if (!state.showNewTagInput) {
+        renderTags();
+      }
+    }
+  });
 });

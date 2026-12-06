@@ -27,6 +27,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   let offlineQueue = [];
   let collections = [];
   let saveTimer = null;
+  let serverUrlDirty = false;
+  let defaultCollectionDirty = false;
 
   function storageGet(keys) {
     return new Promise((resolve) => {
@@ -136,6 +138,14 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
       }
       host = host.split("/")[0];
+      if (host.startsWith("[")) {
+        const bracketEnd = host.indexOf("]");
+        if (bracketEnd > 0) {
+          host = host.slice(1, bracketEnd);
+        }
+      } else {
+        host = host.replace(/:\d+$/, "");
+      }
       if (!host || seen.has(host)) continue;
       seen.add(host);
       out.push(host);
@@ -452,10 +462,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
+  serverUrlInput.addEventListener("input", () => {
+    serverUrlDirty = true;
+  });
+
   // Auto-save preference toggles & default collection
   floatingBtnToggle.addEventListener("change", () => saveAllSettings("Preferences updated"));
   inlineHighlightsToggle.addEventListener("change", () => saveAllSettings("Preferences updated"));
-  defaultCollectionSelect.addEventListener("change", () => saveAllSettings("Preferences updated"));
+  defaultCollectionSelect.addEventListener("change", () => {
+    defaultCollectionDirty = true;
+    saveAllSettings("Preferences updated");
+  });
 
   // Sync Now
   syncNowBtn.addEventListener("click", async () => {
@@ -505,20 +522,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
 
-  // Initial load
-  const [data, bundle] = await Promise.all([
-    storageGet([
-      "serverUrl",
-      "appUrl",
-      "deviceToken",
-      "enableFloatingButton",
-      "enableInlineHighlights",
-      "defaultCollectionId",
-      "blockedDomains",
-      "offlineQueue",
-      "cachedCollections",
-    ]),
-    sendRuntimeMessage({ action: "get-metadata-bundle" }),
+  // Initial load: render local storage state immediately, then hydrate live bundle
+  const bundlePromise = sendRuntimeMessage({ action: "get-metadata-bundle" });
+
+  const data = await storageGet([
+    "serverUrl",
+    "appUrl",
+    "deviceToken",
+    "enableFloatingButton",
+    "enableInlineHighlights",
+    "defaultCollectionId",
+    "blockedDomains",
+    "offlineQueue",
+    "cachedCollections",
   ]);
 
   serverUrlInput.value = data.serverUrl || "http://127.0.0.1:8000";
@@ -527,13 +543,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   floatingBtnToggle.checked = data.enableFloatingButton !== false;
   inlineHighlightsToggle.checked = data.enableInlineHighlights !== false;
 
-  const rawCols =
-    bundle && Array.isArray(bundle.collections)
-      ? bundle.collections
-      : Array.isArray(data.cachedCollections)
-        ? data.cachedCollections
-        : [];
-  collections = rawCols.filter((c) => c && c.id !== undefined && c.title);
+  collections = Array.isArray(data.cachedCollections)
+    ? data.cachedCollections.filter((c) => c && c.id !== undefined && c.title)
+    : [];
   renderDefaultCollectionOptions(data.defaultCollectionId);
 
   blockedDomains = normalizeDomainList(data.blockedDomains);
@@ -541,4 +553,18 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   offlineQueue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
   renderQueue();
+
+  bundlePromise.then((bundle) => {
+    if (!bundle) return;
+    if (!data.serverUrl && !serverUrlDirty && bundle.serverUrl) {
+      serverUrlInput.value = bundle.serverUrl;
+    }
+    if (Array.isArray(bundle.collections)) {
+      collections = bundle.collections.filter((c) => c && c.id !== undefined && c.title);
+      const selectedCol = defaultCollectionDirty
+        ? defaultCollectionSelect.value
+        : defaultCollectionSelect.value || data.defaultCollectionId;
+      renderDefaultCollectionOptions(selectedCol);
+    }
+  });
 });
