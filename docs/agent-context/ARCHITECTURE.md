@@ -65,7 +65,7 @@ The repository follows a clean, scalable monorepo architecture (`apps/`, `packag
 |---|---|
 | `apps/backend/backend/` | FastAPI core app, routers, agent director, runtime, DB, tools (symlinked to `backend/`) |
 | `apps/desktop/` | Electron desktop shell and build config (symlinked to `electron/`) |
-| `apps/extension/` | Browser extension companion for instant capture (symlinked to `extension/`) |
+| `apps/extension/` | Browser extension companion: MV3 Shadow-DOM overlays, TextQuote highlights, `Save to Amethyst` context menus, popup/options, and `/library?item=` / `/chat?prompt=` deep-links (symlinked to `extension/`) |
 | `apps/web/` | React single-page application & mobile companion (symlinked to `frontend/`) |
 | `packages/widgets/catalog/` | Widget catalog designs, fixtures, and templates (symlinked to `widgets/`) |
 | `packages/widgets/prompts/` | Widget prompt definitions (symlinked to `widget-prompts/`) |
@@ -136,4 +136,4 @@ Default home is `~/.amethyst`, overridable with `AMETHYST_HOME`.
 - [MCP-INTEGRATIONS.md](MCP-INTEGRATIONS.md) — external capability
 - [systems/desktop.md](systems/desktop.md) — desktop shells
 
-_Last verified: 2026-10-31 · commit `3c363b7` · dirty working tree._
+_Last verified: 2026-12-07 · commit `fcf8d4b1` · dirty working tree._

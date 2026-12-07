@@ -63,6 +63,7 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 | File upload | library upload path |
 | Phone | `POST /api/mobile/captures` (durable job) |
 | Bookmarklet | `/library?url=...`, then capture |
+| Browser extension | `apps/extension/` → `POST /api/library` (`collection_id`, `tags`, `extra_data`), `DELETE /api/library/{id}` (Undo), `GET/POST /api/library/lists`, `GET /api/library/tags`, plus `/library?item=<id>` deep-link |
 | Browser bookmarks | `amethyst bookmarks sync` |
 | Instagram | relay → `backend/library/reels.py` (falls back to embed player if age/login gated) |
 | Agent | `log_library_item`, `lookup_library_metadata` tools |
@@ -249,4 +250,7 @@ Thumbnails across Mobile Library, Jump Back In cards, grid items, and collection
 - [systems/storage.md](../systems/storage.md)
 - [AGENT-SYSTEM.md](../AGENT-SYSTEM.md)
 
-_Last verified: 2026-12-05 · X/Reddit link expansion, topic-first titles, strict notes invariant, fullscreen Place map, and entity dedup/navigation._
+- `frontend/src/views/Library.jsx` supports `/library?item=<id>` deep-linking (opens item detail modal in `detailStack` and strips `item` param).
+- `POST /api/library` (`backend/api/main.py`) skips automatic URL extraction (`is_note_with_body`) when `kind: "note"` or `extra_data.capture_mode` is sent with non-URL text (preserving `Source: [...](url)` markdown on extension highlights/quotes/notes for `LibraryService.log_manual`) and persists `extra_data`.
+
+_Last verified: 2026-12-07 · Browser extension v2 capture, `is_note_with_body` routing, and `/library?item=<id>` deep-link._
