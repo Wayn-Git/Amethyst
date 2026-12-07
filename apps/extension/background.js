@@ -765,17 +765,43 @@ async function findHydratedItemIdInStorage({ highlightId, queuedKey, pageUrl }) 
   return null;
 }
 
-async function removeQueuedKeysFromStorage(keysSet, legacyEntriesSet = null) {
+function legacyQueueFingerprint(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  try {
+    return `${entry.queuedAt ?? ""}::${entry.pageUrl || ""}::${JSON.stringify(entry.payload || {})}`;
+  } catch {
+    return `${entry.queuedAt ?? ""}::${String(entry.title || "")}`;
+  }
+}
+
+function recordLegacyFingerprint(map, entry) {
+  const fp = legacyQueueFingerprint(entry);
+  if (!fp) return;
+  map.set(fp, (map.get(fp) || 0) + 1);
+}
+
+async function removeQueuedKeysFromStorage(keysSet, legacyFingerprints = null) {
   return withQueueStorageLock(async () => {
     const data = await storageGet(["offlineQueue"]);
     const queue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
+    const remainingLegacyCounts =
+      legacyFingerprints instanceof Map ? new Map(legacyFingerprints) : null;
     const nextQueue = queue.filter((entry) => {
       if (!entry || typeof entry !== "object") return false;
       if (entry.queuedKey && keysSet && keysSet.has(entry.queuedKey)) {
         return false;
       }
-      if (!entry.queuedKey && legacyEntriesSet && legacyEntriesSet.has(entry)) {
-        return false;
+      if (!entry.queuedKey && legacyFingerprints) {
+        const fp = legacyQueueFingerprint(entry);
+        if (remainingLegacyCounts) {
+          const count = remainingLegacyCounts.get(fp) || 0;
+          if (count > 0) {
+            remainingLegacyCounts.set(fp, count - 1);
+            return false;
+          }
+        } else if (typeof legacyFingerprints.has === "function" && legacyFingerprints.has(fp)) {
+          return false;
+        }
       }
       return true;
     });
@@ -999,7 +1025,7 @@ function flushOfflineQueue() {
     const headers = buildHeaders(config.deviceToken, true);
 
     const processedKeys = new Set();
-    const processedLegacyEntries = new Set();
+    const processedLegacyFingerprints = new Map();
     let flushedCount = 0;
 
     for (let i = 0; i < snapshot.length; i += 1) {
@@ -1020,7 +1046,7 @@ function flushOfflineQueue() {
         if (res.ok) {
           flushedCount += 1;
           if (entry.queuedKey) processedKeys.add(entry.queuedKey);
-          else processedLegacyEntries.add(entry);
+          else recordLegacyFingerprint(processedLegacyFingerprints, entry);
 
           let resData = null;
           try {
@@ -1046,14 +1072,14 @@ function flushOfflineQueue() {
         ) {
           console.warn("Dropping invalid item returning 4xx from queue:", res.status);
           if (entry.queuedKey) processedKeys.add(entry.queuedKey);
-          else processedLegacyEntries.add(entry);
+          else recordLegacyFingerprint(processedLegacyFingerprints, entry);
         }
       } catch {
         break;
       }
     }
 
-    const commit = await removeQueuedKeysFromStorage(processedKeys, processedLegacyEntries);
+    const commit = await removeQueuedKeysFromStorage(processedKeys, processedLegacyFingerprints);
     return { flushed: flushedCount, remaining: commit.remaining };
   });
 }
@@ -1138,19 +1164,14 @@ function retryQueueItem(queuedKey) {
 /**
  * Remove a single queued item by queuedKey (used by Options UI).
  */
-function removeQueueItem(queuedKey) {
-  if (!queuedKey) return Promise.resolve({ success: false, error: "Missing queuedKey" });
-  return withQueueStorageLock(async () => {
-    const data = await storageGet(["offlineQueue"]);
-    const queue = Array.isArray(data.offlineQueue) ? data.offlineQueue : [];
-    const nextQueue = queue.filter((entry) => entry && entry.queuedKey !== queuedKey);
-    if (nextQueue.length === queue.length) {
-      return { success: false, error: "Queue item not found", remaining: queue.length };
-    }
-    await storageSet({ offlineQueue: nextQueue });
-    updateQueueBadge(nextQueue.length);
-    return { success: true, remaining: nextQueue.length };
-  });
+async function removeQueueItem(queuedKey) {
+  if (!queuedKey) return { success: false, error: "Missing queuedKey" };
+  const commit = await removeQueuedKeysFromStorage(new Set([queuedKey]));
+  if (commit.removedCount === 0) {
+    return { success: false, error: "Queue item not found", remaining: commit.remaining };
+  }
+  await removeHighlightRecordFromStorage({ queuedKey });
+  return { success: true, remaining: commit.remaining };
 }
 
 function normalizeCollections(raw) {
@@ -1274,7 +1295,12 @@ async function createCollection(title) {
       return { success: false, collection: null, error: msg };
     }
 
-    const data = await res.json();
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
     const collection = {
       id: data && data.id !== undefined ? data.id : cleanTitle,
       title: (data && data.title) || cleanTitle,
@@ -1729,7 +1755,12 @@ async function handleRuntimeMessage(message, sender) {
     case "capture":
       return captureContent(message.payload || {}, tabId, {
         highlight: message.highlight || null,
-        suppressTabNotify: message.notifyTab === true ? false : Boolean(sender && sender.tab),
+        suppressTabNotify:
+          message.notifyTab === false
+            ? true
+            : message.notifyTab === true
+              ? false
+              : Boolean(sender && sender.tab),
         selectionText:
           message.selectionText ||
           (message.payload &&

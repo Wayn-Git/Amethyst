@@ -978,3 +978,231 @@ test("save-page overflow action shows error toast when capture fails", async () 
     await page.close();
   }
 });
+
+test("apply-highlight prefers live keyboard selection over cleared stale selection, failed undo keeps highlight, radiogroup supports arrow keys, and quick-save resolves collectionTitle", async () => {
+  const page = await setupOverlayPage({
+    storage: {
+      enableFloatingButton: true,
+      enableInlineHighlights: true,
+      blockedDomains: [],
+      defaultCollectionId: 2,
+      cachedCollections: [
+        { id: 1, title: "Reading" },
+        { id: 2, title: "Ideas" },
+      ],
+      savedHighlightsByUrl: {},
+    },
+  });
+
+  try {
+    // 1a. Select passage A ("When a tool"), clear selection via mouseup -> activeRange is cleared
+    await page.evaluate(() => {
+      const p = document.getElementById("essay-p");
+      const textNode = p.firstChild;
+      const r = document.createRange();
+      r.setStart(textNode, 0);
+      r.setEnd(textNode, 11); // "When a tool"
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    });
+    await page.mouse.up();
+    await page.waitForTimeout(40);
+
+    await page.evaluate(() => {
+      window.getSelection().removeAllRanges();
+    });
+    await page.mouse.up();
+    await page.waitForTimeout(40);
+
+    await page.evaluate(() => {
+      window.__extTest.emitMessage({
+        action: "apply-highlight",
+        highlightId: "hl-cleared-noop",
+        itemId: 554,
+        collectionTitle: "Ideas",
+      });
+    });
+    await page.waitForTimeout(30);
+    const clearedMarks = await page.evaluate(() => document.querySelectorAll("mark.amethyst-saved-mark").length);
+    assert.equal(clearedMarks, 0);
+
+    // 1b. Select passage A ("When a tool"), clear selection, then select passage B via keyboard without mouseup
+    await page.evaluate(() => {
+      const p = document.getElementById("essay-p");
+      const textNode = p.firstChild;
+      const r = document.createRange();
+      r.setStart(textNode, 0);
+      r.setEnd(textNode, 11); // "When a tool"
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    });
+    await page.mouse.up();
+    await page.waitForTimeout(40);
+
+    // Clear selection, then extend selection in passage B ("Software") via keyboard Shift+ArrowRight (no mouseup)
+    await page.evaluate(() => {
+      const span = document.getElementById("target-span");
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.collapse(span.firstChild, 0);
+      for (let i = 0; i < 8; i += 1) {
+        sel.modify("extend", "forward", "character");
+      }
+    });
+    await page.waitForTimeout(20);
+
+    const applyRes = await page.evaluate(async () => {
+      const p = new Promise((resolve) => {
+        // Use runtime.onMessage listener directly to await async response
+        const msg = {
+          action: "apply-highlight",
+          highlightId: "hl-kbd-1",
+          itemId: 555,
+          collectionTitle: "Ideas",
+        };
+        const out = window.__extTest.emitMessage(msg);
+        setTimeout(() => resolve(out), 40);
+      });
+      return p;
+    });
+    await page.waitForTimeout(30);
+
+    const kbdMark = await page.evaluate(() => {
+      const mark = document.querySelector('mark[data-amethyst-id="hl-kbd-1"]');
+      return mark ? mark.textContent : null;
+    });
+    assert.equal(kbdMark, "Software");
+    assert.ok(applyRes);
+
+    // 2. Quick-save resolves collectionTitle from prefs.cachedCollections when defaultCollectionId=2 ("Ideas")
+    await page.evaluate(() => {
+      const span = document.getElementById("target-span");
+      const textNode = span.lastChild;
+      const r = document.createRange();
+      r.setStart(textNode, 1); // "that respects you"
+      r.setEnd(textNode, 18);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    });
+    await page.mouse.up();
+    await page.waitForTimeout(40);
+
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      root.querySelector('[data-action="quick-save"]').click();
+    });
+    await page.waitForTimeout(50);
+
+    const quickSaveInfo = await page.evaluate(() => {
+      const cap = [...window.__extTest.sentMessages].reverse().find((m) => m.action === "capture");
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      const toastText = root.querySelector(".toast")?.textContent || "";
+      return {
+        collectionId: cap?.payload?.collection_id ?? null,
+        collection: cap?.payload?.collection ?? null,
+        toastText,
+      };
+    });
+    assert.equal(quickSaveInfo.collectionId, 2);
+    assert.equal(quickSaveInfo.collection, "Ideas");
+    assert.match(quickSaveInfo.toastText, /Saved to Ideas/);
+
+    // 3. Failed undo-capture preserves <mark> and <sup>saved</sup> and shows error toast
+    await page.evaluate(() => {
+      const origSend = window.chrome.runtime.sendMessage;
+      window.chrome.runtime.sendMessage = (message, callback) => {
+        if (message.action === "undo-capture") {
+          const response = { success: false, error: "Backend down" };
+          if (typeof callback === "function") setTimeout(() => callback(response), 0);
+          return Promise.resolve(response);
+        }
+        return origSend(message, callback);
+      };
+    });
+
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      root.querySelector('[data-action="toast-undo"]').click();
+    });
+    await page.waitForTimeout(50);
+
+    const afterFailedUndo = await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      const toast = root.querySelector(".toast");
+      return {
+        marksCount: document.querySelectorAll("mark.amethyst-saved-mark").length,
+        pillsCount: document.querySelectorAll("sup.amethyst-saved-pill").length,
+        toastStatus: toast?.querySelector("[data-status]")?.dataset?.status || null,
+        toastText: toast?.textContent || "",
+      };
+    });
+    assert.equal(afterFailedUndo.marksCount, 2);
+    assert.equal(afterFailedUndo.pillsCount, 2);
+    assert.equal(afterFailedUndo.toastStatus, "error");
+    assert.match(afterFailedUndo.toastText, /Could not undo save/);
+    assert.match(afterFailedUndo.toastText, /Backend down/);
+
+    // 4. Roving tabIndex and ArrowRight / End / Home on Save as radiogroup
+    await page.evaluate(() => {
+      globalThis.AmethystOverlays.showSavePopover(
+        null,
+        { text: "Keyboard nav", title: "Essay", url: "https://example-journal.test/essays/quiet" },
+        { collections: [{ id: 2, title: "Ideas" }], tags: [], defaultCollectionId: 2 }
+      );
+    });
+    await page.waitForTimeout(30);
+
+    const initialTabs = await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      return Array.from(root.querySelectorAll('.segmented [role="radio"]')).map((b) => ({
+        mode: b.dataset.mode,
+        tabIndex: b.tabIndex,
+        checked: b.getAttribute("aria-checked"),
+      }));
+    });
+    assert.deepEqual(initialTabs, [
+      { mode: "note", tabIndex: 0, checked: "true" },
+      { mode: "highlight", tabIndex: -1, checked: "false" },
+      { mode: "quote", tabIndex: -1, checked: "false" },
+    ]);
+
+    await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      root.querySelector('.segmented [data-mode="note"]').focus();
+    });
+    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(20);
+    const afterArrowRight = await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      return {
+        activeMode: root.activeElement?.dataset?.mode || null,
+        submitText: root.querySelector('[data-action="submit-popover"]').textContent.trim(),
+        highlightTabIndex: root.querySelector('[data-mode="highlight"]').tabIndex,
+      };
+    });
+    assert.equal(afterArrowRight.activeMode, "highlight");
+    assert.equal(afterArrowRight.submitText, "Save highlight");
+    assert.equal(afterArrowRight.highlightTabIndex, 0);
+
+    await page.keyboard.press("End");
+    await page.waitForTimeout(20);
+    const afterEnd = await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      return root.activeElement?.dataset?.mode || null;
+    });
+    assert.equal(afterEnd, "quote");
+
+    await page.keyboard.press("Home");
+    await page.waitForTimeout(20);
+    const afterHome = await page.evaluate(() => {
+      const root = document.getElementById("amethyst-ext-root").shadowRoot;
+      return root.activeElement?.dataset?.mode || null;
+    });
+    assert.equal(afterHome, "note");
+  } finally {
+    await page.close();
+  }
+});

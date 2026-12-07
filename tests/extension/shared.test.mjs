@@ -99,3 +99,14 @@ test("buildContextDescriptor slices exact text and 32-char prefix/suffix", () =>
   assert.equal(desc.prefix, "456789abcdefghijklmnopqrstuvwxyz");
   assert.equal(desc.suffix, "KLMNOPQRSTUVWXYZ0123456789");
 });
+
+test("buildCapturePayload ignores whitespace-only collectionId", () => {
+  const payload = shared.buildCapturePayload({
+    mode: "note",
+    selectionText: "Some passage",
+    pageUrl: "https://example.com/quiet",
+    pageTitle: "Quiet",
+    collectionId: "   ",
+  });
+  assert.equal("collection_id" in payload, false);
+});

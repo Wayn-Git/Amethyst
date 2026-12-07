@@ -806,3 +806,113 @@ test("collection submenu respects mediaType video and ignores empty collection s
   assert.equal(posted[0].kind, "video");
   assert.equal(posted[0].collection_id, 2);
 });
+
+test("runtime capture with notifyTab: false suppresses OS notification and tabsSendMessage", async () => {
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url.endsWith("/api/ping")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith("/api/library") && opts.method === "POST") {
+      return { ok: true, status: 201, json: async () => ({ id: 910, title: "Popup save" }) };
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const res = await bg.handleRuntimeMessage(
+    {
+      action: "capture",
+      payload: { url: "https://example.com/popup", title: "Popup save", kind: "article" },
+      notifyTab: false,
+    },
+    {}
+  );
+
+  assert.equal(res.success, true);
+  assert.equal(res.itemId, 910);
+  const state = chromeMock.__state();
+  assert.equal(state.notifications.length, 0);
+  assert.equal(state.sentMessages.length, 0);
+});
+
+test("flushOfflineQueue removes legacy queue entries lacking queuedKey across JSON round-trip storage reads", async () => {
+  chromeMock.__reset({
+    serverUrl: "http://127.0.0.1:8000",
+    offlineQueue: [
+      {
+        payload: { kind: "note", title: "Legacy note", text: "From older version" },
+        queuedAt: 1700000001234,
+        pageUrl: "https://example.com/legacy",
+      },
+    ],
+  });
+
+  // Simulate real Chrome storage.local.get returning freshly deserialized objects on every call
+  const origGet = chromeMock.storage.local.get;
+  chromeMock.storage.local.get = (keys, cb) => {
+    return origGet(keys, null).then((raw) => {
+      const cloned = JSON.parse(JSON.stringify(raw));
+      if (typeof cb === "function") cb(cloned);
+      return cloned;
+    });
+  };
+
+  try {
+    globalThis.fetch = async (url, opts = {}) => {
+      if (url.endsWith("/api/ping")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (url.endsWith("/api/library") && opts.method === "POST") {
+        return { ok: true, status: 201, json: async () => ({ id: 911, title: "Legacy note" }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    const flushRes = await bg.flushOfflineQueue();
+    assert.equal(flushRes.flushed, 1);
+    assert.equal(flushRes.remaining, 0);
+    assert.equal(chromeMock.__state().storage.offlineQueue.length, 0);
+  } finally {
+    chromeMock.storage.local.get = origGet;
+  }
+});
+
+test("createCollection tolerates malformed 2xx JSON and removeQueueItem prunes savedHighlightsByUrl", async () => {
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url.endsWith("/api/ping")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith("/api/library/lists") && opts.method === "POST") {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => {
+          throw new SyntaxError("Unexpected end of JSON input");
+        },
+      };
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const pageUrl = "https://example.com/prune-queue";
+  const urlKey = shared.normalizeUrlKey(pageUrl);
+  chromeMock.__reset({
+    serverUrl: "http://127.0.0.1:8000",
+    offlineQueue: [
+      { queuedKey: "q-prune", payload: { kind: "note", title: "Queued" } },
+    ],
+    savedHighlightsByUrl: {
+      [urlKey]: [
+        { highlightId: "hl-prune", queuedKey: "q-prune", itemId: null, url: pageUrl, exact: "x" },
+      ],
+    },
+  });
+
+  const colRes = await bg.createCollection("Fallback Col");
+  assert.equal(colRes.success, true);
+  assert.equal(colRes.collection.title, "Fallback Col");
+
+  const rmRes = await bg.removeQueueItem("q-prune");
+  assert.equal(rmRes.success, true);
+  assert.equal(rmRes.remaining, 0);
+  assert.equal(chromeMock.__state().storage.savedHighlightsByUrl[urlKey], undefined);
+});

@@ -61,7 +61,7 @@ Click the Amethyst icon in the browser toolbar, then click **Settings** (or righ
 
 ## Integration Details
 
-- **API Endpoints**: `POST /api/library`, `GET /api/library/lists`, `DELETE /api/library/{id}` (Undo), and `GET /api/health` on the Amethyst backend.
+- **API Endpoints**: `POST /api/library`, `GET /api/library/lists`, `GET /api/library/tags`, `DELETE /api/library/{id}` (Undo), and `GET /api/ping` on the Amethyst backend.
 - **Deep Links**:
   - `/library?item=<id>` opens the saved item's detail modal in Library and strips `item` from the URL.
   - `/chat?prompt=...` opens a fresh Chat view pre-filled with the Ask Agent prompt and strips `prompt` from the URL.

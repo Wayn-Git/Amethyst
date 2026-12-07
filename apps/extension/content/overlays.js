@@ -928,13 +928,16 @@ summary:focus-visible,
     }
   }
 
-  function hideSelectionUI() {
+  function hideSelectionUI(options) {
     closeOverflowMenu();
     if (selectionLayerEl) {
       selectionLayerEl.textContent = "";
     }
     activeToolbarEl = null;
     activePopoverEl = null;
+    if (!(options && options.preserveRange) && typeof callbacks.onDismissSelection === "function") {
+      callbacks.onDismissSelection();
+    }
   }
 
   function hideToast() {
@@ -1042,7 +1045,7 @@ summary:focus-visible,
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const ctx = currentContext;
-        hideSelectionUI();
+        hideSelectionUI({ preserveRange: true });
         if (typeof callbacks.onOverflowAction === "function") {
           callbacks.onOverflowAction(item.id, ctx);
         }
@@ -1075,7 +1078,7 @@ summary:focus-visible,
 
   function showToolbar(rect, context) {
     ensureShadowHost();
-    hideSelectionUI();
+    hideSelectionUI({ preserveRange: true });
     currentContext = context || {};
     currentRect = rect || null;
 
@@ -1100,7 +1103,7 @@ summary:focus-visible,
     saveBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const ctx = currentContext;
-      hideSelectionUI();
+      hideSelectionUI({ preserveRange: true });
       if (typeof callbacks.onQuickSave === "function") {
         callbacks.onQuickSave(ctx);
       }
@@ -1135,7 +1138,7 @@ summary:focus-visible,
       e.stopPropagation();
       const ctx = currentContext;
       const anchor = currentRect;
-      hideSelectionUI();
+      hideSelectionUI({ preserveRange: true });
       if (typeof callbacks.onOpenPopover === "function") {
         callbacks.onOpenPopover(anchor, ctx);
       }
@@ -1179,7 +1182,7 @@ summary:focus-visible,
 
   function showSavePopover(rect, context, data) {
     ensureShadowHost();
-    hideSelectionUI();
+    hideSelectionUI({ preserveRange: true });
 
     const ctx = context || {};
     const info = data || {};
@@ -1318,6 +1321,7 @@ summary:focus-visible,
         const active = btn.dataset.mode === selectedMode;
         btn.classList.toggle("active", active);
         btn.setAttribute("aria-checked", active ? "true" : "false");
+        btn.tabIndex = active ? 0 : -1;
       }
       const activeDef = modeDefs.find((m) => m.id === selectedMode) || modeDefs[0];
       if (submitLabelEl) submitLabelEl.textContent = activeDef.cta;
@@ -1333,6 +1337,28 @@ summary:focus-visible,
       btn.addEventListener("click", () => {
         selectedMode = def.id;
         updateModeUI();
+      });
+      btn.addEventListener("keydown", (e) => {
+        const idx = modeButtons.indexOf(btn);
+        if (idx < 0) return;
+        let nextIdx = -1;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+          nextIdx = (idx + 1) % modeButtons.length;
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+          nextIdx = (idx - 1 + modeButtons.length) % modeButtons.length;
+        } else if (e.key === "Home") {
+          nextIdx = 0;
+        } else if (e.key === "End") {
+          nextIdx = modeButtons.length - 1;
+        }
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const nextBtn = modeButtons[nextIdx];
+          selectedMode = nextBtn.dataset.mode;
+          updateModeUI();
+          nextBtn.focus();
+        }
       });
       modeButtons.push(btn);
       segmented.appendChild(btn);
@@ -1593,7 +1619,7 @@ summary:focus-visible,
         tags: Array.from(selectedTags),
         context: ctx,
       };
-      hideSelectionUI();
+      hideSelectionUI({ preserveRange: true });
       if (typeof callbacks.onSubmitPopover === "function") {
         callbacks.onSubmitPopover(payloadArgs);
       }

@@ -340,9 +340,23 @@
     }
   }
 
+  function resolveCollectionTitle(collectionId) {
+    if (
+      collectionId === undefined ||
+      collectionId === null ||
+      String(collectionId).trim() === ""
+    ) {
+      return "";
+    }
+    const list = Array.isArray(prefs.cachedCollections) ? prefs.cachedCollections : [];
+    const match = list.find((c) => c && String(c.id) === String(collectionId));
+    return match && match.title ? String(match.title) : "";
+  }
+
   async function performCapture({ mode, collectionId, collectionTitle, tags, context, range }) {
     const ctx = context || buildSelectionContext("");
     const captureRange = range || activeRange;
+    activeRange = null;
 
     let descriptor = null;
     if (
@@ -512,26 +526,31 @@
 
   function handleSelectionChange() {
     if (!prefs.enableFloatingButton || isDomainBlocked()) {
+      activeRange = null;
       return;
     }
 
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+      activeRange = null;
       return;
     }
 
     const text = selection.toString().trim();
     if (text.length < 3) {
+      activeRange = null;
       return;
     }
 
     const range = selection.getRangeAt(0);
     if (isEditableSelection(selection, range)) {
+      activeRange = null;
       return;
     }
 
     const rect = range.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) {
+      activeRange = null;
       return;
     }
 
@@ -611,11 +630,14 @@
 
     if (typeof Overlays.init === "function") {
       await Overlays.init({
+        onDismissSelection() {
+          activeRange = null;
+        },
         onQuickSave(context) {
           return performCapture({
             mode: "highlight",
             collectionId: prefs.defaultCollectionId,
-            collectionTitle: "",
+            collectionTitle: resolveCollectionTitle(prefs.defaultCollectionId),
             tags: [],
             context,
             range: activeRange,
@@ -646,27 +668,35 @@
             await performCapture({
               mode: "quote",
               collectionId: prefs.defaultCollectionId,
-              collectionTitle: "",
+              collectionTitle: resolveCollectionTitle(prefs.defaultCollectionId),
               tags: [],
               context,
               range: activeRange,
             });
           } else if (action === "save-page") {
+            activeRange = null;
             const meta = extractPageMetadata();
+            const defaultColTitle = resolveCollectionTitle(prefs.defaultCollectionId);
             const res = await sendRuntimeMessage({
               action: "capture",
+              collectionTitle: defaultColTitle,
               payload: {
                 url: meta.url,
                 title: meta.title,
                 kind: "article",
-                ...(prefs.defaultCollectionId ? { collection_id: prefs.defaultCollectionId } : {}),
+                ...(prefs.defaultCollectionId
+                  ? {
+                      collection_id: prefs.defaultCollectionId,
+                      ...(defaultColTitle ? { collection: defaultColTitle } : {}),
+                    }
+                  : {}),
               },
             });
             if (typeof Overlays.showSavedToast === "function") {
               if (res && (res.success || res.queued)) {
                 Overlays.showSavedToast({
                   status: res.queued ? "queued" : "success",
-                  collectionTitle: res.collectionTitle || "",
+                  collectionTitle: res.collectionTitle || defaultColTitle || "",
                   title: meta.title,
                   preview: meta.title,
                   itemId:
@@ -685,11 +715,14 @@
               }
             }
           } else if (action === "copy-quote") {
+            activeRange = null;
             const quoteStr = `> "${context.text}" — ${context.title} (${context.url})`;
             await copyTextToClipboard(quoteStr);
           } else if (action === "disable-site") {
+            activeRange = null;
             await blockCurrentSite();
           } else if (action === "open-options") {
+            activeRange = null;
             sendRuntimeMessage({ action: "open-options" });
           }
         },
@@ -707,13 +740,23 @@
           return sendRuntimeMessage({ action: "create-collection", title });
         },
         async onToastUndo(toastData) {
-          await sendRuntimeMessage({
+          const res = await sendRuntimeMessage({
             action: "undo-capture",
             itemId: toastData && toastData.itemId ? toastData.itemId : null,
             queuedKey: toastData && toastData.queuedKey ? toastData.queuedKey : null,
             highlightId: toastData && toastData.highlightId ? toastData.highlightId : null,
             pageUrl: (toastData && toastData.pageUrl) || window.location.href,
           });
+          if (!res || !res.success) {
+            if (typeof Overlays.showSavedToast === "function") {
+              Overlays.showSavedToast({
+                status: "error",
+                title: "Could not undo save",
+                preview: (res && res.error) || "Server unreachable",
+              });
+            }
+            return;
+          }
           await removeHighlightAndPersist(
             toastData && toastData.highlightId,
             toastData && toastData.pageUrl
@@ -801,6 +844,11 @@
             ? changes.defaultCollectionId.newValue
             : null;
       }
+      if (changes.cachedCollections) {
+        prefs.cachedCollections = Array.isArray(changes.cachedCollections.newValue)
+          ? changes.cachedCollections.newValue
+          : [];
+      }
       if (changes.savedHighlightsByUrl) {
         prefs.savedHighlightsByUrl = changes.savedHighlightsByUrl.newValue || {};
       }
@@ -846,15 +894,30 @@
             }
             return { applied: count > 0 };
           }
-          if (msg.highlightId && activeRange && typeof Highlights.wrapRange === "function") {
+          if (msg.highlightId && typeof Highlights.wrapRange === "function") {
+            const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+            let targetRange = null;
+            if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+              const liveRange = sel.getRangeAt(0);
+              if (!isEditableSelection(sel, liveRange) && sel.toString().trim().length > 0) {
+                targetRange = liveRange;
+              }
+            }
+            if (!targetRange) {
+              targetRange = activeRange;
+            }
+            if (!targetRange) {
+              return { applied: false };
+            }
             const desc =
               typeof Highlights.captureDescriptorFromRange === "function"
-                ? Highlights.captureDescriptorFromRange(activeRange)
+                ? Highlights.captureDescriptorFromRange(targetRange)
                 : null;
-            const wrapped = Highlights.wrapRange(activeRange, {
+            const wrapped = Highlights.wrapRange(targetRange, {
               highlightId: msg.highlightId,
               collectionTitle: msg.collectionTitle || "",
             });
+            activeRange = null;
             if (wrapped && desc && msg.persist !== false) {
               await persistHighlightRecord({
                 highlightId: msg.highlightId,

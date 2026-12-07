@@ -9516,9 +9516,20 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
     }
     normalized_kind = KIND_ALIASES.get(body.kind, body.kind)
 
-    # Extract URL if candidate is in url, title, or text
+    # Extract URL if candidate is in url, title, or text.
+    # Selection notes/highlights/quotes embed their source URL in Markdown body
+    # ("Source: [title](url)") and must stay manual notes rather than URL captures.
     from backend.media.reel import is_reel_url
-    if not body.url:
+    is_note_with_body = (
+        not body.url
+        and bool((body.text or "").strip())
+        and (
+            normalized_kind == "note"
+            or (isinstance(body.extra_data, dict) and bool(body.extra_data.get("capture_mode")))
+        )
+        and not re.fullmatch(r"https?://\S+", str(body.text).strip())
+    )
+    if not body.url and not is_note_with_body:
         for cand in (body.title, body.text):
             if not cand:
                 continue
@@ -9532,22 +9543,23 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                 break
 
     # Normalize Instagram reel or video links across url, title, and text
-    for cand in (body.url, body.title, body.text):
-        if not cand:
-            continue
-        c_str = str(cand).strip()
-        m = re.search(r"https?://(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
-        if not m:
-            m = re.search(r"(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
-        if m:
-            ig_url = m.group(0).strip()
-            if not ig_url.startswith("http://") and not ig_url.startswith("https://"):
-                ig_url = "https://" + ig_url.lstrip("/")
-            body.url = ig_url
-            normalized_kind = "video"
-            if body.text and (body.text.strip() == c_str or is_reel_url(body.text.strip())):
-                body.text = None
-            break
+    if not is_note_with_body:
+        for cand in (body.url, body.title, body.text):
+            if not cand:
+                continue
+            c_str = str(cand).strip()
+            m = re.search(r"https?://(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
+            if not m:
+                m = re.search(r"(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
+            if m:
+                ig_url = m.group(0).strip()
+                if not ig_url.startswith("http://") and not ig_url.startswith("https://"):
+                    ig_url = "https://" + ig_url.lstrip("/")
+                body.url = ig_url
+                normalized_kind = "video"
+                if body.text and (body.text.strip() == c_str or is_reel_url(body.text.strip())):
+                    body.text = None
+                break
 
     if not normalized_kind:
         # Text the user wrote is a note unless it asks to be something else;
@@ -9640,6 +9652,7 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
             "private_notes": body.private_notes,
             "checklist": json.dumps(body.checklist) if body.checklist else None,
             "entity": json.dumps(body.entity) if body.entity else None,
+            "extra_data": json.dumps(body.extra_data) if body.extra_data else None,
         }.items()
         if value is not None
     }

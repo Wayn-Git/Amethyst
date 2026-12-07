@@ -147,7 +147,7 @@
     if (
       collectionId !== undefined &&
       collectionId !== null &&
-      collectionId !== "" &&
+      String(collectionId).trim() !== "" &&
       typeof collectionId !== "boolean"
     ) {
       const numericId = Number(collectionId);
