@@ -8624,6 +8624,10 @@ class LibraryBody(BaseModel):
     remind_at: str | None = None
     remind_action: str | None = None
     private_notes: str | None = None
+    collection: str | None = None
+    collection_id: int | None = None
+    tags: list[str] | None = None
+    extra_data: dict | None = None
 
 
 class LibraryPatch(BaseModel):
@@ -8783,6 +8787,39 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
     except Exception as exc:
         log.exception("failed to capture library item: %s", exc)
         raise HTTPException(500, f"Failed to capture item: {exc}") from exc
+    if captured and captured.item and captured.item.get("id"):
+        item_id = captured.item["id"]
+        if body.tags:
+            try:
+                existing_raw = captured.item.get("tags") or []
+                merged_tags: list[str] = [str(t).strip().lstrip("#").lower() for t in existing_raw if str(t).strip()]
+                for t in body.tags:
+                    clean = str(t).strip().lstrip("#").lower()
+                    if clean and clean not in merged_tags:
+                        merged_tags.append(clean)
+                if merged_tags:
+                    service.store.update(item_id, tags=json.dumps(merged_tags))
+            except Exception as exc:
+                log.warning("library tags not applied: %s", exc)
+        if body.collection_id:
+            try:
+                service.store.add_list_member(body.collection_id, item_id=item_id)
+            except Exception as exc:
+                log.warning("library collection_id not applied: %s", exc)
+        elif body.collection and body.collection.strip() and body.collection.strip().lower() != "default":
+            try:
+                col_name = body.collection.strip()
+                existing_lists = service.store.get_lists(include_empty=True)
+                matched_col = next((l for l in existing_lists if l["title"].lower() == col_name.lower()), None)
+                if matched_col:
+                    service.store.add_list_member(matched_col["id"], item_id=item_id)
+                else:
+                    new_lid = service.store.create_list(col_name)
+                    service.store.add_list_member(new_lid, item_id=item_id)
+            except Exception as exc:
+                log.warning("library collection not applied: %s", exc)
+        from backend.library.service import as_dict as _as_dict
+        captured.item = _as_dict(service.store.get(item_id), store=service.store)
     with contextlib.suppress(Exception):
         _library.nudge()
     if captured and captured.item and captured.item.get("id"):
@@ -8822,6 +8859,15 @@ class AddListMemberBody(BaseModel):
     item_id: int | None = None
     link_id: int | None = None
     position: int = 0
+
+
+@app.get("/api/library/tags")
+def get_library_tags() -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    tags_count = LibraryService().tag_counts()
+    items = [{"name": tag, "count": count} for tag, count in tags_count.items()]
+    return {"tags": items, "total": len(items)}
 
 
 @app.get("/api/library/lists")

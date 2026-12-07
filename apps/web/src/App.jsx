@@ -69,20 +69,32 @@ import { AnimatePresence, motion } from 'framer-motion'
    EventSource reconnects on its own, which is the whole of "reconnect cleanly"
    here: the daemon restarting, or this page outliving it, needs no code. */
 function useDaemonSummon(onPairingRequest) {
-  const { setOverlay } = useApp()
+  const { setOverlay, openChatWithPrompt } = useApp()
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    let stripped = false
     if (params.get('cmd') === 'palette') {
       setOverlay('palette')
       // Strip it: a reload is not a second summons, and the address belongs to
       // the view rather than to how it was opened.
       params.delete('cmd')
+      stripped = true
+    }
+    const promptText = params.get('prompt')
+    if (params.has('prompt')) {
+      params.delete('prompt')
+      stripped = true
+    }
+    if (stripped) {
       const query = params.toString()
       window.history.replaceState(
         {}, '',
         window.location.pathname + (query ? `?${query}` : '') + window.location.hash,
       )
+    }
+    if (promptText && promptText.trim()) {
+      openChatWithPrompt(promptText)
     }
 
     const origin = getApiOrigin() || API_ORIGIN
@@ -135,7 +147,7 @@ function useDaemonSummon(onPairingRequest) {
       window.removeEventListener('DOMContentLoaded', connect)
       if (stream) stream.close()
     }
-  }, [setOverlay, onPairingRequest])
+  }, [setOverlay, openChatWithPrompt, onPairingRequest])
 
 }
 

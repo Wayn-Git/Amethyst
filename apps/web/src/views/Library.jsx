@@ -286,6 +286,44 @@ export default function Library() {
     setParams(next, { replace: true })
   }, [debouncedQuery, selectedKinds, selectedCategories, selectedTags, selectedRatings, setParams])
 
+  const isMountedRef = useRef(true)
+  const deepLinkSeqRef = useRef(0)
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  // Deep-link: /library?item=<id> opens that item's detail modal and strips the param.
+  const deepLinkItemParam = params.get('item')
+  useEffect(() => {
+    if (!deepLinkItemParam) return
+    const next = new URLSearchParams(params)
+    next.delete('item')
+    setParams(next, { replace: true })
+
+    const itemId = Number(deepLinkItemParam)
+    if (!Number.isInteger(itemId) || itemId <= 0) return
+
+    const seq = ++deepLinkSeqRef.current
+    const existing = items.find((it) => Number(it.id) === itemId)
+    if (existing) {
+      setActiveModalItem(existing)
+      return
+    }
+    api.libraryItem(itemId)
+      .then((fetched) => {
+        if (!isMountedRef.current || deepLinkSeqRef.current !== seq) return
+        if (fetched) setActiveModalItem(fetched)
+      })
+      .catch((err) => {
+        if (!isMountedRef.current || deepLinkSeqRef.current !== seq) return
+        toast?.(err?.message || 'Could not open library item', 'bad')
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deepLinkItemParam])
+
   // Trigger data load
   useEffect(() => {
     load()
