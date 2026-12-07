@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Amethyst Library",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Effortlessly capture pages, text quotes, images, and links directly to your Amethyst Library.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -21,14 +21,25 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["background.js"]
+    "scripts": ["lib/shared.js", "background.js"]
   },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "js": [
+        "lib/shared.js",
+        "content/highlights.js",
+        "content/overlays.js",
+        "content.js"
+      ],
       "css": ["content.css"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["styles/tokens.css", "icons/*"],
+      "matches": ["<all_urls>"]
     }
   ],
   "permissions": [
