@@ -79,6 +79,7 @@ filesystem tools; MCP tools register into the same flat registry as builtins.
 | `frontend/src/` | React shell, views, dashboard, components, API client |
 | `frontend/src/mobile/`, `frontend/src/lib/sync/` | Capacitor companion and sync client |
 | `electron/`, `backend/desktop.py` | Desktop shells |
+| `extension/` | Browser extension companion: MV3 Shadow-DOM overlays, TextQuote highlights, `Save to Amethyst` context menus, popup/options, and `/library?item=` / `/chat?prompt=` deep-links |
 | `relay/` | Cloudflare Worker for always-on capture and sync relay |
 | `notifier/` | Separate morning-brief/digest package used by CI |
 | `tests/`, `frontend/tests/` | Python and frontend verification |
@@ -139,4 +140,4 @@ Default home is `~/.amethyst`, overridable with `AMETHYST_HOME`.
 - [MCP-INTEGRATIONS.md](MCP-INTEGRATIONS.md) — external capability
 - [systems/desktop.md](systems/desktop.md) — desktop shells
 
-_Last verified: 2026-10-31 · commit `3c363b7` · dirty working tree._
+_Last verified: 2026-12-07 · `master` · browser extension v2 documented._
