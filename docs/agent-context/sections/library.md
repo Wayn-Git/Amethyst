@@ -64,6 +64,7 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 | File upload | library upload path |
 | Phone | `POST /api/mobile/captures` (durable job) |
 | Bookmarklet | `/library?url=...`, then capture |
+| Browser extension | `extension/` → `POST /api/library` (`collection_id`, `tags`), `DELETE /api/library/{id}` (Undo), `GET/POST /api/library/lists`, `GET /api/library/tags`, plus `/library?item=<id>` deep-link |
 | Browser bookmarks | `amethyst bookmarks sync` |
 | Instagram | relay → `backend/library/reels.py` |
 | Agent | `log_library_item` tool |
@@ -170,4 +171,6 @@ Rules:
 - [systems/storage.md](../systems/storage.md)
 - [AGENT-SYSTEM.md](../AGENT-SYSTEM.md)
 
-_Last verified: 2026-11-04 · Zero video download & Smart Lists pipeline._
+- `frontend/src/views/Library.jsx` supports `/library?item=<id>` deep-linking (opens item detail modal and strips `item` param).
+
+_Last verified: 2026-12-07 · Browser extension v2 capture, `GET /api/library/tags`, and `/library?item=<id>` deep-link._

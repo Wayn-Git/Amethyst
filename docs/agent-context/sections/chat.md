@@ -11,7 +11,7 @@ terminal drawer.
 | Layer | Path |
 |---|---|
 | View | `frontend/src/views/Chat.jsx` (eagerly imported) |
-| Route | `/chat`; `/` redirects to `/today`, not here |
+| Route | `/chat`; `/` redirects to `/today`, not here; `/chat?prompt=...` consumed in `frontend/src/App.jsx` (`useDaemonSummon` → `openChatWithPrompt`) |
 | Client | `frontend/src/api.js` → `api.turn(...)`, `api.conversations()` |
 | Endpoint | `POST /api/conversations/{id}/turn` (SSE), `POST .../turn/stop` |
 | Loop | `backend/agent/director.py` |
@@ -143,4 +143,4 @@ Rules:
 - [systems/state.md](../systems/state.md)
 - [components/shared.md](../components/shared.md)
 
-_Last verified: 2026-10-31 · commit `3c363b7` · dirty working tree._
+_Last verified: 2026-12-07 · `master` · `/chat?prompt=` deep-link documented._
