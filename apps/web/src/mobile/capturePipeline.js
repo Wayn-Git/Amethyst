@@ -12,6 +12,7 @@ import {
   analyzeCarousel,
 } from './geminiPipeline.js'
 import { loadSavedItemsFromDb, persistSavedItemsToDb } from './storageDb.js'
+import { pickFresherLibraryItem } from './libraryMerge.js'
 
 export const SAVED_ITEMS_STORAGE_KEY = 'amethyst_saved_items'
 export const MAX_INLINE_VIDEO_BYTES = 15 * 1024 * 1024 // 15MB inline limit
@@ -79,6 +80,30 @@ function notifySubscribers(items) {
 
 let inMemorySavedItems = null
 let idbLoadPromise = null
+let latestDbPersistPromise = Promise.resolve()
+let dbPersistence = {
+  load: loadSavedItemsFromDb,
+  persist: persistSavedItemsToDb,
+}
+let hasCustomDbForTest = false
+
+export function _setDbPersistenceForTest(overrides) {
+  hasCustomDbForTest = Boolean(overrides && (overrides.load || overrides.persist))
+  dbPersistence = {
+    load: overrides?.load || loadSavedItemsFromDb,
+    persist: overrides?.persist || persistSavedItemsToDb,
+  }
+  idbLoadPromise = null
+  inMemorySavedItems = null
+  latestDbPersistPromise = Promise.resolve()
+}
+
+/**
+ * Wait for any queued IndexedDB saved-items write to finish.
+ */
+export function flushSavedItemsPersistence() {
+  return latestDbPersistPromise
+}
 
 /**
  * Initialize saved items from IndexedDB into memory cache.
@@ -87,7 +112,7 @@ export async function initCapturePipeline() {
   if (idbLoadPromise) return idbLoadPromise
   idbLoadPromise = (async () => {
     try {
-      const fromDb = await loadSavedItemsFromDb()
+      const fromDb = await dbPersistence.load()
       if (Array.isArray(fromDb) && fromDb.length > 0) {
         inMemorySavedItems = fromDb
         notifySubscribers(inMemorySavedItems)
@@ -103,11 +128,56 @@ export async function initCapturePipeline() {
 }
 
 /**
+ * Reload saved items from IndexedDB and merge with in-memory items so
+ * MainActivity never overwrites background-worker saves with a stale cache.
+ */
+export async function refreshSavedItemsFromDb({ loadFromDb = dbPersistence.load } = {}) {
+  try {
+    await latestDbPersistPromise
+  } catch {}
+
+  const currentLocal = loadSavedItems()
+  let fromDb = []
+  try {
+    const loaded = await loadFromDb()
+    if (Array.isArray(loaded)) {
+      fromDb = loaded
+    }
+  } catch {}
+
+  if (fromDb.length === 0) {
+    return currentLocal
+  }
+
+  const byId = new Map()
+  for (const entry of currentLocal) {
+    if (entry && entry.id != null) {
+      byId.set(String(entry.id), entry)
+    }
+  }
+  for (const entry of fromDb) {
+    if (!entry || entry.id == null) continue
+    const key = String(entry.id)
+    if (byId.has(key)) {
+      byId.set(key, pickFresherLibraryItem([byId.get(key), entry]))
+    } else {
+      byId.set(key, entry)
+    }
+  }
+
+  const merged = Array.from(byId.values())
+  inMemorySavedItems = merged
+  notifySubscribers(merged)
+  return [...merged]
+}
+
+/**
  * Load all saved items from persistent storage.
  */
 export function loadSavedItems() {
   const raw = safeStorage.getItem(SAVED_ITEMS_STORAGE_KEY)
-  if (raw === null && (typeof indexedDB === 'undefined' || inMemorySavedItems === null)) {
+  const hasIdb = typeof indexedDB !== 'undefined' || hasCustomDbForTest
+  if (raw === null && (!hasIdb || inMemorySavedItems === null)) {
     inMemorySavedItems = null
     return []
   }
@@ -139,10 +209,14 @@ export function persistSavedItems(items) {
   const safeItems = Array.isArray(items) ? [...items] : []
   inMemorySavedItems = safeItems
 
-  // Asynchronously save to IndexedDB (unlimited quota)
-  persistSavedItemsToDb(safeItems).catch((err) => {
-    console.warn('[Pipeline] Failed persisting saved items to IndexedDB:', err)
-  })
+  // Asynchronously save to IndexedDB sequentially (unlimited quota)
+  latestDbPersistPromise = latestDbPersistPromise
+    .catch(() => {})
+    .then(() => dbPersistence.persist(safeItems))
+    .catch((err) => {
+      console.warn('[Pipeline] Failed persisting saved items to IndexedDB:', err)
+      return false
+    })
 
   // Safe fallback mirror in localStorage with thumbnail trimming to protect quota
   try {

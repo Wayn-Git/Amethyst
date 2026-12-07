@@ -1,12 +1,37 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
-import { enqueueShare, processQueue } from './shareQueue.js'
+import { enqueueShare, processQueue, reloadShareQueue, setExternalProcessingGuard } from './shareQueue.js'
 import { requestTabSwitch } from './tabNav.js'
 
 export const ShareTarget = registerPlugin('ShareTarget')
 
 let initialized = false
 let notificationPermissionRequested = false
+let workerRunningCached = false
+
+export function _resetShareTargetForTest() {
+  initialized = false
+  notificationPermissionRequested = false
+  workerRunningCached = false
+}
+
+/**
+ * Query native ShareSaveService running state and cache it for synchronous queue guards.
+ */
+export async function refreshWorkerRunningState() {
+  try {
+    const plugin = getShareTargetPlugin()
+    if (typeof plugin?.isWorkerRunning === 'function') {
+      const res = await plugin.isWorkerRunning()
+      workerRunningCached = Boolean(res?.running)
+      return workerRunningCached
+    }
+  } catch {
+    // Non-blocking if plugin or method unavailable
+  }
+  workerRunningCached = false
+  return false
+}
 
 function getShareTargetPlugin() {
   if (typeof window !== 'undefined' && window?.Capacitor?.Plugins?.ShareTarget) {
@@ -121,6 +146,9 @@ export function initShareTarget() {
   if (initialized) return
   initialized = true
 
+  setExternalProcessingGuard(() => workerRunningCached)
+  refreshWorkerRunningState().catch(() => {})
+
   // 1. Check intents immediately on startup
   checkIncomingShare().catch(() => {})
   checkOpenItemTarget().catch(() => {})
@@ -164,7 +192,12 @@ export function initShareTarget() {
           if (isActive) {
             checkIncomingShare().catch(() => {})
             checkOpenItemTarget().catch(() => {})
-            processQueue().catch(() => {})
+            refreshWorkerRunningState()
+              .then(() => {
+                reloadShareQueue()
+                return processQueue()
+              })
+              .catch(() => {})
             try {
               window.dispatchEvent(new CustomEvent('amethyst:library:refresh'))
             } catch {}

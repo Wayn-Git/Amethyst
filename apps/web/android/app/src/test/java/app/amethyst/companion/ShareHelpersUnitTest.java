@@ -68,6 +68,16 @@ public class ShareHelpersUnitTest {
         assertTrue(ShareSaveService.isOfflineError("Socket timed out"));
         assertFalse(ShareSaveService.isOfflineError("HTTP 401 unauthorized"));
 
+        assertFalse(ShareSaveService.isRunning());
+        assertTrue(ShareSaveService.isAuthError("HTTP 401 unauthorized"));
+        assertTrue(ShareSaveService.isAuthError("Re-scan QR on your PC"));
+        assertTrue(ShareSaveService.isAuthError("Invalid auth token"));
+        assertFalse(ShareSaveService.isAuthError("Unable to resolve host"));
+        assertEquals("Save failed \u2014 re-scan QR on PC", ShareSaveService.buildFailToastMessage("Re-scan QR on your PC"));
+        assertEquals("Save failed \u2014 re-scan QR on PC", ShareSaveService.buildFailToastMessage("HTTP 401"));
+        assertEquals("Save failed \u2014 saved offline", ShareSaveService.buildFailToastMessage("Network unreachable"));
+        assertEquals("Save failed \u2014 saved offline", ShareSaveService.buildFailToastMessage(null));
+
         assertTrue(ShareSaveService.isJsonContentType("application/json; charset=utf-8"));
         assertTrue(ShareSaveService.isJsonContentType("application/problem+json"));
         assertFalse(ShareSaveService.isJsonContentType("text/html"));

@@ -1,10 +1,11 @@
-import { initCapturePipeline } from './capturePipeline.js'
+import { initCapturePipeline, flushSavedItemsPersistence } from './capturePipeline.js'
 import { buildSharedPayload } from './shareTarget.js'
 import { enqueueShare, processQueue } from './shareQueue.js'
 
 let draining = false
 let pendingRescan = false
 let activeDrainPromise = null
+let initPromise = null
 
 function parsePendingShares(raw) {
   if (Array.isArray(raw)) return raw
@@ -63,7 +64,7 @@ function resolveBridge(bridge) {
  * Drain all pending shares from the native worker bridge sequentially.
  * Re-entrant calls mark pendingRescan so shares queued mid-run are never missed.
  */
-export async function drainPendingShares({ bridge } = {}) {
+export async function drainPendingShares({ bridge, initPipeline = initCapturePipeline } = {}) {
   const activeBridge = resolveBridge(bridge)
 
   if (draining) {
@@ -74,6 +75,18 @@ export async function drainPendingShares({ bridge } = {}) {
   draining = true
   activeDrainPromise = (async () => {
     try {
+      if (initPromise) {
+        await initPromise
+      } else {
+        const fallbackInit = Promise.resolve()
+          .then(() => initPipeline())
+          .catch((err) => {
+            console.warn('[ShareWorker] initCapturePipeline failed:', err?.message || err)
+          })
+        initPromise = fallbackInit
+        await fallbackInit
+      }
+
       if (!activeBridge) return
       const onProgress = (ev) => forwardProgressEvent(activeBridge, ev)
 
@@ -83,7 +96,8 @@ export async function drainPendingShares({ bridge } = {}) {
         const items = parsePendingShares(raw)
         let enqueuedCount = 0
 
-        for (const item of items) {
+        for (let i = items.length - 1; i >= 0; i--) {
+          const item = items[i]
           const payload = buildWorkerShareInput(item)
           if (!payload) continue
           const title = extractShareTitle(item)
@@ -94,7 +108,11 @@ export async function drainPendingShares({ bridge } = {}) {
         if (enqueuedCount > 0) {
           await processQueue({ onProgress })
         }
+        await flushSavedItemsPersistence().catch(() => {})
       } while (pendingRescan)
+    } catch (err) {
+      await flushSavedItemsPersistence().catch(() => {})
+      throw err
     } finally {
       draining = false
       pendingRescan = false
@@ -113,20 +131,22 @@ export async function drainPendingShares({ bridge } = {}) {
 /**
  * Boot the headless share worker, initialize local capture storage, and drain pending shares.
  */
-export async function startShareWorker({ bridge } = {}) {
+export async function startShareWorker({ bridge, initPipeline = initCapturePipeline } = {}) {
   const activeBridge = resolveBridge(bridge)
+  const currentInit = Promise.resolve()
+    .then(() => initPipeline())
+    .catch((err) => {
+      console.warn('[ShareWorker] initCapturePipeline failed:', err?.message || err)
+    })
+  initPromise = currentInit
+
   if (typeof window !== 'undefined') {
     window.__AMETHYST_SHARE_WORKER = true
-    window.__drainPendingShares = () => drainPendingShares({ bridge: activeBridge })
+    window.__drainPendingShares = () => drainPendingShares({ bridge: activeBridge, initPipeline })
   }
 
-  try {
-    await initCapturePipeline()
-  } catch (err) {
-    console.warn('[ShareWorker] initCapturePipeline failed:', err?.message || err)
-  }
-
-  return drainPendingShares({ bridge: activeBridge })
+  await currentInit
+  return drainPendingShares({ bridge: activeBridge, initPipeline })
 }
 
 if (typeof window !== 'undefined' && window.AmethystWorkerBridge) {

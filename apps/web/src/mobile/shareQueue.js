@@ -145,6 +145,42 @@ export const SHARE_QUEUE_STORAGE_KEY = 'amethyst.mobile.share_queue'
 
 const BASE_BACKOFF_MS = 5000 // 5 seconds
 const MAX_BACKOFF_MS = 600000 // 10 minutes
+const PC_SYNC_TIMEOUT_MS = 3500
+
+/**
+ * Bound LAN PC sync calls in the headless background worker so away-from-LAN
+ * cellular timeouts never stall queue completion or trip the 90s service watchdog.
+ */
+export function withPcSyncTimeout(promise, timeoutMs = PC_SYNC_TIMEOUT_MS) {
+  const isWorker = typeof window !== 'undefined' && Boolean(window.__AMETHYST_SHARE_WORKER)
+  if (!isWorker) {
+    return Promise.resolve(promise)
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error('PC backend sync timed out'))
+    }, timeoutMs)
+    if (typeof timer?.unref === 'function') timer.unref()
+
+    Promise.resolve(promise).then(
+      (val) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(val)
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(err)
+      }
+    )
+  })
+}
 
 let queueState = []
 let queueLoaded = false
@@ -309,6 +345,20 @@ export function loadPersistedQueue() {
 }
 
 /**
+ * Reload queue state from persistent storage when not actively processing locally,
+ * keeping MainActivity synchronized with background ShareSaveService writes.
+ */
+export function reloadShareQueue() {
+  if (isProcessing) {
+    return [...queueState]
+  }
+  const loaded = loadPersistedQueue()
+  queueLoaded = true
+  notifySubscribers()
+  return [...loaded]
+}
+
+/**
  * Persist queue to storage.
  */
 export function persistQueue() {
@@ -426,7 +476,10 @@ export async function enqueueShare(sharedText, options = {}) {
       state: 'queued',
       progress: 'Processing shared content…',
       percent: null,
+      itemId: null,
       error: null,
+      authError: false,
+      authSource: null,
       nextRetryAt: 0,
       updatedAt: new Date().toISOString(),
     }
@@ -903,12 +956,14 @@ export async function processJob(job, optionsOrListener = {}) {
       if (backendSync) try {
         const { api } = await import('../api.js')
         if (api && typeof api.createLibraryItem === 'function') {
-          const res = await api.createLibraryItem({
-            title: savedNote.title,
-            notes: savedNote.notes,
-            kind: 'note',
-            force: true,
-          })
+          const res = await withPcSyncTimeout(
+            api.createLibraryItem({
+              title: savedNote.title,
+              notes: savedNote.notes,
+              kind: 'note',
+              force: true,
+            })
+          )
           if (res?.id) {
             job.backendId = res.id
           }
@@ -1322,13 +1377,15 @@ export async function processJob(job, optionsOrListener = {}) {
         const { api } = await import('../api.js')
         if (api && typeof api.createLibraryItem === 'function') {
           const userNotes = item.notes && String(item.notes).trim() ? String(item.notes).trim() : undefined
-          const res = await api.createLibraryItem({
-            url: item.url,
-            title: item.title || undefined,
-            ...(userNotes ? { notes: userNotes } : {}),
-            caption: item.caption || undefined,
-            force: true,
-          })
+          const res = await withPcSyncTimeout(
+            api.createLibraryItem({
+              url: item.url,
+              title: item.title || undefined,
+              ...(userNotes ? { notes: userNotes } : {}),
+              caption: item.caption || undefined,
+              force: true,
+            })
+          )
           if (res?.id) {
             item.backend_id = res.id
             job.backendId = res.id
@@ -1546,13 +1603,15 @@ export async function processJob(job, optionsOrListener = {}) {
         const { api } = await import('../api.js')
         if (api && typeof api.createLibraryItem === 'function') {
           const userNotes = item.notes && String(item.notes).trim() ? String(item.notes).trim() : undefined
-          const res = await api.createLibraryItem({
-            url: itemUrl,
-            title: item.title || undefined,
-            ...(userNotes ? { notes: userNotes } : {}),
-            caption: item.caption || undefined,
-            force: true,
-          })
+          const res = await withPcSyncTimeout(
+            api.createLibraryItem({
+              url: itemUrl,
+              title: item.title || undefined,
+              ...(userNotes ? { notes: userNotes } : {}),
+              caption: item.caption || undefined,
+              force: true,
+            })
+          )
           if (res && res.id) {
             job.backendId = res.id
             syncedToBackend = true
@@ -1658,6 +1717,20 @@ export async function processQueue(options = {}) {
   isProcessing = true
   activeProcessingPromise = (async () => {
     try {
+      if (
+        !options?.bypassExternalGuard &&
+        typeof window !== 'undefined' &&
+        !window.__AMETHYST_SHARE_WORKER &&
+        typeof window?.Capacitor?.Plugins?.ShareTarget?.isWorkerRunning === 'function'
+      ) {
+        try {
+          const workerStatus = await window.Capacitor.Plugins.ShareTarget.isWorkerRunning()
+          if (workerStatus?.running) {
+            return
+          }
+        } catch {}
+      }
+
       if (!queueLoaded) loadPersistedQueue()
 
       const now = Date.now()

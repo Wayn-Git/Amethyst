@@ -71,6 +71,8 @@ public class ShareSaveService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService httpExecutor = Executors.newFixedThreadPool(3);
 
+    private static volatile boolean running = false;
+
     private WebView workerWebView;
     private volatile boolean pageLoaded = false;
     private volatile boolean destroyed = false;
@@ -104,6 +106,10 @@ public class ShareSaveService extends Service {
         stopServiceCleanly();
     };
 
+    public static boolean isRunning() {
+        return running;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -113,6 +119,7 @@ public class ShareSaveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         destroyed = false;
+        running = true;
         lastStartId = startId;
         cancelPendingStop();
         promoteToForeground(buildProgressNotification(10, "Saving link\u2026", ""));
@@ -134,6 +141,7 @@ public class ShareSaveService extends Service {
     @Override
     public void onDestroy() {
         destroyed = true;
+        running = false;
         mainHandler.removeCallbacksAndMessages(null);
         destroyWorkerWebView();
         httpExecutor.shutdownNow();
@@ -320,8 +328,10 @@ public class ShareSaveService extends Service {
 
     private void stopServiceCleanly() {
         if (destroyed) {
+            running = false;
             return;
         }
+        running = false;
         cancelPendingStop();
         mainHandler.removeCallbacks(watchdogRunnable);
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
@@ -653,6 +663,24 @@ public class ShareSaveService extends Service {
             || lower.contains("econnrefused");
     }
 
+    static boolean isAuthError(String errorMsg) {
+        if (errorMsg == null) {
+            return false;
+        }
+        String lower = errorMsg.toLowerCase(Locale.ROOT);
+        return lower.contains("auth")
+            || lower.contains("401")
+            || lower.contains("re-scan")
+            || lower.contains("rescan");
+    }
+
+    static String buildFailToastMessage(String errorMsg) {
+        if (isAuthError(errorMsg)) {
+            return "Save failed \u2014 re-scan QR on PC";
+        }
+        return "Save failed \u2014 saved offline";
+    }
+
     static boolean isJsonContentType(String contentType) {
         if (contentType == null) {
             return false;
@@ -792,7 +820,7 @@ public class ShareSaveService extends Service {
                 safeNotify(notifId, notification);
                 Toast.makeText(
                     getApplicationContext(),
-                    "Save failed \u2014 saved offline",
+                    buildFailToastMessage(errorMsg),
                     Toast.LENGTH_SHORT
                 ).show();
             });

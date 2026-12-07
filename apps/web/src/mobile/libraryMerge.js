@@ -120,6 +120,8 @@ function mergeHydratedMatch(baseItem, incomingItem) {
         ? incomingItem.title
         : (baseItem.title || incomingItem.title || ''),
       summary: hasText(incomingItem.summary) ? incomingItem.summary : (baseItem.summary || ''),
+      notes: hasText(incomingItem.notes) ? incomingItem.notes : (baseItem.notes || ''),
+      caption: hasText(incomingItem.caption) ? incomingItem.caption : (baseItem.caption || ''),
       thumbnail_url: incomingItem.thumbnail_url || baseItem.thumbnail_url || null,
       tags: (Array.isArray(incomingItem.tags) && incomingItem.tags.length > 0)
         ? incomingItem.tags
@@ -152,7 +154,9 @@ function mergeHydratedMatch(baseItem, incomingItem) {
     id: baseItem.id ?? incomingItem.id,
     backend_id: backendId,
     status: incomingItem.status || baseItem.status || 'ready',
-    is_optimistic: false,
+    is_optimistic: (basePending && incomingPending)
+      ? Boolean(incomingItem.is_optimistic ?? baseItem.is_optimistic)
+      : false,
     local_only: Boolean(baseItem.local_only && incomingItem.local_only && !backendId),
     title: bestTitle,
     summary: bestSummary,

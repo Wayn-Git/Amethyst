@@ -163,6 +163,13 @@ public class ShareTargetPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void isWorkerRunning(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("running", ShareSaveService.isRunning());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void ensureNotificationPermission(PluginCall call) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             JSObject ret = new JSObject();

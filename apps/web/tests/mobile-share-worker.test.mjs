@@ -9,13 +9,29 @@ import {
   subscribeQueue,
   setExternalProcessingGuard,
   stopShareQueue,
+  reloadShareQueue,
+  getShareJobs,
+  withPcSyncTimeout,
+  SHARE_QUEUE_STORAGE_KEY,
 } from '../src/mobile/shareQueue.js'
 import { setCustomHttpHandler, clearCustomHttpHandler } from '../src/mobile/nativeHttp.js'
 import { saveBundle, clearBundle } from '../src/mobile/bundle.js'
-import { loadSavedItems, SAVED_ITEMS_STORAGE_KEY } from '../src/mobile/capturePipeline.js'
+import {
+  initCapturePipeline,
+  loadSavedItems,
+  persistSavedItems,
+  refreshSavedItemsFromDb,
+  _setDbPersistenceForTest,
+  SAVED_ITEMS_STORAGE_KEY,
+} from '../src/mobile/capturePipeline.js'
 import { safeStorage } from '../src/lib/storage.js'
 import { startShareWorker, drainPendingShares } from '../src/mobile/shareWorkerMain.js'
-import { checkOpenItemTarget, requestNotificationPermissionIfNeeded, initShareTarget } from '../src/mobile/shareTarget.js'
+import {
+  checkOpenItemTarget,
+  requestNotificationPermissionIfNeeded,
+  initShareTarget,
+  _resetShareTargetForTest,
+} from '../src/mobile/shareTarget.js'
 import { requestTabSwitch, consumePendingTab } from '../src/mobile/tabNav.js'
 import { reconcileHydratedLibraryItems, resolveLibraryItemById } from '../src/mobile/libraryMerge.js'
 
@@ -117,6 +133,12 @@ function createOfflineHttpHandler(overrides = {}) {
 }
 
 beforeEach(async () => {
+  _setDbPersistenceForTest(null)
+  _resetShareTargetForTest()
+  if (globalThis.window) {
+    delete globalThis.window.__AMETHYST_SHARE_WORKER
+    delete globalThis.window.__drainPendingShares
+  }
   ;(clearQueue || clearAllShareJobs)()
   safeStorage.removeItem(SAVED_ITEMS_STORAGE_KEY)
   setExternalProcessingGuard?.(null)
@@ -126,6 +148,8 @@ beforeEach(async () => {
 
 after(async () => {
   stopShareQueue()
+  _setDbPersistenceForTest(null)
+  _resetShareTargetForTest()
   setExternalProcessingGuard?.(null)
   ;(clearQueue || clearAllShareJobs)()
   clearCustomHttpHandler()
@@ -457,6 +481,9 @@ test('instagram and inbox routes persist local item on 429 / missing LLM key', a
   const inboxJob = await enqueueShare('https://x.com/alice/status/429999', { autoProcess: false })
   await processQueue({ onProgress: (ev) => inboxEvents.push(ev) })
 
+  assert.equal(inboxEvents.at(-1).state, 'completed')
+  assert.equal(inboxEvents.at(-1).percent, 100)
+  assert.equal(inboxEvents.at(-1).itemId, inboxJob.itemId)
   assert.ok(inboxJob.itemId)
   assert.ok(loadSavedItems().some((it) => it.id === inboxJob.itemId))
 })
@@ -863,4 +890,282 @@ test('resolveLibraryItemById prefers ready IndexedDB record over stale processin
   assert.equal(resolved.backend_id, 555)
   assert.equal(resolved.title, 'Finished Deep-Open Article')
   assert.equal(resolved.summary, 'Fresh summary from IndexedDB.')
+})
+
+test('startShareWorker waits for initCapturePipeline and flushes IDB writes before onQueueDrained()', async () => {
+  const events = []
+  let releaseInit
+  const initGate = new Promise((resolve) => {
+    releaseInit = resolve
+  })
+  let releasePersist
+  const persistGate = new Promise((resolve) => {
+    releasePersist = resolve
+  })
+
+  const idbRows = [
+    {
+      id: 'existing-idb-1',
+      url: 'https://example.com/existing-idb',
+      title: 'Existing IDB Item',
+      status: 'ready',
+    },
+  ]
+
+  _setDbPersistenceForTest({
+    load: async () => {
+      events.push('db:load:start')
+      await initGate
+      events.push('db:load:done')
+      return [...idbRows]
+    },
+    persist: async (items) => {
+      events.push('db:persist:start')
+      await persistGate
+      idbRows.length = 0
+      idbRows.push(...items)
+      events.push('db:persist:done')
+      return true
+    },
+  })
+
+  const bridge = {
+    consumePendingShares: () => {
+      events.push('bridge:consume')
+      return JSON.stringify([{ text: 'Quick worker note after init', title: 'Init Order Note', url: '' }])
+    },
+    updateProgress: () => {},
+    completeJob: () => {
+      events.push('bridge:completeJob')
+    },
+    failJob: () => assert.fail('unexpected failJob'),
+    onQueueDrained: () => {
+      events.push('bridge:onQueueDrained')
+    },
+  }
+
+  const workerPromise = startShareWorker({ bridge })
+  // Simulate an early Android onPageFinished trigger while initCapturePipeline is still loading IDB
+  const earlyDrainPromise = globalThis.window.__drainPendingShares()
+
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(events, ['db:load:start'])
+
+  releaseInit()
+  // Wait until persist starts
+  for (let i = 0; i < 40 && !events.includes('db:persist:start'); i++) {
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.ok(events.includes('db:persist:start'))
+  assert.equal(events.includes('bridge:onQueueDrained'), false)
+
+  releasePersist()
+  await Promise.all([workerPromise, earlyDrainPromise])
+
+  const loadDoneIdx = events.indexOf('db:load:done')
+  const consumeIdx = events.indexOf('bridge:consume')
+  const persistDoneIdx = events.indexOf('db:persist:done')
+  const drainedIdx = events.indexOf('bridge:onQueueDrained')
+  assert.ok(loadDoneIdx >= 0 && consumeIdx > loadDoneIdx, 'consumePendingShares must wait for initCapturePipeline')
+  assert.ok(persistDoneIdx >= 0 && drainedIdx > persistDoneIdx, 'onQueueDrained must wait for IDB persistence flush')
+  assert.ok(idbRows.some((it) => it.id === 'existing-idb-1'), 'existing IDB items must be preserved')
+  assert.ok(idbRows.some((it) => it.title === 'Init Order Note'), 'newly saved item must be flushed to IDB')
+})
+
+test('startShareWorker processes multi-item [A, B] batch in FIFO order A -> B', async () => {
+  const completedTitles = []
+  let consumedOnce = false
+  const bridge = {
+    consumePendingShares: () => {
+      if (consumedOnce) return '[]'
+      consumedOnce = true
+      return JSON.stringify([
+        { text: 'Note A payload', title: 'Batch Item A', url: '' },
+        { text: 'Note B payload', title: 'Batch Item B', url: '' },
+      ])
+    },
+    updateProgress: () => {},
+    completeJob: (_jobId, _itemId, title) => {
+      completedTitles.push(title)
+    },
+    failJob: () => assert.fail('unexpected failJob'),
+    onQueueDrained: () => {},
+  }
+
+  await startShareWorker({ bridge })
+  assert.deepEqual(completedTitles, ['Batch Item A', 'Batch Item B'])
+})
+
+test('capturePipeline refreshSavedItemsFromDb merges background-saved IDB items without wiping', async () => {
+  const dbBacking = [
+    { id: 'item-a', title: 'Item A Local', status: 'processing', is_optimistic: true },
+  ]
+  _setDbPersistenceForTest({
+    load: async () => [...dbBacking],
+    persist: async (items) => {
+      dbBacking.length = 0
+      dbBacking.push(...items)
+      return true
+    },
+  })
+
+  await initCapturePipeline()
+  assert.equal(loadSavedItems().length, 1)
+
+  // Simulate ShareSaveService writing item-b and upgrading item-a in IDB while MainActivity was paused
+  const refreshed = await refreshSavedItemsFromDb({
+    loadFromDb: async () => [
+      { id: 'item-a', title: 'Item A Ready', summary: 'Done', status: 'ready', is_optimistic: false },
+      { id: 'item-b', title: 'Item B Background', status: 'ready', is_optimistic: false },
+    ],
+  })
+
+  assert.equal(refreshed.length, 2)
+  assert.equal(loadSavedItems().find((i) => i.id === 'item-a')?.status, 'ready')
+  assert.ok(loadSavedItems().some((i) => i.id === 'item-b'))
+
+  // Subsequent save in MainActivity must keep item-b
+  persistSavedItems([{ id: 'item-c', title: 'Item C New', status: 'ready' }, ...loadSavedItems()])
+  assert.equal(loadSavedItems().length, 3)
+  assert.ok(loadSavedItems().some((i) => i.id === 'item-b'))
+})
+
+test('shareQueue reloadShareQueue, enqueueShare itemId reset, withPcSyncTimeout, and worker guard behave safely', async () => {
+  // 1. enqueueShare re-enqueue resets itemId to null
+  const firstJob = await enqueueShare('https://example.com/reenqueue-reset', { autoProcess: false })
+  firstJob.state = 'failed'
+  firstJob.itemId = 'stale-item-id'
+  firstJob.error = 'temporary error'
+  const reEnqueued = await enqueueShare('https://example.com/reenqueue-reset', { autoProcess: false })
+  assert.equal(reEnqueued.state, 'queued')
+  assert.equal(reEnqueued.itemId, null)
+
+  // 2. reloadShareQueue reloads persisted state into memory
+  clearAllShareJobs()
+  const persistedJob = {
+    id: 'bg-persisted-1',
+    rawText: 'Background note',
+    text: 'Background note',
+    route: 'note',
+    kind: 'note',
+    state: 'queued',
+    attempts: 0,
+    nextRetryAt: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }
+  safeStorage.setItem(SHARE_QUEUE_STORAGE_KEY, JSON.stringify([persistedJob]))
+  const reloaded = reloadShareQueue()
+  assert.equal(reloaded.length, 1)
+  assert.equal(getShareJobs()[0].id, 'bg-persisted-1')
+
+  // 3. withPcSyncTimeout only times out when window.__AMETHYST_SHARE_WORKER is true
+  delete globalThis.window.__AMETHYST_SHARE_WORKER
+  const fastNoWorker = await withPcSyncTimeout(Promise.resolve('ok-no-worker'), 10)
+  assert.equal(fastNoWorker, 'ok-no-worker')
+
+  globalThis.window.__AMETHYST_SHARE_WORKER = true
+  const fastWorker = await withPcSyncTimeout(Promise.resolve('ok-worker'), 50)
+  assert.equal(fastWorker, 'ok-worker')
+  await assert.rejects(
+    () => withPcSyncTimeout(new Promise(() => {}), 15),
+    /timed out/i
+  )
+  delete globalThis.window.__AMETHYST_SHARE_WORKER
+
+  // 4. processQueue & initShareTarget respect ShareTarget.isWorkerRunning
+  const prevWindow = globalThis.window
+  const appListeners = new Map()
+  let workerRunning = true
+  try {
+    globalThis.window = {
+      ...prevWindow,
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          ShareTarget: {
+            getSharedItem: async () => ({}),
+            getOpenItemId: async () => ({}),
+            addListener: () => ({ remove: async () => {} }),
+            isWorkerRunning: async () => ({ running: workerRunning }),
+          },
+          App: {
+            addListener: (eventName, cb) => {
+              appListeners.set(eventName, cb)
+              return { remove: async () => {} }
+            },
+          },
+        },
+      },
+      dispatchEvent: () => {},
+    }
+
+    initShareTarget()
+    const guardedEvents = []
+    await processQueue({ onProgress: (ev) => guardedEvents.push(ev) })
+    assert.equal(guardedEvents.length, 0)
+    assert.equal(getShareJobs()[0].state, 'queued')
+
+    workerRunning = false
+    appListeners.get('appStateChange')({ isActive: true })
+    await new Promise((r) => setTimeout(r, 25))
+    assert.equal(getShareJobs()[0].state, 'completed')
+  } finally {
+    globalThis.window = prevWindow
+  }
+})
+
+test('reconcileHydratedLibraryItems preserves non-empty notes/caption and pending is_optimistic', () => {
+  const base = [
+    {
+      id: 'item-notes',
+      url: 'https://example.com/notes-item',
+      title: 'https://example.com/notes-item',
+      notes: 'Important user note',
+      caption: 'Original post caption',
+      status: 'processing',
+      is_optimistic: true,
+      created_at: '2026-12-06T10:00:00Z',
+    },
+    {
+      id: 'item-both-pending',
+      url: 'https://example.com/both-pending',
+      title: 'Pending item',
+      status: 'processing',
+      is_optimistic: true,
+      created_at: '2026-12-06T09:00:00Z',
+    },
+  ]
+
+  const incoming = [
+    {
+      id: 'item-notes',
+      backend_id: 701,
+      url: 'https://example.com/notes-item',
+      title: 'Resolved Title',
+      summary: 'Resolved summary.',
+      notes: '',
+      caption: '',
+      status: 'ready',
+      is_optimistic: false,
+      created_at: '2026-12-06T10:00:00Z',
+    },
+    {
+      id: 'item-both-pending',
+      url: 'https://example.com/both-pending',
+      title: 'Pending item',
+      status: 'queued',
+      is_optimistic: undefined,
+      created_at: '2026-12-06T09:00:00Z',
+    },
+  ]
+
+  const reconciled = reconcileHydratedLibraryItems(incoming, base)
+  const notesItem = reconciled.find((i) => i.id === 'item-notes')
+  assert.equal(notesItem.status, 'ready')
+  assert.equal(notesItem.notes, 'Important user note')
+  assert.equal(notesItem.caption, 'Original post caption')
+
+  const bothPending = reconciled.find((i) => i.id === 'item-both-pending')
+  assert.equal(bothPending.is_optimistic, true)
 })

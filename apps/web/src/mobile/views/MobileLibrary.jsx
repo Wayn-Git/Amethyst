@@ -15,8 +15,15 @@ import {
   formatLastSyncedTime,
   subscribeCollections,
 } from '../collectionsSync.js'
-import { mergeOptimisticItems, reconcileHydratedLibraryItems } from '../libraryMerge.js'
-import { loadSavedItems, persistSavedItems, subscribePipeline, enqueueSave, initCapturePipeline } from '../capturePipeline.js'
+import { mergeOptimisticItems, pickFresherLibraryItem, reconcileHydratedLibraryItems } from '../libraryMerge.js'
+import {
+  loadSavedItems,
+  persistSavedItems,
+  subscribePipeline,
+  enqueueSave,
+  initCapturePipeline,
+  refreshSavedItemsFromDb,
+} from '../capturePipeline.js'
 import { resolveWebOrFallbackThumbnail, preloadThumbnails } from '../thumbnailLoader.jsx'
 import { deleteLibraryItemEverywhere, flushPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
 import { resolveItemDate } from '../driveSync.js'
@@ -24,7 +31,6 @@ import {
   migrateLegacyLocalStorageToIdb,
   loadCachedLibraryFromDb,
   persistCachedLibraryToDb,
-  loadSavedItemsFromDb,
 } from '../storageDb.js'
 import { GlassIconButton, Segmented } from '../components/libraryUi.jsx'
 import { INK, MUTED, BLUE, BLUE_SOFT, ALL_11_TYPES, GLASS_STYLE } from '../components/library/tokens.js'
@@ -296,20 +302,24 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       }
     }
 
-    const localSaved = loadSavedItems()
     const rawLocalSaved = readJsonArray('amethyst_saved_items')
-    const [idbSaved, idbCached] = await Promise.all([
-      loadSavedItemsFromDb().catch(() => []),
+    const [refreshedSaved, idbCached] = await Promise.all([
+      refreshSavedItemsFromDb().catch(() => loadSavedItems()),
       loadCachedLibraryFromDb().catch(() => []),
     ])
     if (!mountedRef.current) return
 
     const byId = new Map()
-    for (const arr of [localSaved, rawLocalSaved, idbSaved]) {
+    for (const arr of [rawLocalSaved, refreshedSaved]) {
       if (!Array.isArray(arr)) continue
       for (const entry of arr) {
         if (entry && entry.id != null) {
-          byId.set(String(entry.id), entry)
+          const key = String(entry.id)
+          if (byId.has(key)) {
+            byId.set(key, pickFresherLibraryItem([byId.get(key), entry]))
+          } else {
+            byId.set(key, entry)
+          }
         }
       }
     }
