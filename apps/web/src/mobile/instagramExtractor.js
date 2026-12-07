@@ -141,8 +141,21 @@ export function parseInstagramEmbedHtml(html, shortcode) {
   const captionMatch = html.match(/<div class="Caption"[^>]*>([\s\S]*?)<\/div>/i)
   const usernameMatch = html.match(/<a class="CaptionUsername"[^>]*>([^<]+)<\/a>/i)
   const imgMatch = html.match(/<img class="EmbeddedMediaImage"[^>]*src="([^"]+)"/i)
-  const avatarMatch = html.match(/<img[^>]+class=[\"\'][^\"\']*Avatar[^\"\']*[\"\'][^>]+src=[\"\']([^\"\']+)[\"\']/i) ||
-                      html.match(/(https:\/\/[^\"\'\s]+(?:profile_pic|s150x150)[^\"\'\s]*)/i)
+  let avatarSrc = null
+  const imgTags = html.slice(0, 262144).match(/<img\b[^>]*>/gi) || []
+  for (const tag of imgTags) {
+    if (tag.length > 4096) continue
+    if (/(?:^|\s)class\s*=\s*(?:"[^"]*Avatar[^"]*"|'[^']*Avatar[^']*')/i.test(tag)) {
+      const srcMatch = tag.match(/(?:^|\s)src\s*=\s*(?:"([^"]+)"|'([^']+)')/i)
+      if (srcMatch) {
+        avatarSrc = srcMatch[1] ?? srcMatch[2]
+        break
+      }
+    }
+  }
+  const avatarMatch = avatarSrc
+    ? [null, avatarSrc]
+    : html.slice(0, 262144).match(/(https:\/\/[^"'\s]+(?:profile_pic|s150x150)[^"'\s]*)/i)
   const fallbackAvatar = avatarMatch ? avatarMatch[1].replace(/&amp;/g, '&') : null
 
   if (captionMatch || usernameMatch || imgMatch || fallbackAvatar) {
@@ -213,17 +226,39 @@ export function decodeHtmlEntities(str) {
 }
 
 /**
+ * Parse <meta> tags in linear O(N) time without catastrophic regex backtracking.
+ */
+export function extractMetaTagMap(html) {
+  const map = new Map()
+  if (!html || typeof html !== 'string') return map
+  const headEnd = html.search(/<\/head>/i)
+  const slice = headEnd > 0 ? html.slice(0, headEnd) : html.slice(0, 262144)
+  const tags = slice.match(/<meta\b[^>]*>/gi) || []
+  for (const tag of tags) {
+    if (tag.length > 4096) continue
+    const keyMatch = tag.match(/(?:^|\s)(?:property|name|http-equiv)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)
+    const valMatch = tag.match(/(?:^|\s)content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)
+    if (!keyMatch || !valMatch) continue
+    const key = (keyMatch[1] ?? keyMatch[2] ?? keyMatch[3] ?? '').trim().toLowerCase()
+    const val = (valMatch[1] ?? valMatch[2] ?? valMatch[3] ?? '').trim()
+    if (key && !map.has(key)) {
+      map.set(key, decodeHtmlEntities(val))
+    }
+  }
+  return map
+}
+
+/**
  * Extract OpenGraph metadata from Instagram post/reel HTML.
  * Meta provides OpenGraph previews to bot crawlers (facebookexternalhit, WhatsApp, Twitterbot).
  */
 export function parseInstagramOgHtml(html, shortcode) {
   if (!html || typeof html !== 'string') return null
 
+  const metaMap = extractMetaTagMap(html)
   const getMeta = (prop) => {
-    const match =
-      html.match(new RegExp(`<meta\\s+(?:property|name)=["'](?:og:|twitter:)?${prop}["']\\s+content=(["'])([\\s\\S]*?)\\1`, 'i')) ||
-      html.match(new RegExp(`content=(["'])([\\s\\S]*?)\\1\\s+(?:property|name)=["'](?:og:|twitter:)?${prop}["']`, 'i'))
-    return match ? decodeHtmlEntities(match[2].trim()) : null
+    const p = prop.toLowerCase()
+    return metaMap.get(`og:${p}`) || metaMap.get(`twitter:${p}`) || metaMap.get(p) || null
   }
 
   const image = getMeta('image')

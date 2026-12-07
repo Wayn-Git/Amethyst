@@ -151,9 +151,19 @@ const HEALTH_INTERVAL = 8000
    be set to. 'system' is still selectable and still follows the machine; it is
    just no longer the answer nobody chose. The chosen value is written to the
    document element so the stylesheet -- not JavaScript -- owns every colour. */
-export const THEMES = ['system', 'graphite', 'ink', 'nocturne', 'nvidia', 'paper', 'sand', 'claude', 'cursor']
-export const DARK_THEMES = ['graphite', 'ink', 'nocturne', 'nvidia']
-export const LIGHT_THEMES = ['paper', 'sand', 'claude', 'cursor']
+export const THEMES = ['system', 'dark', 'light']
+export const DARK_THEMES = ['dark']
+export const LIGHT_THEMES = ['light']
+
+const LEGACY_DARK_THEMES = new Set(['dark', 'graphite', 'ink', 'nocturne', 'nvidia', 'cohere', 'stripe'])
+const LEGACY_LIGHT_THEMES = new Set(['light', 'paper', 'sand', 'claude', 'cursor', 'apple', 'anthropic', 'sunshine'])
+
+function normalizeTheme(next) {
+  if (next === 'system') return 'system'
+  if (LEGACY_LIGHT_THEMES.has(next)) return 'light'
+  if (LEGACY_DARK_THEMES.has(next)) return 'dark'
+  return 'dark'
+}
 
 /* The panel has to stay wide enough to hold a line of code and narrow enough to
    leave a conversation beside it. A stored value from a wider monitor is
@@ -170,14 +180,11 @@ function clampPanel(value) {
 
 function applyTheme(theme) {
   const root = document.documentElement
-  const prefs = loadPrefs()
-  const darkPref = prefs.preferredDarkTheme || 'graphite'
-  const lightPref = prefs.preferredLightTheme || 'paper'
-  /* Resolve `system` to the machine's preference, then stamp it. All
-     themes map to either a dark or light colour scheme for the browser chrome. */
-  const resolved = theme === 'system'
-    ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? darkPref : lightPref)
-    : theme
+  const normalized = normalizeTheme(theme)
+  /* Resolve `system` to the machine's preference, then stamp it. */
+  const resolved = normalized === 'system'
+    ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+    : normalized
   root.setAttribute('data-theme', resolved)
   const isDark = DARK_THEMES.includes(resolved)
   root.setAttribute('data-theme-mode', isDark ? 'dark' : 'light')
@@ -187,13 +194,13 @@ function applyTheme(theme) {
   root.classList.toggle('light', !isDark)
   const tag = document.querySelector('meta[name="theme-color"]')
   if (tag) {
-    const canvas = getComputedStyle(root).getPropertyValue('--canvas').trim()
-    if (canvas) tag.setAttribute('content', canvas)
+    const bg = getComputedStyle(root).getPropertyValue('--background').trim() || getComputedStyle(root).getPropertyValue('--canvas').trim()
+    if (bg) tag.setAttribute('content', bg)
   }
 }
 
 // Applied before React mounts, so the first paint is already the right colour.
-applyTheme(THEMES.includes(loadPrefs().theme) ? loadPrefs().theme : 'graphite')
+applyTheme(normalizeTheme(loadPrefs().theme || 'dark'))
 
 function applyAccentColor(hex) {
   const root = document.documentElement
@@ -266,7 +273,7 @@ function applyDensity(density) {
 // Apply persisted values before React mounts.
 applyTextSize(loadPrefs().textSize || 100)
 applyDensity(loadPrefs().density || 'comfortable')
-if (typeof document !== 'undefined') document.documentElement.setAttribute('data-glass', loadPrefs().glassMaterial || 'full')
+if (typeof document !== 'undefined') document.documentElement.setAttribute('data-glass', loadPrefs().glassMaterial || 'off')
 // Before mount, like the material above: the spotlight can be summoned within a
 // frame of the page loading, and reading this from state would mean the first
 // summon of a session played the default animation rather than the chosen one.
@@ -289,7 +296,7 @@ export function applyAppearanceSettings(prefs = {}) {
   if (prefs.uiFontStyle) {
     root.style.setProperty('--font-weight-ui', prefs.uiFontStyle)
   }
-  const defaultUiFont = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+  const defaultUiFont = "Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 
   if (prefs.fontFamily && prefs.fontFamily !== 'system') {
     const familyMap = {
@@ -324,7 +331,7 @@ export function applyAppearanceSettings(prefs = {}) {
       root.style.setProperty('--font-mono', codeMap[prefs.codeFont])
     }
   } else {
-    root.style.setProperty('--font-mono', "'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace")
+    root.style.setProperty('--font-mono', "JetBrains Mono, Menlo, ui-monospace, monospace")
   }
 
   if (prefs.contentFont && prefs.contentFont !== 'same') {
@@ -478,7 +485,7 @@ export function AppProvider({ children }) {
   }, [])
 
   const [theme, setThemeRaw] = useState(
-    () => (THEMES.includes(prefs.theme) ? prefs.theme : 'graphite'),
+    () => normalizeTheme(prefs.theme || 'dark'),
   )
 
   /* Text size, density, agent loader animation, default guard mode, reasoning
@@ -556,7 +563,7 @@ export function AppProvider({ children }) {
     }
   }, [])
 
-  const [glassMaterial, setGlassMaterialRaw] = useState(prefs.glassMaterial || 'full')
+  const [glassMaterial, setGlassMaterialRaw] = useState(prefs.glassMaterial || 'off')
   const setGlassMaterial = useCallback((value) => {
     setGlassMaterialRaw(value)
     savePrefs({ glassMaterial: value })
@@ -603,17 +610,19 @@ export function AppProvider({ children }) {
     savePrefs({ separateLightDark: b })
   }, [])
 
-  const [preferredDarkTheme, setPreferredDarkThemeRaw] = useState(prefs.preferredDarkTheme || 'graphite')
+  const [preferredDarkTheme, setPreferredDarkThemeRaw] = useState('dark')
   const setPreferredDarkTheme = useCallback((val) => {
-    setPreferredDarkThemeRaw(val)
-    savePrefs({ preferredDarkTheme: val })
+    const normalized = normalizeTheme(val)
+    setPreferredDarkThemeRaw(normalized)
+    savePrefs({ preferredDarkTheme: normalized })
     if (loadPrefs().theme === 'system') applyTheme('system')
   }, [])
 
-  const [preferredLightTheme, setPreferredLightThemeRaw] = useState(prefs.preferredLightTheme || 'paper')
+  const [preferredLightTheme, setPreferredLightThemeRaw] = useState('light')
   const setPreferredLightTheme = useCallback((val) => {
-    setPreferredLightThemeRaw(val)
-    savePrefs({ preferredLightTheme: val })
+    const normalized = normalizeTheme(val)
+    setPreferredLightThemeRaw(normalized)
+    savePrefs({ preferredLightTheme: normalized })
     if (loadPrefs().theme === 'system') applyTheme('system')
   }, [])
 
@@ -824,17 +833,10 @@ export function AppProvider({ children }) {
   }, [])
 
   const setTheme = useCallback((next) => {
-    const value = THEMES.includes(next) ? next : 'system'
+    const value = normalizeTheme(next)
     setThemeRaw(value)
     applyTheme(value)
     savePrefs({ theme: value })
-    if (DARK_THEMES.includes(value)) {
-      setPreferredDarkThemeRaw(value)
-      savePrefs({ preferredDarkTheme: value })
-    } else if (LIGHT_THEMES.includes(value)) {
-      setPreferredLightThemeRaw(value)
-      savePrefs({ preferredLightTheme: value })
-    }
   }, [])
 
   /* Beta pages -- Mail and Automations -- are hidden until this is on.

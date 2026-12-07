@@ -385,11 +385,25 @@ class DriveInboxPoller:
 
             if not summary_written:
                 # 3. Run processing pipeline
-                kind = (job_data.get("kind") or "url").lower()
-                url = (job_data.get("url") or "").strip()
-                text = (job_data.get("text") or "").strip()
+                kind = (job_data.get("kind") or job_data.get("mediaType") or "url").lower()
+                url = (
+                    job_data.get("url")
+                    or job_data.get("originalUrl")
+                    or job_data.get("canonicalUrl")
+                    or ""
+                ).strip()
+                raw_summary = job_data.get("summary") or ""
+                if isinstance(raw_summary, str) and raw_summary.strip().startswith("{"):
+                    try:
+                        parsed_sum = json.loads(raw_summary)
+                        if isinstance(parsed_sum, dict) and isinstance(parsed_sum.get("summary"), str):
+                            raw_summary = parsed_sum["summary"]
+                    except Exception:
+                        pass
+                mobile_summary = str(raw_summary).strip()
+                text = (job_data.get("text") or job_data.get("caption") or "").strip()
 
-                summary_text = ""
+                summary_text = mobile_summary
                 title = f"Job {job_id}"
 
                 if url:
@@ -397,7 +411,7 @@ class DriveInboxPoller:
                     captured = await self.library.capture_url(
                         url,
                         kind="video" if kind == "video" else None,
-                        notes=text or None,
+                        notes=text or mobile_summary or None,
                         source_ref=f"drive:{job_id}",
                     )
                     item = captured.item
@@ -409,7 +423,7 @@ class DriveInboxPoller:
                         if not item.get("summary") or item.get("status") == "enriching":
                             try:
                                 enriched = await self.library.enrich(item_id)
-                                summary_text = enriched.get("summary") or ""
+                                summary_text = enriched.get("summary") or summary_text
                             except Exception as enrich_exc:
                                 log.warning("Enrichment during job %s failed: %s", job_id, enrich_exc)
                         if not summary_text:
@@ -427,33 +441,36 @@ class DriveInboxPoller:
                     if item_id and not item.get("summary"):
                         try:
                             enriched = await self.library.enrich(item_id)
-                            summary_text = enriched.get("summary") or ""
+                            summary_text = enriched.get("summary") or summary_text
                         except Exception as enrich_exc:
                             log.warning("Enrichment during manual job %s failed: %s", job_id, enrich_exc)
                     if not summary_text:
                         summary_text = text
                 else:
-                    summary_text = "No URL or text content provided in job."
+                    # Empty/stub job with neither URL nor text: skip writing a bogus summary file
+                    self.job_store.record(job_record, "summary_written", True)
+                    summary_text = ""
 
-                if not summary_text:
-                    summary_text = f"Processed {kind} from phone."
+                if url or text:
+                    if not summary_text:
+                        summary_text = f"Processed {kind} from phone."
 
-                # 4. Format markdown summary
-                now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-                summary_md = f"# {title}\n\n"
-                if url:
-                    summary_md += f"**Source:** {url}\n\n"
-                summary_md += f"**Processed:** {now_iso}\n\n"
-                summary_md += f"## Summary\n\n{summary_text}\n"
+                    # 4. Format markdown summary
+                    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                    summary_md = f"# {title}\n\n"
+                    if url:
+                        summary_md += f"**Source:** {url}\n\n"
+                    summary_md += f"**Processed:** {now_iso}\n\n"
+                    summary_md += f"## Summary\n\n{summary_text}\n"
 
-                # 5. Write to <root>/summaries/<id>.md
-                await self.client.write_summary(
-                    root_folder_id=root_folder_id,
-                    job_id=job_id,
-                    content=summary_md,
-                    summaries_folder_id=self._summaries_folder_id,
-                )
-                self.job_store.record(job_record, "summary_written", True)
+                    # 5. Write to <root>/summaries/<id>.md
+                    await self.client.write_summary(
+                        root_folder_id=root_folder_id,
+                        job_id=job_id,
+                        content=summary_md,
+                        summaries_folder_id=self._summaries_folder_id,
+                    )
+                    self.job_store.record(job_record, "summary_written", True)
             else:
                 log.info("Job %s summary already written before restart; moving file", job_id)
 

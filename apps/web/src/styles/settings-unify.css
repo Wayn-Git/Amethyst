@@ -1,0 +1,252 @@
+/* ==========================================================================
+   Unified Settings Design Language
+   Calm spacing, consistent 42-44px control scale, improved sidebar, no pills.
+   ========================================================================== */
+
+/* ── Sidebar Navigation ── */
+.settings-view .set-nav {
+  width: 262px !important;
+  padding: 22px 14px 32px !important;
+  background: var(--surface-2) !important;
+  border-right: 1px solid var(--hairline) !important;
+}
+
+.settings-view .set-nav-header {
+  margin-bottom: 14px !important;
+  padding: 2px 8px 14px !important;
+  border-bottom: none !important;
+}
+
+.settings-view .set-nav-headline {
+  font-size: 20px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.025em !important;
+}
+
+.settings-view .set-nav-search-wrap {
+  padding: 0 4px 14px !important;
+}
+
+.settings-view .set-nav-search-input {
+  width: 100% !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  padding: 0 32px 0 34px !important;
+  font-size: 13.5px !important;
+  border-radius: 10px !important;
+  background: var(--canvas, rgba(255, 255, 255, 0.03)) !important;
+  border: 1px solid var(--hairline) !important;
+  color: var(--text) !important;
+}
+
+.settings-view .set-nav-group {
+  margin-bottom: 20px !important;
+}
+
+.settings-view .set-nav-group-label {
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.05em !important;
+  color: var(--text-faint) !important;
+  padding: 4px 12px 6px !important;
+}
+
+.settings-view .set-nav-item {
+  height: 38px !important;
+  padding: 0 12px !important;
+  gap: 11px !important;
+  border-radius: 10px !important;
+  border: none !important;
+  font-size: 14px !important;
+  font-weight: 450 !important;
+  color: var(--text-dim) !important;
+}
+
+.settings-view .set-nav-item .set-nav-label {
+  font-size: 14px !important;
+  color: inherit !important;
+}
+
+.settings-view .set-nav-item svg {
+  width: 16px !important;
+  height: 16px !important;
+  color: var(--text-dim) !important;
+  flex-shrink: 0 !important;
+}
+
+.settings-view .set-nav-item:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent) !important;
+  color: var(--text) !important;
+}
+
+.settings-view .set-nav-item:hover svg {
+  color: var(--text) !important;
+}
+
+.settings-view .set-nav-item.active {
+  background: color-mix(in srgb, var(--accent) 13%, transparent) !important;
+  border: none !important;
+  color: var(--accent) !important;
+  font-weight: 560 !important;
+}
+
+.settings-view .set-nav-item.active svg {
+  color: var(--accent) !important;
+}
+
+/* ── Content Frame & Symmetric Top/Bottom Breathing Room ── */
+.settings-view .set-content {
+  padding: 28px 0 0 !important;
+}
+
+.settings-view .set-top-bar {
+  padding: 0 36px !important;
+  max-width: 880px !important;
+  width: 100% !important;
+  margin: 0 auto 10px !important;
+  box-sizing: border-box !important;
+}
+
+.settings-view .set-theme-pill {
+  height: 36px !important;
+  padding: 0 14px !important;
+  border-radius: 10px !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+}
+
+.settings-view .set-panel-frame {
+  max-width: 880px !important;
+  padding: 0 36px 56px !important;
+  box-sizing: border-box !important;
+}
+
+.settings-view .set-panel {
+  padding-bottom: 56px !important;
+}
+
+.settings-view .set-panel-title {
+  font-size: 25px !important;
+  font-weight: 600 !important;
+  margin: 0 0 22px 0 !important;
+}
+
+/* ── Unified Card & Row Scale ── */
+.settings-view .codex-card,
+.settings-view .set-box,
+.settings-view .conn-card {
+  border-radius: 14px !important;
+  border: 1px solid var(--border, var(--hairline)) !important;
+  background: var(--card, var(--raised)) !important;
+}
+
+.settings-view .codex-row,
+.settings-view .set-box-row,
+.settings-view .int-provider-row {
+  padding: 20px 24px !important;
+  gap: 18px !important;
+}
+
+.settings-view .codex-row-title,
+.settings-view .set-row-title,
+.settings-view .int-provider-name,
+.settings-view .conn-row-title {
+  font-size: 15px !important;
+  font-weight: 560 !important;
+  line-height: 1.35 !important;
+}
+
+.settings-view .codex-row-desc,
+.settings-view .set-row-desc,
+.settings-view .int-provider-desc,
+.settings-view .conn-row-desc {
+  font-size: 13.5px !important;
+  line-height: 1.45 !important;
+  margin-top: 3px !important;
+}
+
+.settings-view .set-section-label {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  margin: 26px 0 10px 4px !important;
+}
+
+/* ── Controls Scale: Inputs, Selects, Buttons, Switches ── */
+.settings-view .set-input,
+.settings-view .set-select,
+.settings-view .anim-select-trigger {
+  min-height: 42px !important;
+  padding: 0 14px !important;
+  font-size: 14px !important;
+  border-radius: 10px !important;
+}
+
+.settings-view .set-select {
+  padding-right: 34px !important;
+}
+
+.settings-view .set-btn,
+.settings-view .set-btn-sm,
+.settings-view .conn-btn-sm {
+  min-height: 40px !important;
+  padding: 0 18px !important;
+  font-size: 13.5px !important;
+  font-weight: 520 !important;
+  border-radius: 10px !important;
+}
+
+.settings-view .set-seg-ctrl {
+  border-radius: 10px !important;
+  padding: 3px !important;
+}
+
+.settings-view .set-seg-btn {
+  min-height: 34px !important;
+  padding: 0 14px !important;
+  font-size: 13.5px !important;
+  border-radius: 8px !important;
+}
+
+.settings-view .switch {
+  width: 46px !important;
+  height: 26px !important;
+  padding: 3px !important;
+  flex-shrink: 0 !important;
+}
+
+.settings-view .switch .switch-knob {
+  width: 20px !important;
+  height: 20px !important;
+}
+
+.settings-view .switch.is-on .switch-knob,
+.settings-view .switch.on .switch-knob {
+  transform: translateX(20px) !important;
+}
+
+/* ── Kill Yellow Browser Autofill in Settings ── */
+.settings-view input:-webkit-autofill,
+.settings-view input:-webkit-autofill:hover,
+.settings-view input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px var(--surface-2, var(--raised, #18181b)) inset !important;
+  -webkit-text-fill-color: var(--text) !important;
+  caret-color: var(--text) !important;
+  transition: background-color 9999s ease-out 0s;
+}
+
+/* ── Calm Inline Status Text (replaces loud status pills) ── */
+.settings-view .int-status-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.settings-view .int-status-text.is-active {
+  color: var(--ok, #22c55e);
+}
+
+.settings-view .set-value-pill {
+  padding: 4px 10px !important;
+  border-radius: 8px !important;
+  font-size: 13px !important;
+}

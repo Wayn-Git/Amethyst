@@ -9,11 +9,8 @@ import { BottomSheet } from '../components/libraryUi.jsx'
 import LibrarySettingsScreen from '../components/library/LibrarySettingsScreen.jsx'
 
 const THEMES = [
-  { id: 'Graphite', label: 'Graphite', desc: 'Dark neutral high-contrast' },
-  { id: 'Dark', label: 'Dark', desc: 'OLED pure black surfaces' },
-  { id: 'Light', label: 'Light', desc: 'Clean bright daylight surfaces' },
-  { id: 'Midnight', label: 'Midnight', desc: 'Deep indigo nighttime tone' },
-  { id: 'Amethyst', label: 'Amethyst', desc: 'Signature purple ambient theme' },
+  { id: 'Dark', label: 'Dark', desc: 'Pure black & violet' },
+  { id: 'Light', label: 'Light', desc: 'Clean off-white & violet' },
   { id: 'System', label: 'System', desc: 'Match device dark/light mode' },
 ]
 
@@ -52,7 +49,7 @@ export default function MobileSettings({
   const [savingProfile, setSavingProfile] = useState(false)
 
   // Appearance & Language State
-  const [appearance, setAppearance] = useState(() => safeStorage.getItem('amethyst.theme') || 'Graphite')
+  const [appearance, setAppearance] = useState(() => safeStorage.getItem('amethyst.theme') || 'Dark')
   const [language, setLanguage] = useState(() => safeStorage.getItem('amethyst.language') || 'en')
 
   // Notification Switches
@@ -180,7 +177,7 @@ export default function MobileSettings({
     setAppearance(themeId)
     safeStorage.setItem('amethyst.theme', themeId)
     const normalized = themeId.toLowerCase()
-    document.documentElement.dataset.theme = normalized === 'system' ? 'graphite' : normalized
+    document.documentElement.dataset.theme = normalized === 'system' ? 'dark' : normalized
     showToast(`Appearance set to ${themeId}`)
     setActiveModal(null)
   }

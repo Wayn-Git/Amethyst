@@ -6,6 +6,7 @@ ingests and indexes new cloud items, and synchronizes unmigrated local items to 
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from datetime import date, datetime
 import hashlib
@@ -25,6 +26,88 @@ from backend.library.store import LibraryStore, library_dir
 log = logging.getLogger(__name__)
 
 STANDARD_SUBFOLDERS = ("articles", "books", "notes", "media", "recipes", "places", "other")
+IGNORED_SUBFOLDERS = frozenset({"summaries", "inbox", "done", "trash", ".trash", "cache", ".amethyst"})
+IGNORED_FILENAMES = frozenset({MARKER_FILE_NAME, ".DS_Store", "Thumbs.db", "tombstones.json", "sync-state.json"})
+_HEX_HASH_STEM_RE = re.compile(r"^(?:[A-Za-z0-9_-]{8}-)*[0-9a-f]{12,64}$", re.IGNORECASE)
+_JOB_TITLE_RE = re.compile(r"^job\s+[0-9a-f]{8,}$", re.IGNORECASE)
+
+
+def _normalize_url_key(url: str | None) -> tuple[str, str]:
+    """Return (trimmed_url, query_stripped_base_url) for deduplication."""
+    if not url or not isinstance(url, str):
+        return "", ""
+    norm = url.strip().rstrip("/")
+    base = norm.split("?", 1)[0].rstrip("/")
+    return norm, base
+
+
+def _is_stub_item(title: str | None, url: str | None = None, body: str | None = None) -> bool:
+    """Return True if an item is an empty mobile/inbox job or raw hex-hash stub."""
+    t = (title or "").strip()
+    u = (url or "").strip()
+    if body and "No URL or text content provided in job." in body:
+        return True
+    if _JOB_TITLE_RE.match(t) and not u:
+        return True
+    if _JOB_TITLE_RE.match(t):
+        # Mobile/inbox failure stubs ("Job <hex>") are never valid library items.
+        return True
+    if _HEX_HASH_STEM_RE.match(t) and not u:
+        return True
+    return False
+
+
+def _split_yaml_frontmatter(text_str: str) -> tuple[dict[str, str], str]:
+    """Extract simple key: value YAML frontmatter if present at the top of markdown."""
+    stripped = text_str.lstrip("\ufeff")
+    if not stripped.startswith("---"):
+        return {}, text_str
+    lines = stripped.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, text_str
+    meta: dict[str, str] = {}
+    end_idx = None
+    for idx in range(1, min(len(lines), 80)):
+        line = lines[idx].strip()
+        if line == "---":
+            end_idx = idx
+            break
+        if ":" in line:
+            k, v = line.split(":", 1)
+            key = k.strip().lower().replace("-", "_")
+            val = v.strip().strip('"').strip("'")
+            if key and val and val.lower() not in ("none", "null", "n/a"):
+                meta[key] = val
+    if end_idx is None:
+        return {}, text_str
+    return meta, "\n".join(lines[end_idx + 1 :])
+
+
+def _infer_kind_from_hint(hint: str | None, fallback: str) -> str:
+    h = (hint or "").strip().lower()
+    if h in ("video", "reel", "reels", "short", "shorts", "youtube", "tiktok"):
+        return "video"
+    if h in ("movie", "film", "series", "tv", "show"):
+        return "movie"
+    if h in ("recipe", "food", "cooking"):
+        return "recipe"
+    if h in ("book", "ebook", "novel", "pdf", "epub"):
+        return "book"
+    if h in ("game", "gaming"):
+        return "game"
+    if h in ("podcast", "audio", "music", "song"):
+        return "podcast" if "podcast" in h else "music"
+    if h in ("place", "restaurant", "cafe", "travel"):
+        return "place"
+    if h in ("product", "shopping"):
+        return "product"
+    if h in ("post", "tweet", "thread", "carousel", "image", "photo"):
+        return "post"
+    if h in ("note", "checklist"):
+        return "note"
+    if h in ("article", "newsletter", "paper"):
+        return "article"
+    return fallback
 
 
 class LibrarySyncEngine:
@@ -68,10 +151,12 @@ class LibrarySyncEngine:
         for f in root_files:
             fid = f.get("id")
             fname = f.get("name", "")
-            if not fid or fid in seen_ids or fname == MARKER_FILE_NAME:
+            if not fid or fid in seen_ids or fname in IGNORED_FILENAMES:
                 continue
 
             if f.get("mimeType") == "application/vnd.google-apps.folder":
+                if fname.strip().lower() in IGNORED_SUBFOLDERS:
+                    continue
                 subfolders_to_scan.append((str(fid), fname))
             else:
                 item = dict(f)
@@ -89,11 +174,13 @@ class LibrarySyncEngine:
 
         # 3. Scan each discovered subfolder
         for sub_id, sub_name in subfolders_to_scan:
+            if sub_name.strip().lower() in IGNORED_SUBFOLDERS:
+                continue
             sub_files = await self.bridge.list_files_in_folder(sub_id)
             for sf in sub_files:
                 sfid = sf.get("id")
                 sfname = sf.get("name", "")
-                if sfid and sfid not in seen_ids and sfname != MARKER_FILE_NAME:
+                if sfid and sfid not in seen_ids and sfname not in IGNORED_FILENAMES:
                     if sf.get("mimeType") != "application/vnd.google-apps.folder":
                         item = dict(sf)
                         item["parent_folder"] = sub_name.lower()
@@ -113,7 +200,9 @@ class LibrarySyncEngine:
 
         name = drive_file.get("name", "Untitled")
         ext = Path(name).suffix.lower()
-        parent_folder = drive_file.get("parent_folder", "")
+        parent_folder = (drive_file.get("parent_folder") or "").strip().lower()
+        if parent_folder in IGNORED_SUBFOLDERS or name in IGNORED_FILENAMES:
+            return {"status": "skipped", "reason": "ignored_folder"}
         file_checksum = drive_file.get("md5Checksum") or drive_file.get("sha256Checksum") or ""
 
         conn = get_connection()
@@ -132,7 +221,7 @@ class LibrarySyncEngine:
 
         # Special case: thumbnail files (e.g. 000010-thumb.jpg, 000010-thumb-opt.jpg)
         if ext in (".jpg", ".jpeg", ".png", ".webp") and ("thumb" in name or "-thumb" in name):
-            m_id = re.search(r"(\d{6})", name)
+            m_id = re.match(r"^(\d{6})(?:-|\.)", name)
             if m_id:
                 num = int(m_id.group(1))
                 from backend.library.store import media_dir
@@ -155,16 +244,31 @@ class LibrarySyncEngine:
                     return {"status": "merged_thumbnail", "item_id": cand["id"]}
                 return {"status": "saved_thumbnail", "path": str(dest)}
 
-        # 1. Match by external_id
+        # 1. Match by external_id (skip only if checksum matches and metadata looks clean)
         existing = conn.execute(
-            "SELECT id, title, checksum FROM library_items WHERE external_id = ?",
+            "SELECT id, title, checksum, kind, url, summary FROM library_items WHERE external_id = ?",
             (drive_id,),
         ).fetchone()
-        if existing:
+        stale_metadata = bool(
+            existing
+            and (
+                "**URL:**" in (existing["summary"] or "")
+                or "**Source:**" in (existing["summary"] or "")
+                or (existing["kind"] == "note" and not existing["url"] and ext == ".md")
+            )
+        )
+        checksum_changed = bool(
+            existing
+            and file_checksum
+            and existing["checksum"]
+            and len(file_checksum) == len(existing["checksum"])
+            and file_checksum != existing["checksum"]
+        )
+        if existing and not stale_metadata and not checksum_changed:
             return {"status": "skipped", "reason": "already_synced", "item_id": existing["id"]}
 
         # 2. Match by checksum
-        if file_checksum:
+        if not existing and file_checksum:
             existing_sum = conn.execute(
                 "SELECT id, title FROM library_items WHERE checksum = ?",
                 (file_checksum,),
@@ -181,19 +285,20 @@ class LibrarySyncEngine:
 
         # 3. Match by normalized title & kind
         title_candidate = Path(name).stem.replace("-", " ").replace("_", " ").strip()
-        existing_title = conn.execute(
-            "SELECT id FROM library_items WHERE LOWER(title) = LOWER(?)",
-            (title_candidate,),
-        ).fetchone()
-        if existing_title:
-            store.update(
-                existing_title["id"],
-                external_id=drive_id,
-                storage_provider="google_drive",
-                sync_state="synced",
-            )
-            conn.commit()
-            return {"status": "skipped", "reason": "title_match", "item_id": existing_title["id"]}
+        if not existing:
+            existing_title = conn.execute(
+                "SELECT id FROM library_items WHERE LOWER(title) = LOWER(?)",
+                (title_candidate,),
+            ).fetchone()
+            if existing_title:
+                store.update(
+                    existing_title["id"],
+                    external_id=drive_id,
+                    storage_provider="google_drive",
+                    sync_state="synced",
+                )
+                conn.commit()
+                return {"status": "skipped", "reason": "title_match", "item_id": existing_title["id"]}
 
         # Determine item kind
         if parent_folder == "articles":
@@ -222,7 +327,7 @@ class LibrarySyncEngine:
 
         # Check if this media file corresponds to an existing text item (e.g. 000339.mp4)
         if ext in (".mp4", ".mov", ".webm", ".mp3", ".m4a", ".wav"):
-            m_id = re.search(r"(\d{6})", name)
+            m_id = re.match(r"^(\d{6})(?:-|\.)", name)
             if m_id:
                 num = int(m_id.group(1))
                 from backend.library.store import media_dir
@@ -249,60 +354,311 @@ class LibrarySyncEngine:
         content = await self.bridge.download_file(drive_id)
         computed_checksum = hashlib.sha256(content).hexdigest()
 
-        # Cache file locally
-        cache_dir = Path("~/.amethyst/cache/library").expanduser()
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        cached_file_path = cache_dir / f"{drive_id}_{name}"
-        cached_file_path.write_bytes(content)
+        # 2b. Match by SHA-256 content checksum
+        if not existing:
+            existing_sha = conn.execute(
+                "SELECT id, external_id FROM library_items WHERE checksum = ?",
+                (computed_checksum,),
+            ).fetchone()
+            if existing_sha:
+                if not existing_sha["external_id"]:
+                    store.update(
+                        existing_sha["id"],
+                        external_id=drive_id,
+                        storage_provider="google_drive",
+                        sync_state="synced",
+                    )
+                    conn.commit()
+                return {"status": "skipped", "reason": "checksum_match", "item_id": existing_sha["id"]}
 
-        # For text markdown, parse metadata and write to library_dir
+        # For text markdown / JSON Drive payloads, parse metadata before writing or creating DB rows
         local_text_path: Path | None = None
         extracted_title = title_candidate
         parsed_summary: str | None = None
+        parsed_notes: str | None = None
         parsed_tags: list[str] = []
         parsed_resources: list[dict[str, Any]] = []
+        parsed_author: str | None = None
+        parsed_category: str | None = None
+        parsed_consumed_on: str | None = None
+        parsed_entity: dict[str, Any] | None = None
+        parsed_extra_data: dict[str, Any] | None = None
+        parsed_duration_seconds: int | None = None
         real_url: str | None = None
+        markdown_for_disk: str | None = None
 
-        if ext in (".md", ".txt", ".html"):
-            lib_dir = library_dir()
-            lib_dir.mkdir(parents=True, exist_ok=True)
-            local_text_path = lib_dir / (name if re.match(r"^\d{6}-", name) else f"{drive_id[:8]}-{name}")
-            local_text_path.write_bytes(content)
+        if ext == ".json":
+            try:
+                payload = json.loads(content.decode("utf-8", errors="replace"))
+                if isinstance(payload, dict):
+                    cand_url = payload.get("canonicalUrl") or payload.get("originalUrl") or payload.get("url")
+                    if isinstance(cand_url, str) and cand_url.strip():
+                        if not any(x in cand_url for x in ["drive.google.com", "support.google.com", "aistudio.google.com"]):
+                            real_url = cand_url.strip()
+                    if isinstance(payload.get("summary"), str) and payload["summary"].strip():
+                        parsed_summary = payload["summary"].strip()
+                    if isinstance(payload.get("title"), str) and payload["title"].strip():
+                        extracted_title = payload["title"].strip()
+                    elif isinstance(payload.get("markdownNote"), str):
+                        _, md_body = _split_yaml_frontmatter(payload["markdownNote"])
+                        for mline in md_body.splitlines():
+                            tline = mline.strip()
+                            if tline.startswith("# "):
+                                extracted_title = tline[2:].strip()
+                                break
+                    if (not extracted_title or _HEX_HASH_STEM_RE.match(extracted_title)) and parsed_summary:
+                        extracted_title = parsed_summary.splitlines()[0][:80].strip()
+                    if isinstance(payload.get("tags"), list):
+                        parsed_tags = [str(t).strip().lstrip("#").lower() for t in payload["tags"] if str(t).strip()]
+                    if isinstance(payload.get("resources"), list):
+                        parsed_resources = [r for r in payload["resources"] if isinstance(r, dict)]
+                    owner = payload.get("owner")
+                    if isinstance(owner, dict):
+                        parsed_author = owner.get("name") or owner.get("username") or owner.get("handle")
+                    elif isinstance(owner, str) and owner.strip():
+                        parsed_author = owner.strip()
+                    elif isinstance(payload.get("author"), str) and payload["author"].strip():
+                        parsed_author = payload["author"].strip()
+                    if isinstance(payload.get("category"), str) and payload["category"].strip():
+                        parsed_category = payload["category"].strip()
+                    saved_dt = payload.get("savedAt") or payload.get("saved_at") or payload.get("created_at")
+                    if isinstance(saved_dt, str) and len(saved_dt) >= 10:
+                        parsed_consumed_on = saved_dt[:10]
+                    kind = _infer_kind_from_hint(
+                        payload.get("kind") or payload.get("mediaType") or payload.get("media_type"),
+                        kind,
+                    )
+                    if isinstance(payload.get("entity"), dict):
+                        parsed_entity = payload["entity"]
+                    if isinstance(payload.get("extra_data"), dict):
+                        parsed_extra_data = payload["extra_data"]
+                    if isinstance(payload.get("duration_seconds"), (int, float)):
+                        parsed_duration_seconds = int(payload["duration_seconds"])
+                    if isinstance(payload.get("markdownNote"), str) and payload["markdownNote"].strip():
+                        markdown_for_disk = payload["markdownNote"]
+                    elif parsed_summary or payload.get("transcript"):
+                        parts = [f"# {extracted_title or 'Saved Item'}"]
+                        if parsed_summary:
+                            parts.append(f"## Summary\n{parsed_summary}")
+                        if payload.get("transcript"):
+                            parts.append(f"## Transcript\n{payload['transcript']}")
+                        markdown_for_disk = "\n\n".join(parts)
+            except Exception as json_err:
+                log.warning("JSON parse error for %s: %s", name, json_err)
 
+        elif ext in (".md", ".txt", ".html"):
             try:
                 text_str = content.decode("utf-8", errors="replace")
-                lines = text_str.splitlines()
+                fm, body_str = _split_yaml_frontmatter(text_str)
+                if fm.get("url") and not any(x in fm["url"] for x in ["drive.google.com", "support.google.com", "aistudio.google.com"]):
+                    real_url = fm["url"]
+                if fm.get("title"):
+                    extracted_title = fm["title"]
+                if fm.get("author") or fm.get("artist"):
+                    parsed_author = fm.get("author") or fm.get("artist")
+                if fm.get("category"):
+                    parsed_category = fm["category"]
+                if fm.get("kind") or fm.get("media_type"):
+                    kind = _infer_kind_from_hint(fm.get("kind") or fm.get("media_type"), kind)
+                if fm.get("tags"):
+                    parsed_tags = [t.strip().lstrip("#").lower() for t in fm["tags"].split(",") if t.strip()]
+                fm_date = fm.get("consumed_on") or fm.get("saved_at") or fm.get("created_at")
+                if fm_date and len(fm_date) >= 10:
+                    parsed_consumed_on = fm_date[:10]
+
+                lines = body_str.splitlines()
 
                 # Title
-                for line in lines:
-                    trimmed = line.strip()
-                    if trimmed.startswith("# "):
-                        extracted_title = trimmed[2:].strip()
-                        break
+                if not fm.get("title"):
+                    for line in lines:
+                        trimmed = line.strip()
+                        if trimmed.startswith("# "):
+                            extracted_title = trimmed[2:].strip()
+                            break
                 if extracted_title and extracted_title.endswith(" - Google Drive"):
                     extracted_title = extracted_title[:-15].strip()
 
-                # Summary
-                sum_lines = []
-                for line in lines[1:]:
-                    sline = line.strip()
-                    if sline.startswith("## ") or sline.startswith("Tags:") or sline == "---":
-                        break
-                    if sline:
-                        sum_lines.append(sline)
-                if sum_lines:
-                    parsed_summary = " ".join(sum_lines)
+                # Parse top-level bold key-value headers (**URL:**, **Author:**, **Date:**, **Tags:**)
+                for hmatch in re.finditer(
+                    r"^\*\*(URL|Source|Author|Creator|Artist|Date|Published|Category|Tags|Kind|Type):\*\*\s*(.+)$",
+                    body_str,
+                    re.MULTILINE | re.IGNORECASE,
+                ):
+                    hkey = hmatch.group(1).strip().lower()
+                    hval = hmatch.group(2).strip()
+                    if not hval:
+                        continue
+                    if hkey in ("url", "source") and not real_url:
+                        url_m = re.search(r"https?://[^\s\)\"\'>]+", hval)
+                        if url_m:
+                            cand_u = url_m.group(0).strip()
+                            if not any(x in cand_u for x in ["drive.google.com", "support.google.com", "aistudio.google.com"]):
+                                real_url = cand_u
+                    elif hkey in ("author", "creator", "artist") and not parsed_author:
+                        parsed_author = hval
+                    elif hkey in ("date", "published") and not parsed_consumed_on:
+                        date_m = re.search(r"\d{4}-\d{2}-\d{2}", hval)
+                        if date_m:
+                            parsed_consumed_on = date_m.group(0)
+                    elif hkey == "category" and not parsed_category:
+                        parsed_category = hval
+                    elif hkey in ("kind", "type"):
+                        kind = _infer_kind_from_hint(hval, kind)
+                    elif hkey == "tags" and not parsed_tags:
+                        parsed_tags = [t.strip().lstrip("#").lower() for t in hval.split(",") if t.strip()]
+
+                # Strip metadata lines for fallback prose scanning
+                body_prose = re.sub(
+                    r"^\*\*(?:URL|Source|Author|Creator|Artist|Date|Published|Category|Tags|Kind|Type|Processed):\*\*[^\n]*$",
+                    "",
+                    body_str,
+                    flags=re.MULTILINE | re.IGNORECASE,
+                )
+
+                # Summary: prefer explicit Summary/Overview section, else first prose block after title
+                sum_match = re.search(
+                    r"^#{2,3}\s*(?:Summary|Executive Overview|Overview)\s*\n(.*?)(?=\n#{1,3}\s|\n---|\Z)",
+                    body_prose,
+                    re.MULTILINE | re.DOTALL | re.IGNORECASE,
+                )
+                if sum_match:
+                    parsed_summary = " ".join(
+                        l.strip() for l in sum_match.group(1).splitlines() if l.strip()
+                    )
+                else:
+                    sum_lines = []
+                    saw_title = False
+                    for line in body_prose.splitlines():
+                        sline = line.strip()
+                        if not saw_title and sline.startswith("# "):
+                            saw_title = True
+                            continue
+                        if sline.startswith("## ") or sline.startswith("### ") or sline.startswith("Tags:") or sline == "---":
+                            if sum_lines:
+                                break
+                            continue
+                        if sline:
+                            sum_lines.append(sline)
+                    if sum_lines:
+                        parsed_summary = " ".join(sum_lines)
+
+                # Notes section
+                notes_match = re.search(
+                    r"^#{2,3}\s*Notes\s*\n(.*?)(?=\n#{1,3}\s|\n---|\Z)",
+                    body_str,
+                    re.MULTILINE | re.DOTALL | re.IGNORECASE,
+                )
+                if notes_match:
+                    cleaned_notes = "\n".join(
+                        l.lstrip("> ").rstrip() if l.strip().startswith(">") else l.rstrip()
+                        for l in notes_match.group(1).splitlines()
+                    ).strip()
+                    if cleaned_notes and not cleaned_notes.startswith("Source: ["):
+                        parsed_notes = cleaned_notes
+
+                # Structured details section (## Details, ## Location Details, ## Product Details)
+                parsed_details: dict[str, Any] = {}
+                for det_match in re.finditer(
+                    r"^#{2,3}\s*(?:Details|Location Details|Product Details|Metadata)\s*\n(.*?)(?=\n#{1,3}\s|\n---|\Z)",
+                    body_str,
+                    re.MULTILINE | re.DOTALL | re.IGNORECASE,
+                ):
+                    for dline in det_match.group(1).splitlines():
+                        dm = re.match(r"^-\s*\*\*([^*]+?):\*\*\s*(.+)$", dline.strip())
+                        if not dm:
+                            continue
+                        raw_k, raw_v = dm.groups()
+                        norm_k = re.sub(r"[^a-z0-9]+", "_", raw_k.strip().lower()).strip("_")
+                        val_str = raw_v.strip()
+                        val: Any = val_str
+                        if val_str.startswith("[") and val_str.endswith("]"):
+                            try:
+                                evaluated = ast.literal_eval(val_str)
+                                if isinstance(evaluated, list):
+                                    val = evaluated
+                            except Exception:
+                                pass
+                        if norm_k:
+                            parsed_details[norm_k] = val
+
+                # Recipe markdown blocks (*Prep: ... · Cook: ... · Servings: ...*, ## Ingredients, ## Steps)
+                prep_meta_m = re.search(
+                    r"\*Prep:\s*([^·*\n]+)\s*·\s*Cook:\s*([^·*\n]+)\s*·\s*Servings:\s*([^·*\n]+)\*",
+                    body_str,
+                    re.IGNORECASE,
+                )
+                if prep_meta_m:
+                    parsed_details.setdefault("prep_time", prep_meta_m.group(1).strip())
+                    parsed_details.setdefault("cook_time", prep_meta_m.group(2).strip())
+                    srv_str = prep_meta_m.group(3).strip()
+                    parsed_details.setdefault("servings", int(srv_str) if srv_str.isdigit() else srv_str)
+
+                ing_match = re.search(
+                    r"^#{2,3}\s*Ingredients\s*\n(.*?)(?=\n#{1,3}\s|\n---|\Z)",
+                    body_str,
+                    re.MULTILINE | re.DOTALL | re.IGNORECASE,
+                )
+                if ing_match:
+                    ing_lines = [
+                        re.sub(r"^[-*•]\s+", "", l.strip()).strip()
+                        for l in ing_match.group(1).splitlines()
+                        if l.strip()
+                    ]
+                    if ing_lines:
+                        parsed_details["ingredients"] = ing_lines
+
+                steps_match = re.search(
+                    r"^#{2,3}\s*(?:Steps|Instructions|Method|Directions)\s*\n(.*?)(?=\n#{1,3}\s|\n---|\Z)",
+                    body_str,
+                    re.MULTILINE | re.DOTALL | re.IGNORECASE,
+                )
+                if steps_match:
+                    step_lines = [
+                        re.sub(r"^\d+[.)]\s*|^[-*•]\s+", "", l.strip()).strip()
+                        for l in steps_match.group(1).splitlines()
+                        if l.strip()
+                    ]
+                    if step_lines:
+                        parsed_details["steps"] = step_lines
+
+                if parsed_details:
+                    parsed_entity = {**(parsed_entity or {}), **parsed_details}
+                    parsed_extra_data = {**(parsed_extra_data or {}), **parsed_details}
+                    if not parsed_category and isinstance(parsed_details.get("category"), str):
+                        parsed_category = parsed_details["category"]
+
+                # Infer semantic kind from parsed structured fields if folder was generic
+                if kind in ("note", "article", "other"):
+                    if "platforms" in parsed_details or "developer" in parsed_details or (real_url and "store.steampowered.com" in real_url.lower()):
+                        kind = "game"
+                    elif "director" in parsed_details or "where_to_watch" in parsed_details or ("cast" in parsed_details and ("duration" in parsed_details or "release_year" in parsed_details)) or (real_url and "imdb.com/title" in real_url.lower()):
+                        kind = "movie"
+                    elif "ingredients" in parsed_details or "prep_time" in parsed_details or "cook_time" in parsed_details:
+                        kind = "recipe"
+                    elif "address" in parsed_details or "coordinates" in parsed_details:
+                        kind = "place"
+                    elif "price" in parsed_details or "merchant" in parsed_details:
+                        kind = "product"
 
                 # Tags
-                tags_m = re.search(r"Tags:\s*([^\n]+)", text_str)
-                if tags_m:
-                    parsed_tags = [t.strip().lstrip("#").lower() for t in tags_m.group(1).split(",") if t.strip()]
                 if not parsed_tags:
-                    hashtags = re.findall(r"#([a-zA-Z0-9_-]+)", text_str)
+                    tags_m = re.search(r"Tags:\s*([^\n]+)", body_str)
+                    if tags_m:
+                        parsed_tags = [t.strip().lstrip("#").lower() for t in tags_m.group(1).split(",") if t.strip()]
+                if not parsed_tags:
+                    hashtags = re.findall(r"#([a-zA-Z0-9_-]+)", body_str)
                     parsed_tags = list(set([h.lower() for h in hashtags if len(h) > 2 and h.lower() not in ("ad", "link")]))[:5]
 
+                # Explicit Source / Frontmatter URL
+                if not real_url:
+                    source_m = re.search(r"(?:\*\*Source:\*\*|^Source:|^url:)\s*(https?://[^\s\)\"\'>]+)", text_str, re.MULTILINE | re.IGNORECASE)
+                    if source_m:
+                        cand_src = source_m.group(1).strip()
+                        if not any(x in cand_src for x in ["drive.google.com", "support.google.com", "aistudio.google.com"]):
+                            real_url = cand_src
+
                 # Resources
-                mentioned_match = re.search(r"## Mentioned\s*\n(.*?)(?=\n##|\n---|\Z)", text_str, re.DOTALL)
+                mentioned_match = re.search(r"## Mentioned\s*\n(.*?)(?=\n##|\n---|\Z)", body_str, re.DOTALL)
                 if mentioned_match:
                     for line in mentioned_match.group(1).splitlines():
                         m = re.match(r"^-\s*([a-zA-Z0-9_-]+)\s*[—-]\s*([^:]+):\s*(.*?)\s*\((https?://[^\)]+)\)", line.strip())
@@ -318,10 +674,11 @@ class LibrarySyncEngine:
                                 })
 
                 # Real URL
-                for r in parsed_resources:
-                    if r["type"] in ("link", "article", "post", "video"):
-                        real_url = r["url"]
-                        break
+                if not real_url:
+                    for r in parsed_resources:
+                        if r["type"] in ("link", "article", "post", "video"):
+                            real_url = r["url"]
+                            break
 
                 if not real_url:
                     for pattern in [
@@ -355,29 +712,94 @@ class LibrarySyncEngine:
             except Exception as parse_err:
                 log.warning("Markdown parse error for %s: %s", name, parse_err)
 
-        # Kind inference from real_url
-        if real_url:
+        # Skip pure hex-hash stub files and empty inbox Job files without real title/URL
+        stem = Path(name).stem
+        decoded_body = content.decode("utf-8", errors="replace") if ext in (".md", ".txt", ".html", ".json") else None
+        if _HEX_HASH_STEM_RE.match(stem) and not real_url:
+            clean_et = (extracted_title or "").strip().lower()
+            if not clean_et or _HEX_HASH_STEM_RE.match(clean_et) or clean_et == stem.lower():
+                return {"status": "skipped", "reason": "stub_hash_file"}
+        if _is_stub_item(extracted_title or stem, real_url, decoded_body):
+            return {"status": "skipped", "reason": "empty_job_stub"}
+
+        # 4. Deduplicate by extracted URL (matching both exact and query-stripped base URL)
+        norm_url, base_url = _normalize_url_key(real_url)
+        if not existing and base_url:
+            existing_url = conn.execute(
+                "SELECT id, external_id FROM library_items WHERE RTRIM(url, '/') = ? OR RTRIM(url, '/') = ? OR url LIKE ?",
+                (norm_url, base_url, f"{base_url}?%"),
+            ).fetchone()
+            if existing_url:
+                if not existing_url["external_id"]:
+                    store.update(
+                        existing_url["id"],
+                        external_id=drive_id,
+                        storage_provider="google_drive",
+                        sync_state="synced",
+                    )
+                    conn.commit()
+                return {"status": "skipped", "reason": "url_match", "item_id": existing_url["id"]}
+
+        # 5. Deduplicate by extracted title
+        if not existing and extracted_title and extracted_title.lower() != title_candidate.lower():
+            existing_extracted = conn.execute(
+                "SELECT id, external_id FROM library_items WHERE LOWER(title) = LOWER(?)",
+                (extracted_title,),
+            ).fetchone()
+            if existing_extracted:
+                if not existing_extracted["external_id"]:
+                    store.update(
+                        existing_extracted["id"],
+                        external_id=drive_id,
+                        storage_provider="google_drive",
+                        sync_state="synced",
+                    )
+                    conn.commit()
+                return {"status": "skipped", "reason": "title_match", "item_id": existing_extracted["id"]}
+
+        # Cache file locally
+        cache_dir = Path("~/.amethyst/cache/library").expanduser()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached_file_path = cache_dir / f"{drive_id}_{name}"
+        cached_file_path.write_bytes(content)
+
+        if ext in (".md", ".txt", ".html"):
+            lib_dir = library_dir()
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            has_prefix = bool(re.match(r"^(?:\d{6}|[A-Za-z0-9_-]{8})-", name))
+            local_text_path = lib_dir / (name if has_prefix else f"{drive_id[:8]}-{name}")
+            local_text_path.write_bytes(content)
+        elif ext == ".json" and markdown_for_disk:
+            lib_dir = library_dir()
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            md_name = f"{Path(name).stem}.md"
+            has_prefix = bool(re.match(r"^(?:\d{6}|[A-Za-z0-9_-]{8})-", md_name))
+            local_text_path = lib_dir / (md_name if has_prefix else f"{drive_id[:8]}-{md_name}")
+            local_text_path.write_text(markdown_for_disk, encoding="utf-8")
+
+        # Kind inference from real_url (only if not already specialized like recipe/movie/game)
+        if real_url and kind in ("article", "note", "other"):
             u_lower = real_url.lower()
             if any(k in u_lower for k in ["youtube.com", "youtu.be", "/reel/", "/shorts/"]):
                 kind = "video"
             elif any(k in u_lower for k in ["reddit.com", "x.com", "twitter.com", "threads.net"]):
                 kind = "post"
 
-        # Date from drive_file createdTime or modifiedTime
-        consumed_on: str | None = None
-        if drive_file.get("createdTime"):
+        # Date from parsed frontmatter/JSON or drive_file createdTime / modifiedTime
+        consumed_on: str | None = parsed_consumed_on
+        if not consumed_on and drive_file.get("createdTime"):
             consumed_on = str(drive_file["createdTime"])[:10]
-        elif drive_file.get("modifiedTime"):
+        elif not consumed_on and drive_file.get("modifiedTime"):
             consumed_on = str(drive_file["modifiedTime"])[:10]
 
-        # Check target_id from filename or text_path to preserve original item ID
+        # Check target_id only from a leading 6-digit prefix (never random digits inside hashes)
         target_id: int | None = None
-        m_id = re.search(r"(\d{6})", name)
+        m_id = re.match(r"^(\d{6})(?:-|\.|$)", name)
         if m_id:
             target_id = int(m_id.group(1))
 
-        existing_item = None
-        if target_id is not None:
+        existing_item = existing
+        if existing_item is None and target_id is not None:
             existing_item = conn.execute("SELECT id FROM library_items WHERE id = ?", (target_id,)).fetchone()
 
         if existing_item:
@@ -387,6 +809,8 @@ class LibrarySyncEngine:
                 kind=kind,
                 title=extracted_title or title_candidate,
                 url=real_url,
+                author=parsed_author,
+                category=parsed_category or "general",
                 consumed_on=consumed_on or date.today().isoformat(),
             )
         else:
@@ -394,8 +818,9 @@ class LibrarySyncEngine:
                 item_id=target_id,
                 kind=kind,
                 title=extracted_title or title_candidate,
-                category="general",
+                category=parsed_category or "general",
                 url=real_url,  # NEVER drive.google.com!
+                author=parsed_author,
                 consumed_on=consumed_on or date.today().isoformat(),
             )
 
@@ -408,10 +833,18 @@ class LibrarySyncEngine:
         }
         if parsed_summary:
             update_kwargs["summary"] = parsed_summary
+        if parsed_notes:
+            update_kwargs["notes"] = parsed_notes
         if parsed_tags:
             update_kwargs["tags"] = json.dumps(parsed_tags)
         if parsed_resources:
             update_kwargs["resources"] = json.dumps(parsed_resources)
+        if parsed_entity:
+            update_kwargs["entity"] = json.dumps(parsed_entity)
+        if parsed_extra_data:
+            update_kwargs["extra_data"] = json.dumps(parsed_extra_data)
+        if parsed_duration_seconds:
+            update_kwargs["duration_seconds"] = parsed_duration_seconds
         if local_text_path:
             update_kwargs["text_path"] = str(local_text_path)
         else:
@@ -458,12 +891,60 @@ class LibrarySyncEngine:
         store = LibraryStore(conn)
 
         items = catalog_data.get("items", [])
+        skipped_ids: set[int] = set()
+        seen_urls: set[str] = set()
+        seen_external_ids: set[str] = set()
+
         for item in items:
             item_id = item.get("id")
             if not item_id:
                 continue
-            existing = conn.execute("SELECT id FROM library_items WHERE id = ?", (item_id,)).fetchone()
+            if item.get("deleted_at"):
+                skipped_ids.add(item_id)
+                continue
+            if _is_stub_item(
+                item.get("title"),
+                item.get("url"),
+                item.get("notes") or item.get("summary"),
+            ):
+                skipped_ids.add(item_id)
+                continue
+
+            existing = conn.execute(
+                "SELECT id, deleted_at FROM library_items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+            if existing and existing["deleted_at"]:
+                skipped_ids.add(item_id)
+                continue
+
+            ext_id = (item.get("external_id") or "").strip()
+            norm_url, base_url = _normalize_url_key(item.get("url"))
+
             if not existing:
+                if ext_id:
+                    if ext_id in seen_external_ids:
+                        skipped_ids.add(item_id)
+                        continue
+                    dup_ext = conn.execute(
+                        "SELECT id FROM library_items WHERE external_id = ? AND deleted_at IS NULL",
+                        (ext_id,),
+                    ).fetchone()
+                    if dup_ext:
+                        skipped_ids.add(item_id)
+                        continue
+                if base_url:
+                    if base_url in seen_urls or norm_url in seen_urls:
+                        skipped_ids.add(item_id)
+                        continue
+                    dup_url = conn.execute(
+                        "SELECT id FROM library_items WHERE deleted_at IS NULL AND (RTRIM(url, '/') = ? OR RTRIM(url, '/') = ? OR url LIKE ?)",
+                        (norm_url, base_url, f"{base_url}?%"),
+                    ).fetchone()
+                    if dup_url:
+                        skipped_ids.add(item_id)
+                        continue
+
                 store.create(
                     item_id=item_id,
                     kind=item.get("kind") or "article",
@@ -479,12 +960,19 @@ class LibrarySyncEngine:
                     source_ref=item.get("source_ref"),
                 )
 
+            if ext_id:
+                seen_external_ids.add(ext_id)
+            if base_url:
+                seen_urls.add(base_url)
+                seen_urls.add(norm_url)
+
             update_fields: dict[str, Any] = {}
             for col in (
                 "title", "url", "author", "site", "published_on", "consumed_on",
-                "notes", "rating", "summary", "tags", "resources", "category",
+                "saved_at", "notes", "rating", "summary", "tags", "resources", "category",
                 "progress", "is_pinned", "position", "duration_seconds", "status",
-                "entity", "extra_data", "checklist", "latitude", "longitude"
+                "entity", "extra_data", "checklist", "latitude", "longitude",
+                "external_id", "storage_provider", "sync_state"
             ):
                 if col in item and item[col] is not None:
                     val = item[col]
@@ -533,7 +1021,14 @@ class LibrarySyncEngine:
             link_id = m.get("link_id")
             pos = m.get("position", 0)
             if lid and iid:
-                conn.execute("INSERT OR IGNORE INTO library_list_members (list_id, item_id, position) VALUES (?, ?, ?)", (lid, iid, pos))
+                if iid in skipped_ids:
+                    continue
+                exists_item = conn.execute(
+                    "SELECT 1 FROM library_items WHERE id = ? AND deleted_at IS NULL",
+                    (iid,),
+                ).fetchone()
+                if exists_item:
+                    conn.execute("INSERT OR IGNORE INTO library_list_members (list_id, item_id, position) VALUES (?, ?, ?)", (lid, iid, pos))
             elif lid and link_id:
                 conn.execute("INSERT OR IGNORE INTO library_list_members (list_id, link_id, position) VALUES (?, ?, ?)", (lid, link_id, pos))
 
@@ -542,11 +1037,17 @@ class LibrarySyncEngine:
     async def export_catalog_to_drive(self, root_folder_id: str) -> None:
         """Export full library catalog to Google Drive as library-catalog.json."""
         conn = get_connection()
-        rows = conn.execute("SELECT * FROM library_items ORDER BY id ASC").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM library_items WHERE (deleted_at IS NULL OR deleted_at = '') ORDER BY id ASC"
+        ).fetchall()
         items: list[dict[str, Any]] = []
+        exported_ids: set[int] = set()
         import base64
         for r in rows:
             d = dict(r)
+            if _is_stub_item(d.get("title"), d.get("url"), d.get("notes") or d.get("summary")):
+                continue
+            exported_ids.add(int(d["id"]))
             d.pop("document_id", None)
             d.pop("text_path", None)
             th_path = d.pop("thumbnail_path", None)
@@ -635,7 +1136,11 @@ class LibrarySyncEngine:
             items.append(d)
 
         lists = [dict(r) for r in conn.execute("SELECT * FROM library_lists ORDER BY id ASC").fetchall()]
-        members = [dict(r) for r in conn.execute("SELECT * FROM library_list_members").fetchall()]
+        members = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM library_list_members").fetchall()
+            if not r["item_id"] or int(r["item_id"]) in exported_ids
+        ]
 
         catalog = {
             "version": 1,

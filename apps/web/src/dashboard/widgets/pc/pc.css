@@ -16,18 +16,17 @@
   user-select: none;
 }
 
-[data-theme="paper"] .pc-widget,
 [data-theme="light"] .pc-widget,
-[data-theme="apple"] .pc-widget,
+[data-theme-mode="light"] .pc-widget,
 .lt .pc-widget {
   --pc-bg: #ffffff;
-  --pc-tx: #1d1d1f;
-  --pc-mu: #6e6e73;
+  --pc-tx: #171717;
+  --pc-mu: #525252;
   --pc-border: rgba(0, 0, 0, 0.08);
   --pc-track: rgba(0, 0, 0, 0.06);
 }
 
-:root:not([data-theme="paper"]):not([data-theme="light"]):not([data-theme="apple"]) .pc-widget,
+:root:not([data-theme="light"]):not([data-theme-mode="light"]) .pc-widget,
 .dk .pc-widget {
   --pc-bg: #1c1c1e;
   --pc-tx: #ffffff;

@@ -14,6 +14,7 @@ export default function AnimatedSelect({
   searchPlaceholder = 'Search…',
   allowCustom = false,
   style,
+  triggerStyle,
   minWidth = 140,
   align = 'right',
   ariaLabel = 'Select option',
@@ -146,6 +147,7 @@ export default function AnimatedSelect({
       <button
         type="button"
         className={`anim-select-trigger${isOpen ? ' is-open' : ''}`}
+        style={triggerStyle}
         onClick={handleToggle}
         aria-haspopup="listbox"
         aria-expanded={isOpen}

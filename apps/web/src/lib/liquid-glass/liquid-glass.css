@@ -6,13 +6,11 @@
    Active when Settings -> Glass material is set to "full".
    ========================================================================== */
 
-/* Light Themes */
+/* Light Theme */
 :root[data-theme='light'],
-:root[data-theme='paper'],
-:root[data-theme='apple'],
 :root[data-theme-mode='light'] {
-  --lg-glass: rgba(255, 255, 255, 0.50);
-  --lg-glass-active: rgba(240, 240, 245, 0.85);
+  --lg-glass: rgba(255, 255, 255, 0.72);
+  --lg-glass-active: rgba(244, 244, 245, 0.9);
   --lg-edge: rgba(0, 0, 0, 0.12);
   --lg-drop: rgba(0, 0, 0, 0.12);
   --lg-rim-shine: 0.35;
@@ -21,34 +19,29 @@
   --lg-glass-dispersion: 0.45;
 }
 
-/* Dark Themes */
+/* Dark Theme */
 :root,
 :root[data-theme='dark'],
-:root[data-theme='graphite'],
-:root[data-theme='ink'],
-:root[data-theme='nocturne'],
-:root[data-theme='nvidia'],
 :root[data-theme-mode='dark'],
 .dark,
 .dark-mode {
-  --lg-glass: rgba(20, 22, 30, 0.52);
-  --lg-glass-active: rgba(36, 40, 52, 0.75);
-  --lg-edge: rgba(255, 255, 255, 0.16);
+  --lg-glass: rgba(16, 16, 16, 0.76);
+  --lg-glass-active: rgba(30, 30, 30, 0.88);
+  --lg-edge: rgba(255, 255, 255, 0.14);
   --lg-drop: rgba(0, 0, 0, 0.60);
   --lg-rim-shine: 0.22;
-  --lg-blur: 24px;
+  --lg-blur: 20px;
   --lg-glass-bend: 0.50;
   --lg-glass-dispersion: 0.45;
 }
 
 /* ==========================================================================
-   LIQUID GLASS APPLICATION-WIDE SURFACES
+   LIQUID GLASS FLOATING SURFACES (Overlays, Menus, Dialogs)
    ========================================================================== */
 
 [data-glass="full"] .lg-glass,
 [data-glass="full"] .amethyst-liquid-glass,
 [data-glass="full"] [data-liquid-glass],
-[data-glass="full"] .settings-view,
 [data-glass="full"] .palette.damon-spotlight,
 :root[data-glass="full"] .palette.damon-spotlight,
 [data-glass="full"] .confirm-modal-window,
@@ -74,78 +67,7 @@
   border: 1px solid var(--lg-edge) !important;
   box-shadow:
     0 24px 64px -12px var(--lg-drop),
-    inset 0 1px 1.5px rgba(255, 255, 255, 0.22) !important;
-}
-
-/* Settings View Atmosphere under Liquid Glass */
-[data-glass="full"] .settings-view {
-  position: relative;
-  overflow-x: hidden;
-}
-
-[data-glass="full"] .settings-view::before {
-  content: '';
-  position: absolute;
-  top: 10%;
-  left: 20%;
-  width: 550px;
-  height: 550px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(113, 50, 245, 0.22) 0%, rgba(0, 112, 243, 0.16) 45%, transparent 70%);
-  filter: blur(70px);
-  pointer-events: none;
-  z-index: 0;
-  animation: liquidMeshFloat 12s ease-in-out infinite alternate;
-}
-
-[data-glass="full"] .settings-view::after {
-  content: '';
-  position: absolute;
-  bottom: 12%;
-  right: 15%;
-  width: 500px;
-  height: 500px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(236, 72, 153, 0.18) 0%, rgba(20, 184, 166, 0.14) 45%, transparent 70%);
-  filter: blur(70px);
-  pointer-events: none;
-  z-index: 0;
-  animation: liquidMeshFloat 15s ease-in-out infinite alternate-reverse;
-}
-
-@keyframes liquidMeshFloat {
-  0% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(50px, -30px) scale(1.12); }
-  100% { transform: translate(-30px, 40px) scale(0.96); }
-}
-
-[data-glass="full"] .settings-view > * {
-  position: relative;
-  z-index: 1;
-}
-
-[data-glass="full"] .settings-view .set-nav {
-  background: color-mix(in srgb, var(--surface-2) 50%, transparent) !important;
-  -webkit-backdrop-filter: blur(20px) !important;
-  backdrop-filter: blur(20px) !important;
-  border-right: 1px solid var(--lg-edge) !important;
-}
-
-[data-glass="full"] .settings-view .set-content {
-  background: transparent !important;
-}
-
-/* Translucent cards so the liquid glass material shows through */
-[data-glass="full"] .settings-view .codex-card,
-[data-glass="full"] .settings-view .set-box,
-[data-glass="full"] .settings-view .codex-sec,
-[data-glass="full"] .settings-view .set-group,
-[data-glass="full"] .settings-view .codex-group {
-  background: color-mix(in srgb, var(--surface-1, #18191f) 42%, transparent) !important;
-  border: 1px solid var(--lg-edge, rgba(255, 255, 255, 0.10)) !important;
-  -webkit-backdrop-filter: blur(12px) !important;
-  backdrop-filter: blur(12px) !important;
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.25) !important;
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.16) !important;
 }
 
 /* Spotlight Command Palette under Liquid Glass */
@@ -195,7 +117,6 @@
 }
 
 /* Subtle Glass Material */
-[data-glass="subtle"] .settings-view,
 [data-glass="subtle"] .palette.damon-spotlight,
 [data-glass="subtle"] .confirm-modal-window,
 [data-glass="subtle"] .arc-wizard-bezel,
@@ -204,13 +125,12 @@
 [data-glass="subtle"] .ac-dropdown,
 [data-glass="subtle"] .ctx-menu,
 [data-glass="subtle"] .dropdown-menu {
-  background-color: color-mix(in srgb, var(--canvas-deep, #141519) 86%, transparent) !important;
-  -webkit-backdrop-filter: blur(16px) saturate(140%) !important;
-  backdrop-filter: blur(16px) saturate(140%) !important;
+  background-color: color-mix(in srgb, var(--popover, #141519) 88%, transparent) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(140%) !important;
+  backdrop-filter: blur(14px) saturate(140%) !important;
 }
 
 /* Solid Glass Off Material */
-[data-glass="off"] .settings-view,
 [data-glass="off"] .palette.damon-spotlight,
 [data-glass="off"] .confirm-modal-window,
 [data-glass="off"] .arc-wizard-bezel,

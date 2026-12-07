@@ -1,5 +1,5 @@
 import { httpGet } from './nativeHttp.js'
-import { extractInstagramTier1, extractInstagramShortcode, decodeHtmlEntities } from './instagramExtractor.js'
+import { extractInstagramTier1, extractInstagramShortcode, decodeHtmlEntities, extractMetaTagMap } from './instagramExtractor.js'
 import { extractYoutubeId, extractTikTokId, getYoutubeThumbnail, getCleanDomain } from './linkPlatform.js'
 import { extractPageText } from './shareJob.js'
 
@@ -286,14 +286,15 @@ function extractRedirectTarget(res, originalUrl) {
 
   if (typeof res.data === 'string' && res.data) {
     const html = res.data
-    const refreshMatch =
-      html.match(/<meta\s+[^>]*http-equiv=["']?refresh["']?[^>]*content=(["'])[^"']*?\burl=\s*['"]?([^"'\s>;]+)/i) ||
-      html.match(/<meta\s+[^>]*content=(["'])[^"']*?\burl=\s*['"]?([^"'\s>;]+)[^"']*\1[^>]*http-equiv=["']?refresh["']?/i)
-    if (refreshMatch) {
-      const target = decodeHtmlEntities(refreshMatch[2].trim().replace(/^['"]|['"]$/g, ''))
-      if (isExpanded(target)) return target
+    const refreshContent = extractMetaTagMap(html).get('refresh')
+    if (refreshContent) {
+      const urlMatch = refreshContent.match(/\burl=\s*['"]?([^"'\s>;]+)/i)
+      if (urlMatch) {
+        const target = urlMatch[1].trim().replace(/^['"]|['"]$/g, '')
+        if (isExpanded(target)) return target
+      }
     }
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    const titleMatch = html.slice(0, 131072).match(/<title[^>]*>([\s\S]*?)<\/title>/i)
     if (titleMatch) {
       const target = decodeHtmlEntities(titleMatch[1].trim())
       if (isExpanded(target)) return target
@@ -344,15 +345,13 @@ export function detectPlatform(url) {
 
 function parseMetaTags(html) {
   if (!html || typeof html !== 'string') return {}
-  const getMeta = (prop) => {
-    const escaped = prop.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const match =
-      html.match(new RegExp(`<meta\\s+[^>]*(?:property|name)=["']${escaped}["'][^>]*content=(["'])([\\s\\S]*?)\\1`, 'i')) ||
-      html.match(new RegExp(`<meta\\s+[^>]*content=(["'])([\\s\\S]*?)\\1[^>]*(?:property|name)=["']${escaped}["']`, 'i'))
-    return match ? decodeHtmlEntities(match[2].trim()) : ''
-  }
-  const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-  const canonicalMatch = html.match(/<link[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']/i)
+  const metaMap = extractMetaTagMap(html)
+  const getMeta = (prop) => metaMap.get(prop.toLowerCase()) || ''
+  const headEnd = html.search(/<\/head>/i)
+  const headSlice = headEnd > 0 ? html.slice(0, headEnd) : html.slice(0, 262144)
+  const titleTag = headSlice.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+  const canonicalMatch = headSlice.match(/<link\b[^>]*\brel\s*=\s*["']canonical["'][^>]*\bhref\s*=\s*["']([^"']+)["']/i) ||
+    headSlice.match(/<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*\brel\s*=\s*["']canonical["']/i)
   return {
     title: getMeta('og:title') || getMeta('twitter:title') || (titleTag ? decodeHtmlEntities(titleTag[1].trim()) : ''),
     description: getMeta('og:description') || getMeta('twitter:description') || getMeta('description') || '',

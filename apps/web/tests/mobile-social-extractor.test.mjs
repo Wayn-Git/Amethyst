@@ -19,11 +19,13 @@ if (typeof globalThis.window === 'undefined') {
 import {
   detectPlatform,
   extractPlatformPost,
+  extractWebPost,
   extractXPost,
   extractRedditPost,
   extractUrlsFromText,
   resolvePlayableMediaUrl,
 } from '../src/mobile/socialExtractor.js'
+import { parseInstagramOgHtml } from '../src/mobile/instagramExtractor.js'
 import { buildSharedPayload } from '../src/mobile/shareTarget.js'
 import {
   enqueueShare,
@@ -527,4 +529,21 @@ test('extractXPost oEmbed fallback unshortens t.co links via res.url, headers.lo
   }
   assert.ok(!res.text.includes('t.co/'))
   assert.ok(!res.resources.some((r) => r.url.includes('t.co/')))
+})
+
+test('extractWebPost and parseInstagramOgHtml do not suffer ReDoS on pathological meta attributes', async () => {
+  const evilMeta = '<meta ' + 'content="a" '.repeat(2500) + '>'
+  const html = `<html><head>${evilMeta}<meta property="og:title" content="Safe Title"><meta content="Safe Desc" property="og:description"></head><body><p>Body</p></body></html>`
+
+  const t0 = performance.now()
+  const webRes = await extractWebPost('https://www.threads.com/@user/post/Abc123', {
+    http: async () => ({ status: 200, data: html, headers: {} }),
+  })
+  const igRes = parseInstagramOgHtml(html, 'Abc123')
+  const elapsedMs = performance.now() - t0
+
+  assert.ok(elapsedMs < 150, `Expected linear-time meta parsing (<150ms), took ${Math.round(elapsedMs)}ms`)
+  assert.equal(webRes.title, 'Safe Title')
+  assert.ok(webRes.caption.includes('Safe Desc'))
+  assert.equal(igRes?.caption || igRes?.title, 'Safe Title')
 })

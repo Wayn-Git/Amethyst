@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react'
+import { memo, useEffect, useState, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { api } from '../../api.js'
 import { LibraryThumbnail } from '../thumbnailLoader.jsx'
@@ -17,6 +17,7 @@ import {
   normalizeTags,
   GLASS_STYLE,
   GLASS_DARK_STYLE,
+  CARD_PILL_DARK_STYLE,
   GLASS_MAP_STYLE,
   CARD_SHADOW,
   SHEET_SHADOW,
@@ -481,7 +482,7 @@ export function getCardDescription(item) {
 }
 
 /* List Row Card: radius 22, 12pt padding, 96pt rounded thumbnail matching Main.dc.html */
-export function ListRowCard({
+export const ListRowCard = memo(function ListRowCard({
   item,
   selected = false,
   multiSelect = false,
@@ -545,8 +546,6 @@ export function ListRowCard({
         cursor: 'pointer',
         position: 'relative',
         boxSizing: 'border-box',
-        willChange: 'transform',
-        transform: 'translateZ(0)',
       }}
     >
       {multiSelect && (
@@ -631,7 +630,7 @@ export function ListRowCard({
                 letterSpacing: '.08em',
                 color: '#fff',
                 zIndex: 2,
-                ...GLASS_DARK_STYLE,
+                ...CARD_PILL_DARK_STYLE,
               }}
             >
               VIDEO
@@ -649,7 +648,7 @@ export function ListRowCard({
                   color: '#fff',
                   fontVariantNumeric: 'tabular-nums',
                   zIndex: 2,
-                  ...GLASS_DARK_STYLE,
+                  ...CARD_PILL_DARK_STYLE,
                 }}
               >
                 {durationText}
@@ -687,7 +686,7 @@ export function ListRowCard({
               letterSpacing: '.08em',
               color: '#fff',
               zIndex: 2,
-              ...GLASS_DARK_STYLE,
+              ...CARD_PILL_DARK_STYLE,
             }}
           >
             {(meta.label || kind).toUpperCase()}
@@ -842,7 +841,7 @@ export function ListRowCard({
       </div>
     </div>
   )
-}
+})
 
 /* Bottom Sheet Modal: 28px top radius, grabber, full-width controls */
 export function BottomSheet({

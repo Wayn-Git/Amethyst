@@ -70,13 +70,18 @@ export function getDeduplicatedSummary(item) {
     .replace(/[\s\-_.:;!?]+$/, '')
     .trim()
 
-  // Prefer summary, then notes, then excerpt
-  let candidate = item.summary
+  // Prefer summary, then notes, then excerpt; strip Drive metadata-only headers
+  const stripMetaHeaders = (val) =>
+    String(val || '')
+      .replace(/\*\*(?:URL|Source|Author|Date|Processed|Tags|Category):\*\*\s*(?:https?:\/\/\S+|[^\n*]+?)(?=\s+\*\*[A-Za-z]+:\*\*|\s*\n|$)/gi, '')
+      .trim()
+
+  let candidate = stripMetaHeaders(item.summary)
   if (!candidate && item.notes) {
-    candidate = item.notes
+    candidate = stripMetaHeaders(item.notes)
   }
   if (!candidate && item.excerpt) {
-    candidate = item.excerpt
+    candidate = stripMetaHeaders(item.excerpt)
   }
   if (!candidate) return null
 
@@ -329,12 +334,13 @@ function LibraryCardComponent({
     isCarousel
   )
 
-  const isNote = item.kind === 'note' || (!hasThumbnail && !item.url)
+  const isNote = item.kind === 'note'
+  const isPoster = item.kind === 'movie' || item.kind === 'book'
 
   const cardVariant = variant || (
     isFeatured ? 'wide' :
     isNote ? 'note' :
-    isVertical ? 'portrait' :
+    isVertical || isPoster ? 'portrait' :
     isSlidePost ? 'square' :
     isVideo ? 'landscape' : 'standard'
   )
@@ -931,7 +937,7 @@ function LibraryCardComponent({
               <AsciiSkeleton variant="scan" lines={2} widths={['90%', '65%']} />
             </div>
           </div>
-        ) : (!isNote && deduplicatedSummary) ? (
+        ) : deduplicatedSummary ? (
           <p className={`lib-card-summary ${!item.summary && item.notes ? 'lib-card-summary--notes' : ''}`}>
             {renderFormattedSummary(deduplicatedSummary)}
           </p>

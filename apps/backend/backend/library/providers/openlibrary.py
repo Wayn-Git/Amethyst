@@ -46,6 +46,7 @@ class OpenLibraryProvider(BaseProvider):
         work_key: str | None = None
         cover_id: int | None = None
 
+        fallback_year: str = ""
         if is_isbn:
             isbn_url = f"{OPENLIBRARY_BASE_URL}/isbn/{clean_isbn}.json"
             resp = await http_client.get(
@@ -70,6 +71,8 @@ class OpenLibraryProvider(BaseProvider):
                 work_key = search_items[0].id
                 if not work_key.startswith("/works/"):
                     work_key = f"/works/{work_key}"
+                if search_items[0].year:
+                    fallback_year = str(search_items[0].year)
 
         # If we have a work_key, fetch work details for synopsis & subjects
         if work_key:
@@ -85,6 +88,42 @@ class OpenLibraryProvider(BaseProvider):
                     covers = work_data.get("covers") or []
                     if covers:
                         cover_id = covers[0]
+
+            # Fetch an edition when looking up by work/title so pages, publisher, and ISBN are populated
+            if not book_data:
+                ed_url = f"{OPENLIBRARY_BASE_URL}{work_key}/editions.json"
+                ed_resp = await http_client.get(
+                    ed_url,
+                    provider=self.name,
+                    rate_limit=self.rate_limit_per_second,
+                    params={"limit": 8},
+                )
+                if ed_resp and ed_resp.status_code == 200:
+                    entries = ed_resp.json().get("entries") or []
+                    best_entry: dict[str, Any] = {}
+                    best_score = -1
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        langs = [
+                            (l.get("key") if isinstance(l, dict) else str(l))
+                            for l in (entry.get("languages") or [])
+                        ]
+                        is_eng = not langs or any("eng" in str(l).lower() for l in langs)
+                        score = (
+                            (4 if is_eng else 0)
+                            + (3 if entry.get("number_of_pages") else 0)
+                            + (2 if (entry.get("isbn_13") or entry.get("isbn_10")) else 0)
+                            + (1 if entry.get("publishers") else 0)
+                            + (1 if entry.get("covers") else 0)
+                        )
+                        if score > best_score:
+                            best_score = score
+                            best_entry = entry
+                    if best_entry:
+                        book_data = best_entry
+                        if not cover_id and best_entry.get("covers"):
+                            cover_id = best_entry["covers"][0]
 
         if not book_data and not work_data:
             return result
@@ -121,16 +160,18 @@ class OpenLibraryProvider(BaseProvider):
 
         # Page count & Publication Date & Publisher
         page_count = book_data.get("number_of_pages")
-        publish_date = book_data.get("publish_date") or work_data.get("first_publish_date") or ""
+        publish_date = book_data.get("publish_date") or work_data.get("first_publish_date") or fallback_year or ""
         publishers = book_data.get("publishers") or []
         publisher_str = ", ".join(publishers) if publishers else ""
+        isbn_list = book_data.get("isbn_13") or book_data.get("isbn_10") or []
+        resolved_isbn = clean_isbn if is_isbn else (str(isbn_list[0]) if isbn_list else None)
 
-        # Cover image
+        # Cover image (?default=false ensures missing covers return 404 instead of 1x1 blank GIF)
         cover_url = None
         if cover_id and cover_id > 0:
-            cover_url = f"{OPENLIBRARY_COVERS_URL}/id/{cover_id}-L.jpg"
+            cover_url = f"{OPENLIBRARY_COVERS_URL}/id/{cover_id}-L.jpg?default=false"
         elif is_isbn:
-            cover_url = f"{OPENLIBRARY_COVERS_URL}/isbn/{clean_isbn}-L.jpg"
+            cover_url = f"{OPENLIBRARY_COVERS_URL}/isbn/{clean_isbn}-L.jpg?default=false"
 
         # Subjects / Genres
         subjects = work_data.get("subjects") or []
@@ -177,7 +218,7 @@ class OpenLibraryProvider(BaseProvider):
         f["publisher"] = FieldResult(name="publisher", value=publisher_str, source=self.name)
         f["cover"] = FieldResult(name="cover", value=cover_url, source=self.name)
         f["genre"] = FieldResult(name="genre", value=subjects_str, source=self.name)
-        f["isbn"] = FieldResult(name="isbn", value=clean_isbn if is_isbn else None, source=self.name)
+        f["isbn"] = FieldResult(name="isbn", value=resolved_isbn, source=self.name)
         f["actions"] = FieldResult(name="actions", value=actions, source=self.name)
         f["similar"] = FieldResult(name="similar", value=similar_items, source=self.name)
 

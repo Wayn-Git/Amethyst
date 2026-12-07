@@ -142,10 +142,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   useLayoutEffect(() => {
     const el = mainScrollRef.current
-    if (!el) return
+    if (!el || el.scrollTop === 0) return
     el.scrollTop = 0
     const raf = requestAnimationFrame(() => {
-      if (mainScrollRef.current) {
+      if (mainScrollRef.current && mainScrollRef.current.scrollTop !== 0) {
         mainScrollRef.current.scrollTop = 0
       }
     })
@@ -671,54 +671,64 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         </button>
       </div>
 
-      {/* Sheets & Dialogs */}
-      <ItemActionSheet
-        isOpen={actionMenuOpen}
-        item={item}
-        onClose={() => setActionMenuOpen(false)}
-        onShare={handleShare}
-        onAddToCollection={() => setCollectionSheetOpen(true)}
-        onToggleFavorite={handleToggleFavorite}
-        onRemind={() => setReminderOpen(true)}
-        onReEnrich={handleReEnrich}
-        onOpenOriginal={() => handleOpenLink(item.url)}
-        onOpenDrive={() => {
-          const driveUrl =
-            item.drive_web_url ||
-            (item.drive_file_id ? `https://drive.google.com/file/d/${item.drive_file_id}/view` : null)
-          if (driveUrl) handleOpenLink(driveUrl)
-        }}
-        onDelete={() => setDeleteModalOpen(true)}
-      />
+      {/* Sheets & Dialogs (mount only when open to keep post-click mount fast) */}
+      {actionMenuOpen && (
+        <ItemActionSheet
+          isOpen={actionMenuOpen}
+          item={item}
+          onClose={() => setActionMenuOpen(false)}
+          onShare={handleShare}
+          onAddToCollection={() => setCollectionSheetOpen(true)}
+          onToggleFavorite={handleToggleFavorite}
+          onRemind={() => setReminderOpen(true)}
+          onReEnrich={handleReEnrich}
+          onOpenOriginal={() => handleOpenLink(item.url)}
+          onOpenDrive={() => {
+            const driveUrl =
+              item.drive_web_url ||
+              (item.drive_file_id ? `https://drive.google.com/file/d/${item.drive_file_id}/view` : null)
+            if (driveUrl) handleOpenLink(driveUrl)
+          }}
+          onDelete={() => setDeleteModalOpen(true)}
+        />
+      )}
 
-      <ConfirmDeleteModal
-        isOpen={deleteModalOpen}
-        title="Delete this save?"
-        itemName={item.title}
-        onConfirm={handleDelete}
-        onCancel={() => setDeleteModalOpen(false)}
-      />
+      {deleteModalOpen && (
+        <ConfirmDeleteModal
+          isOpen={deleteModalOpen}
+          title="Delete this save?"
+          itemName={item.title}
+          onConfirm={handleDelete}
+          onCancel={() => setDeleteModalOpen(false)}
+        />
+      )}
 
-      <AddToCollectionSheet
-        open={collectionSheetOpen}
-        item={item}
-        onClose={() => setCollectionSheetOpen(false)}
-        showToast={showToast}
-      />
+      {collectionSheetOpen && (
+        <AddToCollectionSheet
+          open={collectionSheetOpen}
+          item={item}
+          onClose={() => setCollectionSheetOpen(false)}
+          showToast={showToast}
+        />
+      )}
 
-      <RecipeReminderSheet
-        open={reminderOpen}
-        item={item}
-        onClose={() => setReminderOpen(false)}
-        onSaved={handleUpdate}
-        showToast={showToast}
-      />
+      {reminderOpen && (
+        <RecipeReminderSheet
+          open={reminderOpen}
+          item={item}
+          onClose={() => setReminderOpen(false)}
+          onSaved={handleUpdate}
+          showToast={showToast}
+        />
+      )}
 
-      <SavingToast
-        visible={toast.visible}
-        status={toast.status}
-        message={toast.message}
-      />
+      {toast.visible && (
+        <SavingToast
+          visible={toast.visible}
+          status={toast.status}
+          message={toast.message}
+        />
+      )}
     </div>
   )
 }

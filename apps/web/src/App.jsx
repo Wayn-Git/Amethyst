@@ -68,20 +68,32 @@ import { AnimatePresence, motion } from 'framer-motion'
    EventSource reconnects on its own, which is the whole of "reconnect cleanly"
    here: the daemon restarting, or this page outliving it, needs no code. */
 function useDaemonSummon(onPairingRequest) {
-  const { setOverlay } = useApp()
+  const { setOverlay, openChatWithPrompt } = useApp()
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    let stripped = false
     if (params.get('cmd') === 'palette') {
       setOverlay('palette')
       // Strip it: a reload is not a second summons, and the address belongs to
       // the view rather than to how it was opened.
       params.delete('cmd')
+      stripped = true
+    }
+    const promptText = params.get('prompt')
+    if (params.has('prompt')) {
+      params.delete('prompt')
+      stripped = true
+    }
+    if (stripped) {
       const query = params.toString()
       window.history.replaceState(
         {}, '',
         window.location.pathname + (query ? `?${query}` : '') + window.location.hash,
       )
+    }
+    if (promptText && promptText.trim()) {
+      openChatWithPrompt(promptText)
     }
 
     const origin = getApiOrigin() || API_ORIGIN
@@ -134,7 +146,7 @@ function useDaemonSummon(onPairingRequest) {
       window.removeEventListener('DOMContentLoaded', connect)
       if (stream) stream.close()
     }
-  }, [setOverlay, onPairingRequest])
+  }, [setOverlay, openChatWithPrompt, onPairingRequest])
 
 }
 
@@ -250,12 +262,113 @@ function useUnhandledRejections() {
 function WorkbenchBar() {
   const {
     setOverlay, view, setView, compact, railOpen, toggleRail,
-    panel, togglePanel, userProfile, autoHideTopBar, workspace,
+    panel, togglePanel, autoHideTopBar,
+    conversations, activeId, newChat, refreshConvs, renameConversation, deleteConversation, toast,
   } = useApp()
+
+  const [chatMenuOpen, setChatMenuOpen] = useState(false)
+  const [isRenamingTitle, setIsRenamingTitle] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
+  const chatMenuRef = useRef(null)
+  const renameInputRef = useRef(null)
+
+  const activeConv = useMemo(
+    () => (Array.isArray(conversations) ? conversations.find((c) => c.id === activeId) : null),
+    [conversations, activeId],
+  )
+
+  useEffect(() => {
+    setChatMenuOpen(false)
+    setIsRenamingTitle(false)
+  }, [activeId, view])
+
+  useEffect(() => {
+    if (isRenamingTitle) {
+      setTimeout(() => {
+        renameInputRef.current?.focus()
+        renameInputRef.current?.select()
+      }, 0)
+    }
+  }, [isRenamingTitle])
+
+  const handleTogglePin = useCallback(async () => {
+    if (!activeConv?.id) return
+    setChatMenuOpen(false)
+    try {
+      await api.pinConversation(activeConv.id, !activeConv.pinned)
+      await refreshConvs()
+      toast(activeConv.pinned ? 'Unpinned conversation' : 'Pinned conversation', 'ok')
+    } catch (err) {
+      toast(err.message || 'Failed to update pin', 'bad')
+    }
+  }, [activeConv, refreshConvs, toast])
+
+  const handleArchive = useCallback(async () => {
+    if (!activeConv?.id) return
+    setChatMenuOpen(false)
+    try {
+      await api.deleteConversation(activeConv.id, true)
+      await refreshConvs()
+      newChat()
+      toast('Conversation archived', 'ok')
+    } catch (err) {
+      toast(err.message || 'Failed to archive conversation', 'bad')
+    }
+  }, [activeConv?.id, newChat, refreshConvs, toast])
+
+  const handleDelete = useCallback(async () => {
+    if (!activeConv?.id) return
+    setChatMenuOpen(false)
+    await deleteConversation(activeConv.id)
+  }, [activeConv?.id, deleteConversation])
+
+  const startRename = useCallback(() => {
+    if (!activeConv?.id) return
+    setChatMenuOpen(false)
+    setRenameDraft(activeConv.title || '')
+    setIsRenamingTitle(true)
+  }, [activeConv])
+
+  const commitRename = useCallback(async () => {
+    setIsRenamingTitle(false)
+    if (!activeConv?.id) return
+    const next = renameDraft.trim()
+    if (next && next !== activeConv.title) {
+      await renameConversation(activeConv.id, next)
+    }
+  }, [activeConv?.id, activeConv?.title, renameConversation, renameDraft])
+
+  useEffect(() => {
+    if (!chatMenuOpen) return
+    const onDown = (e) => {
+      if (chatMenuRef.current && !chatMenuRef.current.contains(e.target)) {
+        setChatMenuOpen(false)
+      }
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setChatMenuOpen(false)
+        return
+      }
+      if (isTyping(e)) return
+      const k = e.key.toLowerCase()
+      if (k === 'p') { e.preventDefault(); handleTogglePin() }
+      else if (k === 'r') { e.preventDefault(); startRename() }
+      else if (k === 'a') { e.preventDefault(); handleArchive() }
+      else if (k === 'd') { e.preventDefault(); handleDelete() }
+    }
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [chatMenuOpen, handleArchive, handleDelete, handleTogglePin, startRename])
 
   if (view === 'today') return null
 
   const isCode = view === 'code'
+  const isChat = view === 'chat'
 
   return (
     <>
@@ -276,6 +389,89 @@ function WorkbenchBar() {
             </div>
           )}
 
+          {/* Agent / Chat Conversation Title & Actions Menu */}
+          {isChat && (
+            <div className="wb-chat-menu-wrap" ref={chatMenuRef}>
+              {isRenamingTitle ? (
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  className="wb-chat-rename-input"
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={commitRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitRename()
+                    else if (e.key === 'Escape') setIsRenamingTitle(false)
+                  }}
+                  aria-label="Rename conversation"
+                />
+              ) : (
+                <div className="wb-chat-title-group">
+                  <button
+                    type="button"
+                    className="wb-chat-title-name"
+                    onClick={() => (activeConv ? startRename() : newChat())}
+                    title={activeConv ? 'Click to rename conversation' : 'New chat'}
+                  >
+                    <span className="wb-chat-title-text">
+                      {activeConv?.title || 'New chat'}
+                    </span>
+                  </button>
+                  {activeConv && (
+                    <button
+                      type="button"
+                      className={`wb-chat-menu-trigger${chatMenuOpen ? ' is-open' : ''}`}
+                      onClick={() => setChatMenuOpen((v) => !v)}
+                      aria-haspopup="menu"
+                      aria-expanded={chatMenuOpen}
+                      aria-label="Conversation options"
+                      title="Conversation options"
+                    >
+                      <Icon name="down" size={12} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {chatMenuOpen && activeConv && (
+                <div className="wb-chat-menu" role="menu">
+                  <button type="button" className="wb-chat-menu-item" onClick={handleTogglePin} role="menuitem">
+                    <Icon name="pin" size={14} />
+                    <span>{activeConv.pinned ? 'Unpin' : 'Pin'}</span>
+                    <kbd className="wb-chat-menu-kbd">P</kbd>
+                  </button>
+                  <button type="button" className="wb-chat-menu-item" onClick={startRename} role="menuitem">
+                    <Icon name="edit" size={14} />
+                    <span>Rename</span>
+                    <kbd className="wb-chat-menu-kbd">R</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-chat-menu-item"
+                    onClick={() => { setChatMenuOpen(false); newChat() }}
+                    role="menuitem"
+                  >
+                    <Icon name="plus" size={14} />
+                    <span>New chat</span>
+                    <kbd className="wb-chat-menu-kbd">{MOD_LABEL}+⇧+O</kbd>
+                  </button>
+                  <div className="wb-chat-menu-sep" />
+                  <button type="button" className="wb-chat-menu-item" onClick={handleArchive} role="menuitem">
+                    <Icon name="tray" size={14} />
+                    <span>Archive</span>
+                    <kbd className="wb-chat-menu-kbd">A</kbd>
+                  </button>
+                  <button type="button" className="wb-chat-menu-item wb-chat-menu-item--danger" onClick={handleDelete} role="menuitem">
+                    <Icon name="trash" size={14} />
+                    <span>Delete</span>
+                    <kbd className="wb-chat-menu-kbd">D</kbd>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Coding Agents Breadcrumb (only when in Code view) */}
           {isCode && (
             <div className="wb-code-breadcrumb">
@@ -289,7 +485,7 @@ function WorkbenchBar() {
           )}
         </div>
 
-        {/* Center: Apple-style Refined Search Bar */}
+        {/* Center: Search / Command Palette */}
         <div className="wb-bar-center">
           <HouseButton
             type="button"

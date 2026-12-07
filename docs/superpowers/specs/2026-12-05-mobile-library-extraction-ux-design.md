@@ -148,3 +148,4 @@ Shared URL (X / Reddit / Web)
 3. **Visual & Interactive Verification:**
    - Follow **Stageshow** framing/hierarchy craft rules for the expanded Place map sheet, unlocated map hero, and `Saved from` cards (restrained copy, clean glass controls, zero clipped controls at 390px mobile width).
    - Verify mobile bundle build (`cd frontend && npm run build` / `apps/web` build check) and inspect live mobile Library views.
+

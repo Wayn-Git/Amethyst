@@ -13,16 +13,8 @@ import './composer/Composer.css'
 
 const THEME_OPTIONS = [
   { id: 'system', label: 'System' },
-  { id: 'graphite', label: 'Graphite (Dark)' },
-  { id: 'nocturne', label: 'Nocturne (OLED)' },
-  { id: 'apple', label: 'Apple (Light)' },
-  { id: 'anthropic', label: 'Anthropic (Warm)' },
-  { id: 'cohere', label: 'Cohere' },
-  { id: 'sunshine', label: 'Sunshine' },
-  { id: 'stripe', label: 'Stripe' },
-  { id: 'ink', label: 'Ink' },
-  { id: 'paper', label: 'Paper' },
-  { id: 'sand', label: 'Sand' },
+  { id: 'dark', label: 'Dark' },
+  { id: 'light', label: 'Light' },
 ]
 
 const WORKFLOW_PLUGINS = [

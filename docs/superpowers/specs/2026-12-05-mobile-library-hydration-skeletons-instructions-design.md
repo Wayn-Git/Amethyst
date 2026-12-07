@@ -120,3 +120,4 @@ Real-device testing on Android (`10BD6N042K000F3`) surfaced four remaining usabi
    - `ProductScreen.jsx`, `VideoDetailScreen.jsx`, `PostArticleScreen.jsx`: `RealLinkIcon` store icons in `Where to buy`, greyed skeletons on `isEnriching`, and full re-enrich across all platforms.
 3. **Android Deploy Verification:**
    - `npm run build && npx cap sync android`, JDK 21 `./gradlew assembleDebug`, and `adb install -r` verification on connected device.
+

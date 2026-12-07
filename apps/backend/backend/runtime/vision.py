@@ -20,9 +20,9 @@ KNOWN_VISION_MODELS: dict[str, list[str]] = {
         "microsoft/phi-3-vision-128k-instruct",
     ],
     "google": [
-        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
         "gemini-flash-latest",
-        "gemini-2.0-flash",
     ],
     "mistral": [
         "mistral-ocr-latest",
@@ -87,12 +87,22 @@ def get_vision_candidates() -> list[tuple[str, str | None]]:
     return candidates
 
 
+def _detect_media_type(img_bytes: bytes) -> str:
+    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(img_bytes) >= 12 and img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if img_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    return "image/jpeg"
+
+
 async def _extract_single_image(resolved: Any, img_bytes: bytes, prompt: str) -> str | None:
     content = [
         {"type": "text", "text": prompt},
         {
             "type": "image",
-            "media_type": "image/jpeg",
+            "media_type": _detect_media_type(img_bytes),
             "data": base64.b64encode(img_bytes).decode("utf-8"),
         },
     ]
@@ -101,11 +111,36 @@ async def _extract_single_image(resolved: Any, img_bytes: bytes, prompt: str) ->
     return res.text.strip() if res.text and res.text.strip() else None
 
 
+async def _extract_batch(resolved: Any, indexed_images: list[tuple[int, bytes]], prompt: str) -> str | None:
+    content: list[dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": (
+                f"{prompt}\n\n"
+                "Below are multiple slides/frames in order. Output a clearly labeled section "
+                "for EACH slide/frame (`Slide/Frame N:`) preserving every readable title, item name, author, and detail."
+            ),
+        }
+    ]
+    for idx, img_bytes in indexed_images:
+        content.append({"type": "text", "text": f"Slide/Frame {idx + 1}:"})
+        content.append(
+            {
+                "type": "image",
+                "media_type": _detect_media_type(img_bytes),
+                "data": base64.b64encode(img_bytes).decode("utf-8"),
+            }
+        )
+    res = await resolved.client.complete([{"role": "user", "content": content}])
+    return res.text.strip() if res.text and res.text.strip() else None
+
+
 async def extract_visual_text(
     images: list[bytes],
     prompt: str = (
         "Extract all readable text, titles, headings, tool/product names, component libraries, "
-        "UI kits, website names, URLs/domains, taglines, and key features shown on this slide or frame. "
+        "UI kits, website names, URLs/domains, taglines, and visual scene details shown on this slide or frame. "
+        "ALWAYS respond in English unless the visible on-screen text is clearly written in another language. "
         "Be concise, factual, and include all named tools and links."
     ),
 ) -> str | None:
@@ -118,11 +153,11 @@ async def extract_visual_text(
         log.warning("no vision-capable models configured")
         return None
 
-    # Cap to max 10 images to prevent excessive resource usage
+    # Cap to max 20 images to preserve full Instagram carousels while bounding size
     sampled_images = (
-        images[:10]
-        if len(images) <= 10
-        else [images[int(i * (len(images) - 1) / 9)] for i in range(10)]
+        images[:20]
+        if len(images) <= 20
+        else [images[int(i * (len(images) - 1) / 19)] for i in range(20)]
     )
 
     for provider, model in candidates:
@@ -144,17 +179,41 @@ async def extract_visual_text(
                 log.debug("single image vision failed for %s/%s: %s", provider, model, exc)
                 continue
 
-        # If multiple images: process per-image in parallel with concurrency limit
+        # If multiple images: send in small multi-image batches first to conserve RPM,
+        # falling back to paced per-image extraction only if needed.
         try:
-            sem = asyncio.Semaphore(4)
+            batch_chunks: list[str] = []
+            batch_size = 6
+            for start in range(0, len(sampled_images), batch_size):
+                chunk = [(i, sampled_images[i]) for i in range(start, min(start + batch_size, len(sampled_images)))]
+                if start > 0:
+                    await asyncio.sleep(1.5)
+                out = await _extract_batch(resolved, chunk, prompt)
+                if out:
+                    batch_chunks.append(out)
+            if batch_chunks:
+                return "\n\n".join(batch_chunks)
+        except Exception as exc:
+            log.debug("batched multi-image vision failed for %s/%s: %s", provider, model, exc)
+
+        try:
+            sem = asyncio.Semaphore(2)
 
             async def sem_extract(img, idx):
                 async with sem:
-                    return await _extract_single_image(
-                        resolved,
-                        img,
-                        f"Slide/Frame {idx + 1}:\n{prompt}",
-                    )
+                    try:
+                        return await _extract_single_image(
+                            resolved,
+                            img,
+                            f"Slide/Frame {idx + 1}:\n{prompt}",
+                        )
+                    except Exception:
+                        await asyncio.sleep(2.5)
+                        return await _extract_single_image(
+                            resolved,
+                            img,
+                            f"Slide/Frame {idx + 1}:\n{prompt}",
+                        )
 
             tasks = [sem_extract(img, i) for i, img in enumerate(sampled_images)]
             results = await asyncio.gather(*tasks, return_exceptions=True)

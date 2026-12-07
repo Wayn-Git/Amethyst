@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useEffect, useCallback } from 'react'
+import { memo, useMemo, useState, useRef, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ListRowCard, SectionLabel, Skeleton, getCardDescription } from '../libraryUi.jsx'
 import { LibraryThumbnail } from '../../thumbnailLoader.jsx'
@@ -32,7 +32,7 @@ const JUMP_COLORS = {
 /* Page 16: Empty Library state matching empty_library.html */
 export function EmptyLibraryState({ onSaveFirst }) {
   return (
-    <div style={{ padding: '0 16px 40px', boxSizing: 'border-box' }}>
+    <div style={{ padding: '0 0 40px', boxSizing: 'border-box' }}>
       {/* Visual illustration stack */}
       <div style={{ position: 'relative', width: 200, height: 150, margin: '34px auto 0' }}>
         <div
@@ -194,7 +194,7 @@ export function EmptyLibraryState({ onSaveFirst }) {
 }
 
 /* Jump back in colored card matching Main.dc.html */
-export function JumpBackInCard({ item, onClick }) {
+export const JumpBackInCard = memo(function JumpBackInCard({ item, onClick }) {
   const kind = canonicalKind(item.kind)
   const meta = KIND_META[kind] || KIND_META.recipe
   const bg = JUMP_COLORS[kind] || JUMP_COLORS.default
@@ -243,8 +243,6 @@ export function JumpBackInCard({ item, onClick }) {
         boxShadow: 'none',
         scrollSnapAlign: 'start',
         touchAction: 'pan-x pan-y',
-        willChange: 'transform',
-        transform: 'translateZ(0)',
       }}
     >
       {/* Background Media Thumbnail with screen blend + top mask so bottom stays clean */}
@@ -293,8 +291,6 @@ export function JumpBackInCard({ item, onClick }) {
             padding: '0 14px',
             borderRadius: 15,
             background: 'rgba(255,255,255,.24)',
-            backdropFilter: 'blur(10px)',
-            WebkitBackdropFilter: 'blur(10px)',
             boxShadow: 'inset 0 1px 0 rgba(255,255,255,.3)',
             fontSize: 13.5,
             fontWeight: 700,
@@ -309,7 +305,7 @@ export function JumpBackInCard({ item, onClick }) {
       </div>
     </div>
   )
-}
+})
 
 export default function LibraryListView({
   items = [],
@@ -317,7 +313,11 @@ export default function LibraryListView({
   jumpItems = [],
   loading = false,
   activeFilter = 'all',
+  statusFilter = 'all',
   onFilterChange,
+  onStatusFilterChange,
+  onSeeAllInProgress,
+  onResetFilters,
   onRefresh,
   selectMode = false,
   selectedIds = new Set(),
@@ -514,7 +514,7 @@ export default function LibraryListView({
 
   if (loading && items.length === 0) {
     return (
-      <div style={{ padding: '8px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ padding: '8px 0', display: 'flex', flexDirection: 'column', gap: 14 }}>
         <Skeleton height={40} radius={20} />
         <Skeleton height={88} radius={22} />
         <Skeleton height={88} radius={22} />
@@ -568,35 +568,63 @@ export default function LibraryListView({
 
       {/* Empty State when no items exist */}
       {items.length === 0 && !loading && (
-        activeFilter !== 'all' ? (
-          <div style={{ textAlign: 'center', padding: '40px 16px' }}>
-            <div style={{ fontSize: 40, marginBottom: 12 }}>🔍</div>
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: INK }}>No {activeFilter}s found</h3>
-            <p style={{ margin: '8px 0 16px', fontSize: 14, color: MUTED }}>You haven't saved any {activeFilter}s yet.</p>
-            <button
-              type="button"
-              onClick={() => onFilterChange?.('all')}
-              style={{
-                padding: '8px 18px',
-                borderRadius: 14,
-                border: 0,
-                background: BLUE,
-                color: '#FFFFFF',
-                fontSize: 14,
-                fontWeight: 650,
-                cursor: 'pointer',
-              }}
-            >
-              Show all saves
-            </button>
-          </div>
-        ) : (
+        activeFilter !== 'all' || statusFilter !== 'all' ? (() => {
+          const kindLabel = KIND_META[activeFilter]?.plural || (activeFilter !== 'all' ? `${activeFilter} saves` : '')
+          const statusTitleMap = {
+            in_progress: 'Nothing in progress yet',
+            planned: 'Nothing planned yet',
+            favorites: 'No favorites yet',
+            unopened: 'Everything has been opened',
+            wishlist: 'Nothing on your wishlist yet',
+            want_to_go: 'No saved places to visit yet',
+            completed: 'Nothing completed yet',
+            visited: 'No visited places yet',
+          }
+          const heading = activeFilter !== 'all'
+            ? `No ${kindLabel.toLowerCase()} saved yet`
+            : (statusTitleMap[statusFilter] || 'No matching saves')
+          const subtitle = activeFilter !== 'all'
+            ? `Saves tagged or detected as ${kindLabel.toLowerCase()} will appear here.`
+            : statusFilter === 'in_progress'
+            ? 'Items you start watching, reading, or cooking will show up here so you can jump back in.'
+            : 'Try clearing this filter to view all of your saved items.'
+          return (
+            <div style={{ textAlign: 'center', padding: '44px 16px' }}>
+              <div style={{ fontSize: 38, marginBottom: 12 }}>🔍</div>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: INK }}>{heading}</h3>
+              <p style={{ margin: '8px auto 18px', fontSize: 14, lineHeight: '20px', color: MUTED, maxWidth: 280 }}>{subtitle}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onResetFilters) {
+                    onResetFilters()
+                  } else {
+                    onFilterChange?.('all')
+                    onStatusFilterChange?.('all')
+                  }
+                }}
+                style={{
+                  padding: '10px 20px',
+                  borderRadius: 14,
+                  border: 0,
+                  background: BLUE,
+                  color: '#FFFFFF',
+                  fontSize: 14,
+                  fontWeight: 650,
+                  cursor: 'pointer',
+                }}
+              >
+                Show all saves
+              </button>
+            </div>
+          )
+        })() : (
           <EmptyLibraryState onSaveFirst={handleCreate} />
         )
       )}
 
       {/* Section: Jump back in matching Main.dc.html - full bleed across phone screen */}
-      {items.length > 0 && realResume && realResume.length > 0 && (
+      {items.length > 0 && realResume && realResume.length > 0 && statusFilter !== 'in_progress' && (
         <div style={{ margin: '0 -16px 14px', width: 'calc(100% + 32px)', boxSizing: 'border-box' }}>
           <div
             style={{
@@ -621,7 +649,13 @@ export default function LibraryListView({
             </h2>
             <button
               type="button"
-              onClick={() => onFilterChange?.('in_progress')}
+              onClick={() => {
+                if (onSeeAllInProgress) {
+                  onSeeAllInProgress()
+                } else {
+                  onStatusFilterChange?.('in_progress')
+                }
+              }}
               style={{
                 height: 36,
                 padding: 0,
@@ -675,7 +709,6 @@ export default function LibraryListView({
                     borderRadius: 4,
                     background: i === activeJumpIndex ? INK : '#C7C7CC',
                     transition: 'width 0.25s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s ease',
-                    willChange: 'width, background-color',
                   }}
                 />
               ))}
@@ -742,9 +775,7 @@ export default function LibraryListView({
               padding: '10px 24px',
               borderRadius: 20,
               border: '1px solid rgba(118, 118, 128, 0.2)',
-              background: 'rgba(255, 255, 255, 0.75)',
-              backdropFilter: 'blur(10px)',
-              WebkitBackdropFilter: 'blur(10px)',
+              background: 'rgba(255, 255, 255, 0.92)',
               color: INK,
               fontSize: 14,
               fontWeight: 650,

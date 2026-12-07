@@ -122,28 +122,89 @@ export function formatGroupDate(dateStr) {
   }
 }
 
-/** Groups an array of library items by chronological date while preserving the current sort order */
-export function groupItemsByDate(items) {
+function extractCanonicalDateKey(item) {
+  const raw = item?.consumed_on || item?.saved_at || item?.created_at || ''
+  if (!raw) return 'undated'
+  const str = String(raw).trim()
+  const match = str.match(/^(\d{4}-\d{2}-\d{2})/)
+  if (match) return match[1]
+  const parsed = new Date(str)
+  if (isNaN(parsed.getTime())) return 'undated'
+  const y = parsed.getFullYear()
+  const m = String(parsed.getMonth() + 1).padStart(2, '0')
+  const d = String(parsed.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function getItemSortTimestamp(item) {
+  const raw = item?.saved_at || item?.created_at || item?.consumed_at || item?.consumed_on || ''
+  if (!raw) return 0
+  const parsed = new Date(raw)
+  return isNaN(parsed.getTime()) ? 0 : parsed.getTime()
+}
+
+/**
+ * Groups library items by calendar date without creating duplicate date sections.
+ * Pinned items stay in a dedicated top group so older pinned items do not scramble
+ * chronological date headings.
+ */
+export function groupItemsByDate(items, order = 'desc') {
   if (!items || !items.length) return []
 
-  const groups = []
-  let currentGroup = null
+  const pinnedItems = []
+  const byDate = new Map()
 
   for (const item of items) {
-    const rawDate = item.consumed_on || (item.created_at ? item.created_at.slice(0, 10) : '')
-    const key = rawDate || 'undated'
-
-    if (!currentGroup || currentGroup.dateKey !== key) {
-      currentGroup = {
+    if (item?.is_pinned) {
+      pinnedItems.push(item)
+      continue
+    }
+    const key = extractCanonicalDateKey(item)
+    let bucket = byDate.get(key)
+    if (!bucket) {
+      bucket = {
         dateKey: key,
-        heading: formatGroupDate(rawDate),
-        items: [item],
+        heading: key === 'undated' ? 'Earlier' : formatGroupDate(key),
+        items: [],
       }
-      groups.push(currentGroup)
-    } else {
-      currentGroup.items.push(item)
+      byDate.set(key, bucket)
+    }
+    bucket.items.push(item)
+  }
+
+  let dateGroups = Array.from(byDate.values())
+  const normOrder = String(order || 'desc').toLowerCase()
+  const isChrono = normOrder === 'desc' || normOrder === 'newest' || normOrder === 'asc' || normOrder === 'oldest'
+
+  if (isChrono) {
+    const asc = normOrder === 'asc' || normOrder === 'oldest'
+    dateGroups.sort((a, b) => {
+      if (a.dateKey === 'undated' && b.dateKey === 'undated') return 0
+      if (a.dateKey === 'undated') return 1
+      if (b.dateKey === 'undated') return -1
+      return asc ? a.dateKey.localeCompare(b.dateKey) : b.dateKey.localeCompare(a.dateKey)
+    })
+
+    for (const group of dateGroups) {
+      group.items.sort((a, b) => {
+        const ta = getItemSortTimestamp(a)
+        const tb = getItemSortTimestamp(b)
+        if (ta !== tb) return asc ? ta - tb : tb - ta
+        return asc ? (a.id || 0) - (b.id || 0) : (b.id || 0) - (a.id || 0)
+      })
     }
   }
 
-  return groups
+  if (pinnedItems.length > 0) {
+    return [
+      {
+        dateKey: 'pinned',
+        heading: 'Pinned',
+        items: pinnedItems,
+      },
+      ...dateGroups,
+    ]
+  }
+
+  return dateGroups
 }

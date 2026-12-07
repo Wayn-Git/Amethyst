@@ -39,10 +39,7 @@
 }
 
 :root[data-theme-mode='dark'],
-:root[data-theme='graphite'],
-:root[data-theme='ink'],
-:root[data-theme='nocturne'],
-:root[data-theme='nvidia'],
+:root[data-theme='dark'],
 .dark,
 .dark-mode,
 :root:not([data-theme-mode='light']) {
@@ -191,10 +188,7 @@ body.spotlight-only-mode #root {
 }
 
 :root:not([data-glass='full'])[data-theme-mode='dark'] .palette.damon-spotlight,
-:root:not([data-glass='full'])[data-theme='graphite'] .palette.damon-spotlight,
-:root:not([data-glass='full'])[data-theme='ink'] .palette.damon-spotlight,
-:root:not([data-glass='full'])[data-theme='nocturne'] .palette.damon-spotlight,
-:root:not([data-glass='full'])[data-theme='nvidia'] .palette.damon-spotlight,
+:root:not([data-glass='full'])[data-theme='dark'] .palette.damon-spotlight,
 .dark:not([data-glass='full']) .palette.damon-spotlight,
 .dark-mode:not([data-glass='full']) .palette.damon-spotlight {
   background: rgba(20, 21, 26, 0.94) !important;
@@ -205,8 +199,7 @@ body.spotlight-only-mode #root {
 }
 
 :root:not([data-glass='full'])[data-theme-mode='light'] .palette.damon-spotlight,
-:root:not([data-glass='full'])[data-theme='paper'] .palette.damon-spotlight,
-:root:not([data-glass='full'])[data-theme='sand'] .palette.damon-spotlight {
+:root:not([data-glass='full'])[data-theme='light'] .palette.damon-spotlight {
   background: rgba(255, 255, 255, 0.96) !important;
   border: 1px solid rgba(0, 0, 0, 0.1) !important;
   box-shadow:

@@ -103,20 +103,9 @@ class GoogleDriveBridge:
         except Exception as exc:
             log.debug("MCP tool invocation skipped for %s: %s", action, exc)
 
-        # 2. Direct Composio SDK execution
+        # 2. Direct Composio execution (supports project, user, and consumer keys)
         try:
-            client = composio_service._get_client()
-            uid = composio_service._get_stable_user_id()
-
-            def _run():
-                return client.tools.execute(
-                    slug=action,
-                    arguments=params,
-                    user_id=uid,
-                    dangerously_skip_version_check=True,
-                )
-
-            res = await asyncio.to_thread(_run)
+            res = await composio_service.execute_tool(action, params)
             if isinstance(res, dict):
                 if res.get("error"):
                     raise StorageError(f"Google Drive action {action} failed: {res['error']}")
@@ -125,7 +114,7 @@ class GoogleDriveBridge:
         except Exception as exc:
             if isinstance(exc, (StorageError, StorageUnavailableError)):
                 raise
-            log.exception("Composio SDK execute failed for action %s: %s", action, exc)
+            log.exception("Composio execute failed for action %s: %s", action, exc)
             raise StorageError(f"Google Drive action {action} failed: {exc}") from exc
 
     async def ensure_root_folder(self, root_name_or_id: str) -> str:
@@ -370,24 +359,50 @@ class GoogleDriveBridge:
     async def list_files_in_folder(self, folder_id: str) -> list[dict[str, Any]]:
         """List all files strictly inside folder_id with full pagination support."""
         query = f"'{folder_id}' in parents and trashed = false"
+        fields = "files(id,name,mimeType,size,md5Checksum,parents,createdTime,modifiedTime),nextPageToken"
         all_files: list[dict[str, Any]] = []
-        page_token = None
-        max_pages = 50
+        seen_ids: set[str] = set()
+        page_token: str | None = None
+        page_size = 20
+        max_pages = 250
 
         try:
             for _ in range(max_pages):
-                params: dict[str, Any] = {"q": query, "pageSize": 500}
+                params: dict[str, Any] = {
+                    "q": query,
+                    "pageSize": page_size,
+                    "fields": fields,
+                }
                 if page_token:
-                    params["nextPageToken"] = page_token
+                    params["pageToken"] = page_token
                 res = await self._execute("GOOGLEDRIVE_FIND_FILE", params)
                 if not isinstance(res, dict):
                     break
+
+                # Composio offloads large responses (>~15KB) into results/remote_file_info
+                # and omits top-level "files". Retry with a smaller pageSize when hit.
+                if "files" not in res and "results" in res and page_size > 5:
+                    page_size = max(5, page_size // 2)
+                    continue
+
                 files = res.get("files", [])
-                if isinstance(files, list):
-                    all_files.extend(files)
-                page_token = res.get("nextPageToken")
-                if not page_token:
+                if not isinstance(files, list) or not files:
                     break
+
+                new_count = 0
+                for item in files:
+                    fid = item.get("id") if isinstance(item, dict) else None
+                    if fid:
+                        if fid in seen_ids:
+                            continue
+                        seen_ids.add(fid)
+                    all_files.append(item)
+                    new_count += 1
+
+                next_token = res.get("nextPageToken")
+                if not next_token or next_token == page_token or new_count == 0:
+                    break
+                page_token = next_token
             return all_files
         except Exception as exc:
             log.warning("Could not list files in folder %s: %s", folder_id, exc)

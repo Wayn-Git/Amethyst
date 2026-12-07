@@ -59,7 +59,7 @@ function getThemeTransitionCSS() {
   `
 }
 
-const DARK_THEMES = ['graphite', 'ink', 'nocturne', 'nvidia']
+const DARK_THEMES = ['dark']
 
 export function useSkiperThemeToggle({ theme, setTheme }) {
   const isDark = theme === 'system'
@@ -78,7 +78,7 @@ export function useSkiperThemeToggle({ theme, setTheme }) {
   }, [])
 
   const toggleTheme = useCallback(() => {
-    const nextTheme = isDark ? 'paper' : 'graphite'
+    const nextTheme = isDark ? 'light' : 'dark'
     ensureStyles()
 
     if (typeof document !== 'undefined' && document.startViewTransition) {

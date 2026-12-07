@@ -5,15 +5,9 @@ import { useApp } from '../../store.jsx'
 import { api } from '../../api.js'
 
 const THEMES = [
-  { id: 'system', label: 'System', bg: '#d9d9de', dark: false },
-  { id: 'graphite', label: 'Graphite', bg: '#2c2c2e', dark: true },
-  { id: 'ink', label: 'Ink', bg: '#050505', dark: true },
-  { id: 'nocturne', label: 'Nocturne', bg: '#1a1b3a', dark: true },
-  { id: 'nvidia', label: 'NVIDIA', bg: '#14210f', dark: true },
-  { id: 'paper', label: 'Paper', bg: '#fafaf7', dark: false },
-  { id: 'sand', label: 'Sand', bg: '#efe6d6', dark: false },
-  { id: 'claude', label: 'Claude', bg: '#fbf7ee', dark: false },
-  { id: 'cursor', label: 'Cursor', bg: '#f5f5f7', dark: false },
+  { id: 'system', label: 'System', bg: 'linear-gradient(135deg, #ffffff 50%, #111111 50%)', dark: false },
+  { id: 'dark', label: 'Dark', bg: '#111111', dark: true },
+  { id: 'light', label: 'Light', bg: '#ffffff', dark: false },
 ]
 
 const ACCENTS = [
@@ -174,9 +168,9 @@ export default function StepProfile({ onNext, onBack }) {
 
         {/* Theme Picker */}
         <p className="onb-section-header" style={{ margin: '18px 0 10px 4px' }}>Theme</p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 20 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 20 }}>
           {THEMES.map((t) => {
-            const isSelected = (theme || 'paper') === t.id
+            const isSelected = (theme || 'dark') === t.id
             return (
               <div
                 key={t.id}

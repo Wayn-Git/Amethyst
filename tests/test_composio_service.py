@@ -449,5 +449,188 @@ def test_initiate_connection_consumer_key_uses_connect_mcp(monkeypatch):
     assert captured["headers"]["x-consumer-api-key"] == "ck_consumer_123"
     assert captured["json"]["method"] == "tools/call"
     assert captured["json"]["params"]["name"] == "COMPOSIO_MANAGE_CONNECTIONS"
-    assert captured["json"]["params"]["arguments"] == {"toolkits": ["googledrive"]}
+    assert captured["json"]["params"]["arguments"] == {"toolkits": [{"name": "googledrive", "action": "add"}]}
+
+
+def test_get_connected_services_state_falls_back_to_project_accounts(monkeypatch):
+    service = ComposioService()
+    service.set_api_key("ak_project_123")
+
+    calls = []
+
+    class DummyResp:
+        def __init__(self, items):
+            self.status_code = 200
+            self._items = items
+
+        def json(self):
+            return {"items": self._items}
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        calls.append(dict(params or {}))
+        if "user_ids" in (params or {}):
+            return DummyResp([])
+        return DummyResp([
+            {
+                "id": "ca_gd_1",
+                "status": "ACTIVE",
+                "toolkit": {"slug": "googledrive"},
+                "alias": "wayne@example.com",
+            }
+        ])
+
+    import httpx
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    state = service.get_connected_services_state()
+    assert len(calls) == 2
+    assert "user_ids" in calls[0]
+    assert "user_ids" not in calls[1]
+    assert state["services"]["googledrive"]["connected"] is True
+    assert state["services"]["googledrive"]["accounts"][0]["alias"] == "wayne@example.com"
+
+
+def test_get_connected_services_state_merges_when_user_has_only_initiated(monkeypatch):
+    service = ComposioService()
+    service.set_api_key("ak_project_123")
+
+    class DummyResp:
+        def __init__(self, items):
+            self.status_code = 200
+            self._items = items
+
+        def json(self):
+            return {"items": self._items}
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        if "user_ids" in (params or {}):
+            return DummyResp([
+                {
+                    "id": "ca_init",
+                    "status": "INITIATED",
+                    "toolkit": {"slug": "googledrive"},
+                }
+            ])
+        return DummyResp([
+            {
+                "id": "ca_active",
+                "status": "ACTIVE",
+                "toolkit": {"slug": "googledrive"},
+                "alias": "drive@example.com",
+            }
+        ])
+
+    import httpx
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    state = service.get_connected_services_state()
+    assert state["services"]["googledrive"]["connected"] is True
+    assert state["services"]["googledrive"]["status"] == "ACTIVE"
+
+
+def test_consumer_key_authorize_and_status_probe(monkeypatch):
+    service = ComposioService()
+    service.set_api_key("ck_consumer_123")
+
+    class DummyResponse:
+        def __init__(self, text):
+            self.status_code = 200
+            self.text = text
+
+        def json(self):
+            return {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        name = (json or {}).get("params", {}).get("name")
+        args = (json or {}).get("params", {}).get("arguments", {})
+        if name == "COMPOSIO_MANAGE_CONNECTIONS":
+            toolkits = args.get("toolkits") or []
+            if toolkits and isinstance(toolkits[0], dict) and toolkits[0].get("action") == "list":
+                return DummyResponse(
+                    'data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\\"successful\\":true,\\"data\\":{\\"results\\":{\\"googledrive\\":{\\"toolkit\\":\\"googledrive\\",\\"status\\":\\"active\\",\\"accounts\\":[{\\"id\\":\\"googledrive_acc1\\",\\"status\\":\\"active\\",\\"is_default\\":true,\\"user_info\\":{\\"user\\":{\\"emailAddress\\":\\"user@example.com\\"}}}]}}}}"}]}}'
+                )
+            return DummyResponse(
+                'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"redirect_url\\":\\"https://connect.composio.dev/link/ln_ck\\"}"}]}}'
+            )
+        return DummyResponse("{}")
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    auth = service.authorize_service("googledrive")
+    assert auth == {"url": "https://connect.composio.dev/link/ln_ck"}
+
+    state = service.get_connected_services_state()
+    assert state["services"]["googledrive"]["connected"] is True
+    assert state["services"]["googledrive"]["status"] == "ACTIVE"
+    assert state["services"]["googledrive"]["accounts"][0]["email"] == "user@example.com"
+
+
+@pytest.mark.asyncio
+async def test_consumer_execute_tool_selects_account_on_multi_account(monkeypatch):
+    service = ComposioService()
+    service.set_api_key("ck_consumer_123")
+
+    calls = []
+
+    async def fake_mcp_async(key, method, params, timeout=20.0):
+        calls.append(params)
+        tool_item = params["arguments"]["tools"][0]
+        if "account" not in tool_item:
+            return {
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                {
+                                    "successful": False,
+                                    "data": {
+                                        "results": [
+                                            {
+                                                "error": 'Multiple googledrive accounts connected. Specify which account to use via the \'account\' field:\n- "googledrive_acc1"\n- "googledrive_acc2"'
+                                            }
+                                        ]
+                                    },
+                                }
+                            ),
+                        }
+                    ]
+                }
+            }
+        return {
+            "result": {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "successful": True,
+                                "data": {
+                                    "results": [
+                                        {
+                                            "response": {
+                                                "successful": True,
+                                                "data": {"files": [{"id": "folder_1"}]},
+                                            }
+                                        }
+                                    ]
+                                },
+                            }
+                        ),
+                    }
+                ]
+            }
+        }
+
+    monkeypatch.setattr(service, "_fetch_consumer_connections", lambda *a, **kw: {})
+    monkeypatch.setattr(service, "_mcp_call_consumer_async", fake_mcp_async)
+
+    out = await service.execute_tool("GOOGLEDRIVE_FIND_FILE", {"q": "trashed = false"})
+    assert out == {"files": [{"id": "folder_1"}]}
+    assert len(calls) == 2
+    assert calls[1]["arguments"]["tools"][0]["account"] == "googledrive_acc1"
+
+
+
 

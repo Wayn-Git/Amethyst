@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -244,12 +245,45 @@ async def _try_provider(
 
         availability.record_success(config.name)
         text = _text_of(response)
+        if _is_whisper_hallucination(text, language):
+            log.info("%s returned probable Whisper silence/CJK hallucination; discarding", config.name)
+            return Transcript("", config.name, model)
         if len(text.strip()) < min_chars:
             return Transcript("", config.name, model)
         return Transcript(text.strip(), config.name, model)
 
     # Should not be reached, but satisfies the type checker.
     raise TranscriptionUnavailable(f"{config.name} exhausted all retry attempts")
+
+
+_WHISPER_HALLUCINATION_PHRASES = (
+    "谢谢观看",
+    "请不吝点赞",
+    "订阅",
+    "转发",
+    "打赏",
+    "支持明镜",
+    "字幕由",
+    "中文字幕",
+    "amara.org",
+)
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _is_whisper_hallucination(text: str, language: str | None) -> bool:
+    """Detect common Whisper CJK/silence hallucinations when language wasn't explicitly set."""
+    clean = (text or "").strip()
+    if not clean or language:
+        return False
+    lower = clean.lower()
+    if any(phrase in lower for phrase in _WHISPER_HALLUCINATION_PHRASES):
+        return True
+    non_ws = re.sub(r"\s+", "", clean)
+    if non_ws and len(non_ws) <= 120:
+        cjk_count = len(_CJK_RE.findall(non_ws))
+        if cjk_count >= 2 and (cjk_count / len(non_ws)) >= 0.45:
+            return True
+    return False
 
 
 def _text_of(response: httpx.Response) -> str:

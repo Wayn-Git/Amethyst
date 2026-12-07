@@ -72,6 +72,7 @@ export function getBentoItemConfig(item, index, totalInGroup) {
 
 function LibraryGridComponent({
   items = [],
+  order = 'desc',
   total = 0,
   showing = 0,
   totalShowing = 0,
@@ -137,7 +138,7 @@ function LibraryGridComponent({
     setDragOverId(null)
   }
 
-  const groups = useMemo(() => groupItemsByDate(items), [items])
+  const groups = useMemo(() => groupItemsByDate(items, order), [items, order])
 
   if (!items || items.length === 0) {
     return null

@@ -23,7 +23,7 @@ import Storage from './settings/Storage.jsx'
 import Devices from './settings/Devices.jsx'
 import LibraryCloudStorage from './settings/LibraryCloudStorage.jsx'
 import ShortcutRecorder from '../components/damon/ShortcutRecorder.jsx'
-import { LiquidGlass, GlisseButton, GlisseSwitch } from '../lib/liquid-glass/index.jsx'
+import '../styles/settings-unify.css'
 
 /* ==========================================================================
    NAVIGATION SECTIONS & THEME DEFINITIONS
@@ -50,14 +50,8 @@ const SECTIONS = [
 
 const THEME_CHOICES = [
   { id: 'system', label: 'System', hint: 'Follows the OS' },
-  { id: 'graphite', label: 'Graphite', hint: 'Neutral dark slate' },
-  { id: 'ink', label: 'Ink', hint: 'Deep blue-black indigo' },
-  { id: 'nocturne', label: 'Nocturne', hint: 'Near black cobalt cyan' },
-  { id: 'nvidia', label: 'NVIDIA', hint: 'True black neon green' },
-  { id: 'paper', label: 'Paper', hint: 'Pristine gallery white' },
-  { id: 'sand', label: 'Sand', hint: 'Warm parchment linen' },
-  { id: 'claude', label: 'Claude', hint: 'Warm ivory cinnabar' },
-  { id: 'cursor', label: 'Cursor', hint: 'Minimal porcelain cobalt' },
+  { id: 'dark', label: 'Dark', hint: 'Charcoal slate & blue' },
+  { id: 'light', label: 'Light', hint: 'Crisp white & blue' },
 ]
 
 const VENDOR_PRESETS = [
@@ -1770,115 +1764,37 @@ const THEMES_CONFIG = [
     label: 'System',
     hint: 'Follows OS preference',
     mode: 'auto',
-    canvas: '#000000',
-    sidebar: '#080808',
-    card: '#171717',
-    border: '#2e2e2e',
-    accent: '#5d3bf6',
+    canvas: '#111111',
+    sidebar: '#151515',
+    card: '#1a1a1a',
+    border: '#333333',
+    accent: '#0169cc',
   },
   {
-    id: 'graphite',
-    label: 'Graphite',
-    hint: 'Tweakcn OLED dark & violet',
+    id: 'dark',
+    label: 'Dark',
+    hint: 'Charcoal slate & blue',
     mode: 'dark',
-    canvas: '#000000',
-    sidebar: '#080808',
-    card: '#171717',
-    border: '#2e2e2e',
-    accent: '#5d3bf6',
-    fg: '#f1f1f1',
-    muted: '#a3a3a3',
+    canvas: '#111111',
+    sidebar: '#151515',
+    card: '#1a1a1a',
+    border: '#333333',
+    accent: '#0169cc',
+    fg: '#fcfcfc',
+    muted: '#a0a0a0',
   },
   {
-    id: 'ink',
-    label: 'Ink',
-    hint: 'Deep blue-black indigo',
-    mode: 'dark',
-    canvas: '#0b0d13',
-    sidebar: '#10131c',
-    card: '#171b26',
-    border: '#232a3b',
-    accent: '#38bdf8',
-    fg: '#e2e8f0',
-    muted: '#94a3b8',
-  },
-  {
-    id: 'nocturne',
-    label: 'Nocturne',
-    hint: 'Near black cobalt cyan',
-    mode: 'dark',
-    canvas: '#050608',
-    sidebar: '#0a0b10',
-    card: '#121318',
-    border: '#1c1e28',
-    accent: '#22d3ee',
-    fg: '#f1f5f9',
-    muted: '#828da0',
-  },
-  {
-    id: 'nvidia',
-    label: 'NVIDIA',
-    hint: 'True black neon green',
-    mode: 'dark',
-    canvas: '#000000',
-    sidebar: '#08090a',
-    card: '#111215',
-    border: '#1f2228',
-    accent: '#76b900',
-    fg: '#f3f4f6',
-    muted: '#8c95a3',
-  },
-  {
-    id: 'paper',
-    label: 'Paper',
-    hint: 'Pristine gallery white',
+    id: 'light',
+    label: 'Light',
+    hint: 'Crisp white & blue',
     mode: 'light',
     canvas: '#ffffff',
-    sidebar: '#f8f9fa',
-    card: '#ffffff',
-    border: '#e4e4e7',
-    accent: '#2563eb',
-    fg: '#18181b',
-    muted: '#71717a',
-  },
-  {
-    id: 'sand',
-    label: 'Sand',
-    hint: 'Warm parchment linen',
-    mode: 'light',
-    canvas: '#faf8f5',
-    sidebar: '#f3efe8',
-    card: '#ffffff',
-    border: '#e7e0d5',
-    accent: '#d97706',
-    fg: '#1c1917',
-    muted: '#78716c',
-  },
-  {
-    id: 'claude',
-    label: 'Claude',
-    hint: 'Warm ivory cinnabar',
-    mode: 'light',
-    canvas: '#fbf9f4',
-    sidebar: '#f3eee4',
-    card: '#ffffff',
-    border: '#e8e2d4',
-    accent: '#c2410c',
-    fg: '#262320',
-    muted: '#7c746b',
-  },
-  {
-    id: 'cursor',
-    label: 'Cursor',
-    hint: 'Minimal porcelain cobalt',
-    mode: 'light',
-    canvas: '#f9f9fa',
-    sidebar: '#f2f2f4',
-    card: '#ffffff',
-    border: '#e2e2e8',
-    accent: '#0ea5e9',
-    fg: '#18181b',
-    muted: '#64748b',
+    sidebar: '#f7f7f7',
+    card: '#f7f7f7',
+    border: '#e0e0e0',
+    accent: '#0169cc',
+    fg: '#111111',
+    muted: '#6b6b6b',
   },
 ]
 
@@ -1886,50 +1802,50 @@ function ThemeMiniWindow({ config, compact = false }) {
   if (config.id === 'system' || config.mode === 'auto') {
     return (
       <div className={`theme-mini-window theme-mini-window--split${compact ? ' is-compact' : ''}`}>
-        {/* Left: Light mode (Paper) */}
-        <div className="theme-mini-split-side" style={{ background: '#ffffff', color: '#18181b' }}>
-          <div className="theme-mini-chrome" style={{ borderBottom: '1px solid rgba(0,0,0,0.06)', background: 'rgba(0,0,0,0.02)' }}>
+        {/* Left: Light mode */}
+        <div className="theme-mini-split-side" style={{ background: '#ffffff', color: '#111111' }}>
+          <div className="theme-mini-chrome" style={{ borderBottom: '1px solid #e0e0e0', background: '#f7f7f7' }}>
             <div className="theme-mini-dots">
               <span className="theme-mini-dot" style={{ background: '#ff5f56' }} />
               <span className="theme-mini-dot" style={{ background: '#ffbd2e' }} />
               <span className="theme-mini-dot" style={{ background: '#27c93f' }} />
             </div>
-            {!compact && <span className="theme-mini-tab-title" style={{ color: 'rgba(0,0,0,0.5)', background: 'rgba(0,0,0,0.05)' }}>Light</span>}
+            {!compact && <span className="theme-mini-tab-title" style={{ color: '#6b6b6b', background: '#f0f0f0' }}>Light</span>}
           </div>
           <div className="theme-mini-body">
-            <div className="theme-mini-sidebar" style={{ background: '#f8f9fa', borderRight: '1px solid rgba(0,0,0,0.06)' }}>
-              <div className="theme-mini-logo-box" style={{ background: 'rgba(37,99,235,0.12)' }}>
-                <span className="theme-mini-logo-gem" style={{ background: '#2563eb' }} />
+            <div className="theme-mini-sidebar" style={{ background: '#f7f7f7', borderRight: '1px solid #e0e0e0' }}>
+              <div className="theme-mini-logo-box" style={{ background: 'rgba(1,105,204,0.12)' }}>
+                <span className="theme-mini-logo-gem" style={{ background: '#0169cc' }} />
               </div>
-              <div className="theme-mini-nav-item is-active" style={{ background: 'rgba(0,0,0,0.06)' }}>
-                <span className="theme-mini-nav-indicator" style={{ background: '#2563eb' }} />
-                <span className="theme-mini-nav-text" style={{ width: '56%', background: 'rgba(0,0,0,0.35)' }} />
+              <div className="theme-mini-nav-item is-active" style={{ background: '#e0e0e0' }}>
+                <span className="theme-mini-nav-indicator" style={{ background: '#0169cc' }} />
+                <span className="theme-mini-nav-text" style={{ width: '56%', background: 'rgba(17,17,17,0.45)' }} />
               </div>
               <div className="theme-mini-nav-item">
-                <span className="theme-mini-nav-text" style={{ width: '42%', background: 'rgba(0,0,0,0.14)' }} />
+                <span className="theme-mini-nav-text" style={{ width: '42%', background: 'rgba(17,17,17,0.16)' }} />
               </div>
               {!compact && (
                 <div className="theme-mini-nav-bottom">
-                  <span className="theme-mini-avatar" style={{ background: 'rgba(0,0,0,0.18)' }} />
+                  <span className="theme-mini-avatar" style={{ background: 'rgba(17,17,17,0.20)' }} />
                 </div>
               )}
             </div>
             <div className="theme-mini-content" style={{ background: '#ffffff' }}>
-              <div className="theme-mini-user-bubble" style={{ background: 'rgba(0,0,0,0.04)', borderColor: 'rgba(0,0,0,0.06)' }}>
-                <span className="theme-mini-bubble-text" style={{ width: '68%', background: 'rgba(0,0,0,0.38)' }} />
+              <div className="theme-mini-user-bubble" style={{ background: '#f0f0f0', borderColor: '#e0e0e0' }}>
+                <span className="theme-mini-bubble-text" style={{ width: '68%', background: 'rgba(17,17,17,0.38)' }} />
               </div>
-              <div className="theme-mini-assistant-card" style={{ background: '#f8f9fa', borderColor: 'rgba(0,0,0,0.07)' }}>
+              <div className="theme-mini-assistant-card" style={{ background: '#f7f7f7', borderColor: '#e0e0e0' }}>
                 <div className="theme-mini-card-header">
-                  <span className="theme-mini-card-avatar" style={{ background: '#2563eb' }} />
-                  <span className="theme-mini-card-name" style={{ width: '36%', background: 'rgba(0,0,0,0.35)' }} />
-                  <span className="theme-mini-card-chip" style={{ background: 'rgba(0,0,0,0.05)' }} />
+                  <span className="theme-mini-card-avatar" style={{ background: '#0169cc' }} />
+                  <span className="theme-mini-card-name" style={{ width: '36%', background: 'rgba(17,17,17,0.35)' }} />
+                  <span className="theme-mini-card-chip" style={{ background: '#f0f0f0' }} />
                 </div>
-                <span className="theme-mini-card-line" style={{ width: '92%', background: 'rgba(0,0,0,0.30)' }} />
-                <span className="theme-mini-card-line" style={{ width: '60%', background: 'rgba(0,0,0,0.16)' }} />
+                <span className="theme-mini-card-line" style={{ width: '92%', background: 'rgba(17,17,17,0.30)' }} />
+                <span className="theme-mini-card-line" style={{ width: '60%', background: 'rgba(17,17,17,0.16)' }} />
               </div>
-              <div className="theme-mini-input-bar" style={{ background: 'rgba(0,0,0,0.03)', borderColor: 'rgba(0,0,0,0.07)' }}>
-                <span className="theme-mini-input-placeholder" style={{ width: '42%', background: 'rgba(0,0,0,0.18)' }} />
-                <span className="theme-mini-action-pill" style={{ background: '#2563eb' }} />
+              <div className="theme-mini-input-bar" style={{ background: '#ffffff', borderColor: '#e0e0e0' }}>
+                <span className="theme-mini-input-placeholder" style={{ width: '42%', background: 'rgba(17,17,17,0.18)' }} />
+                <span className="theme-mini-action-pill" style={{ background: '#0169cc' }} />
               </div>
             </div>
           </div>
@@ -1940,45 +1856,45 @@ function ThemeMiniWindow({ config, compact = false }) {
           <div className="theme-mini-split-badge">✦</div>
         </div>
 
-        {/* Right: Dark mode (Graphite / Tweakcn OLED) */}
-        <div className="theme-mini-split-side" style={{ background: '#000000', color: '#f1f1f1' }}>
-          <div className="theme-mini-chrome" style={{ borderBottom: '1px solid rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.03)' }}>
-            {!compact && <span className="theme-mini-tab-title" style={{ color: 'rgba(255,255,255,0.6)', background: 'rgba(255,255,255,0.08)', margin: 'auto' }}>Dark</span>}
+        {/* Right: Dark mode */}
+        <div className="theme-mini-split-side" style={{ background: '#111111', color: '#fcfcfc' }}>
+          <div className="theme-mini-chrome" style={{ borderBottom: '1px solid #333333', background: '#151515' }}>
+            {!compact && <span className="theme-mini-tab-title" style={{ color: '#a0a0a0', background: '#222222', margin: 'auto' }}>Dark</span>}
           </div>
           <div className="theme-mini-body">
-            <div className="theme-mini-sidebar" style={{ background: '#080808', borderRight: '1px solid rgba(255,255,255,0.07)' }}>
-              <div className="theme-mini-logo-box" style={{ background: 'rgba(93,59,246,0.18)' }}>
-                <span className="theme-mini-logo-gem" style={{ background: '#5d3bf6' }} />
+            <div className="theme-mini-sidebar" style={{ background: '#151515', borderRight: '1px solid #333333' }}>
+              <div className="theme-mini-logo-box" style={{ background: 'rgba(1,105,204,0.22)' }}>
+                <span className="theme-mini-logo-gem" style={{ background: '#0169cc' }} />
               </div>
-              <div className="theme-mini-nav-item is-active" style={{ background: 'rgba(255,255,255,0.08)' }}>
-                <span className="theme-mini-nav-indicator" style={{ background: '#5d3bf6' }} />
-                <span className="theme-mini-nav-text" style={{ width: '56%', background: 'rgba(255,255,255,0.5)' }} />
+              <div className="theme-mini-nav-item is-active" style={{ background: '#222222' }}>
+                <span className="theme-mini-nav-indicator" style={{ background: '#0169cc' }} />
+                <span className="theme-mini-nav-text" style={{ width: '56%', background: 'rgba(252,252,252,0.55)' }} />
               </div>
               <div className="theme-mini-nav-item">
-                <span className="theme-mini-nav-text" style={{ width: '42%', background: 'rgba(255,255,255,0.2)' }} />
+                <span className="theme-mini-nav-text" style={{ width: '42%', background: 'rgba(252,252,252,0.2)' }} />
               </div>
               {!compact && (
                 <div className="theme-mini-nav-bottom">
-                  <span className="theme-mini-avatar" style={{ background: 'rgba(255,255,255,0.28)' }} />
+                  <span className="theme-mini-avatar" style={{ background: 'rgba(252,252,252,0.28)' }} />
                 </div>
               )}
             </div>
-            <div className="theme-mini-content" style={{ background: '#000000' }}>
-              <div className="theme-mini-user-bubble" style={{ background: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.1)' }}>
-                <span className="theme-mini-bubble-text" style={{ width: '68%', background: 'rgba(255,255,255,0.5)' }} />
+            <div className="theme-mini-content" style={{ background: '#111111' }}>
+              <div className="theme-mini-user-bubble" style={{ background: '#222222', borderColor: '#333333' }}>
+                <span className="theme-mini-bubble-text" style={{ width: '68%', background: 'rgba(252,252,252,0.5)' }} />
               </div>
-              <div className="theme-mini-assistant-card" style={{ background: '#171717', borderColor: 'rgba(255,255,255,0.1)' }}>
+              <div className="theme-mini-assistant-card" style={{ background: '#1a1a1a', borderColor: '#333333' }}>
                 <div className="theme-mini-card-header">
-                  <span className="theme-mini-card-avatar" style={{ background: '#5d3bf6' }} />
-                  <span className="theme-mini-card-name" style={{ width: '36%', background: 'rgba(255,255,255,0.5)' }} />
-                  <span className="theme-mini-card-chip" style={{ background: 'rgba(255,255,255,0.08)' }} />
+                  <span className="theme-mini-card-avatar" style={{ background: '#0169cc' }} />
+                  <span className="theme-mini-card-name" style={{ width: '36%', background: 'rgba(252,252,252,0.5)' }} />
+                  <span className="theme-mini-card-chip" style={{ background: '#222222' }} />
                 </div>
-                <span className="theme-mini-card-line" style={{ width: '92%', background: 'rgba(255,255,255,0.42)' }} />
-                <span className="theme-mini-card-line" style={{ width: '60%', background: 'rgba(255,255,255,0.24)' }} />
+                <span className="theme-mini-card-line" style={{ width: '92%', background: 'rgba(252,252,252,0.42)' }} />
+                <span className="theme-mini-card-line" style={{ width: '60%', background: 'rgba(252,252,252,0.24)' }} />
               </div>
-              <div className="theme-mini-input-bar" style={{ background: 'rgba(255,255,255,0.05)', borderColor: 'rgba(255,255,255,0.1)' }}>
-                <span className="theme-mini-input-placeholder" style={{ width: '42%', background: 'rgba(255,255,255,0.25)' }} />
-                <span className="theme-mini-action-pill" style={{ background: '#5d3bf6' }} />
+              <div className="theme-mini-input-bar" style={{ background: '#1a1a1a', borderColor: '#333333' }}>
+                <span className="theme-mini-input-placeholder" style={{ width: '42%', background: 'rgba(252,252,252,0.25)' }} />
+                <span className="theme-mini-action-pill" style={{ background: '#0169cc' }} />
               </div>
             </div>
           </div>
@@ -2166,6 +2082,19 @@ function Appearance() {
   } = useApp()
 
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const advancedRef = useRef(null)
+
+  const scrollToAdvanced = useCallback(() => {
+    const el = advancedRef.current
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [])
+
+  useEffect(() => {
+    if (!showAdvanced) return
+    const timer = setTimeout(scrollToAdvanced, 70)
+    return () => clearTimeout(timer)
+  }, [showAdvanced, scrollToAdvanced])
 
   const isDark = theme === 'system'
     ? (typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true)
@@ -2175,6 +2104,7 @@ function Appearance() {
   const effectiveFg = customFg || (isDark ? '#fcfcfc' : '#111111')
 
   const ACCENT_PRESETS = [
+    { hex: '#0169cc', label: 'Default' },
     { hex: '#3b82f6', label: 'Blue' },
     { hex: '#14b8a6', label: 'Teal' },
     { hex: '#10b981', label: 'Green' },
@@ -2184,7 +2114,7 @@ function Appearance() {
   ]
 
   const isPresetAccent = ACCENT_PRESETS.some(
-    (p) => p.hex.toLowerCase() === (accentColor || '#3b82f6').toLowerCase()
+    (p) => p.hex.toLowerCase() === (accentColor || '#0169cc').toLowerCase()
   )
 
   const SPOTLIGHT_ANIMATIONS = [
@@ -2242,8 +2172,8 @@ function Appearance() {
   }
 
   const handleResetAppearance = () => {
-    setTheme('system')
-    setAccentColor('#3b82f6')
+    setTheme('dark')
+    setAccentColor('')
     setCustomBg?.('')
     setCustomFg?.('')
     setFontFamily?.('system')
@@ -2261,7 +2191,7 @@ function Appearance() {
     setPointerCursors?.(false)
     setAgentLoader?.('pixels')
     setThinkingStyle?.('cards')
-    setGlassMaterial?.('full')
+    setGlassMaterial?.('off')
     setSpotlightAnimation?.('spring')
     setAutoHideTopBar?.(false)
     toast('Appearance reset to defaults', 'ok')
@@ -2289,9 +2219,9 @@ function Appearance() {
 
           <div className="set-seg-ctrl" style={{ padding: 2, borderRadius: 8 }}>
             {[
-              { id: 'system', label: 'System', icon: 'monitor' },
-              { id: 'light', label: 'Light', icon: 'sun', pick: preferredLightTheme || 'paper' },
-              { id: 'dark', label: 'Dark', icon: 'moon', pick: preferredDarkTheme || 'graphite' },
+              { id: 'system', label: 'System', icon: 'monitor', pick: 'system' },
+              { id: 'light', label: 'Light', icon: 'sun', pick: 'light' },
+              { id: 'dark', label: 'Dark', icon: 'moon', pick: 'dark' },
             ].map((m) => {
               const isSel = m.id === 'system'
                 ? theme === 'system'
@@ -2301,7 +2231,7 @@ function Appearance() {
                   key={m.id}
                   type="button"
                   className={`set-seg-item${isSel ? ' is-active' : ''}`}
-                  onClick={() => setTheme(m.id === 'system' ? 'system' : m.pick)}
+                  onClick={() => setTheme(m.pick)}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 12px', fontSize: '12px' }}
                 >
                   <Icon name={m.icon} size={12} />
@@ -2340,7 +2270,7 @@ function Appearance() {
                         className="theme-swatch-dot"
                         style={{
                           background: isSplit
-                            ? 'linear-gradient(135deg, #ffffff 50%, #000000 50%)'
+                            ? 'linear-gradient(135deg, #ffffff 50%, #111111 50%)'
                             : t.canvas,
                         }}
                         title="Canvas"
@@ -2349,7 +2279,7 @@ function Appearance() {
                         className="theme-swatch-dot"
                         style={{
                           background: isSplit
-                            ? 'linear-gradient(135deg, #f8f9fa 50%, #080808 50%)'
+                            ? 'linear-gradient(135deg, #f7f7f7 50%, #151515 50%)'
                             : t.sidebar,
                         }}
                         title="Sidebar"
@@ -2358,7 +2288,7 @@ function Appearance() {
                         className="theme-swatch-dot"
                         style={{
                           background: isSplit
-                            ? 'linear-gradient(135deg, #ffffff 50%, #171717 50%)'
+                            ? 'linear-gradient(135deg, #f7f7f7 50%, #1a1a1a 50%)'
                             : t.card,
                         }}
                         title="Card"
@@ -2430,8 +2360,8 @@ function Appearance() {
                     height: 18,
                     borderRadius: '50%',
                     background: isSplit
-                      ? 'linear-gradient(135deg, #2563eb 50%, #000000 50%)'
-                      : meta?.accent || 'var(--accent)',
+                      ? 'linear-gradient(135deg, #ffffff 50%, #0169cc 50%)'
+                      : meta?.accent || 'var(--primary)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -2512,11 +2442,13 @@ function Appearance() {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <AnimatedSelect
-              value={isPresetAccent ? (accentColor || '#3b82f6').toLowerCase() : 'custom'}
+              value={isPresetAccent ? (accentColor || '#0169cc').toLowerCase() : 'custom'}
               onChange={(val) => {
-                if (val !== 'custom') setAccentColor(val)
+                if (val === '#0169cc') setAccentColor('')
+                else if (val !== 'custom') setAccentColor(val)
               }}
               options={[
+                { value: '#0169cc', label: 'Default' },
                 { value: '#3b82f6', label: 'Blue' },
                 { value: '#14b8a6', label: 'Teal' },
                 { value: '#10b981', label: 'Green' },
@@ -2529,12 +2461,12 @@ function Appearance() {
             />
 
             <label className="codex-color-pill" title="Click to pick custom accent color">
-              <span className="codex-color-dot" style={{ backgroundColor: accentColor || '#3b82f6' }} />
-              <span>{(accentColor || '#3b82f6').toUpperCase()}</span>
+              <span className="codex-color-dot" style={{ backgroundColor: accentColor || '#0169cc' }} />
+              <span>{(accentColor || '#0169cc').toUpperCase()}</span>
               {/* eslint-disable-next-line amethyst-ui/no-raw-controls */}
               <input
                 type="color"
-                value={accentColor || '#3b82f6'}
+                value={accentColor || '#0169cc'}
                 onChange={(e) => setAccentColor(e.target.value)}
                 style={{ position: 'absolute', opacity: 0, inset: 0, width: '100%', height: '100%', cursor: 'pointer' }}
               />
@@ -2622,20 +2554,31 @@ function Appearance() {
       </div>
 
       {/* Advanced Collapsible Accordion */}
-      <div style={{ marginTop: 4, marginBottom: 14 }}>
+      <div ref={advancedRef} style={{ marginTop: 4, marginBottom: 14, scrollMarginTop: 18 }}>
         <HouseButton
           type="button"
           onClick={() => setShowAdvanced((prev) => !prev)}
           className="codex-accordion-btn"
+          aria-expanded={showAdvanced}
         >
-          <span style={{ fontWeight: 600, color: 'var(--text)' }}>Advanced</span>
-          <motion.div
-            animate={{ rotate: showAdvanced ? 90 : 0 }}
-            transition={{ duration: 0.15 }}
-            style={{ display: 'flex', alignItems: 'center' }}
-          >
-            <Icon name="chevron-right" size={13} />
-          </motion.div>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, textAlign: 'left' }}>
+            <span style={{ fontWeight: 600, color: 'var(--foreground, var(--text))', fontSize: 13.5 }}>
+              Advanced settings
+            </span>
+            <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--muted-foreground, var(--text-dim))' }}>
+              Font sizes, motion, typography, contrast, loaders & glass material
+            </span>
+          </div>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--muted-foreground, var(--text-dim))', fontSize: 12, fontWeight: 500, flexShrink: 0 }}>
+            <span>{showAdvanced ? 'Hide' : 'Show'}</span>
+            <motion.div
+              animate={{ rotate: showAdvanced ? 90 : 0 }}
+              transition={{ duration: 0.15 }}
+              style={{ display: 'flex', alignItems: 'center' }}
+            >
+              <Icon name="chevron-right" size={14} />
+            </motion.div>
+          </div>
         </HouseButton>
       </div>
 
@@ -2646,6 +2589,9 @@ function Appearance() {
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
             transition={{ duration: 0.18 }}
+            onAnimationComplete={() => {
+              if (showAdvanced) scrollToAdvanced()
+            }}
             style={{ display: 'flex', flexDirection: 'column', gap: 16, overflow: 'hidden' }}
           >
             {/* Advanced Card 1: Font Sizes */}
@@ -2679,7 +2625,7 @@ function Appearance() {
               </div>
             </div>
 
-            {/* Advanced Card 2: Motion & Modes */}
+            {/* Advanced Card 2: Motion */}
             <div className="codex-card">
               <div className="codex-row">
                 <div className="codex-row-info">
@@ -2700,53 +2646,6 @@ function Appearance() {
                   ))}
                 </div>
               </div>
-
-              <div className="codex-row">
-                <div className="codex-row-info">
-                  <span className="codex-row-title">Separate light and dark modes</span>
-                  <span className="codex-row-desc">Choose a theme, colors, and font for each</span>
-                </div>
-                <Switch
-                  on={Boolean(separateLightDark)}
-                  onChange={(val) => setSeparateLightDark(val)}
-                  tone="default"
-                />
-              </div>
-
-              {Boolean(separateLightDark) && (
-                <div style={{ padding: '12px 16px', background: 'var(--surface-2, rgba(255, 255, 255, 0.02))', borderTop: '1px solid var(--hairline)', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div>
-                      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>Preferred light theme</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>Used when operating system is in light mode</div>
-                    </div>
-                    <AnimatedSelect
-                      value={preferredLightTheme || 'paper'}
-                      onChange={(val) => setPreferredLightTheme(val)}
-                      options={LIGHT_THEMES.map((id) => {
-                        const match = THEME_CHOICES.find((t) => t.id === id)
-                        return { value: id, label: match?.label || id, hint: match?.hint }
-                      })}
-                      minWidth={140}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div>
-                      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>Preferred dark theme</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>Used when operating system is in dark mode</div>
-                    </div>
-                    <AnimatedSelect
-                      value={preferredDarkTheme || 'graphite'}
-                      onChange={(val) => setPreferredDarkTheme(val)}
-                      options={DARK_THEMES.map((id) => {
-                        const match = THEME_CHOICES.find((t) => t.id === id)
-                        return { value: id, label: match?.label || id, hint: match?.hint }
-                      })}
-                      minWidth={140}
-                    />
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Advanced Card 3: Typography & Contrast */}
@@ -2924,19 +2823,19 @@ function Appearance() {
                 <div className="codex-row-info">
                   <span className="codex-row-title">Glass material</span>
                   <span className="codex-row-desc">
-                    Window material translucency (Liquid Glass applies Kelvin Zhang's refraction engine everywhere)
+                    Surface blur and translucency for floating menus and dialogs
                   </span>
                 </div>
                 <div className="codex-seg-group">
                   {[
                     { id: 'off', label: 'Off' },
                     { id: 'subtle', label: 'Subtle' },
-                    { id: 'full', label: 'Liquid Glass (Full)' },
+                    { id: 'full', label: 'Full' },
                   ].map(({ id, label }) => (
                     <HouseButton
                       key={id}
                       type="button"
-                      className={`codex-seg-item${(glassMaterial || 'full') === id ? ' is-active' : ''}`}
+                      className={`codex-seg-item${(glassMaterial || 'off') === id ? ' is-active' : ''}`}
                       onClick={() => setGlassMaterial(id)}
                     >
                       {label}
@@ -2944,28 +2843,6 @@ function Appearance() {
                   ))}
                 </div>
               </div>
-
-              {(glassMaterial || 'full') === 'full' && (
-                <div className="liquid-glass-preview-container">
-                  <div className="liquid-glass-preview-stage-bg" />
-                  <div className="liquid-glass-preview-grid-pattern" />
-                  <div className="liquid-glass-preview-backdrop-text">AMETHYST REFRACTION</div>
-                  <LiquidGlass className="liquid-glass-preview-card">
-                    <div className="liquid-glass-preview-header">
-                      <span className="liquid-glass-preview-title">Liquid Glass Material</span>
-                      <span className="liquid-glass-preview-badge">Kelvin Zhang · Glisse</span>
-                    </div>
-                    <div className="liquid-glass-preview-body">
-                      Notice the rainbow chromatic dispersion at the curved edges and the specular light rim. The vibrant backdrop text and gradients bend under Snell's law in real time.
-                    </div>
-                    <div className="liquid-glass-preview-controls">
-                      <GlisseButton variant="glass">Glisse Button</GlisseButton>
-                      <GlisseButton variant="filled">Filled Action</GlisseButton>
-                      <GlisseSwitch aria-label="Liquid switch" defaultChecked />
-                    </div>
-                  </LiquidGlass>
-                </div>
-              )}
 
               <div className="codex-row">
                 <div className="codex-row-info">
@@ -2992,12 +2869,12 @@ function Appearance() {
                 />
               </div>
 
-              <div className="codex-row" style={{ justifyContent: 'flex-end', background: 'rgba(0, 0, 0, 0.15)' }}>
+              <div className="codex-row" style={{ justifyContent: 'flex-end', background: 'var(--muted)' }}>
                 <HouseButton
                   type="button"
                   className="codex-channel-btn"
                   onClick={handleResetAppearance}
-                  style={{ color: '#ef4444' }}
+                  style={{ color: 'var(--destructive)' }}
                 >
                   <Icon name="refresh" size={12} />
                   <span>Reset All Appearance Defaults</span>
@@ -3433,10 +3310,14 @@ function Models() {
                                   }}
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
-                                    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                    <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                       {m.id}
                                     </span>
-                                    {isDefault && <Badge tone="ok" style={{ fontSize: '9.5px', padding: '1px 5px' }}>Current Default</Badge>}
+                                    {isDefault && (
+                                      <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ok, #22c55e)', flexShrink: 0 }}>
+                                        Default
+                                      </span>
+                                    )}
                                   </div>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                                     {m.context_length && (
@@ -3549,10 +3430,14 @@ function Models() {
                     #{idx + 1}
                   </span>
                   <AiProviderIcon provider={cand} size={15} />
-                  <span style={{ fontSize: '13.5px', fontWeight: 500, color: 'var(--text)', textTransform: 'capitalize' }}>
+                  <span style={{ fontSize: '14px', fontWeight: 500, color: 'var(--text)', textTransform: 'capitalize' }}>
                     {cand}
                   </span>
-                  {idx === 0 && <Badge tone="live" style={{ fontSize: '9.5px', padding: '1px 5px' }}>Primary</Badge>}
+                  {idx === 0 && (
+                    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--accent)' }}>
+                      Primary
+                    </span>
+                  )}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {idx !== 0 && (
@@ -4247,23 +4132,18 @@ function ComposioConfigCard() {
             <Icon name="plug" size={16} />
           </div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="set-row-title" style={{ fontSize: '13.5px', fontWeight: 600 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span className="set-row-title">
                 Composio Cloud Toolkits
               </span>
-              {isConfigured ? (
-                <span className={`mod-route-tag ${isConnected ? '' : 'mod-route-tag--warn'}`} style={{ fontSize: '10.5px', padding: '1px 6px' }}>
-                  <span className={`mod-status-dot ${isConnected ? 'mod-status-dot--live' : ''}`} />
-                  {isConnected ? 'Connected' : 'Key Configured'}
-                </span>
-              ) : (
-                <span style={{ fontSize: '10.5px', padding: '1px 6px', borderRadius: 4, background: 'var(--surface-2)', color: 'var(--text-dim)' }}>
-                  Not Configured
+              {isConfigured && (
+                <span style={{ fontSize: '13px', fontWeight: 500, color: isConnected ? 'var(--ok, #22c55e)' : 'var(--text-dim)' }}>
+                  {isConnected ? 'Connected' : 'Key saved'}
                 </span>
               )}
             </div>
-            <span className="set-row-desc" style={{ fontSize: '11.5px', marginTop: 3 }}>
-              Connects Google Drive, Gmail, Slack, and cloud services for both desktop and mobile companion.
+            <span className="set-row-desc">
+              Connects Google Drive, Gmail, Slack, and cloud services for desktop and mobile.
             </span>
           </div>
         </div>
@@ -4319,12 +4199,16 @@ function ComposioConfigCard() {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <HouseInput
-                  type="password"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   placeholder="Paste Composio API key…"
                   value={apiKeyDraft}
                   onChange={(e) => setApiKeyDraft(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') handleSave() }}
-                  style={{ flex: 1, fontSize: '12.5px' }}
+                  style={{ flex: 1, WebkitTextSecurity: 'disc' }}
                 />
                 <HouseButton
                   type="button"
@@ -6369,33 +6253,21 @@ export default function Settings() {
       {/* Navigation column */}
       <nav className="set-nav" aria-label="Settings navigation">
         <div className="set-nav-header">
-          <h2 className="set-nav-headline" style={{ fontFamily: "var(--font-display, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)", letterSpacing: '-0.02em' }}>Settings</h2>
+          <h2 className="set-nav-headline">Settings</h2>
         </div>
 
         {/* Live Search Input */}
-        <div style={{ padding: '0 12px 12px 12px' }}>
+        <div className="set-nav-search-wrap">
           <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-            <span style={{ position: 'absolute', left: 10, color: 'var(--text-dim)', pointerEvents: 'none', display: 'flex' }}>
-              <Icon name="search" size={13} />
+            <span style={{ position: 'absolute', left: 11, color: 'var(--text-dim)', pointerEvents: 'none', display: 'flex' }}>
+              <Icon name="search" size={14} />
             </span>
             <HouseInput
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search settings…"
-              className="set-input"
-              style={{
-                width: '100%',
-                paddingLeft: 30,
-                paddingRight: searchQuery ? 28 : 10,
-                height: 34,
-                fontSize: 13,
-                fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)",
-                borderRadius: 9999,
-                background: 'var(--canvas)',
-                border: '1px solid var(--hairline)',
-                color: 'var(--text)',
-              }}
+              className="set-input set-nav-search-input"
             />
             {searchQuery && (
               <HouseButton
@@ -6434,7 +6306,7 @@ export default function Settings() {
             }, {})
           ).map(([grp, items]) => (
             <div key={grp} className="set-nav-group">
-              <div className="set-nav-group-label" style={{ fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)", letterSpacing: '0.04em' }}>{grp}</div>
+              <div className="set-nav-group-label">{grp}</div>
               {items.map((item) => {
                 const isSel = section === item.id
                 return (
@@ -6446,18 +6318,13 @@ export default function Settings() {
                     onClick={() => setSection(item.id)}
                     style={{
                       position: 'relative',
-                      borderRadius: 8,
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 10,
-                      fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)",
-                      fontWeight: isSel ? 600 : 400,
-                      letterSpacing: '-0.01em',
                       opacity: 1,
                     }}
                   >
-                    <Icon name={item.icon} size={15} />
-                    <span className="set-nav-label" style={{ opacity: 1, color: isSel ? 'var(--accent)' : 'var(--text)', fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)", letterSpacing: '-0.01em' }}>{item.label}</span>
+                    <Icon name={item.icon} size={16} />
+                    <span className="set-nav-label">{item.label}</span>
                   </HouseButton>
                 )
               })}

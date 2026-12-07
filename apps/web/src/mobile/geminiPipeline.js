@@ -205,16 +205,23 @@ export async function analyzeVideoReel({ fileUri, inlineData, mimeType = 'video/
     ? `Audio attribution from platform: Song "${music.songName}" by "${music.artistName || 'Unknown'}" (${music.usesOriginalAudio ? 'Original Audio' : 'Licensed Audio'}). Do not guess different songs.`
     : 'No platform song metadata provided.'
 
-  const prompt = `You are extracting structured metadata from this social video for personal knowledge library.
+  const prompt = `You are extracting structured metadata from this social video for a personal knowledge library.
 Caption provided: "${caption}"
 ${musicContext}
 
+CRITICAL RULES:
+- ALWAYS write "title", "summary", "tags", and any visual description in English, unless the spoken audio AND caption are clearly in another language. NEVER output Chinese characters for English, silent, or music-only videos.
+- Carefully watch the video frames, read all on-screen text/captions/titles, and listen to spoken audio.
+- If there is only background music or ambient sound (no speech), set "transcript" to "" and describe what happens visually in the video in "summary" so the title and summary accurately reflect the actual video content.
+- Ground "title" strictly in what is actually shown or said in the video and caption (4-9 words, concise and specific). Do NOT invent unrelated topics.
+
 Return a valid JSON object matching this schema exactly:
 {
-  "transcript": "string: complete spoken audio transcript or description of dialogue",
-  "summary": "string: clear 2-3 sentence summary of the video content and key takeaway",
-  "tags": ["string: 3 to 7 relevant categorization tags"],
-  "resources": ["string: URLs, books, tools, or references mentioned in the video or caption"]
+  "title": "string: concise 4-9 word descriptive title based on the video and caption",
+  "transcript": "string: accurate spoken audio transcript (empty string if music-only or silent)",
+  "summary": "string: clear 2-3 sentence English summary grounded in the video visuals, on-screen text, speech, and caption",
+  "tags": ["string: 3 to 7 relevant English categorization tags"],
+  "resources": ["string: URLs, books, tools, or references shown or mentioned in the video or caption"]
 }`
 
   const mediaPart = inlineData
@@ -276,8 +283,13 @@ export async function analyzeCarousel({ slideImages, caption = '', apiKey }) {
   const prompt = `This is a multi-slide carousel post (${slideImages.length} slides).
 Post caption: "${caption}"
 
+CRITICAL RULES:
+- ALWAYS write "title", "summary", and "tags" in English, unless the slides and caption are clearly in another language. NEVER output Chinese characters for English or sparse content.
+- Ground everything strictly in visible slide text, slide visuals, and caption. Do not invent facts.
+
 Analyze all slides sequentially and return a single valid JSON object:
 {
+  "title": "concise 4-9 word descriptive English title grounded in the slides and caption",
   "slides": [
     {
       "slideIndex": 1,
@@ -285,8 +297,8 @@ Analyze all slides sequentially and return a single valid JSON object:
       "description": "visual description of slide"
     }
   ],
-  "summary": "comprehensive summary of entire carousel",
-  "tags": ["3 to 7 tags"],
+  "summary": "comprehensive English summary of entire carousel",
+  "tags": ["3 to 7 English tags"],
   "resources": ["any URLs, tools or resources referenced"]
 }`
 

@@ -417,14 +417,13 @@
 [data-theme="light"] .pmenu-submenu-scroll,
 [data-theme="apple"] .pmenu-submenu-scroll,
 [data-theme="anthropic"] .pmenu-submenu-scroll,
-[data-theme="sunshine"] .pmenu-submenu-scroll,
-[data-theme="paper"] .pmenu-submenu-scroll,
-[data-theme="sand"] .pmenu-submenu-scroll {
+[data-theme="light"] .pmenu-submenu-scroll,
+[data-theme-mode="light"] .pmenu-submenu-scroll {
   scrollbar-color: rgba(0, 0, 0, 0.2) transparent;
 }
 
 [data-theme="light"] .pmenu-submenu-scroll::-webkit-scrollbar-thumb,
-[data-theme="apple"] .pmenu-submenu-scroll::-webkit-scrollbar-thumb {
+[data-theme-mode="light"] .pmenu-submenu-scroll::-webkit-scrollbar-thumb {
   background: rgba(0, 0, 0, 0.2);
 }
 
@@ -444,17 +443,9 @@
   border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
-.pmenu-theme-dot--system { background: linear-gradient(135deg, #18181b 50%, #ffffff 50%); }
-.pmenu-theme-dot--graphite { background: #1c1c1f; }
-.pmenu-theme-dot--nocturne { background: #000000; }
-.pmenu-theme-dot--apple { background: #f5f5f7; border-color: rgba(0,0,0,0.2); }
-.pmenu-theme-dot--anthropic { background: #faf4ed; border-color: rgba(0,0,0,0.2); }
-.pmenu-theme-dot--cohere { background: #2f2a24; }
-.pmenu-theme-dot--sunshine { background: #fffbeb; border-color: rgba(0,0,0,0.2); }
-.pmenu-theme-dot--stripe { background: #0a2540; }
-.pmenu-theme-dot--ink { background: #09090b; }
-.pmenu-theme-dot--paper { background: #f7f7f8; border-color: rgba(0,0,0,0.2); }
-.pmenu-theme-dot--sand { background: #f5f0ea; border-color: rgba(0,0,0,0.2); }
+.pmenu-theme-dot--system { background: linear-gradient(135deg, #111111 50%, #ffffff 50%); }
+.pmenu-theme-dot--dark { background: #111111; }
+.pmenu-theme-dot--light { background: #ffffff; border-color: rgba(0,0,0,0.2); }
 
 /* Tools List Flyout Header */
 .pmenu-submenu-header {

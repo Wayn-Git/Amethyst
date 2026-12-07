@@ -214,6 +214,34 @@ def _to_reel(
         or ""
     ).strip()
 
+    def _best_thumb_url(thumbs: list[dict[str, Any]] | None) -> str | None:
+        valid = [t for t in (thumbs or []) if isinstance(t, dict) and t.get("url")]
+        if not valid:
+            return None
+
+        def _thumb_rank(item: tuple[int, dict[str, Any]]) -> tuple[int, int, int, int]:
+            idx, t = item
+            explicit_area = int(t.get("width") or 0) * int(t.get("height") or 0)
+            url_str = str(t.get("url") or "")
+            m_dim = re.search(r"(?:_|/)[sp](\d{2,5})x(\d{2,5})(?:[&_/.]|$)", url_str)
+            is_cropped = bool(re.search(r"stp=c\d+\.\d+\.", url_str))
+            if explicit_area > 0:
+                area = explicit_area
+            elif m_dim:
+                area = int(m_dim.group(1)) * int(m_dim.group(2))
+            else:
+                # Instagram omits sWxH / pWxH on the full-resolution original URL.
+                area = 100_000_000 if not is_cropped else 0
+            return (
+                area,
+                0 if is_cropped else 1,
+                int(t.get("preference") or 0),
+                idx,
+            )
+
+        _, best = max(enumerate(valid), key=_thumb_rank)
+        return best.get("url")
+
     # Collect slide URLs from raw_info or info
     slide_urls: list[str] = []
     source_for_slides = raw_info or info
@@ -221,20 +249,26 @@ def _to_reel(
         for entry in source_for_slides["entries"]:
             if not isinstance(entry, dict):
                 continue
-            thumbs = entry.get("thumbnails") or []
-            if thumbs:
-                slide_urls.append(thumbs[-1]["url"])
+            best_entry_thumb = _best_thumb_url(entry.get("thumbnails"))
+            if best_entry_thumb:
+                slide_urls.append(best_entry_thumb)
             elif entry.get("url"):
                 slide_urls.append(entry["url"])
             elif entry.get("thumbnail"):
                 slide_urls.append(entry["thumbnail"])
     elif source_for_slides.get("thumbnails"):
-        slide_urls.append(source_for_slides["thumbnails"][-1]["url"])
+        best_slide = _best_thumb_url(source_for_slides.get("thumbnails"))
+        if best_slide:
+            slide_urls.append(best_slide)
 
+    best_info_thumb = _best_thumb_url(info.get("thumbnails")) or _best_thumb_url(
+        raw_info.get("thumbnails") if raw_info else None
+    )
     thumbnail_url = (
-        info.get("thumbnail")
-        or (raw_info.get("thumbnail") if raw_info else None)
+        best_info_thumb
         or (slide_urls[0] if slide_urls else None)
+        or info.get("thumbnail")
+        or (raw_info.get("thumbnail") if raw_info else None)
     )
 
     direct_video_url = None

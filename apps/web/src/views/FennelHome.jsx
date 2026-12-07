@@ -30,9 +30,9 @@ export default function FennelHome() {
     DARK_THEMES,
   } = useApp()
 
-  const isDark = (DARK_THEMES || ['dark', 'graphite', 'ink', 'nocturne', 'nvidia', 'cursor']).includes(theme)
+  const isDark = (DARK_THEMES || ['dark']).includes(theme)
   const toggleTheme = useCallback(() => {
-    setTheme(isDark ? 'paper' : 'graphite')
+    setTheme(isDark ? 'light' : 'dark')
   }, [isDark, setTheme])
 
   const [promptDraft, setPromptDraft] = useState('')

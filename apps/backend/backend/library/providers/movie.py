@@ -365,8 +365,10 @@ class MovieProvider(BaseProvider):
                     extract = d.get("extract") or ""
                     desc = d.get("description") or ""
                     open_data["synopsis"] = extract
-                    if d.get("thumbnail", {}).get("source"):
-                        open_data["poster"] = d["thumbnail"]["source"]
+                    orig_img = d.get("originalimage", {}).get("source")
+                    thumb_img = d.get("thumbnail", {}).get("source")
+                    if orig_img or thumb_img:
+                        open_data["poster"] = orig_img or thumb_img
 
                     # Year
                     m_year = re.search(r"\b(19\d\d|20\d\d)\b", desc) or re.search(r"\b(19\d\d|20\d\d)\b", extract)

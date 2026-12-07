@@ -1,0 +1,218 @@
+import { api } from '../../../../api.js'
+
+export const PC_PRIMARY_TYPES = [
+  { id: 'all', label: 'All' },
+  { id: 'video', label: 'Video' },
+  { id: 'article', label: 'Article' },
+  { id: 'post', label: 'Post' },
+  { id: 'note', label: 'Note' },
+  { id: 'movie', label: 'Movie' },
+  { id: 'recipe', label: 'Recipe' },
+]
+
+export const PC_ALL_TYPES = [
+  { id: 'all', label: 'All types', icon: 'grid' },
+  { id: 'video', label: 'Video', icon: 'video' },
+  { id: 'article', label: 'Article', icon: 'article' },
+  { id: 'post', label: 'Post', icon: 'post' },
+  { id: 'podcast', label: 'Podcast', icon: 'podcast' },
+  { id: 'note', label: 'Note', icon: 'note' },
+  { id: 'checklist', label: 'Checklist', icon: 'checklist' },
+  { id: 'recipe', label: 'Recipe', icon: 'recipe' },
+  { id: 'movie', label: 'Movie', icon: 'movie' },
+  { id: 'game', label: 'Game', icon: 'game' },
+  { id: 'book', label: 'Book', icon: 'book' },
+  { id: 'place', label: 'Place', icon: 'place' },
+  { id: 'product', label: 'Product', icon: 'product' },
+]
+
+export function getKindTint(kind) {
+  const k = String(kind || '').toLowerCase()
+  if (k === 'video' || k === 'reel') return 'var(--t-video)'
+  if (k === 'recipe') return 'var(--t-recipe)'
+  if (k === 'game') return 'var(--t-game)'
+  if (k === 'place') return 'var(--t-place)'
+  if (k === 'note' || k === 'checklist') return 'var(--t-note)'
+  return 'var(--t-other)'
+}
+
+export function getKindIcon(kind) {
+  const k = String(kind || '').toLowerCase()
+  if (k === 'video' || k === 'reel') return 'video'
+  if (k === 'article' || k === 'pdf' || k === 'file') return 'article'
+  if (k === 'post') return 'post'
+  if (k === 'note') return 'note'
+  if (k === 'checklist') return 'checklist'
+  if (k === 'recipe') return 'recipe'
+  if (k === 'movie' || k === 'series') return 'movie'
+  if (k === 'game') return 'game'
+  if (k === 'book') return 'book'
+  if (k === 'podcast') return 'podcast'
+  if (k === 'place') return 'place'
+  if (k === 'product') return 'product'
+  return 'article'
+}
+
+export function getKindLabel(kind) {
+  const k = String(kind || '').toLowerCase()
+  if (!k) return 'Item'
+  return k.charAt(0).toUpperCase() + k.slice(1)
+}
+
+export function getItemDomain(url) {
+  if (!url) return ''
+  try {
+    return new URL(url.startsWith('http') ? url : `https://${url}`).hostname.replace(/^www\./, '')
+  } catch {
+    return ''
+  }
+}
+
+export function getItemSourceLabel(item) {
+  if (!item) return ''
+  if (item.author) return item.author
+  if (item.site) return item.site
+  if (item.source) return item.source
+  const domain = getItemDomain(item.url)
+  if (domain) return domain
+  if (String(item.kind || '').toLowerCase() === 'note') return 'Personal Note'
+  if (String(item.kind || '').toLowerCase() === 'checklist') return 'Checklist'
+  return getKindLabel(item.kind)
+}
+
+export function getItemThumbnail(item) {
+  if (!item) return ''
+  if (item.thumbnail_url && /^https?:\/\//i.test(item.thumbnail_url)) {
+    return item.thumbnail_url
+  }
+  if (item.thumbnail_path || item.has_thumbnail) {
+    return api.thumbnailUrl(item.id)
+  }
+  if (item.id && !String(item.id).startsWith('local-')) {
+    return api.thumbnailUrl(item.id)
+  }
+  return ''
+}
+
+export function formatDuration(secondsOrStr) {
+  if (!secondsOrStr) return ''
+  if (typeof secondsOrStr === 'string' && secondsOrStr.includes(':')) return secondsOrStr
+  const total = Number(secondsOrStr)
+  if (!Number.isFinite(total) || total <= 0) return ''
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = Math.floor(total % 60)
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+export function getProgressLabel(item) {
+  const p = String(item?.progress || '').toLowerCase()
+  const k = String(item?.kind || '').toLowerCase()
+  if (p === 'completed' || p === 'done' || p === 'read') return 'Done'
+  if (p === 'in_progress' || p === 'watching' || p === 'reading') {
+    if (k === 'video') return 'Watching'
+    if (k === 'recipe') return 'Cooking'
+    return 'In progress'
+  }
+  if (k === 'video') return 'Want to watch'
+  if (k === 'movie') return 'Watchlist'
+  if (k === 'game') return 'Wishlist'
+  if (k === 'recipe') return 'To cook'
+  if (k === 'note' || k === 'checklist') return 'To do'
+  if (p === 'unstarted' || !p) return 'To read'
+  return p
+}
+
+export function formatShortDate(dateValue) {
+  if (!dateValue) return ''
+  const d = new Date(dateValue)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+}
+
+export function formatTimelineHeading(dateValue) {
+  if (!dateValue) return 'EARLIER'
+  const d = new Date(dateValue)
+  if (Number.isNaN(d.getTime())) return 'EARLIER'
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const startOfItem = new Date(d.getFullYear(), d.getMonth(), d.getDate())
+  const diffDays = Math.round((startOfToday - startOfItem) / 86400000)
+  const formatted = d
+    .toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    })
+    .replace(/,/g, '')
+    .toUpperCase()
+  if (diffDays === 0) return `TODAY · ${formatted}`
+  if (diffDays === 1) return `YESTERDAY · ${formatted}`
+  return formatted
+}
+
+export function groupItemsByTimeline(items) {
+  const groups = []
+  const map = new Map()
+  for (const item of items || []) {
+    const rawDate = item.consumed_on || item.created_at || item.updated_at
+    const label = formatTimelineHeading(rawDate)
+    if (!map.has(label)) {
+      const group = { label, items: [] }
+      map.set(label, group)
+      groups.push(group)
+    }
+    map.get(label).items.push(item)
+  }
+  return groups
+}
+
+export function normalizeTags(tags) {
+  if (Array.isArray(tags)) return tags.filter(Boolean).map(String)
+  if (typeof tags === 'string') {
+    return tags
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+export function isItemFavorite(item) {
+  return Boolean(item?.is_favorite || item?.favorite || item?.rating === 5)
+}
+
+export function getItemResourceLinks(item) {
+  if (!item) return []
+  let res = item.resources
+  if (typeof res === 'string') {
+    try {
+      res = JSON.parse(res)
+    } catch {
+      res = []
+    }
+  }
+  const links = []
+  if (Array.isArray(res)) {
+    for (const r of res) {
+      if (!r || !r.url || r.type === 'avatar' || r.type === 'slide') continue
+      const label = r.name || getItemDomain(r.url)
+      if (label) {
+        links.push({ url: r.url, label, type: r.type || 'link' })
+      }
+      if (links.length >= 2) break
+    }
+  }
+  if (links.length === 0 && item.url) {
+    const domain = getItemDomain(item.url)
+    if (domain) {
+      links.push({ url: item.url, label: domain, type: 'globe' })
+    }
+  }
+  return links
+}
+

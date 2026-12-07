@@ -1,15 +1,15 @@
 :root {
-  --ui-font: 'Inter', sans-serif;
-  --ui-display: 'Space Grotesk', sans-serif;
-  --ui-mono: 'JetBrains Mono', monospace;
+  --ui-font: var(--font-sans, Inter, system-ui, sans-serif);
+  --ui-display: var(--font-sans, Inter, system-ui, sans-serif);
+  --ui-mono: var(--font-mono, 'JetBrains Mono', Menlo, monospace);
   --ui-space-1: 4px; --ui-space-2: 8px; --ui-space-3: 12px; --ui-space-4: 16px; --ui-space-6: 24px; --ui-space-8: 32px;
-  --ui-radius: 8px; --ui-panel-radius: 12px;
+  --ui-radius: var(--radius, 0.375rem); --ui-panel-radius: var(--radius-xl, calc(0.375rem + 4px));
   --ui-fast: 150ms; --ui-layout: 200ms; --ui-ease: cubic-bezier(.2,.8,.2,1);
   --ui-gutter: 16px; --ui-max-width: 1480px;
-  --ui-bg: var(--canvas-deep); --ui-panel: var(--canvas); --ui-raised: var(--surface);
-  --ui-text: var(--text); --ui-muted: var(--text-dim); --ui-border: var(--hairline);
-  --ui-surface-2: var(--surface-2); --ui-surface-3: var(--surface-3); --ui-faint: var(--text-faint); --ui-border-strong: var(--hairline-strong);
-  --ui-accent: var(--accent); --ui-on-accent: var(--on-accent);
+  --ui-bg: var(--canvas-deep); --ui-panel: var(--card, var(--canvas)); --ui-raised: var(--card, var(--surface));
+  --ui-text: var(--foreground, var(--text)); --ui-muted: var(--muted-foreground, var(--text-dim)); --ui-border: var(--border, var(--hairline));
+  --ui-surface-2: var(--muted, var(--surface-2)); --ui-surface-3: var(--secondary, var(--surface-3)); --ui-faint: var(--text-faint); --ui-border-strong: var(--input, var(--hairline-strong));
+  --ui-accent: var(--primary, var(--accent)); --ui-on-accent: var(--primary-foreground, var(--on-accent));
 }
 .ui-button, [data-slot='button'], .ui-select, [data-slot='input'], [data-slot='select-trigger'] {
   font: 500 13px/20px var(--ui-font); border: 1px solid var(--ui-border); border-radius: var(--ui-radius);

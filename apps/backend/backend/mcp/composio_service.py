@@ -1737,17 +1737,360 @@ class ComposioService:
                 "Composio package is not installed. Please install 'composio>=0.22.0'."
             ) from exc
 
-    async def execute_tool(self, slug: str, arguments: dict[str, Any] | None = None) -> Any:
-        """Execute a Composio tool directly via the Python SDK.
+    def _parse_mcp_payload(self, raw_text: str, resp_json: Any = None) -> dict[str, Any]:
+        """Parse either SSE data: JSON lines or standard JSON from Composio Connect MCP."""
+        for line in (raw_text or "").splitlines():
+            if line.startswith("data:"):
+                candidate = line[5:].strip()
+                if candidate:
+                    try:
+                        parsed = json.loads(candidate)
+                        if isinstance(parsed, dict):
+                            return parsed
+                    except Exception:
+                        pass
+        if isinstance(resp_json, dict):
+            return resp_json
+        try:
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        return {}
 
-        Bypasses MCP transport cold boots and unboxes responses.
-        """
+    def _mcp_call_consumer(
+        self, key: str, method: str, params: dict[str, Any], timeout: float = 15.0
+    ) -> dict[str, Any]:
+        """Execute a synchronous JSON-RPC call against Composio Connect MCP."""
+        import httpx
+
+        url = "https://connect.composio.dev/mcp"
+        headers = {
+            "x-consumer-api-key": key,
+            "content-type": "application/json",
+            "accept": "application/json, text/event-stream",
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": int(time.time() * 1000),
+            "method": method,
+            "params": params,
+        }
+        res = httpx.post(url, headers=headers, json=body, timeout=timeout)
+        if res.status_code in (401, 403):
+            raise RuntimeError(
+                "Composio API key is invalid or revoked. Please log in to Composio or update your API key."
+            )
+        if res.status_code >= 400:
+            raise RuntimeError(f"Composio Connect returned HTTP {res.status_code}: {res.text[:200]}")
+        try:
+            rj = res.json()
+        except Exception:
+            rj = None
+        return self._parse_mcp_payload(res.text or "", rj)
+
+    async def _mcp_call_consumer_async(
+        self, key: str, method: str, params: dict[str, Any], timeout: float = 20.0
+    ) -> dict[str, Any]:
+        """Execute an async JSON-RPC call against Composio Connect MCP."""
+        import httpx
+
+        url = "https://connect.composio.dev/mcp"
+        headers = {
+            "x-consumer-api-key": key,
+            "content-type": "application/json",
+            "accept": "application/json, text/event-stream",
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": int(time.time() * 1000),
+            "method": method,
+            "params": params,
+        }
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            res = await client.post(url, headers=headers, json=body)
+        if res.status_code in (401, 403):
+            raise RuntimeError(
+                "Composio API key is invalid or revoked. Please log in to Composio or update your API key."
+            )
+        if res.status_code >= 400:
+            raise RuntimeError(f"Composio Connect returned HTTP {res.status_code}: {res.text[:200]}")
+        try:
+            rj = res.json()
+        except Exception:
+            rj = None
+        return self._parse_mcp_payload(res.text or "", rj)
+
+    def _extract_mcp_inner_data(self, payload: dict[str, Any]) -> Any:
+        """Unwrap JSON-RPC result.content[0].text JSON if present."""
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            return payload
+        content = result.get("content")
+        if isinstance(content, list) and content:
+            first = content[0]
+            if isinstance(first, dict) and isinstance(first.get("text"), str):
+                try:
+                    return json.loads(first["text"])
+                except Exception:
+                    return first["text"]
+        return result
+
+    def _consumer_probe_slugs(self, extra_slugs: list[str] | None = None) -> list[str]:
+        """Collect deduplicated OAuth toolkit slugs to query via COMPOSIO_MANAGE_CONNECTIONS."""
+        non_oauth = {t["slug"] for t in NON_OAUTH_TOOLKITS}
+        ordered: list[str] = []
+        seen: set[str] = set()
+
+        def _add(raw: str | None) -> None:
+            if not raw:
+                return
+            c = self._canonical_toolkit_slug(str(raw))
+            if c and c not in non_oauth and c not in seen:
+                seen.add(c)
+                ordered.append(c)
+
+        for s in (extra_slugs or []):
+            _add(s)
+        for s in DEFAULT_TOOLKITS:
+            _add(s)
+        try:
+            conn = get_connection()
+            row = conn.execute("SELECT enabled_toolkits FROM composio_state WHERE id = 1").fetchone()
+            if row and row["enabled_toolkits"]:
+                parsed = json.loads(row["enabled_toolkits"])
+                if isinstance(parsed, list):
+                    for s in parsed:
+                        _add(s)
+        except Exception:
+            pass
+        for card in CURATED_TOOLKITS_CARDS:
+            if card.get("auth") != "none":
+                _add(card.get("slug"))
+        return ordered
+
+    def _toolkit_from_tool_slug(self, tool_slug: str) -> str:
+        """Infer canonical toolkit slug from a tool slug (e.g. GOOGLEDRIVE_FIND_FILE -> googledrive)."""
+        upper = (tool_slug or "").upper()
+        for prefix in (
+            "GOOGLEDRIVE_",
+            "GOOGLECALENDAR_",
+            "GOOGLE_MAPS_",
+            "GOOGLEDOCS_",
+            "GOOGLESHEETS_",
+            "GMAIL_",
+            "SLACK_",
+            "GITHUB_",
+            "NOTION_",
+            "LINEAR_",
+            "SPOTIFY_",
+            "DISCORD_",
+            "TWITTER_",
+            "YOUTUBE_",
+            "FIGMA_",
+            "JIRA_",
+            "ASANA_",
+            "HUBSPOT_",
+        ):
+            if upper.startswith(prefix):
+                return prefix.rstrip("_").lower()
+        if "_" in upper:
+            return self._canonical_toolkit_slug(upper.split("_", 1)[0])
+        return self._canonical_toolkit_slug(upper)
+
+    def _fetch_consumer_connections(
+        self, key: str, extra_slugs: list[str] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """List active toolkit connections for a consumer key via COMPOSIO_MANAGE_CONNECTIONS."""
+        slugs = self._consumer_probe_slugs(extra_slugs=extra_slugs)
+        if not slugs:
+            return {}
+
+        def _extract_email(acc: dict[str, Any]) -> str | None:
+            uinfo = acc.get("user_info") or {}
+            if isinstance(uinfo, dict):
+                if isinstance(uinfo.get("user"), dict) and uinfo["user"].get("emailAddress"):
+                    return str(uinfo["user"]["emailAddress"])
+                for k in ("email", "emailAddress", "username", "name"):
+                    if uinfo.get(k):
+                        return str(uinfo[k])
+            return None
+
+        active: dict[str, dict[str, Any]] = {}
+        chunk_size = 50
+        for i in range(0, len(slugs), chunk_size):
+            batch = slugs[i : i + chunk_size]
+            try:
+                payload = self._mcp_call_consumer(
+                    key,
+                    "tools/call",
+                    {
+                        "name": "COMPOSIO_MANAGE_CONNECTIONS",
+                        "arguments": {
+                            "toolkits": [{"name": tk, "action": "list"} for tk in batch],
+                        },
+                    },
+                    timeout=15.0,
+                )
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                log.debug("Consumer MCP connection list failed for batch %d: %s", i, exc)
+                continue
+
+            inner = self._extract_mcp_inner_data(payload)
+
+            # Primary shape: COMPOSIO_MANAGE_CONNECTIONS {"data": {"results": {slug: {status, accounts}}}}
+            if isinstance(inner, dict):
+                results = (inner.get("data") or {}).get("results") if isinstance(inner.get("data"), dict) else None
+                if isinstance(results, dict):
+                    for tk_name, info in results.items():
+                        if not isinstance(info, dict):
+                            continue
+                        s_slug = self._canonical_toolkit_slug(str(info.get("toolkit") or tk_name))
+                        tk_status = str(info.get("status") or "").upper()
+                        raw_accounts = info.get("accounts") if isinstance(info.get("accounts"), list) else []
+                        parsed_accounts: list[dict[str, Any]] = []
+                        default_id: str | None = None
+                        default_email: str | None = None
+                        for acc in raw_accounts:
+                            if not isinstance(acc, dict):
+                                continue
+                            acc_status = str(acc.get("status") or "ACTIVE").upper()
+                            if acc_status != "ACTIVE":
+                                continue
+                            acc_id = str(acc.get("id") or "")
+                            acc_email = _extract_email(acc)
+                            acc_entry: dict[str, Any] = {"id": acc_id, "status": "ACTIVE"}
+                            if acc_email:
+                                acc_entry["email"] = acc_email
+                            if acc.get("alias"):
+                                acc_entry["alias"] = str(acc["alias"])
+                            parsed_accounts.append(acc_entry)
+                            if acc.get("is_default") or default_id is None:
+                                default_id = acc_id
+                                default_email = acc_email
+                        if tk_status == "ACTIVE" or parsed_accounts:
+                            entry: dict[str, Any] = {
+                                "id": str(default_id or f"consumer_{s_slug}"),
+                                "status": "ACTIVE",
+                            }
+                            if default_email:
+                                entry["email"] = default_email
+                            if parsed_accounts:
+                                entry["accounts"] = parsed_accounts
+                            active[s_slug] = entry
+
+                # Secondary fallback shape: toolkit_connection_statuses (e.g. COMPOSIO_SEARCH_TOOLS)
+                def _collect_statuses(obj: Any) -> None:
+                    if isinstance(obj, dict):
+                        statuses = obj.get("toolkit_connection_statuses")
+                        if isinstance(statuses, list):
+                            for item in statuses:
+                                if not isinstance(item, dict):
+                                    continue
+                                tk = item.get("toolkit") or item.get("slug")
+                                is_active = bool(
+                                    item.get("has_active_connection")
+                                    or item.get("active_connection")
+                                    or item.get("connected")
+                                    or str(item.get("status") or "").upper() == "ACTIVE"
+                                )
+                                if tk and is_active:
+                                    s_slug = self._canonical_toolkit_slug(str(tk))
+                                    if s_slug not in active:
+                                        active[s_slug] = {
+                                            "id": str(item.get("connection_id") or item.get("id") or f"consumer_{s_slug}"),
+                                            "status": "ACTIVE",
+                                        }
+                        for v in obj.values():
+                            if isinstance(v, (dict, list)):
+                                _collect_statuses(v)
+                    elif isinstance(obj, list):
+                        for item in obj:
+                            if isinstance(item, (dict, list)):
+                                _collect_statuses(item)
+
+                _collect_statuses(inner)
+
+        return active
+
+    async def execute_tool(self, slug: str, arguments: dict[str, Any] | None = None) -> Any:
+        """Execute a Composio tool directly via the Python SDK or Connect MCP."""
         if not self.is_configured():
             raise RuntimeError("Composio is not configured.")
 
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
+        params = arguments or {}
+
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            import re
+
+            tk_slug = self._toolkit_from_tool_slug(slug)
+            conns = self._last_good_connections or {}
+            conn_info = conns.get(tk_slug)
+            if not conn_info:
+                try:
+                    fetched = await asyncio.to_thread(self._fetch_consumer_connections, key, [tk_slug])
+                    if fetched:
+                        merged = dict(conns)
+                        merged.update(fetched)
+                        self._on_fetch_success(merged)
+                        conn_info = fetched.get(tk_slug)
+                except Exception:
+                    conn_info = None
+
+            account_id = None
+            if isinstance(conn_info, dict):
+                cand = str(conn_info.get("id") or "")
+                if cand and not cand.startswith("consumer_"):
+                    account_id = cand
+
+            async def _exec_consumer(acc: str | None) -> Any:
+                tool_item: dict[str, Any] = {"tool_slug": slug, "arguments": params}
+                if acc:
+                    tool_item["account"] = acc
+                payload = await self._mcp_call_consumer_async(
+                    key,
+                    "tools/call",
+                    {
+                        "name": "COMPOSIO_MULTI_EXECUTE_TOOL",
+                        "arguments": {
+                            "tools": [tool_item],
+                            "sync_response_to_workbench": False,
+                        },
+                    },
+                )
+                return self._extract_mcp_inner_data(payload)
+
+            inner = await _exec_consumer(account_id)
+            if isinstance(inner, dict):
+                results = (inner.get("data") or {}).get("results") if isinstance(inner.get("data"), dict) else None
+                if isinstance(results, list) and results:
+                    first = results[0] if isinstance(results[0], dict) else {}
+                    first_err = str(first.get("error") or "")
+                    if not account_id and "Specify which account to use" in first_err:
+                        m = re.search(r'-\s*"([^"]+)"', first_err)
+                        if m:
+                            inner = await _exec_consumer(m.group(1))
+                            results = (inner.get("data") or {}).get("results") if isinstance(inner, dict) and isinstance(inner.get("data"), dict) else None
+                            first = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else {}
+                    if first.get("error"):
+                        raise RuntimeError(f"Composio action {slug} failed: {first['error']}")
+                    resp = first.get("response") if isinstance(first.get("response"), dict) else first
+                    if resp.get("error"):
+                        raise RuntimeError(f"Composio action {slug} failed: {resp['error']}")
+                    if "data" in resp:
+                        return resp["data"]
+                if inner.get("error"):
+                    raise RuntimeError(f"Composio action {slug} failed: {inner['error']}")
+                return inner.get("data", inner)
+            return inner
+
         client = self._get_client()
         uid = self._get_stable_user_id()
-        params = arguments or {}
 
         def _run():
             return client.tools.execute(
@@ -1854,6 +2197,20 @@ class ComposioService:
             pass
         uid = f"amethyst_{uuid.uuid4().hex[:12]}"
         self._stable_user_id = uid
+        try:
+            conn = get_connection()
+            conn.execute(
+                """
+                INSERT INTO composio_state (id, session_id, user_id, enabled_toolkits, mcp_url, updated_at)
+                VALUES (1, '', ?, '[]', '', datetime('now'))
+                ON CONFLICT(id) DO UPDATE SET
+                    user_id = CASE WHEN composio_state.user_id = '' OR composio_state.user_id IS NULL THEN excluded.user_id ELSE composio_state.user_id END
+                """,
+                (uid,),
+            )
+            conn.commit()
+        except Exception:
+            pass
         return uid
 
     def get_or_create_session(
@@ -1983,8 +2340,25 @@ class ComposioService:
 
     def update_toolkits(self, toolkits: list[str]) -> bool:
         """Update active toolkits on the current session and persist to database."""
-        client = self._get_client()
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
         conn = get_connection()
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            conn.execute(
+                """
+                INSERT INTO composio_state (id, session_id, user_id, enabled_toolkits, mcp_url, key_mode, updated_at)
+                VALUES (1, '', '', ?, 'https://connect.composio.dev/mcp', 'consumer', datetime('now'))
+                ON CONFLICT(id) DO UPDATE SET
+                    enabled_toolkits = excluded.enabled_toolkits,
+                    updated_at = excluded.updated_at
+                """,
+                (json.dumps(toolkits),),
+            )
+            conn.commit()
+            self._enabled_toolkits_cache = None
+            return True
+
+        client = self._get_client()
         row = conn.execute("SELECT session_id, user_id FROM composio_state WHERE id = 1").fetchone()
 
         if row and row["session_id"]:
@@ -2231,6 +2605,13 @@ class ComposioService:
         headers = self._auth_headers()
         user_id = self._get_stable_user_id()
 
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            active = await asyncio.to_thread(self._fetch_consumer_connections, key)
+            self._on_fetch_success(active)
+            return active
+
         # Strategy 1: Async HTTP query
         if headers:
             try:
@@ -2247,11 +2628,19 @@ class ComposioService:
                         headers=headers,
                         params=params,
                     )
-                if res.status_code == 200:
-                    data = res.json()
-                    active = self._parse_connected_accounts_json(data)
-                    self._on_fetch_success(active)
-                    return active
+                    if res.status_code == 200:
+                        data = res.json()
+                        active = self._parse_connected_accounts_json(data)
+                        if not active:
+                            fallback_res = await client.get(
+                                "https://backend.composio.dev/api/v3.1/connected_accounts",
+                                headers=headers,
+                                params={"limit": "50", "order_by": "updated_at", "order_direction": "desc"},
+                            )
+                            if fallback_res.status_code == 200:
+                                active = self._parse_connected_accounts_json(fallback_res.json())
+                        self._on_fetch_success(active)
+                        return active
             except Exception as exc:
                 log.debug("Async HTTP connected accounts listing failed: %s; falling back to SDK", exc)
 
@@ -2286,6 +2675,13 @@ class ComposioService:
         headers = self._auth_headers()
         user_id = self._get_stable_user_id()
 
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            active = self._fetch_consumer_connections(key)
+            self._on_fetch_success(active)
+            return active
+
         # Strategy 1: OpenMausBot HTTP query
         if headers:
             try:
@@ -2305,6 +2701,15 @@ class ComposioService:
                 if res.status_code == 200:
                     data = res.json()
                     active = self._parse_connected_accounts_json(data)
+                    if not active:
+                        fallback_res = httpx.get(
+                            "https://backend.composio.dev/api/v3.1/connected_accounts",
+                            headers=headers,
+                            params={"limit": "50", "order_by": "updated_at", "order_direction": "desc"},
+                            timeout=8.0,
+                        )
+                        if fallback_res.status_code == 200:
+                            active = self._parse_connected_accounts_json(fallback_res.json())
                     self._on_fetch_success(active)
                     return active
             except Exception as exc:
@@ -2403,50 +2808,25 @@ class ComposioService:
             log.debug("Background connections revalidation failed: %s", exc)
             self._on_fetch_failure()
 
-    def _initiate_consumer_connection(self, slug: str, key: str) -> str:
+    def _initiate_consumer_connection(
+        self, slug: str, key: str, alias: str | None = None
+    ) -> str:
         """Initiate OAuth authorization for a consumer key (ck_*) via Composio Connect MCP."""
-        import httpx
         import re
 
-        url = "https://connect.composio.dev/mcp"
-        headers = {
-            "x-consumer-api-key": key,
-            "content-type": "application/json",
-            "accept": "application/json, text/event-stream",
-        }
-        body = {
-            "jsonrpc": "2.0",
-            "id": int(time.time() * 1000),
-            "method": "tools/call",
-            "params": {
-                "name": "COMPOSIO_MANAGE_CONNECTIONS",
-                "arguments": {"toolkits": [slug]},
-            },
-        }
-        res = httpx.post(url, headers=headers, json=body, timeout=15.0)
-        if res.status_code in (401, 403):
-            raise RuntimeError(
-                "Composio API key is invalid or revoked. Please log in to Composio or update your API key."
-            )
-        if res.status_code >= 400:
-            raise RuntimeError(f"Composio Connect returned HTTP {res.status_code} for {slug}: {res.text[:200]}")
+        tk_item: dict[str, Any] = {"name": slug, "action": "add"}
+        if alias and str(alias).strip():
+            tk_item["alias"] = str(alias).strip()
 
-        payload: dict[str, Any] | None = None
-        raw_text = res.text or ""
-        for line in raw_text.splitlines():
-            if line.startswith("data:"):
-                candidate = line[5:].strip()
-                if candidate:
-                    try:
-                        payload = json.loads(candidate)
-                        break
-                    except Exception:
-                        pass
-        if payload is None:
-            try:
-                payload = res.json()
-            except Exception:
-                payload = {}
+        payload = self._mcp_call_consumer(
+            key,
+            "tools/call",
+            {
+                "name": "COMPOSIO_MANAGE_CONNECTIONS",
+                "arguments": {"toolkits": [tk_item]},
+            },
+            timeout=15.0,
+        )
 
         def _find_url(obj: Any) -> str | None:
             if isinstance(obj, dict):
@@ -2480,6 +2860,11 @@ class ComposioService:
         if redirect_url:
             return self._trusted_auth_url(redirect_url, slug)
 
+        inner = self._extract_mcp_inner_data(payload)
+        inner_str = json.dumps(inner).lower() if not isinstance(inner, str) else inner.lower()
+        if "active" in inner_str or "already connected" in inner_str or "has_active_connection" in inner_str:
+            return ""
+
         raise RuntimeError(
             f"Could not generate Composio authorization URL for {slug}. "
             "Please check your Composio Connect key or connect the app in Composio Connect."
@@ -2500,10 +2885,13 @@ class ComposioService:
                 "Composio is not configured with an API key. Connect Composio first."
             )
 
+        self._connections_expires_at = 0.0
+        self._connections_backoff_until = 0.0
+
         key = self.get_api_key() or ""
         mode = self.get_key_mode()
         if mode == "consumer" or key.startswith(("ck_", "ck-")):
-            return self._initiate_consumer_connection(slug, key)
+            return self._initiate_consumer_connection(slug, key, alias=alias)
 
         headers = self._auth_headers(json=True)
         user_id = self._get_stable_user_id()
@@ -2638,7 +3026,7 @@ class ComposioService:
 
         raise RuntimeError(f"Could not generate Composio authorization URL for {slug}. Please log in to Composio or check your connection.")
 
-    def remove_connected_account(self, account_id: str) -> bool:
+    def remove_connected_account(self, account_id: str, toolkit: str | None = None) -> bool:
         """Revoke and delete a connected account by its ID."""
         if not account_id:
             return False
@@ -2646,6 +3034,24 @@ class ComposioService:
         self._on_fetch_success({key: account for key, account in self._last_good_connections.items() if str(account.get("id")) != str(account_id)})
         self._connections_expires_at = 0
         if not self.is_configured():
+            return True
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            slug = self._canonical_toolkit_slug(toolkit) if toolkit else self._toolkit_from_tool_slug(account_id)
+            if slug and not str(account_id).startswith("consumer_"):
+                try:
+                    self._mcp_call_consumer(
+                        key,
+                        "tools/call",
+                        {
+                            "name": "COMPOSIO_MANAGE_CONNECTIONS",
+                            "arguments": {"toolkits": [{"name": slug, "action": "remove", "account_id": account_id}]},
+                        },
+                        timeout=15.0,
+                    )
+                except Exception as exc:
+                    log.warning("Failed to remove consumer account %s remotely: %s", account_id, exc)
             return True
         headers = self._auth_headers()
         try:
@@ -2669,6 +3075,31 @@ class ComposioService:
             updated.pop(slug, None)
             self._on_fetch_success(updated)
             self._connections_expires_at = 0
+
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            try:
+                conns = self._fetch_consumer_connections(key, extra_slugs=[slug])
+                info = conns.get(slug) or {}
+                accounts = info.get("accounts") or ([{"id": info["id"]}] if info.get("id") else [])
+                ops = [
+                    {"name": slug, "action": "remove", "account_id": str(acc["id"])}
+                    for acc in accounts
+                    if acc.get("id") and not str(acc["id"]).startswith("consumer_")
+                ]
+                if ops:
+                    self._mcp_call_consumer(
+                        key,
+                        "tools/call",
+                        {"name": "COMPOSIO_MANAGE_CONNECTIONS", "arguments": {"toolkits": ops}},
+                        timeout=15.0,
+                    )
+            except Exception as exc:
+                log.warning("Failed to disconnect consumer toolkit %s: %s", slug, exc)
+            self._on_fetch_success({k: v for k, v in self._last_good_connections.items() if k != slug})
+            self._connections_expires_at = 0
+            return True
 
         conns = self.get_connections(force=True)
         conn_info = conns.get(slug)
@@ -2888,7 +3319,9 @@ class ComposioService:
             self._catalog_cache = (now + 600.0, res_data)
         return res_data
 
-    def get_connected_services_state(self, force: bool = False) -> dict[str, Any]:
+    def get_connected_services_state(
+        self, force: bool = False, *, extra_slugs: list[str] | None = None
+    ) -> dict[str, Any]:
         """Enumerate user's connected accounts and toolkits with live error and latency reporting."""
         configured = self.is_configured()
         if not configured:
@@ -2915,7 +3348,35 @@ class ComposioService:
                 "accounts": [],
             }
 
-        if headers:
+        key = self.get_api_key() or ""
+        mode = self.get_key_mode()
+        if mode == "consumer" or key.startswith(("ck_", "ck-")):
+            t0 = time.perf_counter()
+            try:
+                consumer_conns = self._fetch_consumer_connections(key, extra_slugs=extra_slugs)
+                gateway_latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                self._on_fetch_success(consumer_conns)
+                for s_slug, info in consumer_conns.items():
+                    accounts = info.get("accounts") or [
+                        {
+                            "id": info.get("id", f"consumer_{s_slug}"),
+                            "status": "ACTIVE",
+                            **({"email": info["email"]} if info.get("email") else {}),
+                        }
+                    ]
+                    services[s_slug] = {
+                        "connected": True,
+                        "pending": False,
+                        "status": "ACTIVE",
+                        "accounts": accounts,
+                    }
+            except RuntimeError as exc:
+                credential_store = "unauthorized"
+                error_detail = str(exc)
+            except Exception as exc:
+                credential_store = "error"
+                error_detail = f"Failed to connect to Composio: {exc}"
+        elif headers:
             t0 = time.perf_counter()
             try:
                 import httpx
@@ -2943,6 +3404,23 @@ class ComposioService:
                     error_detail = f"Composio gateway error (HTTP {res.status_code})"
                 elif res.status_code == 200:
                     data = res.json()
+                    items = list(data.get("items") or [])
+                    has_active_item = any((it.get("status") or "").upper() == "ACTIVE" for it in items)
+                    if not has_active_item:
+                        # Fall back to project-wide connected accounts when user-scoped query has no active items
+                        fallback_res = httpx.get(
+                            "https://backend.composio.dev/api/v3.1/connected_accounts",
+                            headers=headers,
+                            params={"limit": "100", "order_by": "updated_at", "order_direction": "desc"},
+                            timeout=10.0,
+                        )
+                        if fallback_res.status_code == 200:
+                            fb_items = fallback_res.json().get("items") or []
+                            seen_ids = {it.get("id") for it in items if it.get("id")}
+                            for fb_it in fb_items:
+                                if not fb_it.get("id") or fb_it.get("id") not in seen_ids:
+                                    items.append(fb_it)
+                            data = {"items": items}
                     self._on_fetch_success(self._parse_connected_accounts_json(data))
                     for item in data.get("items", []):
                         tk = item.get("toolkit") or {}
@@ -2993,7 +3471,7 @@ class ComposioService:
 
     def get_service_status(self, slugs: list[str]) -> dict[str, Any]:
         """Query status for specific service slugs."""
-        all_state = self.get_connected_services_state()
+        all_state = self.get_connected_services_state(extra_slugs=slugs)
         if not all_state.get("configured"):
             return {
                 "configured": False,
@@ -3023,11 +3501,15 @@ class ComposioService:
         enabled = self.get_enabled_toolkits()
         if slug not in enabled:
             self.update_toolkits([*enabled, slug])
+        self._connections_expires_at = 0.0
+        self._connections_backoff_until = 0.0
+        if not url:
+            return {"url": "", "already_connected": True}
         return {"url": url}
 
     def remove_account(self, slug: str, account_id: str) -> dict[str, Any]:
         """Remove a single connected account."""
-        removed = self.remove_connected_account(account_id)
+        removed = self.remove_connected_account(account_id, toolkit=slug)
         return {"removed": 1 if removed else 0}
 
     def remove_service(self, slug: str) -> dict[str, Any]:

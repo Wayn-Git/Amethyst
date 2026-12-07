@@ -94,6 +94,16 @@ export function getLibraryDetailScreen(item, resources = []) {
 
   if (isCulinary) return 'recipe'
 
+  // Roundups with an entity_checklist stay in their post/video host so the checklist renders
+  if (
+    !item?.synthetic &&
+    overviewBlock?.type === 'entity_checklist' &&
+    Array.isArray(overviewBlock?.items) &&
+    overviewBlock.items.length >= 2
+  ) {
+    return isVideoOrReel ? 'video' : (kind === 'note' ? 'note' : 'article')
+  }
+
   // 4. For saved social reels and short videos, display the Reel viewer if not culinary
   // (The reel viewer shows video, author handle/avatar, caption, and "Found in this post" card)
   const isSocialReel = Boolean(item?.is_reel || isIgReel || (item?.url && /tiktok\.com|youtube\.com\/shorts/i.test(item.url)))

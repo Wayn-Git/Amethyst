@@ -118,6 +118,12 @@ export const GLASS_DARK_STYLE = {
   boxShadow: 'inset 0 1px 0 rgba(255,255,255,.22), inset 0 0 0 1px rgba(255,255,255,.08), 0 8px 24px rgba(0,0,0,.25)',
 }
 
+/* Lightweight dark pill for repeating list cards (avoids per-card backdrop-filter blur GPU passes) */
+export const CARD_PILL_DARK_STYLE = {
+  background: 'rgba(22,22,26,.78)',
+  boxShadow: 'inset 0 1px 0 rgba(255,255,255,.18), 0 2px 6px rgba(0,0,0,.22)',
+}
+
 export const GLASS_MAP_STYLE = {
   background: 'rgba(255,255,255,.55)',
   WebkitBackdropFilter: 'blur(28px) saturate(200%)',

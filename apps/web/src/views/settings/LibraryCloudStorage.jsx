@@ -5,6 +5,73 @@ import Switch from '../../components/ui/Switch.jsx'
 import { Button as HouseButton } from '../../components/ui/bento/index.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
+import { notifyConnectorsChanged } from '../../components/connectorState.js'
+
+const rowStyle = {
+  padding: '22px 26px',
+  gap: 20,
+}
+
+const colRowStyle = {
+  ...rowStyle,
+  flexDirection: 'column',
+  alignItems: 'stretch',
+  gap: 14,
+}
+
+const titleStyle = {
+  fontSize: '15.5px',
+  fontWeight: 560,
+  color: 'var(--text)',
+  lineHeight: 1.35,
+}
+
+const descStyle = {
+  fontSize: '13.5px',
+  color: 'var(--text-dim)',
+  lineHeight: 1.45,
+  marginTop: 3,
+}
+
+const inputStyle = {
+  width: '100%',
+  height: '44px',
+  padding: '0 14px',
+  fontSize: '14px',
+  borderRadius: '10px',
+  background: 'var(--surface-2, rgba(255,255,255,0.04))',
+  color: 'var(--text)',
+  transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
+}
+
+const btnStyle = {
+  height: '44px',
+  padding: '0 20px',
+  fontSize: '14px',
+  fontWeight: 520,
+  borderRadius: '10px',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 7,
+  flexShrink: 0,
+  transition: 'background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.15s ease',
+}
+
+const eyeBtnStyle = {
+  position: 'absolute',
+  right: 10,
+  top: '50%',
+  transform: 'translateY(-50%)',
+  background: 'none',
+  border: 'none',
+  cursor: 'pointer',
+  color: 'var(--text-dim)',
+  padding: 6,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+}
 
 export default function LibraryCloudStorage() {
   const { toast } = useApp()
@@ -17,6 +84,7 @@ export default function LibraryCloudStorage() {
   const [migrating, setMigrating] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [connecting, setConnecting] = useState(false)
+  const [pendingAuthUrl, setPendingAuthUrl] = useState('')
   const [syncStatus, setSyncStatus] = useState(null)
   const [syncing, setSyncing] = useState(false)
   const [folderInfo, setFolderInfo] = useState(null)
@@ -27,10 +95,13 @@ export default function LibraryCloudStorage() {
   const [showGeminiKey, setShowGeminiKey] = useState(false)
   const [savingComposio, setSavingComposio] = useState(false)
   const [savingGemini, setSavingGemini] = useState(false)
+  const [justSavedComposio, setJustSavedComposio] = useState(false)
+  const [justSavedGemini, setJustSavedGemini] = useState(false)
   const [deletingKey, setDeletingKey] = useState(null)
   const [clustering, setClustering] = useState(false)
   const [purging, setPurging] = useState(false)
   const pollTimerRef = useRef(null)
+  const connectPollRef = useRef(null)
 
   const handleAutoCluster = async () => {
     setClustering(true)
@@ -50,7 +121,7 @@ export default function LibraryCloudStorage() {
     }
     setPurging(true)
     try {
-      const [pRes, mRes] = await Promise.allSettled([
+      await Promise.allSettled([
         api.purgeLibrary(30),
         api.purgeLibraryMedia(),
       ])
@@ -62,6 +133,20 @@ export default function LibraryCloudStorage() {
     }
   }
 
+  const applyDriveStatus = useCallback((services) => {
+    const gd = services?.googledrive || services?.google_drive
+    if (gd && (gd.connected || gd.status === 'ACTIVE')) {
+      setDriveConnected(true)
+      const account = gd.accounts?.[0]?.email || gd.accounts?.[0]?.alias || gd.accounts?.[0]?.id || 'Google Drive'
+      setDriveAccount(account)
+      setPendingAuthUrl('')
+      return true
+    }
+    setDriveConnected(false)
+    setDriveAccount('')
+    return false
+  }, [])
+
   const loadData = useCallback(async () => {
     try {
       const [cfg, mig, conns, syncSt, lKeys] = await Promise.all([
@@ -72,9 +157,7 @@ export default function LibraryCloudStorage() {
         api.libraryKeys().catch(() => null),
       ])
 
-      if (lKeys) {
-        setKeysStatus(lKeys)
-      }
+      if (lKeys) setKeysStatus(lKeys)
       if (cfg) {
         setConfig(cfg)
         setRootInput(cfg.gdrive_root_name || 'Amethyst/library')
@@ -87,35 +170,32 @@ export default function LibraryCloudStorage() {
       }
       if (syncSt) {
         setSyncStatus(syncSt)
-        if (syncSt.is_running) {
-          setSyncing(true)
-        } else {
-          setSyncing(false)
-        }
+        setSyncing(Boolean(syncSt.is_running))
       }
-
-      const gd = conns?.services?.googledrive || conns?.services?.google_drive
-      if (gd && (gd.connected || gd.status === 'ACTIVE')) {
-        setDriveConnected(true)
-        const account = gd.accounts?.[0]?.email || gd.accounts?.[0]?.id || 'Connected'
-        setDriveAccount(account)
-      } else {
-        setDriveConnected(false)
-        setDriveAccount('')
+      if (conns?.services) {
+        applyDriveStatus(conns.services)
       }
     } catch {
       /* Keep silent */
     }
-  }, [])
+  }, [applyDriveStatus])
 
   useEffect(() => {
     loadData()
+    const handleFocus = () => loadData()
+    const handleStorage = (event) => {
+      if (event.key === 'amethyst.connectors.changed') loadData()
+    }
+    window.addEventListener('focus', handleFocus)
+    window.addEventListener('storage', handleStorage)
     return () => {
+      window.removeEventListener('focus', handleFocus)
+      window.removeEventListener('storage', handleStorage)
       if (pollTimerRef.current) clearInterval(pollTimerRef.current)
+      if (connectPollRef.current) clearInterval(connectPollRef.current)
     }
   }, [loadData])
 
-  // Polling while migration or sync is running
   useEffect(() => {
     const isRunning = Boolean(
       migrating ||
@@ -141,9 +221,7 @@ export default function LibraryCloudStorage() {
             setSyncStatus(syncSt)
             if (!syncSt.is_running) {
               setSyncing(false)
-              if (syncSt.stage === 'complete') {
-                loadData()
-              }
+              if (syncSt.stage === 'complete') loadData()
             }
           }
         } catch {
@@ -151,8 +229,8 @@ export default function LibraryCloudStorage() {
           setSyncing(false)
         }
       }, 1500)
-    } else {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current)
+    } else if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current)
     }
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current)
@@ -163,7 +241,7 @@ export default function LibraryCloudStorage() {
     try {
       const updated = await api.updateStorageConfig({ active_provider: next })
       setConfig(updated)
-      toast(`Switched active storage provider to ${next === 'google_drive' ? 'Google Drive' : 'Local Storage'}`, 'ok')
+      toast(`Switched storage to ${next === 'google_drive' ? 'Google Drive' : 'Local storage'}`, 'ok')
     } catch (err) {
       toast(`Could not update provider: ${err.message}`, 'bad')
     }
@@ -182,16 +260,16 @@ export default function LibraryCloudStorage() {
           if (detect.verified) {
             toast(`Saved. Verified Google Drive folder (${detect.file_count || 0} files found)`, 'ok')
           } else {
-            toast(detect.warning || 'Saved folder path (marker will be placed upon sync)', 'ok')
+            toast(detect.warning || 'Saved folder path', 'ok')
           }
         } catch {
-          toast('Saved Library root folder', 'ok')
+          toast('Saved Google Drive folder', 'ok')
         }
       } else {
-        toast('Saved Library root folder', 'ok')
+        toast('Saved Google Drive folder', 'ok')
       }
     } catch (err) {
-      toast(`Failed to save root: ${err.message}`, 'bad')
+      toast(`Failed to save folder: ${err.message}`, 'bad')
     } finally {
       setSavingRoot(false)
     }
@@ -199,13 +277,13 @@ export default function LibraryCloudStorage() {
 
   const handleStartSync = async () => {
     if (!driveConnected) {
-      toast('Connect Google Drive before starting synchronization', 'bad')
+      toast('Connect Google Drive first', 'bad')
       return
     }
     setSyncing(true)
     try {
       const res = await api.librarySyncStart({ root_path: rootInput.trim() })
-      toast('Two-way synchronization started', 'ok')
+      toast('Library synchronization started', 'ok')
       setSyncStatus(res)
     } catch (err) {
       setSyncing(false)
@@ -217,38 +295,56 @@ export default function LibraryCloudStorage() {
     try {
       const updated = await api.updateStorageConfig({ auto_upload_new: next ? 1 : 0 })
       setConfig(updated)
-      toast(`Auto-sync to Google Drive ${next ? 'enabled' : 'disabled'}`, 'ok')
+      toast(`Auto-sync ${next ? 'enabled' : 'disabled'}`, 'ok')
     } catch (err) {
       toast(`Failed to update auto-sync: ${err.message}`, 'bad')
     }
   }
 
   const handleConnectDrive = async () => {
+    if (!keysStatus?.composio?.configured) {
+      toast('Save your Composio API key first', 'bad')
+      return
+    }
     setConnecting(true)
     try {
       const res = await api.connectorsAuthorize('googledrive')
+      if (res?.already_connected) {
+        const conns = await api.connectorsConnected().catch(() => null)
+        if (conns?.services) applyDriveStatus(conns.services)
+        else setDriveConnected(true)
+        notifyConnectorsChanged()
+        toast('Google Drive connected', 'ok')
+        loadData()
+        return
+      }
       if (res?.url) {
+        setPendingAuthUrl(res.url)
         window.open(res.url, '_blank')
-        toast('Opened Google Drive authorization in browser', 'ok')
+        toast('Complete Google Drive sign-in in your browser', 'ok')
 
-        // Poll for connector auth completion
+        if (connectPollRef.current) clearInterval(connectPollRef.current)
         let attempts = 0
-        const poll = setInterval(async () => {
+        connectPollRef.current = setInterval(async () => {
           attempts += 1
           try {
-            const conns = await api.connectorsConnected()
-            const gd = conns?.services?.googledrive || conns?.services?.google_drive
-            if (gd && (gd.connected || gd.status === 'ACTIVE')) {
-              clearInterval(poll)
-              setDriveConnected(true)
-              setDriveAccount(gd.accounts?.[0]?.email || gd.accounts?.[0]?.id || 'Connected')
+            const st = await api.connectorsStatus('googledrive').catch(() => null)
+            const services = st?.services || (await api.connectorsConnected().catch(() => null))?.services
+            if (services && applyDriveStatus(services)) {
+              clearInterval(connectPollRef.current)
+              connectPollRef.current = null
+              notifyConnectorsChanged()
               toast('Google Drive connected', 'ok')
               loadData()
+              return
             }
           } catch {
             /* ignore */
           }
-          if (attempts > 30) clearInterval(poll)
+          if (attempts >= 45) {
+            clearInterval(connectPollRef.current)
+            connectPollRef.current = null
+          }
         }, 2000)
       } else {
         toast('No authorization URL returned', 'bad')
@@ -262,29 +358,29 @@ export default function LibraryCloudStorage() {
 
   const handleStartMigration = async () => {
     if (!driveConnected) {
-      toast('Connect Google Drive before starting migration', 'bad')
+      toast('Connect Google Drive first', 'bad')
       return
     }
     setMigrating(true)
     try {
       const res = await api.startMigration()
-      toast(`Migration started: ${res.queued || 0} items queued`, 'ok')
+      toast(`Upload started: ${res.queued || 0} items queued`, 'ok')
       loadData()
     } catch (err) {
       setMigrating(false)
-      toast(`Failed to start migration: ${err.message}`, 'bad')
+      toast(`Failed to start upload: ${err.message}`, 'bad')
     }
   }
 
   const handleRetryFailed = async () => {
     if (!driveConnected) {
-      toast('Connect Google Drive before retrying migration', 'bad')
+      toast('Connect Google Drive first', 'bad')
       return
     }
     setRetrying(true)
     try {
       const res = await api.retryMigration()
-      toast(`Reset ${res.retried || 0} failed items to pending`, 'ok')
+      toast(`Retrying ${res.retried || 0} failed items`, 'ok')
       setMigrating(true)
       loadData()
     } catch (err) {
@@ -306,7 +402,10 @@ export default function LibraryCloudStorage() {
       setKeysStatus(res)
       setComposioInput('')
       setShowComposioKey(false)
-      toast('Composio API key saved and verified', 'ok')
+      setJustSavedComposio(true)
+      setTimeout(() => setJustSavedComposio(false), 2600)
+      notifyConnectorsChanged()
+      toast('Composio API key verified and saved', 'ok')
       loadData()
     } catch (err) {
       toast(`Failed to save Composio key: ${err.message}`, 'bad')
@@ -322,7 +421,10 @@ export default function LibraryCloudStorage() {
       setKeysStatus(res)
       setDriveConnected(false)
       setDriveAccount('')
-      toast('Composio API key removed and disconnected', 'ok')
+      setPendingAuthUrl('')
+      setJustSavedComposio(false)
+      notifyConnectorsChanged()
+      toast('Composio API key removed', 'ok')
       loadData()
     } catch (err) {
       toast(`Failed to remove key: ${err.message}`, 'bad')
@@ -342,6 +444,8 @@ export default function LibraryCloudStorage() {
       setKeysStatus(res)
       setGeminiInput('')
       setShowGeminiKey(false)
+      setJustSavedGemini(true)
+      setTimeout(() => setJustSavedGemini(false), 2600)
       toast('Gemini API key saved', 'ok')
       loadData()
     } catch (err) {
@@ -356,6 +460,7 @@ export default function LibraryCloudStorage() {
     try {
       const res = await api.deleteLibraryKey('gemini')
       setKeysStatus(res)
+      setJustSavedGemini(false)
       toast('Gemini API key removed', 'ok')
       loadData()
     } catch (err) {
@@ -369,62 +474,31 @@ export default function LibraryCloudStorage() {
   const completed = migration?.completed || 0
   const pending = migration?.pending || 0
   const failed = migration?.failed || 0
-  const percent = total > 0 ? Math.round((completed / total) * 100) : 0
+  const percent = total > 0 ? Math.round((completed / total) * 100) : driveConnected ? 100 : 0
   const lastError = migration?.last_error
-  const isConnectivity = migration?.error_category === 'connectivity' || (lastError && /connected|re-auth|token|oauth|credential/i.test(lastError))
   const isActivelyMigrating = Boolean(migrating || migration?.is_running || (migration && migration.in_progress > 0))
+  const showSyncProgress = driveConnected || syncing || isActivelyMigrating || total > 0 || failed > 0
+  const inboundCount = syncStatus?.inbound_imported || 0
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* Library API Keys & Providers Card */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24, paddingBottom: 56 }}>
+      {/* Card 1: API Keys */}
       <div className="codex-card">
-        {/* Composio API Key Row */}
-        <div className="codex-row" style={{ padding: '16px 20px', flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+        <div className="codex-row" style={colRowStyle}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
             <div className="codex-row-info">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    backgroundColor: keysStatus?.composio?.connected
-                      ? 'var(--ok, #22c55e)'
-                      : keysStatus?.composio?.configured
-                      ? 'var(--amber, #f59e0b)'
-                      : 'var(--text-dim)',
-                    flexShrink: 0,
-                  }}
-                />
-                <span className="codex-row-title">Composio Integration</span>
-                <span
-                  style={{
-                    fontSize: '11px',
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    fontWeight: 500,
-                    backgroundColor: keysStatus?.composio?.connected
-                      ? 'color-mix(in srgb, var(--ok, #22c55e) 15%, transparent)'
-                      : keysStatus?.composio?.configured
-                      ? 'color-mix(in srgb, var(--amber, #f59e0b) 15%, transparent)'
-                      : 'var(--subtle-bg, rgba(255,255,255,0.06))',
-                    color: keysStatus?.composio?.connected
-                      ? 'var(--ok, #22c55e)'
-                      : keysStatus?.composio?.configured
-                      ? 'var(--amber, #f59e0b)'
-                      : 'var(--text-dim)',
-                  }}
+              <div style={titleStyle}>Composio</div>
+              <div style={descStyle}>
+                {keysStatus?.composio?.configured ? 'Key saved · ' : 'Powers Google Drive sync and app connectors. '}
+                <a
+                  href="https://dashboard.composio.dev"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
                 >
-                  {keysStatus?.composio?.connected
-                    ? 'Connected'
-                    : keysStatus?.composio?.configured
-                    ? 'Key Saved'
-                    : 'Not Configured'}
-                </span>
+                  Get key →
+                </a>
               </div>
-              <span className="codex-row-desc">
-                Powers Google Drive cloud sync and external tool connectors. Synchronized to mobile companion.
-              </span>
             </div>
             {keysStatus?.composio?.configured && (
               <HouseButton
@@ -432,104 +506,93 @@ export default function LibraryCloudStorage() {
                 className="set-btn-sm"
                 onClick={handleDeleteComposioKey}
                 disabled={deletingKey === 'composio'}
-                style={{
-                  padding: '5px 14px',
-                  fontSize: '12px',
-                  color: 'var(--bad, #ef4444)',
-                  borderColor: 'color-mix(in srgb, var(--bad, #ef4444) 30%, transparent)',
-                }}
+                style={{ ...btnStyle, height: '38px', padding: '0 14px', fontSize: '13px', color: 'var(--bad, #ef4444)' }}
               >
-                {deletingKey === 'composio' ? 'Removing…' : 'Remove Key'}
+                {deletingKey === 'composio' ? 'Removing…' : 'Remove'}
               </HouseButton>
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div style={{ position: 'relative', flex: '1 1 auto' }}>
               <input
-                type={showComposioKey ? 'text' : 'password'}
+                type="text"
+                name="amethyst-composio-token"
+                autoComplete="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
                 className="set-input"
                 value={composioInput}
                 onChange={(e) => setComposioInput(e.target.value)}
-                placeholder={keysStatus?.composio?.configured ? '•••••••••••••••• (Key saved — enter new to replace)' : 'Enter Composio API key (e.g. ck_... or uak_...)'}
-                style={{ width: '100%', paddingRight: '36px' }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && composioInput.trim()) handleSaveComposioKey()
+                }}
+                placeholder={keysStatus?.composio?.configured ? 'Paste a new key to replace saved key' : 'Paste Composio API key'}
+                style={{
+                  ...inputStyle,
+                  paddingRight: '44px',
+                  WebkitTextSecurity: showComposioKey ? 'none' : 'disc',
+                  borderColor: justSavedComposio ? 'var(--ok, #22c55e)' : undefined,
+                  boxShadow: justSavedComposio
+                    ? '0 0 0 2px color-mix(in srgb, var(--ok, #22c55e) 22%, transparent)'
+                    : undefined,
+                }}
               />
               <button
                 type="button"
                 onClick={() => setShowComposioKey(!showComposioKey)}
-                style={{
-                  position: 'absolute',
-                  right: 8,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: 'var(--text-dim)',
-                  padding: 4,
-                  display: 'flex',
-                }}
-                title={showComposioKey ? 'Hide key' : 'Show key'}
+                style={eyeBtnStyle}
+                aria-label={showComposioKey ? 'Hide Composio key' : 'Show Composio key'}
               >
-                <Icon name={showComposioKey ? 'eye-off' : 'eye'} size={14} />
+                <Icon name={showComposioKey ? 'eye-off' : 'eye'} size={16} />
               </button>
             </div>
             <HouseButton
               type="button"
               className="set-btn-sm"
               onClick={handleSaveComposioKey}
-              disabled={savingComposio || !composioInput.trim()}
-              style={{ padding: '5px 16px', fontSize: '13px' }}
+              disabled={savingComposio || (!composioInput.trim() && !justSavedComposio)}
+              style={{
+                ...btnStyle,
+                minWidth: 112,
+                ...(justSavedComposio
+                  ? {
+                      borderColor: 'color-mix(in srgb, var(--ok, #22c55e) 45%, transparent)',
+                      color: 'var(--ok, #22c55e)',
+                    }
+                  : {}),
+              }}
             >
-              {savingComposio ? 'Verifying…' : 'Save Key'}
+              {savingComposio ? (
+                'Verifying…'
+              ) : justSavedComposio ? (
+                <>
+                  <Icon name="check" size={15} />
+                  <span>Saved</span>
+                </>
+              ) : (
+                'Save Key'
+              )}
             </HouseButton>
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>Need a key?</span>
-            <a
-              href="https://dashboard.composio.dev"
-              target="_blank"
-              rel="noreferrer"
-              style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
-            >
-              Get one from Composio Dashboard →
-            </a>
           </div>
         </div>
 
-        {/* Gemini API Key Row */}
-        <div className="codex-row" style={{ padding: '16px 20px', flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+        <div className="codex-row" style={colRowStyle}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
             <div className="codex-row-info">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    backgroundColor: keysStatus?.gemini?.configured ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
-                    flexShrink: 0,
-                  }}
-                />
-                <span className="codex-row-title">Google Gemini (AI Enrichment & Mobile Sync)</span>
-                <span
-                  style={{
-                    fontSize: '11px',
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    fontWeight: 500,
-                    backgroundColor: keysStatus?.gemini?.configured
-                      ? 'color-mix(in srgb, var(--ok, #22c55e) 15%, transparent)'
-                      : 'var(--subtle-bg, rgba(255,255,255,0.06))',
-                    color: keysStatus?.gemini?.configured ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
-                  }}
+              <div style={titleStyle}>Google Gemini</div>
+              <div style={descStyle}>
+                {keysStatus?.gemini?.configured ? 'Key saved · ' : 'AI metadata and enrichment for saved items. '}
+                <a
+                  href="https://aistudio.google.com/app/apikey"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
                 >
-                  {keysStatus?.gemini?.configured ? 'Configured' : 'Not Configured'}
-                </span>
+                  Get key →
+                </a>
               </div>
-              <span className="codex-row-desc">
-                Generates library metadata, recipe ingredients/steps, place hours, and mobile captures. Synced to paired companion.
-              </span>
             </div>
             {keysStatus?.gemini?.configured && (
               <HouseButton
@@ -537,396 +600,415 @@ export default function LibraryCloudStorage() {
                 className="set-btn-sm"
                 onClick={handleDeleteGeminiKey}
                 disabled={deletingKey === 'gemini'}
-                style={{
-                  padding: '5px 14px',
-                  fontSize: '12px',
-                  color: 'var(--bad, #ef4444)',
-                  borderColor: 'color-mix(in srgb, var(--bad, #ef4444) 30%, transparent)',
-                }}
+                style={{ ...btnStyle, height: '38px', padding: '0 14px', fontSize: '13px', color: 'var(--bad, #ef4444)' }}
               >
-                {deletingKey === 'gemini' ? 'Removing…' : 'Remove Key'}
+                {deletingKey === 'gemini' ? 'Removing…' : 'Remove'}
               </HouseButton>
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div style={{ position: 'relative', flex: '1 1 auto' }}>
               <input
-                type={showGeminiKey ? 'text' : 'password'}
+                type="text"
+                name="amethyst-gemini-token"
+                autoComplete="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
                 className="set-input"
                 value={geminiInput}
                 onChange={(e) => setGeminiInput(e.target.value)}
-                placeholder={keysStatus?.gemini?.configured ? '•••••••••••••••• (Key saved — enter new to replace)' : 'Enter Gemini API key (AIza...)'}
-                style={{ width: '100%', paddingRight: '36px' }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && geminiInput.trim()) handleSaveGeminiKey()
+                }}
+                placeholder={keysStatus?.gemini?.configured ? 'Paste a new key to replace saved key' : 'Paste Gemini API key (AIza...)'}
+                style={{
+                  ...inputStyle,
+                  paddingRight: '44px',
+                  WebkitTextSecurity: showGeminiKey ? 'none' : 'disc',
+                  borderColor: justSavedGemini ? 'var(--ok, #22c55e)' : undefined,
+                  boxShadow: justSavedGemini
+                    ? '0 0 0 2px color-mix(in srgb, var(--ok, #22c55e) 22%, transparent)'
+                    : undefined,
+                }}
               />
               <button
                 type="button"
                 onClick={() => setShowGeminiKey(!showGeminiKey)}
-                style={{
-                  position: 'absolute',
-                  right: 8,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: 'var(--text-dim)',
-                  padding: 4,
-                  display: 'flex',
-                }}
-                title={showGeminiKey ? 'Hide key' : 'Show key'}
+                style={eyeBtnStyle}
+                aria-label={showGeminiKey ? 'Hide Gemini key' : 'Show Gemini key'}
               >
-                <Icon name={showGeminiKey ? 'eye-off' : 'eye'} size={14} />
+                <Icon name={showGeminiKey ? 'eye-off' : 'eye'} size={16} />
               </button>
             </div>
             <HouseButton
               type="button"
               className="set-btn-sm"
               onClick={handleSaveGeminiKey}
-              disabled={savingGemini || !geminiInput.trim()}
-              style={{ padding: '5px 16px', fontSize: '13px' }}
+              disabled={savingGemini || (!geminiInput.trim() && !justSavedGemini)}
+              style={{
+                ...btnStyle,
+                minWidth: 112,
+                ...(justSavedGemini
+                  ? {
+                      borderColor: 'color-mix(in srgb, var(--ok, #22c55e) 45%, transparent)',
+                      color: 'var(--ok, #22c55e)',
+                    }
+                  : {}),
+              }}
             >
-              {savingGemini ? 'Saving…' : 'Save Key'}
+              {savingGemini ? (
+                'Saving…'
+              ) : justSavedGemini ? (
+                <>
+                  <Icon name="check" size={15} />
+                  <span>Saved</span>
+                </>
+              ) : (
+                'Save Key'
+              )}
             </HouseButton>
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>Need an API key?</span>
-            <a
-              href="https://aistudio.google.com/app/apikey"
-              target="_blank"
-              rel="noreferrer"
-              style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
-            >
-              Get a Gemini key from Google AI Studio →
-            </a>
           </div>
         </div>
       </div>
 
-      {/* Cloud-backed storage Card */}
+      {/* Card 2: Google Drive & Sync */}
       <div className="codex-card">
-        {/* Row 1: Active Storage Provider */}
-        <div className="codex-row" style={{ padding: '16px 20px' }}>
+        <div className="codex-row" style={rowStyle}>
           <div className="codex-row-info">
-            <span className="codex-row-title">Cloud-backed storage</span>
-            <span className="codex-row-desc">
-              {config?.active_provider === 'google_drive'
-                ? 'Using Google Drive for cloud storage with local caching and offline search'
-                : 'Using local computer storage. Switch to Google Drive to enable cloud-backed library.'}
-            </span>
+            <div style={titleStyle}>Storage provider</div>
+            <div style={descStyle}>Where library files are stored and synced</div>
           </div>
-        <AnimatedSelect
-          value={config?.active_provider || 'local'}
-          onChange={handleSelectProvider}
-          options={[
-            { value: 'local', label: 'Local storage' },
-            { value: 'google_drive', label: 'Google Drive' },
-          ]}
-          minWidth={150}
-        />
-      </div>
-
-      {/* Row 2: Google Drive Account Connection */}
-      <div className="codex-row" style={{ padding: '16px 20px' }}>
-        <div className="codex-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: '50%',
-                backgroundColor: driveConnected ? 'var(--ok, #22c55e)' : 'var(--bad, #ef4444)',
-                flexShrink: 0,
-              }}
-            />
-            <span className="codex-row-title">Google Drive account</span>
-          </div>
-          <span className="codex-row-desc">
-            {driveConnected
-              ? `Connected to ${driveAccount}`
-              : 'Not connected. Connect Google Drive via Composio to enable cloud storage.'}
-          </span>
-        </div>
-        <HouseButton
-          type="button"
-          className="set-btn-sm"
-          onClick={handleConnectDrive}
-          disabled={connecting}
-          style={{ padding: '5px 16px', fontSize: '13px' }}
-        >
-          {connecting ? 'Opening…' : driveConnected ? 'Reconnect' : 'Connect'}
-        </HouseButton>
-      </div>
-
-      {/* Row 3: Google Drive Root Folder */}
-      <div className="codex-row" style={{ padding: '16px 20px', flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
-          <div className="codex-row-info">
-            <span className="codex-row-title">Google Drive root folder</span>
-            <span className="codex-row-desc">
-              Files and folders are strictly scoped inside this directory in your Google Drive
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 260 }}>
-            <input
-              type="text"
-              className="set-input"
-              value={rootInput}
-              onChange={(e) => setRootInput(e.target.value)}
-              placeholder="Amethyst/library"
-              style={{ flex: '1 1 auto', minWidth: 200 }}
-            />
-            <HouseButton
-              type="button"
-              className="set-btn-sm"
-              onClick={handleSaveRoot}
-              disabled={savingRoot || rootInput === config?.gdrive_root_name}
-              style={{ padding: '5px 16px', fontSize: '13px' }}
-            >
-              {savingRoot ? 'Saving…' : 'Save'}
-            </HouseButton>
-          </div>
-        </div>
-        {folderInfo?.verified && (
-          <div style={{ fontSize: '12px', color: 'var(--ok, #22c55e)', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Icon name="check" size={13} />
-            <span>Folder verified: {folderInfo.file_count || 0} files found in Google Drive</span>
-          </div>
-        )}
-        {folderInfo?.warning && (
-          <div style={{ fontSize: '12px', color: 'var(--amber, #f59e0b)', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Icon name="alert-triangle" size={13} />
-            <span>{folderInfo.warning}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Row 4: Auto-sync newly added content */}
-      <div className="codex-row" style={{ padding: '16px 20px' }}>
-        <div className="codex-row-info">
-          <span className="codex-row-title">Auto-sync new content</span>
-          <span className="codex-row-desc">
-            Automatically upload newly added articles, books, and media files to Google Drive
-          </span>
-        </div>
-        <Switch
-          on={Boolean(config?.auto_upload_new === 1)}
-          onChange={handleToggleAutoUpload}
-          label="Auto-sync new content"
-          disabled={!driveConnected}
-        />
-      </div>
-
-      {/* Row 5: Two-Way Library Sync & Inbound Import */}
-      <div className="codex-row" style={{ padding: '16px 20px', flexDirection: 'column', alignItems: 'stretch', gap: 14 }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
-          <div className="codex-row-info">
-            <span className="codex-row-title">Two-way library synchronization</span>
-            <span className="codex-row-desc">
-              Scans Google Drive to import existing items into your Library, and uploads local files to Drive.
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            {failed > 0 && (
-              <HouseButton
-                type="button"
-                className="set-btn-sm"
-                onClick={handleRetryFailed}
-                disabled={retrying || isActivelyMigrating || !driveConnected}
-                style={{
-                  padding: '5px 16px',
-                  fontSize: '13px',
-                  color: 'var(--bad, #ef4444)',
-                }}
-                title={!driveConnected ? 'Connect Google Drive first' : undefined}
-              >
-                {retrying ? 'Retrying…' : `Retry Failed (${failed})`}
-              </HouseButton>
-            )}
-            <HouseButton
-              type="button"
-              className="set-btn-sm"
-              onClick={handleStartSync}
-              disabled={syncing || isActivelyMigrating || !driveConnected}
-              style={{
-                padding: '5px 16px',
-                fontSize: '13px',
-                backgroundColor: 'var(--accent, #6366f1)',
-                color: '#fff',
-              }}
-              title={!driveConnected ? 'Connect Google Drive first' : undefined}
-            >
-              <Icon name="refresh" size={13} className={syncing ? 'animate-spin' : ''} style={{ marginRight: 6 }} />
-              {syncing
-                ? `Syncing (${syncStatus?.stage || 'running'})…`
-                : 'Sync Library Now'}
-            </HouseButton>
-            <HouseButton
-              type="button"
-              className="set-btn-sm"
-              onClick={handleStartMigration}
-              disabled={isActivelyMigrating || syncing || !driveConnected || (total > 0 && pending === 0 && failed === 0)}
-              style={{ padding: '5px 16px', fontSize: '13px' }}
-              title={!driveConnected ? 'Connect Google Drive first' : undefined}
-            >
-              {isActivelyMigrating
-                ? 'Uploading…'
-                : total === 0
-                ? 'Outbound Upload'
-                : pending > 0
-                ? 'Resume Upload'
-                : 'Up to Date'}
-            </HouseButton>
-          </div>
-        </div>
-
-        {/* Progress Bar */}
-        <div
-          style={{
-            width: '100%',
-            height: 6,
-            background: 'var(--surface-3, #27272a)',
-            borderRadius: 3,
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            style={{
-              width: `${syncing ? 100 : percent}%`,
-              height: '100%',
-              background: failed > 0 && completed === 0 ? 'var(--bad, #ef4444)' : 'var(--accent, #6366f1)',
-              borderRadius: 3,
-              transition: 'width 0.3s ease',
+          <AnimatedSelect
+            value={config?.active_provider || 'local'}
+            onChange={handleSelectProvider}
+            options={[
+              { value: 'local', label: 'Local storage', icon: 'hard-drive' },
+              { value: 'google_drive', label: 'Google Drive', icon: 'cloud' },
+            ]}
+            minWidth={195}
+            triggerStyle={{
+              height: '44px',
+              padding: '0 16px',
+              fontSize: '14px',
+              borderRadius: '10px',
+              minWidth: 195,
             }}
           />
         </div>
 
-        {/* Metrics Breakdown */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 12,
-            fontSize: '12.5px',
-            color: 'var(--text-dim)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-            <span>
-              Drive items found: <strong style={{ color: 'var(--text)' }}>{syncStatus?.found_drive_items ?? '—'}</strong>
-            </span>
-            <span>
-              Inbound imported: <strong style={{ color: 'var(--ok, #22c55e)' }}>{syncStatus?.inbound_imported ?? 0}</strong>
-            </span>
-            <span>
-              Outbound uploaded: <strong style={{ color: 'var(--text)' }}>{completed}</strong>
-            </span>
-            {syncStatus?.skipped_duplicates > 0 && (
-              <span>
-                Duplicates skipped: <strong style={{ color: 'var(--text-dim)' }}>{syncStatus.skipped_duplicates}</strong>
-              </span>
-            )}
-            {failed > 0 && (
-              <span>
-                Failed: <strong style={{ color: 'var(--bad, #ef4444)' }}>{failed}</strong>
-              </span>
-            )}
+        <div className="codex-row" style={colRowStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 18 }}>
+            <div className="codex-row-info">
+              <div style={titleStyle}>Google Drive account</div>
+              <div style={descStyle}>
+                {driveConnected
+                  ? `Connected as ${driveAccount}`
+                  : 'Connect your Google Drive to enable cloud sync'}
+              </div>
+            </div>
+            <HouseButton
+              type="button"
+              className={driveConnected ? 'set-btn-sm' : 'set-btn-sm is-primary'}
+              onClick={handleConnectDrive}
+              disabled={connecting}
+              style={btnStyle}
+            >
+              {connecting ? 'Opening…' : driveConnected ? 'Reconnect' : 'Connect'}
+            </HouseButton>
           </div>
-          {syncStatus?.stage && (
-            <span style={{ fontWeight: 600, color: syncStatus.stage === 'failed' ? 'var(--bad, #ef4444)' : 'var(--accent, #6366f1)' }}>
-              Status: {syncStatus.stage}
-            </span>
+          {pendingAuthUrl && !driveConnected && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: '10px 14px',
+                borderRadius: 10,
+                background: 'color-mix(in srgb, var(--accent, #6366f1) 10%, transparent)',
+                fontSize: '13px',
+                color: 'var(--text-dim)',
+              }}
+            >
+              <span>Waiting for Google sign-in…</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <a
+                  href={pendingAuthUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: 'var(--accent, #6366f1)', fontWeight: 550, textDecoration: 'none' }}
+                >
+                  Open sign-in link →
+                </a>
+                <button
+                  type="button"
+                  onClick={loadData}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                    color: 'var(--text)',
+                    fontSize: '13px',
+                    fontWeight: 550,
+                  }}
+                >
+                  Check status
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
-        {/* Diagnostic Failure Callout */}
-        {failed > 0 && lastError && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              padding: '10px 14px',
-              borderRadius: 8,
-              background: 'color-mix(in srgb, var(--bad, #ef4444) 8%, transparent)',
-              border: '1px solid color-mix(in srgb, var(--bad, #ef4444) 22%, transparent)',
-              fontSize: '12.5px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <Icon
-                name="alert-triangle"
-                size={15}
-                style={{ color: 'var(--bad, #ef4444)', flexShrink: 0 }}
-              />
-              <div style={{ minWidth: 0 }}>
-                <strong style={{ color: 'var(--bad, #ef4444)', marginRight: 6 }}>
-                  {isConnectivity ? 'Connectivity Error:' : 'Migration Error:'}
-                </strong>
-                <span style={{ color: 'var(--text)' }}>
-                  {lastError}
-                </span>
-              </div>
+        <div className="codex-row" style={colRowStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 18, flexWrap: 'wrap' }}>
+            <div className="codex-row-info" style={{ flex: '1 1 240px' }}>
+              <div style={titleStyle}>Drive folder</div>
+              <div style={descStyle}>All synced files stay inside this folder</div>
             </div>
-            {!driveConnected && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 280px', maxWidth: 390 }}>
+              <input
+                type="text"
+                className="set-input"
+                value={rootInput}
+                onChange={(e) => setRootInput(e.target.value)}
+                placeholder="Amethyst/Library"
+                style={inputStyle}
+              />
               <HouseButton
                 type="button"
                 className="set-btn-sm"
-                onClick={handleConnectDrive}
+                onClick={handleSaveRoot}
+                disabled={savingRoot || rootInput === config?.gdrive_root_name}
+                style={btnStyle}
+              >
+                {savingRoot ? 'Saving…' : 'Save'}
+              </HouseButton>
+            </div>
+          </div>
+          {folderInfo?.verified && (
+            <div style={{ fontSize: '13px', color: 'var(--ok, #22c55e)' }}>
+              Verified folder ({folderInfo.file_count || 0} files)
+            </div>
+          )}
+          {folderInfo?.warning && (
+            <div style={{ fontSize: '13px', color: 'var(--amber, #f59e0b)' }}>
+              {folderInfo.warning}
+            </div>
+          )}
+        </div>
+
+        <div className="codex-row" style={rowStyle}>
+          <div className="codex-row-info">
+            <div style={titleStyle}>Auto-sync new items</div>
+            <div style={descStyle}>Upload newly saved items to Google Drive automatically</div>
+          </div>
+          <Switch
+            size="lg"
+            on={Boolean(config?.auto_upload_new === 1)}
+            onChange={handleToggleAutoUpload}
+            label="Auto-sync new items"
+            disabled={!driveConnected}
+          />
+        </div>
+
+        <div className="codex-row" style={colRowStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 18, flexWrap: 'wrap' }}>
+            <div className="codex-row-info" style={{ flex: '1 1 240px' }}>
+              <div style={titleStyle}>Two-way library synchronization</div>
+              <div style={descStyle}>Sync items between your computer and Google Drive</div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0, flexWrap: 'wrap' }}>
+              {failed > 0 && (
+                <HouseButton
+                  type="button"
+                  className="set-btn-sm"
+                  onClick={handleRetryFailed}
+                  disabled={retrying || isActivelyMigrating || !driveConnected}
+                  style={{ ...btnStyle, color: 'var(--bad, #ef4444)' }}
+                >
+                  {retrying ? 'Retrying…' : `Retry (${failed})`}
+                </HouseButton>
+              )}
+              <HouseButton
+                type="button"
+                className="set-btn-sm is-primary"
+                onClick={handleStartSync}
+                disabled={syncing || isActivelyMigrating || !driveConnected}
+                style={btnStyle}
+              >
+                <Icon name="refresh" size={14} className={syncing ? 'animate-spin' : ''} />
+                {syncing ? 'Syncing…' : 'Sync Library'}
+              </HouseButton>
+              {(pending > 0 || isActivelyMigrating) && (
+                <HouseButton
+                  type="button"
+                  className="set-btn-sm"
+                  onClick={handleStartMigration}
+                  disabled={isActivelyMigrating || syncing || !driveConnected}
+                  style={btnStyle}
+                >
+                  {isActivelyMigrating ? 'Uploading…' : 'Resume Upload'}
+                </HouseButton>
+              )}
+            </div>
+          </div>
+
+          {showSyncProgress && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                padding: '14px 16px',
+                borderRadius: 12,
+                background: 'color-mix(in srgb, var(--text) 3%, transparent)',
+                border: '1px solid var(--hairline)',
+              }}
+            >
+              <div
                 style={{
-                  flexShrink: 0,
-                  fontSize: '12px',
-                  padding: '3px 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  fontSize: '13.5px',
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                Connect Now
-              </HouseButton>
-            )}
-          </div>
-        )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text)' }}>
+                  <Icon
+                    name={failed > 0 && completed === 0 ? 'alert-triangle' : 'cloud'}
+                    size={15}
+                    style={{
+                      color: failed > 0 && completed === 0 ? 'var(--bad, #ef4444)' : 'var(--accent, #6366f1)',
+                    }}
+                  />
+                  <span style={{ fontWeight: 550 }}>
+                    {completed.toLocaleString()} {completed === 1 ? 'item' : 'items'} in cloud
+                  </span>
+                  {inboundCount > 0 && (
+                    <span style={{ color: 'var(--text-dim)' }}>
+                      · {inboundCount.toLocaleString()} imported
+                    </span>
+                  )}
+                  {pending > 0 && (
+                    <span style={{ color: 'var(--text-dim)' }}>
+                      · {pending.toLocaleString()} pending
+                    </span>
+                  )}
+                  {failed > 0 && (
+                    <span style={{ color: 'var(--bad, #ef4444)' }}>
+                      · {failed.toLocaleString()} failed
+                    </span>
+                  )}
+                </div>
+                <span
+                  style={{
+                    fontSize: '13px',
+                    fontWeight: 550,
+                    color:
+                      syncStatus?.stage === 'failed'
+                        ? 'var(--bad, #ef4444)'
+                        : syncing || isActivelyMigrating
+                        ? 'var(--accent, #6366f1)'
+                        : 'var(--text-dim)',
+                  }}
+                >
+                  {syncing
+                    ? syncStatus?.stage || 'Syncing…'
+                    : isActivelyMigrating
+                    ? 'Uploading…'
+                    : `${percent}%`}
+                </span>
+              </div>
 
-        {/* Library Curation & Organization */}
-        <div style={{ marginTop: 24, paddingTop: 18, borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.08))' }}>
-          <div className="set-section-label" style={{ marginBottom: 10 }}>Curation &amp; Smart Collections</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-            <div>
-              <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--text)' }}>Auto-Cluster Smart Collections</div>
-              <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
-                Synthesize collections from semantic tags, themes, and shared topics.
+              <div
+                style={{
+                  width: '100%',
+                  height: 8,
+                  background: 'var(--surface-3, rgba(255,255,255,0.08))',
+                  borderRadius: 999,
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${syncing ? 100 : Math.max(percent, completed > 0 ? 4 : 0)}%`,
+                    height: '100%',
+                    background:
+                      failed > 0 && completed === 0
+                        ? 'var(--bad, #ef4444)'
+                        : 'var(--accent, #6366f1)',
+                    borderRadius: 999,
+                    transition: 'width 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
+                  }}
+                />
               </div>
             </div>
-            <HouseButton
-              type="button"
-              className="set-btn-sm is-primary"
-              onClick={handleAutoCluster}
-              disabled={clustering}
-            >
-              {clustering ? 'Clustering…' : 'Run Auto-Cluster'}
-            </HouseButton>
-          </div>
+          )}
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginTop: 14 }}>
-            <div>
-              <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--text)' }}>Purge Retention &amp; Legacy Media</div>
-              <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
-                Permanently remove soft-deleted items older than 30 days and clean video cache.
-              </div>
-            </div>
-            <HouseButton
-              type="button"
-              className="set-btn-sm is-danger"
-              onClick={handlePurgeLibrary}
-              disabled={purging}
+          {failed > 0 && lastError && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: '12px 14px',
+                borderRadius: 10,
+                background: 'color-mix(in srgb, var(--bad, #ef4444) 10%, transparent)',
+                fontSize: '13px',
+                color: 'var(--text)',
+              }}
             >
-              {purging ? 'Purging…' : 'Purge Old Files'}
-            </HouseButton>
+              <span>{lastError}</span>
+              {!driveConnected && (
+                <HouseButton type="button" className="set-btn-sm" onClick={handleConnectDrive} style={{ ...btnStyle, height: '34px' }}>
+                  Connect
+                </HouseButton>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Card 3: Maintenance */}
+      <div className="codex-card">
+        <div className="codex-row" style={rowStyle}>
+          <div className="codex-row-info">
+            <div style={titleStyle}>Auto-Cluster Smart Collections</div>
+            <div style={descStyle}>Group library items by topics and tags</div>
           </div>
+          <HouseButton
+            type="button"
+            className="set-btn-sm"
+            onClick={handleAutoCluster}
+            disabled={clustering}
+            style={btnStyle}
+          >
+            {clustering ? 'Clustering…' : 'Run Auto-Cluster'}
+          </HouseButton>
+        </div>
+
+        <div className="codex-row" style={rowStyle}>
+          <div className="codex-row-info">
+            <div style={titleStyle}>Purge old files</div>
+            <div style={descStyle}>Remove deleted items older than 30 days</div>
+          </div>
+          <HouseButton
+            type="button"
+            className="set-btn-sm is-danger"
+            onClick={handlePurgeLibrary}
+            disabled={purging}
+            style={btnStyle}
+          >
+            {purging ? 'Purging…' : 'Purge Old Files'}
+          </HouseButton>
         </div>
       </div>
     </div>
-  </div>
-)
+  )
 }

@@ -10,6 +10,7 @@ import {
   RealLinkIcon,
 } from '../../linkIcons.jsx'
 import NativeReelPlayer from './NativeReelPlayer.jsx'
+import { resolvePlayableMediaUrl } from '../../socialExtractor.js'
 import { BLUE, DEEP_BLUE, INK, MUTED, KIND_META, canonicalKind } from './tokens.js'
 import RecipeReminderSheet from './RecipeReminderSheet.jsx'
 import './recipe.css'
@@ -151,6 +152,8 @@ function formatReminderLabel(isoString) {
 export function RecipeHeader({ item, servings, isEnriching = false }) {
   const thumb = useItemThumbnail(item)
   const [isPlaying, setIsPlaying] = useState(false)
+  const [resolvedStreamUrl, setResolvedStreamUrl] = useState(null)
+  const [streamUnavailable, setStreamUnavailable] = useState(false)
   if (!item) return null
 
   const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
@@ -196,7 +199,22 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
     return null
   }, [item.id, item.media_path, item.resources, item.url, item.video_url, item.videoUrl, item.media_url, item.mediaUrl])
 
-  const canPlayInline = Boolean(ytId || directVideoUrl || igShortcode || tiktokId)
+  const effectiveVideoUrl = directVideoUrl || resolvedStreamUrl
+  const isNativeSocialVideo = useMemo(() => {
+    if (ytId) return false
+    if (effectiveVideoUrl || igShortcode || tiktokId) return true
+    const lower = String(item.url || '').toLowerCase()
+    return Boolean(
+      lower.includes('x.com/') ||
+      lower.includes('twitter.com/') ||
+      lower.includes('reddit.com/') ||
+      lower.includes('redd.it/') ||
+      lower.includes('threads.net/') ||
+      lower.includes('threads.com/')
+    )
+  }, [ytId, effectiveVideoUrl, igShortcode, tiktokId, item.url])
+
+  const canPlayInline = Boolean(ytId || effectiveVideoUrl || igShortcode || tiktokId || isNativeSocialVideo)
 
   const heroChips = [
     { icon: CLOCK, label: duration },
@@ -228,14 +246,23 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
       <section className={`rc-hero ${isPlaying ? 'is-playing' : ''} ${isVertical ? 'is-vertical' : ''}`}>
         {isPlaying ? (
           <div className="rc-hero-player-wrap">
-            {directVideoUrl ? (
+            {effectiveVideoUrl || (isNativeSocialVideo && !streamUnavailable) ? (
               <NativeReelPlayer
-                src={directVideoUrl}
+                src={effectiveVideoUrl}
                 poster={heroImageSrc}
                 isVertical={isVertical}
                 url={item.url}
                 title={item.title}
-                onExit={() => setIsPlaying(false)}
+                onResolveStream={() => resolvePlayableMediaUrl(item)}
+                onStreamResolved={(freshUrl) => {
+                  setResolvedStreamUrl(freshUrl)
+                  setStreamUnavailable(false)
+                }}
+                onStreamUnavailable={() => setStreamUnavailable(true)}
+                onExit={() => {
+                  setIsPlaying(false)
+                  setStreamUnavailable(false)
+                }}
               />
             ) : ytId ? (
               <iframe
@@ -260,7 +287,7 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
                 allowFullScreen
               />
             ) : null}
-            {!directVideoUrl && (
+            {!(effectiveVideoUrl || (isNativeSocialVideo && !streamUnavailable)) && (
               <button
                 type="button"
                 aria-label="Exit video player"

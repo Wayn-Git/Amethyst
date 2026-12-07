@@ -2,15 +2,15 @@ import { useEffect, useState } from 'react'
 import { ArrowUpRight, Settings } from 'lucide-react'
 import * as UI from '../components/ui/bento'
 import './ui.css'
-const themes = ['paper', 'graphite', 'ink', 'nocturne', 'nvidia', 'sand', 'claude', 'cursor', 'system']
+const themes = ['dark', 'light', 'system']
 export default function UIShowcase() {
-  const [theme, setTheme] = useState('paper'), [checked, setChecked] = useState(false), [segment, setSegment] = useState('day'), [notice, setNotice] = useState('Example toast')
+  const [theme, setTheme] = useState('dark'), [checked, setChecked] = useState(false), [segment, setSegment] = useState('day'), [notice, setNotice] = useState('Example toast')
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
     const apply = () => {
-      const resolved = theme === 'system' ? (media.matches ? 'graphite' : 'paper') : theme
+      const resolved = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme
       document.documentElement.dataset.theme = resolved
-      document.documentElement.dataset.themeMode = ['graphite','ink','nocturne','nvidia'].includes(resolved) ? 'dark' : 'light'
+      document.documentElement.dataset.themeMode = resolved === 'dark' ? 'dark' : 'light'
     }
     apply(); media.addEventListener('change', apply)
     return () => media.removeEventListener('change', apply)

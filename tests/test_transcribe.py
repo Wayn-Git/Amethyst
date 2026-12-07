@@ -257,3 +257,22 @@ async def test_non_retryable_error_does_not_fall_through(groq, openai_provider, 
         await transcribe(audio)
     # Only one provider attempted — the 401 stopped the chain.
     assert call_count == 1
+
+
+async def test_whisper_cjk_silence_hallucination_discarded(groq, audio, monkeypatch):
+    """When Whisper returns known Chinese silence hallucination with unset language, return empty Transcript."""
+    class HallucinatedResponse:
+        status_code = 200
+        text = "谢谢观看，请不吝点赞订阅转发！"
+        def json(self): raise ValueError
+
+    class FakeClient:
+        async def post(self, url, **kwargs):
+            return HallucinatedResponse()
+
+    monkeypatch.setattr("backend.runtime.transcribe._client", lambda timeout: FakeClient())
+    availability.forget()
+
+    result = await transcribe(audio)
+    assert result.text == ""
+

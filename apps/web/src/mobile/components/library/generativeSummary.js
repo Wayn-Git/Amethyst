@@ -7,7 +7,10 @@ export function parseStructuredSummary(item) {
     return { summary: '', items: [], keyPoints: [], layoutType: 'takeaways' }
   }
 
-  const rawCandidate = item.summary || item.notes || item.executive_summary || ''
+  const rawText = item.summary || item.notes || item.executive_summary || ''
+  const rawCandidate = typeof rawText === 'string'
+    ? rawText.replace(/\n+#{2,3}\s+[^\n]+\n+\s*\d+\.\s+\[[ xX]\][\s\S]*$/m, '').trim()
+    : rawText
   let parsed = null
 
   const parseArrayMaybe = (val) => {

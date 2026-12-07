@@ -1147,6 +1147,8 @@ export const api = {
   retryLibraryItem: (id) => j(`/library/${id}/retry`, json('POST')),
   restoreLibraryItem: (id) => j(`/library/${id}/restore`, json('POST')),
   libraryItem: (id) => j(`/library/${id}`),
+  lookupLibraryItem: (type, id) =>
+    j(`/library/lookup/${encodeURIComponent(type)}?id=${encodeURIComponent(id)}`),
   addLibraryItem: (body) => j('/library', json('POST', body)),
   createLibraryItem: (body) => j('/library', json('POST', body)),
   updateLibraryItem: (id, patch) => j(`/library/${id}`, json('PATCH', patch)),
@@ -1169,7 +1171,7 @@ export const api = {
   updateLibrarySettings: (patch) => j('/settings/library', json('PATCH', patch)),
   // A route rather than a path: the browser is never handed a filesystem
   // location, and a missing still is a 404 rather than a broken <img>.
-  thumbnailUrl: (id) => appendAuthToken(`${getBase()}/library/${id}/thumbnail`),
+  thumbnailUrl: (id, opts = {}) => appendAuthToken(`${getBase()}/library/${id}/thumbnail${opts?.full ? '?size=full' : ''}`),
   slideUrl: (id, index) => appendAuthToken(`${getBase()}/library/${id}/slides/${index}`),
   mediaUrl: (id) => appendAuthToken(`${getBase()}/library/${id}/media`),
 

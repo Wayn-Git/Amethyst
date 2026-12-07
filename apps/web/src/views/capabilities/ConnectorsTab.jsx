@@ -263,10 +263,16 @@ export default function ConnectorsTab({ query = '', setQuery, newOpen, setNewOpe
     let tries = 0
     const timer = setInterval(() => {
       refreshStatus([slug]).then((services) => {
-        const s = services[slug]
+        const s = services[slug] || (slug === 'googledrive' ? services.google_drive : null)
+        if (s?.connected && !s.pending) {
+          clearInterval(timer)
+          pollTimers.current.delete(slug)
+          loadConnectedStatus(true)
+          notifyConnectorsChanged()
+          return
+        }
         if (
           ++tries >= 24 ||
-          (s?.connected && !s.pending) ||
           (s?.status && /^(expired|failed)$/i.test(s.status))
         ) {
           clearInterval(timer)
@@ -274,7 +280,7 @@ export default function ConnectorsTab({ query = '', setQuery, newOpen, setNewOpe
           loadConnectedStatus(true)
         }
       })
-    }, 4000)
+    }, 2500)
     pollTimers.current.set(slug, timer)
   }
 
@@ -365,6 +371,13 @@ export default function ConnectorsTab({ query = '', setQuery, newOpen, setNewOpe
     try {
       const res = await api.connectorsAuthorize(slug, alias)
       if (opening.current !== launch) return
+      if (res?.already_connected) {
+        launch.cancel()
+        await refreshStatus([slug])
+        await loadConnectedStatus(true)
+        notifyConnectorsChanged()
+        return
+      }
       const url = res.url
       if (!url) throw new Error('Invalid authorization URL returned')
 

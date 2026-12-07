@@ -1,14 +1,18 @@
-import { motion } from 'framer-motion'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KIND_META, canonicalKind, INK, MUTED, BLUE } from './tokens.js'
 import { EmptyLibraryState } from './LibraryListView.jsx'
 import { Skeleton } from '../libraryUi.jsx'
 import { LibraryThumbnail } from '../../thumbnailLoader.jsx'
 
+const GRID_BATCH_SIZE = 36
+
 export default function LibraryGridView({
   items = [],
   loading = false,
   activeFilter = 'all',
+  statusFilter = 'all',
   onFilterChange,
+  onResetFilters,
   selectMode = false,
   selectedIds = new Set(),
   onToggleSelect,
@@ -18,6 +22,34 @@ export default function LibraryGridView({
   onCreateClick,
 }) {
   const handleItemClick = onSelectItem || onOpenItem
+  const [visibleCount, setVisibleCount] = useState(GRID_BATCH_SIZE)
+  const sentinelRef = useRef(null)
+
+  useEffect(() => {
+    setVisibleCount(GRID_BATCH_SIZE)
+  }, [items.length, activeFilter, statusFilter])
+
+  const hasMore = visibleCount < items.length
+  const displayedItems = useMemo(() => {
+    if (items.length <= GRID_BATCH_SIZE) return items
+    return items.slice(0, visibleCount)
+  }, [items, visibleCount])
+
+  const loadMore = useCallback(() => {
+    setVisibleCount((prev) => Math.min(items.length, prev + GRID_BATCH_SIZE))
+  }, [items.length])
+
+  useEffect(() => {
+    if (!sentinelRef.current || !hasMore) return undefined
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) loadMore()
+      },
+      { rootMargin: '300px' },
+    )
+    observer.observe(sentinelRef.current)
+    return () => observer.disconnect()
+  }, [hasMore, loadMore])
   if (loading && items.length === 0) {
     return (
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '12px 10px', padding: '14px 0 20px' }}>
@@ -32,6 +64,39 @@ export default function LibraryGridView({
   }
 
   if (items.length === 0 && !loading) {
+    if (activeFilter !== 'all' || statusFilter !== 'all') {
+      return (
+        <div style={{ textAlign: 'center', padding: '44px 16px' }}>
+          <div style={{ fontSize: 38, marginBottom: 12 }}>🔍</div>
+          <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: INK }}>
+            {activeFilter !== 'all'
+              ? `No ${(KIND_META[activeFilter]?.plural || `${activeFilter} saves`).toLowerCase()} saved yet`
+              : statusFilter === 'in_progress'
+              ? 'Nothing in progress yet'
+              : 'No matching saves'}
+          </h3>
+          <p style={{ margin: '8px auto 18px', fontSize: 14, lineHeight: '20px', color: MUTED, maxWidth: 280 }}>
+            Try clearing this filter to view all of your saved items.
+          </p>
+          <button
+            type="button"
+            onClick={() => (onResetFilters ? onResetFilters() : onFilterChange?.('all'))}
+            style={{
+              padding: '10px 20px',
+              borderRadius: 14,
+              border: 0,
+              background: BLUE,
+              color: '#FFFFFF',
+              fontSize: 14,
+              fontWeight: 650,
+              cursor: 'pointer',
+            }}
+          >
+            Show all saves
+          </button>
+        </div>
+      )
+    }
     return <EmptyLibraryState onSaveFirst={onCreateClick} />
   }
 
@@ -47,7 +112,7 @@ export default function LibraryGridView({
           width: '100%',
         }}
       >
-      {items.map((item) => {
+      {displayedItems.map((item) => {
         const isSelected = selectedIds.has(item.id)
         const kind = canonicalKind(item.kind)
         const meta = KIND_META[kind] || KIND_META.article
@@ -72,8 +137,6 @@ export default function LibraryGridView({
               overflow: 'hidden',
               boxShadow: isSelected ? `0 0 0 2px ${BLUE}` : 'none',
               padding: isSelected ? 2 : 0,
-              willChange: 'transform',
-              transform: 'translateZ(0)',
             }}
           >
             {/* Square thumbnail with radius 18 */}
@@ -100,8 +163,7 @@ export default function LibraryGridView({
                   style={{
                     position: 'absolute',
                     inset: 0,
-                    background: 'rgba(10, 85, 196, 0.28)',
-                    backdropFilter: 'blur(3px)',
+                    background: 'rgba(10, 85, 196, 0.45)',
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
@@ -131,8 +193,7 @@ export default function LibraryGridView({
                   style={{
                     position: 'absolute',
                     inset: 0,
-                    background: 'rgba(220, 38, 38, 0.75)',
-                    backdropFilter: 'blur(3px)',
+                    background: 'rgba(220, 38, 38, 0.82)',
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
@@ -246,6 +307,26 @@ export default function LibraryGridView({
         )
       })}
       </div>
+      {hasMore && (
+        <div ref={sentinelRef} style={{ padding: '12px 0 24px', textAlign: 'center' }}>
+          <button
+            type="button"
+            onClick={loadMore}
+            style={{
+              padding: '10px 24px',
+              borderRadius: 20,
+              border: '1px solid rgba(118, 118, 128, 0.2)',
+              background: 'rgba(255, 255, 255, 0.92)',
+              color: INK,
+              fontSize: 14,
+              fontWeight: 650,
+              cursor: 'pointer',
+            }}
+          >
+            Load more saves ({items.length - visibleCount} remaining)
+          </button>
+        </div>
+      )}
     </div>
   )
 }

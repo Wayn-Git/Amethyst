@@ -8,7 +8,7 @@ import { useItemThumbnail } from '../../thumbnailLoader.jsx'
 /* Page 18: Empty collections state */
 export function EmptyCollectionsState({ onNewCollection }) {
   return (
-    <div style={{ padding: '0 16px 40px', boxSizing: 'border-box' }}>
+    <div style={{ padding: '0 0 40px', boxSizing: 'border-box' }}>
       <div style={{ position: 'relative', width: 180, height: 120, margin: '40px auto 0' }}>
         <div
           style={{
@@ -325,7 +325,7 @@ export default function LibraryCollectionsView({
 
   if (loading && safeCollections.length === 0) {
     return (
-      <div style={{ padding: '16px', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 14 }}>
+      <div style={{ padding: '16px 0', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 14 }}>
         <Skeleton height={180} radius={22} />
         <Skeleton height={180} radius={22} />
       </div>
@@ -386,7 +386,7 @@ export default function LibraryCollectionsView({
   }
 
   return (
-    <div style={{ padding: '0 16px 20px', boxSizing: 'border-box' }}>
+    <div style={{ padding: '0 0 20px', boxSizing: 'border-box' }}>
       {/* Dashed "New collection" button */}
       <motion.button
         type="button"

@@ -1,32 +1,100 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { openUrl } from '../../../api.js'
 
+function detectPlatformBadge(url) {
+  const lower = String(url || '').toLowerCase()
+  if (lower.includes('instagram.com') || lower.includes('instagr.am')) return 'Instagram'
+  if (lower.includes('twitter.com') || lower.includes('x.com') || lower.includes('t.co/')) return 'X'
+  if (lower.includes('reddit.com') || lower.includes('redd.it')) return 'Reddit'
+  if (lower.includes('tiktok.com')) return 'TikTok'
+  if (lower.includes('threads.net') || lower.includes('threads.com')) return 'Threads'
+  return 'Video'
+}
+
+function formatVideoTime(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
+  const total = Math.floor(sec)
+  const mins = Math.floor(total / 60)
+  const secs = total % 60
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`
+}
+
 /**
- * Native-feeling Reel Video Player for vertical videos (Instagram Reels, TikToks, Shorts).
- * Provides tap-to-pause with center ripple/indicator, mute toggle pill, progress bar,
- * and direct "Open in App" button without ugly web iframe chrome.
+ * Native-feeling Video Player for vertical & horizontal social videos (Instagram Reels, X, Reddit, TikTok).
+ * Supports lazy native MP4 stream resolution, automatic expired-CDN recovery, tap-to-pause,
+ * mute toggle, seekable scrubber, and graceful inline fallback.
  */
 export default function NativeReelPlayer({
-  src,
+  src = null,
   poster = null,
   isVertical = true,
   url = null,
   title = '',
+  onResolveStream = null,
+  onStreamResolved = null,
+  onStreamUnavailable = null,
   onExit,
 }) {
   const videoRef = useRef(null)
+  const [activeSrc, setActiveSrc] = useState(src || null)
+  const [resolving, setResolving] = useState(!src && typeof onResolveStream === 'function')
+  const [streamError, setStreamError] = useState(false)
+  const recoveryAttemptedRef = useRef(false)
+
   const [isPlaying, setIsPlaying] = useState(true)
   const [isMuted, setIsMuted] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(0)
   const [showCenterIcon, setShowCenterIcon] = useState(false)
   const [centerIconState, setCenterIconState] = useState('play')
   const iconTimerRef = useRef(null)
+
+  const platformLabel = detectPlatformBadge(url)
+
+  useEffect(() => {
+    setActiveSrc(src || null)
+    setStreamError(false)
+    recoveryAttemptedRef.current = false
+  }, [src])
+
+  const attemptResolveStream = useCallback(async () => {
+    if (typeof onResolveStream !== 'function') {
+      setResolving(false)
+      setStreamError(true)
+      onStreamUnavailable?.()
+      return
+    }
+    setResolving(true)
+    setStreamError(false)
+    try {
+      const freshUrl = await onResolveStream()
+      if (freshUrl) {
+        setActiveSrc(freshUrl)
+        onStreamResolved?.(freshUrl)
+        setResolving(false)
+        return
+      }
+    } catch {
+      // Handled below
+    }
+    setResolving(false)
+    setStreamError(true)
+    onStreamUnavailable?.()
+  }, [onResolveStream, onStreamResolved, onStreamUnavailable])
+
+  useEffect(() => {
+    if (!activeSrc && !recoveryAttemptedRef.current && typeof onResolveStream === 'function') {
+      recoveryAttemptedRef.current = true
+      attemptResolveStream()
+    }
+  }, [activeSrc, attemptResolveStream, onResolveStream])
 
   // Handle play / pause toggle
   const togglePlay = useCallback((e) => {
     e?.stopPropagation()
     const video = videoRef.current
-    if (!video) return
+    if (!video || !activeSrc) return
 
     if (video.paused) {
       video.play().then(() => {
@@ -40,7 +108,7 @@ export default function NativeReelPlayer({
       setCenterIconState('pause')
       triggerCenterFeedback()
     }
-  }, [])
+  }, [activeSrc])
 
   const triggerCenterFeedback = () => {
     setShowCenterIcon(true)
@@ -66,9 +134,32 @@ export default function NativeReelPlayer({
     if (!video || !video.duration) return
     const pct = (video.currentTime / video.duration) * 100
     setProgress(pct)
+    setCurrentTime(video.currentTime)
+    setDuration(video.duration)
   }, [])
 
-  // Open original link in Instagram app or browser
+  const handleSeek = useCallback((e) => {
+    e?.stopPropagation()
+    const video = videoRef.current
+    if (!video || !video.duration) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)))
+    video.currentTime = ratio * video.duration
+    setProgress(ratio * 100)
+    setCurrentTime(video.currentTime)
+  }, [])
+
+  const handleVideoError = useCallback(() => {
+    if (!recoveryAttemptedRef.current && typeof onResolveStream === 'function') {
+      recoveryAttemptedRef.current = true
+      attemptResolveStream()
+      return
+    }
+    setStreamError(true)
+    onStreamUnavailable?.()
+  }, [attemptResolveStream, onResolveStream, onStreamUnavailable])
+
+  // Open original link externally only on explicit user tap
   const handleOpenOriginal = useCallback((e) => {
     e?.stopPropagation()
     if (!url) return
@@ -100,25 +191,123 @@ export default function NativeReelPlayer({
       }}
     >
       {/* Native HTML5 Video Element */}
-      <video
-        ref={videoRef}
-        src={src}
-        poster={poster || undefined}
-        autoPlay
-        playsInline
-        loop
-        muted={isMuted}
-        onTimeUpdate={handleTimeUpdate}
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
-        style={{
-          width: '100%',
-          height: '100%',
-          objectFit: isVertical ? 'cover' : 'contain',
-          display: 'block',
-          background: '#000',
-        }}
-      />
+      {activeSrc && !streamError ? (
+        <video
+          ref={videoRef}
+          src={activeSrc}
+          poster={poster || undefined}
+          autoPlay
+          playsInline
+          loop
+          muted={isMuted}
+          onTimeUpdate={handleTimeUpdate}
+          onLoadedMetadata={() => {
+            const video = videoRef.current
+            if (video?.duration) setDuration(video.duration)
+          }}
+          onError={handleVideoError}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: isVertical ? 'cover' : 'contain',
+            display: 'block',
+            background: '#000',
+          }}
+        />
+      ) : (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            textAlign: 'center',
+            color: '#fff',
+            gap: 10,
+            background: poster ? '#000' : 'linear-gradient(160deg, #11141C 0%, #050508 100%)',
+          }}
+        >
+          {poster && (
+            <img
+              src={poster}
+              alt=""
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                opacity: 0.35,
+                filter: 'blur(8px)',
+              }}
+            />
+          )}
+          <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            {resolving ? (
+              <>
+                <span style={{ fontSize: 13, fontWeight: 700, opacity: 0.92 }}>Loading native video…</span>
+              </>
+            ) : (
+              <>
+                <span style={{ fontSize: 13, fontWeight: 700, opacity: 0.92 }}>
+                  Direct video stream unavailable for this {platformLabel} post.
+                </span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {typeof onResolveStream === 'function' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        recoveryAttemptedRef.current = true
+                        attemptResolveStream()
+                      }}
+                      style={{
+                        height: 32,
+                        padding: '0 14px',
+                        borderRadius: 16,
+                        border: '1px solid rgba(255,255,255,0.28)',
+                        background: 'rgba(255,255,255,0.16)',
+                        color: '#fff',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Retry
+                    </button>
+                  )}
+                  {url && (
+                    <button
+                      type="button"
+                      onClick={handleOpenOriginal}
+                      style={{
+                        height: 32,
+                        padding: '0 14px',
+                        borderRadius: 16,
+                        border: 'none',
+                        background: '#FFFFFF',
+                        color: '#0A0A0A',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Open {platformLabel}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Center Animated Play/Pause Feedback (Instagram style) */}
       {showCenterIcon && (
@@ -204,7 +393,7 @@ export default function NativeReelPlayer({
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z" />
             </svg>
-            <span>Instagram</span>
+            <span>{platformLabel}</span>
           </button>
         ) : <div />}
 
@@ -254,7 +443,7 @@ export default function NativeReelPlayer({
           pointerEvents: 'auto',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           {/* Mute / Unmute pill button */}
           <button
             type="button"
@@ -295,31 +484,53 @@ export default function NativeReelPlayer({
               </>
             )}
           </button>
+
+          {duration > 0 && (
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: 'rgba(255, 255, 255, 0.88)',
+                fontVariantNumeric: 'tabular-nums',
+                textShadow: '0 1px 2px rgba(0,0,0,0.6)',
+              }}
+            >
+              {formatVideoTime(currentTime)} / {formatVideoTime(duration)}
+            </span>
+          )}
         </div>
 
-        {/* Slim progress bar along bottom */}
+        {/* Interactive seekable progress bar along bottom */}
         <div
+          onClick={handleSeek}
           style={{
-            position: 'relative',
-            width: '100%',
-            height: 3,
-            borderRadius: 1.5,
-            background: 'rgba(255, 255, 255, 0.25)',
-            overflow: 'hidden',
+            padding: '6px 0 2px',
+            cursor: 'pointer',
           }}
         >
           <div
             style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              height: '100%',
-              width: `${Math.min(100, Math.max(0, progress))}%`,
-              background: '#FFFFFF',
-              borderRadius: 1.5,
-              transition: 'width 0.1s linear',
+              position: 'relative',
+              width: '100%',
+              height: 4,
+              borderRadius: 2,
+              background: 'rgba(255, 255, 255, 0.28)',
+              overflow: 'hidden',
             }}
-          />
+          >
+            <div
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                height: '100%',
+                width: `${Math.min(100, Math.max(0, progress))}%`,
+                background: '#FFFFFF',
+                borderRadius: 2,
+                transition: 'width 0.1s linear',
+              }}
+            />
+          </div>
         </div>
       </div>
     </div>

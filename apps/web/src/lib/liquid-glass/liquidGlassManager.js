@@ -2,7 +2,6 @@ import { useEffect } from 'react'
 import { attachLiquidGlass } from './engine.js'
 
 const GLASS_SELECTORS = [
-  '.settings-view',
   '.palette.damon-spotlight',
   '.confirm-modal-window',
   '.arc-wizard-bezel',

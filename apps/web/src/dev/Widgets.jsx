@@ -13,19 +13,19 @@ import './widgets/gallery.css'
 
 const states = ['ready', 'loading', 'empty', 'error', 'stale', 'not-connected']
 const groups = ['glance', 'needs-you', 'communication', 'agent', 'library', 'tasks', 'developer', 'feed', 'system', 'dashboard']
-const themes = ['paper', 'graphite', 'ink', 'nocturne', 'nvidia', 'sand', 'claude', 'cursor', 'system']
+const themes = ['dark', 'light', 'system']
 export default function Widgets() {
   const params = new URLSearchParams(location.search)
   const [group, setGroup] = useState(params.get('group') || 'glance')
   const [state, setState] = useState(params.get('state') || 'ready')
-  const [theme, setTheme] = useState(params.get('theme') || 'paper')
+  const [theme, setTheme] = useState(params.get('theme') || 'dark')
   const [message, setMessage] = useState('Fixtures only. Actions are simulated; no accounts or saved layouts are used.')
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
     const apply = () => {
-      const resolved = theme === 'system' ? media.matches ? 'graphite' : 'paper' : theme
+      const resolved = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme
       document.documentElement.dataset.theme = resolved
-      document.documentElement.dataset.themeMode = ['graphite', 'ink', 'nocturne', 'nvidia'].includes(resolved) ? 'dark' : 'light'
+      document.documentElement.dataset.themeMode = resolved === 'dark' ? 'dark' : 'light'
       document.documentElement.classList.toggle('dark', document.documentElement.dataset.themeMode === 'dark')
     }
     apply(); media.addEventListener('change', apply)

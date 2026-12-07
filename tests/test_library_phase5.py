@@ -395,6 +395,75 @@ async def test_openlibrary_and_googlebooks_book_composite():
         assert any("Dune Messiah" in s["title"] for s in similar)
 
 
+@pytest.mark.asyncio
+async def test_openlibrary_title_lookup_hydrates_edition_metadata():
+    """Verify title/work lookup fetches edition pages, publisher, and ISBN."""
+    ol_search_resp = mock.MagicMock()
+    ol_search_resp.status_code = 200
+    ol_search_resp.json.return_value = {
+        "docs": [
+            {
+                "key": "/works/OL12345W",
+                "title": "The Lucifer Effect",
+                "first_publish_year": 2007,
+                "cover_i": 554433,
+                "author_name": ["Philip G. Zimbardo"],
+            }
+        ]
+    }
+
+    ol_work_resp = mock.MagicMock()
+    ol_work_resp.status_code = 200
+    ol_work_resp.json.return_value = {
+        "title": "The Lucifer Effect",
+        "description": "What makes good people do bad things?",
+        "subjects": ["Psychology", "Social psychology", "Nonfiction"],
+        "covers": [554433],
+    }
+
+    ol_editions_resp = mock.MagicMock()
+    ol_editions_resp.status_code = 200
+    ol_editions_resp.json.return_value = {
+        "entries": [
+            {
+                "languages": [{"key": "/languages/eng"}],
+                "number_of_pages": 551,
+                "publishers": ["Random House"],
+                "publish_date": "2007",
+                "isbn_13": ["9781400064113"],
+            }
+        ]
+    }
+
+    ol_subjects_resp = mock.MagicMock()
+    ol_subjects_resp.status_code = 200
+    ol_subjects_resp.json.return_value = {"works": []}
+
+    with mock.patch("backend.library.providers.openlibrary.is_library_provider_enabled", return_value=True), \
+         mock.patch("backend.library.providers.http.http_client.get") as mock_get:
+
+        def side_effect(url, *args, **kwargs):
+            if "search.json" in url:
+                return ol_search_resp
+            if "/works/OL12345W/editions.json" in url:
+                return ol_editions_resp
+            if "/works/OL12345W.json" in url:
+                return ol_work_resp
+            if "subjects/" in url:
+                return ol_subjects_resp
+            return None
+
+        mock_get.side_effect = side_effect
+
+        provider = OpenLibraryProvider()
+        res = await provider.fetch("The Lucifer Effect")
+        assert res.fields["pages"].value == 551
+        assert res.fields["publisher"].value == "Random House"
+        assert res.fields["isbn"].value == "9781400064113"
+        assert res.fields["published"].value == "2007"
+        assert "default=false" in (res.fields["cover"].value or "")
+
+
 # ==============================================================================
 # 4. Error Isolation & Privacy Settings Tests
 # ==============================================================================

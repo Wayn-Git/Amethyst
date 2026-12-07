@@ -490,7 +490,7 @@ export default function Integrations() {
                       <div className="int-provider-title-line">
                         <span className="int-provider-name">{engine.name}</span>
                         {isPrimary && (
-                          <span className="int-status-pill is-active">
+                          <span className="int-status-text is-active">
                             Active
                           </span>
                         )}
@@ -640,13 +640,9 @@ export default function Integrations() {
               <div className="int-provider-info">
                 <div className="int-provider-title-line">
                   <span className="int-provider-name">Composio</span>
-                  {isComposioConfigured ? (
-                    <span className={`int-status-pill ${isComposioConnected ? 'is-active' : ''}`}>
-                      {isComposioConnected ? 'Connected' : 'Key Configured'}
-                    </span>
-                  ) : (
-                    <span className="int-status-pill is-muted">
-                      Not connected
+                  {isComposioConfigured && (
+                    <span className={`int-status-text ${isComposioConnected ? 'is-active' : ''}`}>
+                      {isComposioConnected ? 'Connected' : 'Key saved'}
                     </span>
                   )}
                 </div>
@@ -680,7 +676,7 @@ export default function Integrations() {
                 <>
                   {loginPolling ? (
                     <>
-                      <span className="int-status-pill">
+                      <span className="int-status-text">
                         Waiting ({pollCountdown}s)
                       </span>
                       <HouseButton type="button" className="set-btn-sm" onClick={handleCancelLogin}>
@@ -824,12 +820,10 @@ export default function Integrations() {
                 <div className="int-provider-info">
                   <div className="int-provider-title-line">
                     <span className="int-provider-name">Notification Recipient</span>
-                    {notifier?.recipient_email ? (
-                      <span className="int-status-pill is-active">
+                    {notifier?.recipient_email && (
+                      <span className="int-status-text is-active">
                         {notifier.recipient_email}
                       </span>
-                    ) : (
-                      <span className="int-status-pill is-muted">Not Set</span>
                     )}
                   </div>
                   <span className="int-provider-desc">
@@ -908,12 +902,10 @@ export default function Integrations() {
                 <div className="int-provider-info">
                   <div className="int-provider-title-line">
                     <span className="int-provider-name">AgentMail (Outbound Delivery)</span>
-                    {notifier?.agentmail_configured ? (
-                      <span className="int-status-pill is-active">
-                        Connected {notifier.agentmail_inbox_id ? `· ${notifier.agentmail_inbox_id}` : ''}
+                    {notifier?.agentmail_configured && (
+                      <span className="int-status-text is-active">
+                        Connected{notifier.agentmail_inbox_id ? ` · ${notifier.agentmail_inbox_id}` : ''}
                       </span>
-                    ) : (
-                      <span className="int-status-pill is-muted">Not Configured</span>
                     )}
                   </div>
                   <span className="int-provider-desc">
@@ -1008,13 +1000,9 @@ export default function Integrations() {
                 <div className="int-provider-info">
                   <div className="int-provider-title-line">
                     <span className="int-provider-name">Turso Cloud State (Deduplication)</span>
-                    {notifier?.turso_configured ? (
-                      <span className="int-status-pill is-active">
-                        Connected
-                      </span>
-                    ) : (
-                      <span className="int-status-pill is-muted">Local SQLite Fallback</span>
-                    )}
+                    <span className={`int-status-text ${notifier?.turso_configured ? 'is-active' : ''}`}>
+                      {notifier?.turso_configured ? 'Connected' : 'Local SQLite'}
+                    </span>
                   </div>
                   <span className="int-provider-desc">
                     Free libSQL database (9GB). Prevents duplicate emails when scheduled runs execute in CI with your PC turned off.
@@ -1094,10 +1082,8 @@ export default function Integrations() {
               <div className="int-provider-info">
                 <div className="int-provider-title-line">
                   <span className="int-provider-name">Microsoft To Do</span>
-                  {msStatus.connected ? (
-                    <span className="int-status-pill is-active">Connected {msStatus.email ? `· ${msStatus.email}` : ''}</span>
-                  ) : (
-                    <span className="int-status-pill is-muted">Not Connected</span>
+                  {msStatus.connected && (
+                    <span className="int-status-text is-active">Connected{msStatus.email ? ` · ${msStatus.email}` : ''}</span>
                   )}
                 </div>
                 <span className="int-provider-desc">
@@ -1116,10 +1102,10 @@ export default function Integrations() {
                   Disconnect
                 </HouseButton>
               ) : msPolling && msDeviceFlow ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="int-status-pill" style={{ fontFamily: 'monospace', fontSize: 13, fontWeight: 700 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <code style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 13.5, fontWeight: 600, color: 'var(--text)', padding: '6px 10px', borderRadius: 8, border: '1px solid var(--hairline)', background: 'var(--surface-2)' }}>
                     {msDeviceFlow.userCode}
-                  </span>
+                  </code>
                   <a
                     href={msDeviceFlow.verificationUri}
                     target="_blank"

@@ -3,43 +3,41 @@
    ========================================================================== */
 
 :root {
-  --sb-bg: #161618;
+  --sb-bg: var(--sidebar, oklch(0.1350 0 0));
   --sb-surface: rgba(255, 255, 255, 0.05);
-  --sb-surface-hover: rgba(255, 255, 255, 0.08);
-  --sb-surface-active: rgba(255, 255, 255, 0.12);
-  --sb-border: rgba(255, 255, 255, 0.08);
-  --sb-border-subtle: rgba(255, 255, 255, 0.05);
-  --sb-border-strong: rgba(255, 255, 255, 0.15);
-  --sb-text: #f4f4f5;
+  --sb-surface-hover: rgba(255, 255, 255, 0.09);
+  --sb-surface-active: oklch(0.2520 0 0);
+  --sb-border: var(--sidebar-border, oklch(0.2550 0 0));
+  --sb-border-subtle: oklch(1 0 0 / 0.06);
+  --sb-border-strong: oklch(0.3100 0 0);
+  --sb-text: var(--sidebar-foreground, oklch(0.9911 0 0));
   --sb-text-secondary: rgba(255, 255, 255, 0.85);
-  --sb-text-muted: rgba(255, 255, 255, 0.50);
+  --sb-text-muted: var(--muted-foreground, oklch(0.7058 0 0));
   --sb-icon: rgba(255, 255, 255, 0.88);
   --sb-icon-hover: #ffffff;
   --sb-accent-orange: #f97316;
   --sb-radius-pill: 9999px;
-  --sb-radius-card: 14px;
-  --sb-radius-item: 10px;
+  --sb-radius-card: var(--radius-xl, 10px);
+  --sb-radius-item: var(--radius, 6px);
   --sb-width-expanded: 272px;
   --sb-width-collapsed: 64px;
 }
 
-[data-theme="paper"],
 [data-theme="light"],
-[data-theme="apple"],
-[data-theme="sand"],
-[data-theme="sunshine"] {
-  --sb-bg: #f5f5f7;
+[data-theme-mode="light"],
+.light {
+  --sb-bg: var(--sidebar, oklch(0.9761 0 0));
   --sb-surface: rgba(0, 0, 0, 0.035);
   --sb-surface-hover: rgba(0, 0, 0, 0.06);
   --sb-surface-active: #ffffff;
-  --sb-border: rgba(0, 0, 0, 0.08);
-  --sb-border-subtle: rgba(0, 0, 0, 0.04);
-  --sb-border-strong: rgba(0, 0, 0, 0.12);
-  --sb-text: #1d1d1f;
-  --sb-text-secondary: #515154;
-  --sb-text-muted: #86868b;
-  --sb-icon: #515154;
-  --sb-icon-hover: #1d1d1f;
+  --sb-border: var(--sidebar-border, oklch(0.9067 0 0));
+  --sb-border-subtle: oklch(0.9067 0 0 / 0.8);
+  --sb-border-strong: oklch(0.8400 0 0);
+  --sb-text: var(--sidebar-foreground, oklch(0.1776 0 0));
+  --sb-text-secondary: oklch(0.3500 0 0);
+  --sb-text-muted: var(--muted-foreground, oklch(0.5103 0 0));
+  --sb-icon: oklch(0.3500 0 0);
+  --sb-icon-hover: oklch(0.1776 0 0);
   --sb-accent-orange: #ea580c;
 }
 
@@ -780,7 +778,7 @@
   padding: 6px 8px;
   font-size: 13.5px;
   border-radius: var(--sb-radius-item);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--sb-border);
   background: var(--sb-surface);
   color: var(--sb-text);
   outline: none;
@@ -830,7 +828,7 @@
   height: 32px !important;
   border-radius: 8px !important;
   background: #232428 !important;
-  border: 1px solid rgba(255, 255, 255, 0.10) !important;
+  border: 1px solid var(--sb-border-subtle) !important;
   color: #ffffff !important;
   display: flex !important;
   align-items: center !important;
@@ -1063,6 +1061,141 @@
   z-index: 10;
 }
 
+/* Agent / Chat Conversation Title & Menu in Top Bar */
+.wb-chat-menu-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.wb-chat-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb-chat-title-name {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: text;
+  max-width: 240px;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.wb-chat-title-name:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.wb-chat-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-chat-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.wb-chat-menu-trigger:hover,
+.wb-chat-menu-trigger.is-open {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.wb-chat-rename-input {
+  height: 30px;
+  width: 240px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  outline: none;
+}
+
+.wb-chat-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 120;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--popover, var(--surface));
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.45));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-chat-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.wb-chat-menu-item:hover {
+  background: var(--surface-2);
+}
+
+.wb-chat-menu-item--danger {
+  color: var(--stop, #ef4444);
+}
+
+.wb-chat-menu-item--danger:hover {
+  background: var(--stop-soft, rgba(239, 68, 68, 0.14));
+}
+
+.wb-chat-menu-kbd {
+  margin-left: auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.wb-chat-menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 6px;
+}
+
 /* Floating Rounded Section Canvas (The actual section) */
 .wb-main > .main {
   margin: 6px 6px 6px 6px !important;
@@ -1070,7 +1203,7 @@
   background: var(--canvas-deep) !important;
   overflow: hidden !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08) !important;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06)) !important;
+  border: 1px solid var(--sb-border-subtle) !important;
   transition: border-radius 0.22s cubic-bezier(0.16, 1, 0.3, 1),
               margin 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
@@ -1086,7 +1219,7 @@
   margin: 6px 6px 6px 0 !important;
   border-radius: 14px !important;
   overflow: hidden !important;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06)) !important;
+  border: 1px solid var(--sb-border-subtle) !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08) !important;
 }
 

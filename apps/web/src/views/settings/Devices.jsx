@@ -922,16 +922,12 @@ export default function Devices() {
                               <span className="conn-section-title">Phone Companion LLM</span>
                               <span
                                 style={{
-                                  fontSize: 11.5,
-                                  fontWeight: 600,
-                                  padding: '2px 8px',
-                                  borderRadius: 6,
-                                  background: phoneLlm?.has_key ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                                  color: phoneLlm?.has_key ? '#22c55e' : '#ef4444',
-                                  border: `1px solid ${phoneLlm?.has_key ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                                  fontSize: 13,
+                                  fontWeight: 500,
+                                  color: phoneLlm?.has_key ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
                                 }}
                               >
-                                {phoneLlm?.has_key ? 'Key Configured' : 'Missing — Pairing Blocked'}
+                                {phoneLlm?.has_key ? 'Configured' : 'Required for pairing'}
                               </span>
                             </div>
                           </div>
@@ -1019,16 +1015,12 @@ export default function Devices() {
                               <span className="conn-section-title">Phone Companion Composio</span>
                               <span
                                 style={{
-                                  fontSize: 11.5,
-                                  fontWeight: 600,
-                                  padding: '2px 8px',
-                                  borderRadius: 6,
-                                  background: phoneComposio?.has_key && phoneComposio?.has_user_id ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                                  color: phoneComposio?.has_key && phoneComposio?.has_user_id ? '#22c55e' : '#ef4444',
-                                  border: `1px solid ${phoneComposio?.has_key && phoneComposio?.has_user_id ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                                  fontSize: 13,
+                                  fontWeight: 500,
+                                  color: phoneComposio?.has_key && phoneComposio?.has_user_id ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
                                 }}
                               >
-                                {phoneComposio?.has_key && phoneComposio?.has_user_id ? 'Credentials Configured' : 'Missing — Pairing Blocked'}
+                                {phoneComposio?.has_key && phoneComposio?.has_user_id ? 'Configured' : 'Required for pairing'}
                               </span>
                             </div>
                           </div>

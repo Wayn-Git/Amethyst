@@ -578,12 +578,20 @@ class LibraryStore:
             sql += " WHERE " + " AND ".join(where)
 
         order_lower = str(sort or order).lower()
+        date_expr = (
+            "COALESCE("
+            "NULLIF(substr(library_items.consumed_on, 1, 10), ''), "
+            "NULLIF(substr(library_items.saved_at, 1, 10), ''), "
+            "substr(library_items.created_at, 1, 10)"
+            ")"
+        )
+        ts_expr = "COALESCE(library_items.saved_at, library_items.created_at, library_items.consumed_on)"
         if order_lower == "manual":
-            sql += " ORDER BY library_items.is_pinned DESC, library_items.position ASC, library_items.consumed_on DESC, library_items.id DESC LIMIT ? OFFSET ?"
+            sql += f" ORDER BY library_items.is_pinned DESC, library_items.position ASC, {date_expr} DESC, library_items.id DESC LIMIT ? OFFSET ?"
         elif order_lower == "newest":
-            sql += " ORDER BY library_items.is_pinned DESC, library_items.created_at DESC, library_items.id DESC LIMIT ? OFFSET ?"
+            sql += f" ORDER BY library_items.is_pinned DESC, {date_expr} DESC, {ts_expr} DESC, library_items.id DESC LIMIT ? OFFSET ?"
         elif order_lower == "oldest":
-            sql += " ORDER BY library_items.is_pinned DESC, library_items.created_at ASC, library_items.id ASC LIMIT ? OFFSET ?"
+            sql += f" ORDER BY library_items.is_pinned DESC, {date_expr} ASC, {ts_expr} ASC, library_items.id ASC LIMIT ? OFFSET ?"
         elif order_lower in ("a_to_z", "az", "title"):
             sql += " ORDER BY library_items.title COLLATE NOCASE ASC, library_items.id DESC LIMIT ? OFFSET ?"
         elif order_lower == "last_opened":
@@ -591,12 +599,12 @@ class LibraryStore:
                 " ORDER BY library_items.is_pinned DESC, "
                 " (CASE WHEN library_items.last_opened_at IS NOT NULL AND TRIM(library_items.last_opened_at) != '' THEN 0 ELSE 1 END), "
                 " library_items.last_opened_at DESC, "
-                " COALESCE(library_items.saved_at, library_items.created_at) DESC, "
+                f" {ts_expr} DESC, "
                 " library_items.id DESC LIMIT ? OFFSET ?"
             )
         else:
             order_dir = "ASC" if order_lower == "asc" else "DESC"
-            sql += f" ORDER BY library_items.is_pinned DESC, library_items.consumed_on {order_dir}, library_items.id {order_dir} LIMIT ? OFFSET ?"
+            sql += f" ORDER BY library_items.is_pinned DESC, {date_expr} {order_dir}, {ts_expr} {order_dir}, library_items.id {order_dir} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         return self.conn.execute(sql, params).fetchall()
 
