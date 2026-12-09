@@ -206,53 +206,9 @@ function ChangesTab() {
   )
 }
 
-function WorkflowsTab() {
-  const [automations, setAutomations] = useState([])
-
-  useEffect(() => {
-    api.automations?.().then((data) => setAutomations(data?.automations || [])).catch(() => {})
-  }, [])
-
-  if (automations.length === 0) {
-    return (
-      <div className="artifact-empty-clean">
-        <Icon name="search" size={16} className="artifact-empty-clean-icon" />
-        <p>No workflows configured</p>
-        <span className="artifact-empty-path">Automations run on a schedule or on demand.</span>
-      </div>
-    )
-  }
-
-  return (
-    <div className="artifact-workflows">
-      <ul className="artifact-workflows-list">
-        {automations.map((a) => (
-          <li key={a.id} className="artifact-workflows-item">
-            <div className="artifact-workflows-head">
-              <span className="artifact-workflows-name">{a.name}</span>
-              <span className={`artifact-workflows-status artifact-workflows-status--${a.enabled ? 'on' : 'off'}`}>
-                {a.enabled ? 'Enabled' : 'Disabled'}
-              </span>
-            </div>
-            {a.last_status && (
-              <span className={`artifact-workflows-last artifact-workflows-last--${a.last_status}`}>
-                Last: {a.last_status}{a.last_run_at ? ` ${new Date(a.last_run_at).toLocaleString()}` : ''}
-              </span>
-            )}
-            {a.next_run_at && (
-              <span className="artifact-workflows-next">Next: {new Date(a.next_run_at).toLocaleString()}</span>
-            )}
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
-
 const TABS = [
   { id: 'environment', label: 'Environment', icon: 'search' },
   { id: 'changes', label: 'Changes', icon: 'page' },
-  { id: 'workflows', label: 'Workflows', icon: 'search' },
 ]
 
 export default function ArtifactEmptyState() {
@@ -277,7 +233,6 @@ export default function ArtifactEmptyState() {
       <div className="artifact-empty-body" role="tabpanel">
         {tab === 'environment' && <EnvironmentTab />}
         {tab === 'changes' && <ChangesTab />}
-        {tab === 'workflows' && <WorkflowsTab />}
       </div>
     </div>
   )

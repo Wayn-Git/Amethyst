@@ -837,7 +837,7 @@ export function AppProvider({ children }) {
     }
   }, [])
 
-  /* Beta pages -- Mail and Automations -- are hidden until this is on.
+  /* Beta pages -- e.g. Mail -- are hidden until this is on.
 
      Off by default, and per-browser like the rest of `prefs`: it decides what
      this interface shows, not what the server will do, so it has no business

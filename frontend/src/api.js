@@ -778,44 +778,11 @@ export const api = {
   revokeApproval: (operationKey) =>
     j(`/confirmations/preferences/${encodeURIComponent(operationKey)}`, json('DELETE')),
 
-  // Automations. A turn that runs without anyone typing.
-  automations: () => j('/automations'),
-  createAutomation: (body) => j('/automations', json('POST', body)),
-  updateAutomation: (id, patch) => j(`/automations/${id}`, json('PATCH', patch)),
-  deleteAutomation: (id) => j(`/automations/${id}`, json('DELETE')),
-  // Answers with a job, not a result. It used to await the whole run -- up to
-  // three minutes of open request, which a proxy times out and a person reads
-  // as a failure while the run carries on unseen.
-  runAutomation: (id) => j(`/automations/${id}/run`, json('POST', {})),
-  retryAutomation: (id) => j(`/automations/${id}/retry`, json('POST', {})),
-  // The run in flight for this automation, or the last one. What the page asks
-  // on open, so a reload reconnects to a run rather than offering to start a
-  // second one.
-  automationJob: (id) => j(`/automations/${id}/job`),
   jobs: (params = '') => j(`/jobs${params}`),
   job: (id) => j(`/jobs/${id}`),
   // `reset_steps` clears the ledger of what already happened, so every step runs
   // again including the ones that sent something. Never the default.
   actOnJob: (id, action, body = {}) => j(`/jobs/${id}/${action}`, json('POST', body)),
-  // Every kept run of one automation. They are out of the conversation rail,
-  // so this is where they are read.
-  automationRuns: (id) => j(`/automations/${id}/runs`),
-  // Recent runs across all automations (for the Runs tab).
-  recentRuns: (limit = 100) => j(`/automations/runs/recent?limit=${limit}`),
-  // Run history chart stats for one automation.
-  automationStats: (id, days = 30) => j(`/automations/${id}/stats?days=${days}`),
-  // Run counts across every automation. What the chart is actually about.
-  automationOverallStats: (days = 30) => j(`/automations/runs/stats?days=${days}`),
-  // One run, in full: what ran, what it called, and what it produced.
-  automationRunDetail: (runId) => j(`/automations/runs/${runId}`),
-  // Whether anything will run these when this process is not running.
-  automationScheduler: () => j('/automations/scheduler'),
-  // The grants an automation can hold, and whether each can work right now.
-  automationActions: () => j('/automations/actions'),
-  // Available automation templates.
-  automationTemplates: (category) => j(`/automations/templates${category ? `?category=${category}` : ''}`),
-  // Due automations (for GitHub Actions scheduler).
-  dueAutomations: () => j('/automations/due'),
 
   // Cloud Notifier & 24/7 Briefings
   notifierSettings: () => j('/notifier/settings'),

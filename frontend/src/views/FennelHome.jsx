@@ -42,7 +42,6 @@ export default function FennelHome() {
   const [confirmations, setConfirmations] = useState([])
   const [tasks, setTasks] = useState([])
   const [libraryFiles, setLibraryFiles] = useState([])
-  const [automations, setAutomations] = useState([])
   const [capabilities, setCapabilities] = useState({ skills: [], connectors: [] })
 
   // Load real data only - ZERO mock/fake features
@@ -60,11 +59,7 @@ export default function FennelHome() {
       const libData = await api.library({ limit: 8 }).catch(() => ({ items: [] }))
       setLibraryFiles(libData?.items || [])
 
-      // 4. Real automations
-      const autoData = await api.automations().catch(() => ({ automations: [] }))
-      setAutomations(autoData?.automations || [])
-
-      // 5. Real capabilities
+      // 4. Real capabilities
       const capsData = await api.capabilities().catch(() => ({ skills: [], connectors: [] }))
       setCapabilities({
         skills: capsData?.skills || [],
@@ -507,63 +502,6 @@ export default function FennelHome() {
               </div>
             </motion.section>
 
-            {/* Running now / Background Tasks Card */}
-            <motion.section
-              className="fennel-card"
-              whileHover={{ y: -2, transition: springTransition }}
-            >
-              <div className="fennel-card-header">
-                <div className="fennel-card-title-group">
-                  <h2 className="fennel-card-title">Automations & background</h2>
-                  <span className="fennel-count-pill">{automations.length}</span>
-                </div>
-                <button
-                  type="button"
-                  className="fennel-see-all-btn"
-                  onClick={() => setView('automations')}
-                >
-                  Manage
-                </button>
-              </div>
-
-              <div className="fennel-running-list">
-                {automations.length === 0 ? (
-                  <div className="fennel-empty-state">
-                    <span className="fennel-empty-icon-wrap">
-                      <Icon name="clock" size={18} />
-                    </span>
-                    <div className="fennel-empty-text">
-                      <div className="fennel-empty-heading">No background tasks running</div>
-                      <div className="fennel-empty-sub">
-                        Automations and scheduled background routines will display live status here.
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  automations.map((auto) => (
-                    <div key={auto.id} className="fennel-running-row">
-                      <div className="fennel-running-left">
-                        <span className="fennel-agent-dot-avatar">
-                          <Icon name="clock" size={13} />
-                        </span>
-                        <div className="fennel-running-details">
-                          <div className="fennel-running-name">{auto.name || auto.title}</div>
-                          <div className="fennel-running-subtitle">
-                            {auto.schedule || 'Scheduled automation'}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="fennel-running-right">
-                        <span className="fennel-badge-status">
-                          {auto.enabled !== false ? 'Active' : 'Paused'}
-                        </span>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </motion.section>
           </div>
 
           {/* Right Column (Recent files + Your agents) */}
