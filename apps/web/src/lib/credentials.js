@@ -65,7 +65,7 @@ export function initializeCredentials() {
       if (nativeIdentity && typeof nativeIdentity === 'object') {
         try {
           await secureStoreItem(IDENTITY_KEY, nativeIdentity)
-          if (nativeIdentity.hostUrl) {
+          if (nativeIdentity.hostUrl && !safeStorage.getItem('amethyst.pc_host')) {
             safeStorage.setItem('amethyst.pc_host', nativeIdentity.hostUrl)
           }
         } catch {}

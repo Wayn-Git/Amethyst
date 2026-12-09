@@ -119,6 +119,7 @@ export default function PcBookDetail({
     harvestedLinks,
     lists,
     enriching,
+    isProcessing,
     patchItem,
     handleEnrich,
     handleToggleFavorite,
@@ -554,9 +555,24 @@ export default function PcBookDetail({
           <div className="pc-section">
             <div className="pc-section-head">
               <h2 className="pc-section-title">Synopsis</h2>
+              <button
+                type="button"
+                className="pc-btn g"
+                disabled={enriching || isProcessing}
+                style={{ height: 'auto', padding: 0, fontSize: 12.5, color: 'var(--pc-blue-ink)' }}
+                onClick={handleEnrich}
+              >
+                {(enriching || isProcessing) ? 'Enriching…' : 'Re-enrich'}
+              </button>
             </div>
             <div className="pc-card">
-              {synopsis ? (
+              {(enriching || isProcessing) && !synopsis ? (
+                <div data-testid="pc-book-synopsis-skeleton" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div className="pc-shimmer" style={{ height: 13, width: '94%' }} />
+                  <div className="pc-shimmer" style={{ height: 13, width: '82%' }} />
+                  <div className="pc-shimmer" style={{ height: 13, width: '66%' }} />
+                </div>
+              ) : synopsis ? (
                 <PcFormattedProse text={synopsis} />
               ) : (
                 <p style={{ margin: 0, fontSize: 14, lineHeight: '22px', color: 'var(--pc-mute)' }}>

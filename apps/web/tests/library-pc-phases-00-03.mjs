@@ -67,12 +67,15 @@ assert.deepEqual(helpers.normalizeTags('ai, dev, ui'), ['ai', 'dev', 'ui'])
 assert.deepEqual(helpers.normalizeTags(['ai', 'tech']), ['ai', 'tech'])
 
 const grouped = helpers.groupItemsByTimeline([
-  { id: '1', title: 'A', created_at: new Date().toISOString() },
-  { id: '2', title: 'B', created_at: new Date().toISOString() },
+  { id: '1', title: 'Old', consumed_on: '2026-10-05', created_at: '2026-12-08T10:00:00Z' },
+  { id: '2', title: 'NewA', consumed_on: new Date().toLocaleDateString('en-CA'), created_at: new Date().toISOString() },
+  { id: '3', title: 'NewB', created_at: new Date().toISOString() },
 ])
-assert.equal(grouped.length, 1)
+assert.equal(grouped.length, 2)
 assert.ok(grouped[0].label.startsWith('TODAY · '))
 assert.equal(grouped[0].items.length, 2)
+assert.equal(grouped[1].label, 'MON OCT 5 2026')
+assert.equal(grouped[1].items[0].id, '1')
 
 assert.equal(helpers.isItemFavorite({ rating: 5 }), true)
 assert.equal(helpers.isItemFavorite({ is_favorite: true }), true)

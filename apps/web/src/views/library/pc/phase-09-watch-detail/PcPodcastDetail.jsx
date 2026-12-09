@@ -286,11 +286,16 @@ export default function PcPodcastDetail({
         <div className="pc-card-head">
           <div className="pc-card-title">Summary</div>
         </div>
-        <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: overview ? 'var(--pc-ink)' : 'var(--pc-mute)' }}>
-          {overview || (isProcessing
-            ? 'Processing episode summary…'
-            : (item?.capture_note || 'No episode summary available yet.'))}
-        </p>
+        {(enriching || isProcessing) && !overview ? (
+          <div data-testid="pc-podcast-summary-skeleton" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="pc-shimmer" style={{ height: 13, width: '92%' }} />
+            <div className="pc-shimmer" style={{ height: 13, width: '80%' }} />
+          </div>
+        ) : (
+          <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: overview ? 'var(--pc-ink)' : 'var(--pc-mute)' }}>
+            {overview || (item?.capture_note || 'No episode summary available yet.')}
+          </p>
+        )}
       </div>
 
       {/* Chapters */}

@@ -48,6 +48,7 @@ export default function PcProductDetail({
     harvestedLinks,
     lists,
     enriching,
+    isProcessing,
     patchItem,
     handleEnrich,
     handleToggleFavorite,
@@ -173,7 +174,17 @@ export default function PcProductDetail({
             </div>
           )}
 
-          {cleanOverview && (
+          {(enriching || isProcessing) && !cleanOverview ? (
+            <div className="pc-card" style={{ marginTop: 14, marginBottom: 14 }} data-testid="pc-product-about-skeleton">
+              <div className="pc-card-head">
+                <div className="pc-card-title">About</div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="pc-shimmer" style={{ height: 13, width: '90%' }} />
+                <div className="pc-shimmer" style={{ height: 13, width: '74%' }} />
+              </div>
+            </div>
+          ) : cleanOverview ? (
             <div className="pc-card" style={{ marginTop: 14, marginBottom: 14 }}>
               <div className="pc-card-head">
                 <div className="pc-card-title">About</div>
@@ -182,7 +193,7 @@ export default function PcProductDetail({
                 {cleanOverview}
               </p>
             </div>
-          )}
+          ) : null}
 
           {data.shopRows.length > 0 && (
             <div className="pc-section">

@@ -2,7 +2,7 @@
 
 .pc-article-hero {
   position: relative;
-  height: 190px;
+  height: 300px;
   border-radius: 12px;
   background: var(--pc-t-other);
   color: var(--pc-mute2);
@@ -11,6 +11,11 @@
   justify-content: center;
   border: 1px solid var(--pc-line);
   overflow: hidden;
+}
+
+.pc-article-hero.is-tiny {
+  height: 112px;
+  background: var(--pc-surf2);
 }
 
 .pc-book-hero {

@@ -43,6 +43,7 @@ export default function PcPlaceDetail({
     item,
     lists,
     enriching,
+    isProcessing,
     saving,
     patchItem,
     handleEnrich,
@@ -210,7 +211,17 @@ export default function PcPlaceDetail({
         </div>
       </div>
 
-      {overview && (
+      {(enriching || isProcessing) && !overview ? (
+        <div className="pc-card" style={{ marginBottom: 16 }} data-testid="pc-place-about-skeleton">
+          <div className="pc-card-head">
+            <div className="pc-card-title">About</div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="pc-shimmer" style={{ height: 13, width: '90%' }} />
+            <div className="pc-shimmer" style={{ height: 13, width: '72%' }} />
+          </div>
+        </div>
+      ) : overview ? (
         <div className="pc-card" style={{ marginBottom: 16 }}>
           <div className="pc-card-head">
             <div className="pc-card-title">About</div>
@@ -219,7 +230,7 @@ export default function PcPlaceDetail({
             {overview}
           </p>
         </div>
-      )}
+      ) : null}
 
       {data.infoRows.length > 0 && (
         <div className="pc-card-compact">

@@ -14,6 +14,13 @@ export const API_ORIGIN = (import.meta.env?.VITE_API_BASE || '').trim().replace(
 export function getApiOrigin() {
   if (API_ORIGIN) return API_ORIGIN
   try {
+    const pcHost = safeStorage.getItem('amethyst.pc_host')
+    if (pcHost) {
+      const u = pcHost.replace(/\/+$/, '')
+      if (u === 'http://127.0.0.1:8000' && isNativeMobile()) {
+        return u
+      }
+    }
     const tmHost = getTransportManager?.()?.getState?.()?.hostUrl
     if (tmHost) {
       const u = tmHost.replace(/\/+$/, '')
@@ -21,7 +28,6 @@ export function getApiOrigin() {
         return u
       }
     }
-    const pcHost = safeStorage.getItem('amethyst.pc_host')
     if (pcHost) {
       const u = pcHost.replace(/\/+$/, '')
       if (u && (!u.includes('localhost') && !u.includes('127.0.0.1') || isNativeMobile())) {
@@ -324,24 +330,61 @@ async function reviewedRemoteAction(path, body) {
 async function j(url, opts) {
   let res
   try { await initializeCredentials() } catch {}
-  const base = getBase()
+  let base = getBase()
   const auth = getAuthHeaders()
   const cleanUrl = url.startsWith('/api/') ? url.slice(4) : (url.startsWith('/') ? url : `/${url}`)
+  const requestHeaders = {
+    'Content-Type': 'application/json',
+    ...(opts?.headers || {}),
+    ...auth,
+  }
+  const hasCallerSignal = Boolean(opts?.signal)
+  const isRemoteMobileHost = isNativeMobile() && Boolean(base) && !base.includes('127.0.0.1') && !base.includes('localhost')
+  let fallbackController = null
+  let fallbackTimer = null
+  if (!hasCallerSignal && isRemoteMobileHost) {
+    fallbackController = new AbortController()
+    fallbackTimer = setTimeout(() => fallbackController.abort(), 5000)
+  }
   try {
     res = await fetch(base + cleanUrl, {
       ...opts,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(opts?.headers || {}),
-        ...auth,
-      },
+      signal: hasCallerSignal ? opts.signal : (fallbackController?.signal || undefined),
+      headers: requestHeaders,
     })
   } catch (err) {
-    if (err.name === 'AbortError') throw err
-    // Only wake the backend if ping explicitly confirms it did not answer.
-    verifyOrWake()
-    const where = getApiOrigin() || API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
-    throw new Error(`Could not reach ${where} — ${err.message || 'the request failed'}`)
+    const timedOutOnDeadHost = err.name === 'AbortError' && !hasCallerSignal && isRemoteMobileHost
+    if (err.name === 'AbortError' && !timedOutOnDeadHost) throw err
+    let recovered = false
+    if (isNativeMobile() && base !== 'http://127.0.0.1:8000/api') {
+      try {
+        const adbStop = new AbortController()
+        const adbTimer = setTimeout(() => adbStop.abort(), 800)
+        const adbRes = await fetch('http://127.0.0.1:8000/api/ping', {
+          headers: auth,
+          signal: adbStop.signal,
+          cache: 'no-store',
+        }).finally(() => clearTimeout(adbTimer))
+        if (adbRes && adbRes.ok && (adbRes.headers.get('content-type') || '').includes('json')) {
+          safeStorage.setItem('amethyst.pc_host', 'http://127.0.0.1:8000')
+          base = 'http://127.0.0.1:8000/api'
+          res = await fetch(base + cleanUrl, {
+            ...opts,
+            signal: hasCallerSignal ? opts.signal : undefined,
+            headers: requestHeaders,
+          })
+          recovered = true
+        }
+      } catch {}
+    }
+    if (!recovered) {
+      // Only wake the backend if ping explicitly confirms it did not answer.
+      verifyOrWake()
+      const where = getApiOrigin() || API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+      throw new Error(`Could not reach ${where} — ${err.message || 'the request failed'}`)
+    }
+  } finally {
+    if (fallbackTimer) clearTimeout(fallbackTimer)
   }
   if (state.phase !== 'ready' || !state.verified) publish({ phase: 'ready', verified: true, error: null })
   if (!res.ok) {
@@ -1147,6 +1190,8 @@ export const api = {
   retryLibraryItem: (id) => j(`/library/${id}/retry`, json('POST')),
   restoreLibraryItem: (id) => j(`/library/${id}/restore`, json('POST')),
   libraryItem: (id) => j(`/library/${id}`),
+  searchLibraryLookup: (type, q, limit = 3) =>
+    j(`/library/lookup/search?type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}&limit=${limit}`),
   lookupLibraryItem: (type, id) =>
     j(`/library/lookup/${encodeURIComponent(type)}?id=${encodeURIComponent(id)}`),
   addLibraryItem: (body) => j('/library', json('POST', body)),

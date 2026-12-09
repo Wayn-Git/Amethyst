@@ -81,6 +81,11 @@ export default function PcRecipeDetail({
     return null
   }, [item?.id, item?.media_path, item?.media_url, item?.video_url])
   const canPlayInline = Boolean(directMediaUrl || ytEmbed)
+  const isVertical = useMemo(() => {
+    const u = String(item?.url || '').toLowerCase()
+    if (item?.is_reel || item?.kind === 'reel' || u.includes('/reel/') || u.includes('/reels/') || u.includes('/shorts/') || u.includes('tiktok.')) return true
+    return false
+  }, [item?.is_reel, item?.kind, item?.url])
 
   if (!item || !data) return null
 
@@ -148,20 +153,28 @@ export default function PcRecipeDetail({
           />
         }
       >
-        <div className="pc11-hero">
+        <div className={`pc11-hero ${isVertical ? 'is-vertical' : ''} ${playing ? 'is-playing' : ''}`}>
           {playing && canPlayInline ? (
-            <div style={{ width: '100%', height: '100%' }}>
-              <LibraryVideoPlayer
-                src={directMediaUrl}
-                embedUrl={ytEmbed}
-                title={item.title}
-                poster={thumbUrl}
-              />
-            </div>
+            <>
+              {isVertical && thumbUrl && (
+                <img src={thumbUrl} alt="" aria-hidden="true" className="pc-media-portrait-bg" />
+              )}
+              <div style={{ position: 'relative', zIndex: 1, width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <LibraryVideoPlayer
+                  src={directMediaUrl}
+                  embedUrl={ytEmbed}
+                  isVertical={isVertical}
+                  autoPlay
+                  title={item.title}
+                  poster={thumbUrl}
+                  fallbackUrl={item.url}
+                />
+              </div>
+            </>
           ) : (
             <>
               {thumbUrl ? (
-                <PcItemMedia item={item} fallbackIcon="file" />
+                <PcItemMedia item={item} fallbackIcon="file" autoContainPortrait enableCarousel={!directMediaUrl && !ytEmbed} />
               ) : (
                 <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M7 3v8a2 2 0 002 2v8M11 3v8a2 2 0 01-2 2M17 3c-2 2-2 6 0 8v10" />

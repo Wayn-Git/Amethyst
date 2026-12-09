@@ -26,6 +26,8 @@ export default function PcEntityChecklist({
   toast,
 }) {
   const [filterMode, setFilterMode] = useState('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [failedThumbs, setFailedThumbs] = useState(() => new Set())
   const [savingIdMap, setSavingIdMap] = useState({})
 
   const items = useMemo(() => (
@@ -37,9 +39,15 @@ export default function PcEntityChecklist({
   }
 
   const checkedCount = items.filter((it) => Boolean(it?.checked)).length
-  const visibleItems = filterMode === 'todo'
-    ? items.filter((it) => !it?.checked)
-    : items
+  const trimmedQuery = searchQuery.trim().toLowerCase()
+  const visibleItems = items.filter((it) => {
+    if (filterMode === 'todo' && it?.checked) return false
+    if (trimmedQuery) {
+      const hay = `${it?.title || ''} ${it?.subtitle || ''} ${it?.note || ''}`.toLowerCase()
+      return hay.includes(trimmedQuery)
+    }
+    return true
+  })
 
   const listKind = String(overviewBlock?.list_kind || items[0]?.kind || '').toLowerCase()
   const heading = overviewBlock?.list_title || (
@@ -111,7 +119,27 @@ export default function PcEntityChecklist({
           </span>
         </div>
         {items.length >= 5 && (
-          <div className="pc-checklist-filter">
+          <div className="pc-checklist-filter" style={{ alignItems: 'center', gap: 6 }}>
+            {items.length >= 20 && (
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={`Search ${items.length} items…`}
+                aria-label={`Search ${heading}`}
+                style={{
+                  height: 26,
+                  width: 170,
+                  padding: '0 10px',
+                  borderRadius: 8,
+                  border: '1px solid var(--pc-line)',
+                  background: 'var(--pc-paper)',
+                  color: 'var(--pc-ink)',
+                  fontSize: 12,
+                  outline: 'none',
+                }}
+              />
+            )}
             <button
               type="button"
               className={filterMode === 'all' ? 'pc-btn s' : 'pc-btn g'}
@@ -137,7 +165,7 @@ export default function PcEntityChecklist({
           const origIdx = items.indexOf(entry)
           const rowIdx = origIdx >= 0 ? origIdx : idx
           const key = entry.id || `${entry.title}-${rowIdx}`
-          const kind = String(entry.kind || 'movie').toLowerCase()
+          const kind = String(entry.kind || 'note').toLowerCase()
           const isChecked = Boolean(entry.checked)
           const isSaved = Boolean(entry.saved_item_id) || savingIdMap[key] === 'saved'
           const isSaving = savingIdMap[key] === 'saving'
@@ -171,8 +199,19 @@ export default function PcEntityChecklist({
               </button>
 
               <div className={`pc-checklist-thumb ${kind === 'movie' || kind === 'book' ? 'portrait' : ''}`}>
-                {thumb ? (
-                  <img src={thumb} alt={entry.title} loading="lazy" />
+                {thumb && !failedThumbs.has(thumb) ? (
+                  <img
+                    src={thumb}
+                    alt={entry.title}
+                    loading="lazy"
+                    onError={() => {
+                      setFailedThumbs((prev) => {
+                        const next = new Set(prev)
+                        next.add(thumb)
+                        return next
+                      })
+                    }}
+                  />
                 ) : (
                   <PcIcon name={KIND_ICON_MAP[kind] || 'file'} size={20} />
                 )}

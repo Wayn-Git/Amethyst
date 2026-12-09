@@ -213,14 +213,14 @@ export default function LibrarySummaryCard({
 
   // Working default model selection strictly for Library
   const workingFreeModel = useMemo(() => {
-    const geminiLite = availableModels?.find((m) => m.model === 'gemini-3.5-flash-lite')
-    if (geminiLite) return geminiLite
-    return { provider: 'google', model: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' }
+    const geminiFlash = availableModels?.find((m) => m.model === 'gemini-3.5-flash')
+    if (geminiFlash) return geminiFlash
+    return { provider: 'google', model: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' }
   }, [availableModels])
 
   const canSwitchToFree = Boolean(
     workingFreeModel &&
-    configuredModel !== 'gemini-3.5-flash-lite'
+    configuredModel !== 'gemini-3.5-flash'
   )
 
   // Is configured model different from the model that generated this summary?

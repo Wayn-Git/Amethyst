@@ -36,13 +36,16 @@ export function getDesktopDetailScreen(item, resources) {
   const kind = String(item?.kind || '').toLowerCase()
   const category = String(item?.category || '').toLowerCase()
 
-  // 1. Synthetic sub-items clicked from a roundup checklist always open their own entity screen
+  // 1. Synthetic sub-items clicked from a roundup checklist or Found-in-post always open their own safe screen
   if (item?.synthetic) {
-    if (kind === 'film' || kind === 'show' || kind === 'series') return 'movie'
+    if (kind === 'film' || kind === 'show' || kind === 'series' || kind === 'tv' || kind === 'anime') return 'movie'
     if (kind === 'novel') return 'book'
     if (kind === 'restaurant' || kind === 'cafe' || kind === 'destination') return 'place'
+    if (['tool', 'app', 'software', 'website', 'repo', 'library', 'framework', 'person', 'concept', 'entity', 'other'].includes(kind)) {
+      return 'note'
+    }
     if (SYNTHETIC_KINDS.has(kind)) return kind
-    return getLibraryDetailScreen(item, resList)
+    return 'note'
   }
 
   const entity = safeParseObject(item?.entity)
@@ -74,37 +77,54 @@ export function getDesktopDetailScreen(item, resources) {
   const url = String(item?.url || item?.summary || '').toLowerCase()
   const content = String(item?.content || '')
 
-  if (
-    kind === 'recipe' ||
-    category === 'recipe' ||
-    category === 'cooking' ||
-    Array.isArray(combined.ingredients) ||
-    combined.prep_time ||
-    combined.cook_time ||
-    /\n##\s*Ingredients\b/i.test(content) ||
-    resList.some((r) => String(r?.type || '').toLowerCase() === 'recipe')
-  ) {
+  const isPlaceEntityKind = ['place', 'restaurant', 'cafe', 'destination', 'hotel'].includes(kind)
+  const isRecipeBySignals = (
+    !isPlaceEntityKind && (
+      kind === 'recipe' ||
+      category === 'recipe' ||
+      category === 'cooking' ||
+      overviewBlock?.type === 'ingredients_and_steps' ||
+      (Array.isArray(overviewBlock?.ingredients) && overviewBlock.ingredients.length > 0) ||
+      Array.isArray(combined.ingredients) ||
+      Boolean(combined.prep_time || combined['Prep Time'] || combined.cook_time || combined['Cook Time']) ||
+      /\n##\s*Ingredients\b/i.test(content) ||
+      resList.some((r) => String(r?.type || '').toLowerCase() === 'recipe') ||
+      /\b(recipe|ingredients|cook|bake|pasta|salad|sauce|marinade|batter|roast)\b/i.test(item?.title || '')
+    )
+  )
+  if (isRecipeBySignals) {
     return 'recipe'
   }
+  const isToolOrSoftware = (
+    kind === 'tool' ||
+    category === 'tool' ||
+    /tool|software|saas|modeling/i.test(String(combined.Category || combined.category || ''))
+  )
   if (
-    kind === 'game' ||
-    combined.platforms ||
-    combined.platform ||
-    combined.developer ||
-    /store\.steampowered\.com\/app\//i.test(url) ||
-    /\n-\s*\*\*Platforms:\*\*/i.test(content) ||
-    /\n-\s*\*\*Developer:\*\*/i.test(content)
+    !isToolOrSoftware && (
+      kind === 'game' ||
+      category === 'game' ||
+      category === 'gaming' ||
+      combined.platforms ||
+      combined.platform ||
+      combined.developer ||
+      /store\.steampowered\.com\/app\//i.test(url) ||
+      /\n-\s*\*\*Platforms:\*\*/i.test(content) ||
+      /\n-\s*\*\*Developer:\*\*/i.test(content)
+    )
   ) {
     return 'game'
   }
   if (
     kind === 'movie' ||
     kind === 'film' ||
-    combined.director ||
-    combined.where_to_watch ||
-    combined.watch_providers ||
-    (combined.cast && (combined.duration || combined.runtime)) ||
-    /imdb\.com\/title\//i.test(url)
+    (category !== 'game' && kind !== 'post' && !/instagram\.com\/p\//i.test(url) && (
+      combined.director ||
+      combined.where_to_watch ||
+      combined.watch_providers ||
+      (combined.cast && (combined.duration || combined.runtime)) ||
+      /imdb\.com\/title\//i.test(url)
+    ))
   ) {
     return 'movie'
   }
@@ -135,12 +155,21 @@ export function getDesktopDetailScreen(item, resources) {
 
 export function buildSyntheticEntityItem(parentItem, entry) {
   const ed = entry?.entity_data && typeof entry.entity_data === 'object' ? entry.entity_data : {}
-  const kind = String(entry?.kind || 'movie').toLowerCase()
+  const kind = String(entry?.kind || entry?.type || ed?.category || 'note').toLowerCase()
   const poster = entry?.poster || ed?.poster || ed?.cover || ''
   const rating = entry?.rating || ed?.rating || null
-  const synopsis = ed?.synopsis || entry?.note || ''
-  const title = entry?.title || ed?.title || 'Untitled item'
-  const url = entry?.url || ed?.url || (Array.isArray(ed?.actions) && ed.actions[0]?.url) || ''
+  const synopsis = ed?.synopsis || entry?.detail || entry?.note || ''
+  const title = entry?.title || entry?.name || ed?.title || 'Untitled item'
+  const rawUrl = entry?.url || ed?.url || (Array.isArray(ed?.actions) && ed.actions[0]?.url) || ''
+  const url = /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(String(rawUrl || '')) ? '' : rawUrl
+
+  const isMovieLike = ['movie', 'film', 'show', 'series', 'tv', 'anime'].includes(kind)
+  const isCatalogLike = isMovieLike || ['book', 'novel', 'game', 'product', 'place', 'recipe', 'podcast'].includes(kind)
+  const noteFallback = synopsis || (url ? `Source: ${url}` : '')
+
+  const defaultResources = Array.isArray(ed?.trailers)
+    ? ed.trailers.filter((t) => t?.url).map((t) => ({ type: 'video', name: t.title || 'Trailer', url: t.url }))
+    : (url ? [{ type: kind, name: title, url }] : [])
 
   return {
     id: parentItem?.id ?? entry?.id,
@@ -153,13 +182,11 @@ export function buildSyntheticEntityItem(parentItem, entry) {
     url,
     thumbnail_url: poster,
     summary: synopsis,
-    notes: entry?.note || '',
+    notes: entry?.note || (!isCatalogLike ? noteFallback : ''),
     checked: Boolean(entry?.checked),
     progress: entry?.checked ? 'completed' : 'unstarted',
     saved_item_id: entry?.saved_item_id || null,
-    resources: Array.isArray(ed?.trailers)
-      ? ed.trailers.filter((t) => t?.url).map((t) => ({ type: 'video', name: t.title || 'Trailer', url: t.url }))
-      : [],
+    resources: defaultResources,
     entity: {
       ...ed,
       title,
@@ -171,16 +198,18 @@ export function buildSyntheticEntityItem(parentItem, entry) {
       attributes: ed?.attributes || {},
       actions: ed?.actions || [],
     },
-    extra_data: {
-      ...ed,
-      poster,
-      rating,
-      trailers: ed?.trailers,
-      where_to_watch: ed?.where_to_watch,
-      ratings: ed?.ratings,
-      cast_crew: ed?.cast_crew,
-      similar: ed?.similar,
-    },
+    extra_data: isMovieLike
+      ? {
+          ...ed,
+          poster,
+          rating,
+          trailers: ed?.trailers,
+          where_to_watch: ed?.where_to_watch,
+          ratings: ed?.ratings,
+          cast_crew: ed?.cast_crew,
+          similar: ed?.similar,
+        }
+      : { ...ed, poster, rating },
     savedFrom: parentItem
       ? { id: parentItem.id, title: parentItem.title || 'Saved post', url: parentItem.url || '' }
       : null,

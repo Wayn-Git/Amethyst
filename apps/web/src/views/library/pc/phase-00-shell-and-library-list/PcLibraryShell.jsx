@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { api } from '../../../../api.js'
 import '../pc-shared.css'
 import LibraryGrid from '../../LibraryGrid.jsx'
@@ -70,6 +71,7 @@ export default function PcLibraryShell({
   const [createOpen, setCreateOpen] = useState(false)
   const [addToCollectionItem, setAddToCollectionItem] = useState(null)
   const [topicsOpen, setTopicsOpen] = useState(false)
+  const shouldReduceMotion = useReducedMotion()
 
   // Load Jump Back In from backend
   useEffect(() => {
@@ -132,8 +134,19 @@ export default function PcLibraryShell({
     [lists]
   )
 
-  const totalCount = counts?.total ?? items.length
-  const kindCounts = counts?.by_kind || counts?.kinds || {}
+  const totalCount = counts?.total ?? counts?.all ?? items.length
+  const kindCounts = useMemo(() => {
+    if (counts?.by_kind || counts?.kinds) return counts.by_kind || counts.kinds
+    if (counts && typeof counts === 'object' && Object.keys(counts).some((k) => k !== 'total' && k !== 'all')) {
+      return counts
+    }
+    const derived = {}
+    for (const it of items) {
+      const k = String(it?.kind || 'other').toLowerCase()
+      derived[k] = (derived[k] || 0) + 1
+    }
+    return derived
+  }, [counts, items])
   const favoritesCount = useMemo(
     () => items.filter((it) => isItemFavorite(it)).length,
     [items]
@@ -248,7 +261,15 @@ export default function PcLibraryShell({
           onNewCollection={onOpenCreateList}
         />
 
-        {activeTab === 'collections' ? (
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={activeTab}
+            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: shouldReduceMotion ? 0.08 : 0.16, ease: [0.16, 1, 0.3, 1] }}
+          >
+            {activeTab === 'collections' ? (
           <PcCollectionsView
             userLists={userLists}
             smartLists={smartLists}
@@ -448,15 +469,29 @@ export default function PcLibraryShell({
                         </button>
                       ) : null}
                     </div>
-                    <div className="pc-lib-grid-4">
-                      {visibleResume.map((item) => (
-                        <PcJumpBackInCard
-                          key={item.id}
-                          item={item}
-                          onSelect={onSelectItem}
-                        />
-                      ))}
-                    </div>
+                    <motion.div
+                      layout={!shouldReduceMotion}
+                      className="pc-lib-grid-4"
+                      transition={{ duration: shouldReduceMotion ? 0.05 : 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    >
+                      <AnimatePresence initial={false}>
+                        {visibleResume.map((item) => (
+                          <motion.div
+                            key={item.id}
+                            layout={!shouldReduceMotion}
+                            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98 }}
+                            transition={{ duration: shouldReduceMotion ? 0.05 : 0.18 }}
+                          >
+                            <PcJumpBackInCard
+                              item={item}
+                              onSelect={onSelectItem}
+                            />
+                          </motion.div>
+                        ))}
+                      </AnimatePresence>
+                    </motion.div>
                   </section>
                 ) : null}
 
@@ -486,6 +521,8 @@ export default function PcLibraryShell({
             )}
           </>
         )}
+          </motion.div>
+        </AnimatePresence>
       </div>
 
       <PcSearchOverlay

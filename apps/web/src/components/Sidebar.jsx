@@ -142,6 +142,41 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
   )
 }
 
+function recentItemIcon(file) {
+  const kind = String(file?.kind || file?.item_type || file?.type || '').toLowerCase()
+  if (kind.includes('video') || kind.includes('youtube')) return 'video'
+  if (kind.includes('image') || kind.includes('photo')) return 'image'
+  if (kind.includes('book')) return 'book'
+  if (kind.includes('note')) return 'note'
+  if (file?.url || file?.source_url || kind.includes('link') || kind.includes('article')) return 'globe'
+  return 'file'
+}
+
+function recentItemSource(file) {
+  const rawUrl = file?.url || file?.source_url || file?.site
+  if (rawUrl) {
+    try {
+      const host = rawUrl.includes('://') ? new URL(rawUrl).hostname : rawUrl
+      return host.replace(/^www\./, '')
+    } catch { /* fall through */ }
+  }
+  const kind = file?.kind || file?.item_type || file?.type
+  if (kind) return String(kind).charAt(0).toUpperCase() + String(kind).slice(1)
+  return 'Saved'
+}
+
+function recentItemAge(file) {
+  const raw = file?.updated_at || file?.created_at || file?.saved_at
+  if (!raw) return ''
+  const d = new Date(String(raw).replace(' ', 'T'))
+  if (Number.isNaN(d.getTime())) return ''
+  const diffDays = Math.floor((Date.now() - d.getTime()) / 86400000)
+  if (diffDays <= 0) return 'Today'
+  if (diffDays === 1) return '1d'
+  if (diffDays < 30) return `${diffDays}d`
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' })
+}
+
 export default function Sidebar() {
   const {
     appMode, setAppMode,
@@ -159,8 +194,6 @@ export default function Sidebar() {
   const [showSearchInput, setShowSearchInput] = useState(false)
   const [taskCount, setTaskCount] = useState(0)
   const [recentFiles, setRecentFiles] = useState([])
-  const [connectors, setConnectors] = useState([])
-  const [skills, setSkills] = useState([])
 
   useEffect(() => {
     api.tasks({ bucket: 'pending', limit: 20 })
@@ -174,22 +207,7 @@ export default function Sidebar() {
         if (res?.items) setRecentFiles(res.items)
       })
       .catch(() => {})
-
-    api.capabilities()
-      .then((res) => {
-        if (res?.connectors) setConnectors(res.connectors)
-        if (res?.skills) setSkills(res.skills)
-      })
-      .catch(() => {})
   }, [])
-
-  const activeConnectors = useMemo(() => {
-    return (connectors || []).filter((c) => c.enabled || c.live?.connected)
-  }, [connectors])
-
-  const activeSkills = useMemo(() => {
-    return (skills || []).filter((s) => s.enabled)
-  }, [skills])
 
   const toggleSidebar = toggleRail
 
@@ -407,10 +425,10 @@ export default function Sidebar() {
               aria-label="Expand sidebar"
             >
               <span className="sb-mini-brand-icon">
-                <BrandMark size={26} glow />
+                <BrandMark size={22} glow />
               </span>
               <span className="sb-mini-toggle-icon">
-                <Icon name="sidebar" size={19} />
+                <Icon name="sidebar" size={18} />
               </span>
             </HouseButton>
 
@@ -424,7 +442,7 @@ export default function Sidebar() {
               title={`New chat — ${MOD_LABEL}+Shift+O`}
               aria-label="New chat"
             >
-              <Icon name="plus" size={18} weight="bold" />
+              <Icon name="plus" size={18} />
             </HouseButton>
 
             <HouseButton
@@ -438,95 +456,38 @@ export default function Sidebar() {
               title={`Search conversations — ${MOD_LABEL}+K`}
               aria-label="Search"
             >
-              <Icon name="search" size={20} />
+              <Icon name="search" size={18} />
             </HouseButton>
           </div>
 
-          {/* Middle Nav Items: Real Places */}
+          {/* Middle Nav Items: Exact parity with expanded sidebar */}
           <div className="sb-mini-nav" aria-label="Main Navigation">
-            {topPlaces.map((place) => {
-              const isActive = view === place.id
+            {[
+              { id: 'today', label: 'Home', icon: 'home', digit: 8 },
+              { id: 'tasks', label: 'Tasks', icon: 'check-square', digit: 2 },
+              { id: 'library', label: 'Library', icon: 'books', digit: 9 },
+              { id: 'automations', label: 'Automations', icon: 'automations', digit: 5 },
+              { id: 'converter', label: 'File Converter', icon: 'convert' },
+              { id: 'capabilities', label: 'Skills & connectors', icon: 'connectors', digit: 4 },
+              { id: 'memory', label: 'Memory', icon: 'brain', digit: 6 },
+              { id: 'logs', label: 'Activity', icon: 'logs', digit: 7 },
+              { id: 'settings', label: 'Settings', icon: 'sliders' },
+            ].map((item) => {
+              const isActive = view === item.id
               return (
                 <HouseButton
-                  key={place.id}
+                  key={item.id}
                   type="button"
                   className={`sb-mini-btn${isActive ? ' is-active' : ''}`}
                   onClick={(e) => {
                     e.stopPropagation()
-                    leave(() => setView(place.id))()
+                    leave(() => setView(item.id))()
                   }}
-                  onPointerEnter={() => prefetchView(place.id)}
-                  title={`${place.label} — ${MOD_LABEL}+${place.digit || ''}`}
-                  aria-label={place.label}
+                  onPointerEnter={() => prefetchView(item.id)}
+                  title={item.digit ? `${item.label} — ${MOD_LABEL}+${item.digit}` : item.label}
+                  aria-label={item.label}
                 >
-                  <Icon name={place.icon} size={20} />
-                </HouseButton>
-              )
-            })}
-
-            {/* Collapsed Utilities Icon with Flyout */}
-            <div ref={miniUtilsRef} style={{ position: 'relative' }}>
-              <HouseButton
-                type="button"
-                className={`sb-mini-btn${isUtilityActive ? ' is-active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setMiniUtilsOpen((o) => !o)
-                }}
-                title="Utilities (Tasks, Email, File Converter)"
-                aria-label="Utilities"
-                aria-expanded={miniUtilsOpen}
-              >
-                <Icon name="wrench" size={20} />
-              </HouseButton>
-
-              <AnimatePresence>
-                {miniUtilsOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.94, x: 6 }}
-                    animate={{ opacity: 1, scale: 1, x: 0 }}
-                    exit={{ opacity: 0, scale: 0.94, x: 6 }}
-                    transition={{ duration: 0.15, ease: [0.23, 1, 0.32, 1] }}
-                    className="sb-mini-flyout"
-                  >
-                    <div className="sb-mini-flyout-title">Utilities</div>
-                    {utilityPlaces.map((u) => (
-                      <HouseButton
-                        key={u.id}
-                        type="button"
-                        className={`sb-mini-flyout-item${view === u.id ? ' is-active' : ''}`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setMiniUtilsOpen(false)
-                          leave(() => setView(u.id))()
-                        }}
-                      >
-                        <span className="sb-mini-flyout-icon"><Icon name={u.icon} size={16} /></span>
-                        <span className="sb-mini-flyout-label">{u.label}</span>
-                        {u.digit && <span className="sb-mini-flyout-shortcut">{MOD_LABEL}+{u.digit}</span>}
-                      </HouseButton>
-                    ))}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {bottomPlaces.map((place) => {
-              const isActive = view === place.id
-              return (
-                <HouseButton
-                  key={place.id}
-                  type="button"
-                  className={`sb-mini-btn${isActive ? ' is-active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    leave(() => setView(place.id))()
-                  }}
-                  onPointerEnter={() => prefetchView(place.id)}
-                  title={`${place.label} — ${MOD_LABEL}+${place.digit || ''}`}
-                  aria-label={place.label}
-                >
-                  <Icon name={place.icon} size={20} />
+                  <Icon name={item.icon} size={18} filled={isActive} />
                 </HouseButton>
               )
             })}
@@ -630,7 +591,7 @@ export default function Sidebar() {
                       onClick={leave(() => setView('today'))}
                     >
                       <div className="sb-fennel-nav-item-left">
-                        <Icon name="home" size={16} />
+                        <Icon name="home" size={16} filled={view === 'today'} />
                         <span>Home</span>
                       </div>
                     </HouseButton>
@@ -641,7 +602,7 @@ export default function Sidebar() {
                       onClick={leave(() => setView('tasks'))}
                     >
                       <div className="sb-fennel-nav-item-left">
-                        <Icon name="check-square" size={16} />
+                        <Icon name="check-square" size={16} filled={view === 'tasks'} />
                         <span>Tasks</span>
                       </div>
                       {taskCount > 0 && <span className="sb-fennel-count-badge">{taskCount}</span>}
@@ -653,7 +614,7 @@ export default function Sidebar() {
                       onClick={leave(() => setView('library'))}
                     >
                       <div className="sb-fennel-nav-item-left">
-                        <Icon name="books" size={16} />
+                        <Icon name="books" size={16} filled={view === 'library'} />
                         <span>Library</span>
                       </div>
                     </HouseButton>
@@ -664,7 +625,7 @@ export default function Sidebar() {
                       onClick={leave(() => setView('automations'))}
                     >
                       <div className="sb-fennel-nav-item-left">
-                        <Icon name="automations" size={16} />
+                        <Icon name="automations" size={16} filled={view === 'automations'} />
                         <span>Automations</span>
                       </div>
                     </HouseButton>
@@ -675,7 +636,7 @@ export default function Sidebar() {
                       onClick={leave(() => setView('converter'))}
                     >
                       <div className="sb-fennel-nav-item-left">
-                        <Icon name="convert" size={16} />
+                        <Icon name="convert" size={16} filled={view === 'converter'} />
                         <span>File Converter</span>
                       </div>
                     </HouseButton>
@@ -686,37 +647,118 @@ export default function Sidebar() {
                       onClick={leave(() => setView('capabilities'))}
                     >
                       <div className="sb-fennel-nav-item-left">
-                        <Icon name="connectors" size={16} />
+                        <Icon name="connectors" size={16} filled={view === 'capabilities'} />
                         <span>Skills & connectors</span>
                       </div>
                     </HouseButton>
                   </nav>
 
-                  {/* Real Recent Files section */}
+                  {/* Workspace & System Section */}
                   <div className="sb-fennel-section">
-                    <div className="sb-fennel-section-label">Recent</div>
+                    <div className="sb-fennel-section-label">Workspace</div>
+                    <nav className="sb-fennel-nav wb-list" style={{ padding: 0 }} aria-label="Workspace Navigation">
+                      <HouseButton
+                        type="button"
+                        className={`sb-fennel-nav-item${view === 'memory' ? ' is-active' : ''}`}
+                        onClick={leave(() => setView('memory'))}
+                      >
+                        <div className="sb-fennel-nav-item-left">
+                          <Icon name="brain" size={16} filled={view === 'memory'} />
+                          <span>Memory</span>
+                        </div>
+                      </HouseButton>
+
+                      <HouseButton
+                        type="button"
+                        className={`sb-fennel-nav-item${view === 'logs' ? ' is-active' : ''}`}
+                        onClick={leave(() => setView('logs'))}
+                      >
+                        <div className="sb-fennel-nav-item-left">
+                          <Icon name="logs" size={16} filled={view === 'logs'} />
+                          <span>Activity</span>
+                        </div>
+                      </HouseButton>
+
+                      <HouseButton
+                        type="button"
+                        className={`sb-fennel-nav-item${view === 'settings' ? ' is-active' : ''}`}
+                        onClick={leave(() => setView('settings'))}
+                      >
+                        <div className="sb-fennel-nav-item-left">
+                          <Icon name="sliders" size={16} filled={view === 'settings'} />
+                          <span>Settings</span>
+                        </div>
+                      </HouseButton>
+                    </nav>
+                  </div>
+
+                  {/* Real Recent Saved Items section */}
+                  <div className="sb-fennel-section">
+                    <div className="sb-fennel-section-header">
+                      <span className="sb-fennel-section-label">Recent</span>
+                      {recentFiles.length > 0 && (
+                        <HouseButton
+                          type="button"
+                          className="sb-fennel-section-manage-btn"
+                          onClick={leave(() => setView('library'))}
+                          title="Open Library"
+                        >
+                          View all
+                        </HouseButton>
+                      )}
+                    </div>
                     <div className="sb-fennel-recent-list">
                       {recentFiles.length > 0 ? (
-                        recentFiles.map((file) => (
-                          <HouseButton
-                            key={file.id}
-                            type="button"
-                            className="sb-fennel-recent-item"
-                            onClick={leave(() => setView('library'))}
-                            title={file.title}
-                          >
-                            <Icon name="file" size={13} className="sb-fennel-recent-icon" />
-                            <span className="sb-fennel-recent-title">{file.title || 'Untitled'}</span>
-                          </HouseButton>
-                        ))
+                        recentFiles.map((file) => {
+                          const source = recentItemSource(file)
+                          const age = recentItemAge(file)
+                          const thumb =
+                            file.thumbnail_url ||
+                            file.image_url ||
+                            file.cover_url ||
+                            ((file.has_thumbnail || file.thumbnail_path) && file.id ? api.thumbnailUrl(file.id) : null)
+                          return (
+                            <HouseButton
+                              key={file.id}
+                              type="button"
+                              className="sb-fennel-recent-item"
+                              onClick={leave(() => setView('library'))}
+                              title={`${file.title || 'Untitled'} — ${source}`}
+                            >
+                              <span className="sb-fennel-recent-icon-wrap">
+                                {thumb ? (
+                                  <img
+                                    src={thumb}
+                                    alt=""
+                                    className="sb-fennel-recent-thumb"
+                                    loading="lazy"
+                                    onLoad={(e) => {
+                                      const img = e.currentTarget
+                                      if (img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth / img.naturalHeight >= 1.5) {
+                                        img.classList.add('sb-fennel-recent-thumb--wide')
+                                      }
+                                    }}
+                                  />
+                                ) : (
+                                  <Icon name={recentItemIcon(file)} size={14} className="sb-fennel-recent-icon" />
+                                )}
+                              </span>
+                              <span className="sb-fennel-recent-body">
+                                <span className="sb-fennel-recent-title">{file.title || 'Untitled'}</span>
+                                <span className="sb-fennel-recent-meta">
+                                  <span className="sb-fennel-recent-source">{source}</span>
+                                  {age && <span className="sb-fennel-recent-age">{age}</span>}
+                                </span>
+                              </span>
+                            </HouseButton>
+                          )
+                        })
                       ) : (
-                        <div className="sb-fennel-empty-hint">No recent documents</div>
+                        <div className="sb-fennel-empty-hint">No saved items yet</div>
                       )}
                     </div>
                   </div>
 
-                  {/* Common Connectors & Skills section */}
-                  {renderConnectorsAndSkills()}
                 </div>
 
                 {/* Footer with User Account */}
@@ -940,11 +982,6 @@ export default function Sidebar() {
                     </div>
                   ))
                 )}
-              </div>
-
-              {/* Common Connectors & Skills Section */}
-              <div className="sb-agent-connectors-wrapper">
-                {renderConnectorsAndSkills()}
               </div>
 
               {/* Bottom Actions: Functional User & Workspace Card */}

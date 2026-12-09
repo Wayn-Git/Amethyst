@@ -2,8 +2,8 @@
 
 .pc11-hero {
   position: relative;
-  height: 380px;
-  border-radius: 10px;
+  height: 360px;
+  border-radius: 12px;
   background: var(--pc-t-recipe, var(--t-recipe));
   color: var(--pc-mute2, var(--mute2));
   display: flex;
@@ -13,14 +13,38 @@
   overflow: hidden;
 }
 
+.pc11-hero.is-vertical {
+  height: 430px;
+  background: #0b0d12;
+}
+
+.pc11-hero.is-vertical .lib-player {
+  position: relative;
+  z-index: 1;
+  width: auto;
+  aspect-ratio: 9 / 16;
+  max-width: 100%;
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.48);
+}
+
 .pc11-hero img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
+.pc11-hero .pc-media-portrait-fg {
+  width: auto !important;
+  height: 100% !important;
+  object-fit: contain !important;
+}
+
 .pc11-hero-play {
   position: absolute;
+  z-index: 2;
   width: 54px;
   height: 54px;
   border-radius: 27px;

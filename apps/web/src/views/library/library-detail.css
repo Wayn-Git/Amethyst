@@ -1986,7 +1986,7 @@
   width: 100%;
   height: 100%;
   position: relative;
-  background: var(--canvas);
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2001,6 +2001,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  background: radial-gradient(circle at center, #181c28 0%, #0d0f14 100%);
 }
 
 .lib-player-video {
@@ -2008,6 +2010,7 @@
   height: 100%;
   object-fit: contain;
   display: block;
+  background: transparent;
 }
 
 .lib-player-center-play {
@@ -2029,6 +2032,15 @@
   align-items: center;
   justify-content: center;
   color: #ffffff;
+}
+
+.lib-player-play-disc.is-buffering svg {
+  animation: libPlayerSpin 0.9s linear infinite;
+}
+
+@keyframes libPlayerSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 .lib-player-captions-overlay {

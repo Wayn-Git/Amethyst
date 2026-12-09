@@ -3811,10 +3811,10 @@ const POPULAR_PROVIDER_MODELS = {
     { id: 'mistral-small-latest', label: 'Mistral Small Latest' },
   ],
   google: [
-    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Library Designated)' },
+    { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash (Library Default)' },
+    { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
+    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
     { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
-    { id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
-    { id: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
   ],
   openrouter: [
     { id: 'cohere/north-mini-code:free', label: 'Cohere North Mini Code (Free)' },
@@ -3894,7 +3894,7 @@ function RolesEditor({ providers = [] }) {
       try {
         const lib = await api.librarySettings()
         if (lib?.enrich_provider || lib?.enrich_model) {
-          t.library = { provider: lib.enrich_provider || 'google', model: lib.enrich_model || 'gemini-3.5-flash-lite' }
+          t.library = { provider: lib.enrich_provider || 'google', model: lib.enrich_model || 'gemini-3.5-flash' }
         }
       } catch {}
       setTiers(t)

@@ -1,4 +1,4 @@
-import { Button as HouseButton } from './components/ui/bento/index.jsx'
+import { Button as HouseButton, Input as HouseInput } from './components/ui/bento/index.jsx'
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, Routes, Route } from 'react-router-dom'
 import Icon from './components/Icon.jsx'
@@ -255,15 +255,12 @@ function useUnhandledRejections() {
   }, [toast])
 }
 
-/* The bar over the working column.
-
-   It says where you are, which the rail no longer can now that the rail is
-   marks, and it holds the two switches for the columns either side of it. */
-function WorkbenchBar() {
+/* Agent conversation top bar: shown only in Chat/Agent view so active
+   conversations keep their title and Pin/Rename/Archive/Delete menu. */
+function ChatTopBar() {
   const {
-    setOverlay, view, setView, compact, railOpen, toggleRail,
-    panel, togglePanel, autoHideTopBar,
-    conversations, activeId, newChat, refreshConvs, renameConversation, deleteConversation, toast,
+    view, conversations, activeId, newChat, refreshConvs,
+    renameConversation, deleteConversation, toast,
   } = useApp()
 
   const [chatMenuOpen, setChatMenuOpen] = useState(false)
@@ -365,166 +362,92 @@ function WorkbenchBar() {
     }
   }, [chatMenuOpen, handleArchive, handleDelete, handleTogglePin, startRename])
 
-  if (view === 'today') return null
-
-  const isCode = view === 'code'
-  const isChat = view === 'chat'
+  if (view !== 'chat') return null
 
   return (
-    <>
-      {autoHideTopBar && <div className="wb-bar-hover-trigger" />}
-      <header className={`wb-bar${autoHideTopBar ? ' wb-bar--autohide' : ''}`}>
-        <div className="wb-bar-left">
-          {compact && !railOpen && (
-            <div className="wb-bar-toggle-group">
+    <header className="wb-bar">
+      <div className="wb-bar-left">
+        <div className="wb-chat-menu-wrap" ref={chatMenuRef}>
+          {isRenamingTitle ? (
+            <HouseInput
+              ref={renameInputRef}
+              type="text"
+              className="wb-chat-rename-input"
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitRename()
+                else if (e.key === 'Escape') setIsRenamingTitle(false)
+              }}
+              aria-label="Rename conversation"
+            />
+          ) : (
+            <div className="wb-chat-title-group">
               <HouseButton
                 type="button"
-                className="wb-icon-btn wb-sidebar-trigger"
-                onClick={toggleRail}
-                title={`Open navigation — ${MOD_LABEL}+B`}
-                aria-label="Open navigation"
+                className="wb-chat-title-name"
+                onClick={() => (activeConv ? startRename() : newChat())}
+                title={activeConv ? 'Click to rename conversation' : 'New chat'}
               >
-                <Icon name="sidebar" size={17} />
+                <span className="wb-chat-title-text">
+                  {activeConv?.title || 'New chat'}
+                </span>
+              </HouseButton>
+              {activeConv && (
+                <HouseButton
+                  type="button"
+                  className={`wb-chat-menu-trigger${chatMenuOpen ? ' is-open' : ''}`}
+                  onClick={() => setChatMenuOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={chatMenuOpen}
+                  aria-label="Conversation options"
+                  title="Conversation options"
+                >
+                  <Icon name="down" size={12} />
+                </HouseButton>
+              )}
+            </div>
+          )}
+
+          {chatMenuOpen && activeConv && (
+            <div className="wb-chat-menu" role="menu">
+              <HouseButton type="button" className="wb-chat-menu-item" onClick={handleTogglePin} role="menuitem">
+                <Icon name="pin" size={14} />
+                <span>{activeConv.pinned ? 'Unpin' : 'Pin'}</span>
+                <kbd className="wb-chat-menu-kbd">P</kbd>
+              </HouseButton>
+              <HouseButton type="button" className="wb-chat-menu-item" onClick={startRename} role="menuitem">
+                <Icon name="edit" size={14} />
+                <span>Rename</span>
+                <kbd className="wb-chat-menu-kbd">R</kbd>
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className="wb-chat-menu-item"
+                onClick={() => { setChatMenuOpen(false); newChat() }}
+                role="menuitem"
+              >
+                <Icon name="plus" size={14} />
+                <span>New chat</span>
+                <kbd className="wb-chat-menu-kbd">{MOD_LABEL}+⇧+O</kbd>
+              </HouseButton>
+              <div className="wb-chat-menu-sep" />
+              <HouseButton type="button" className="wb-chat-menu-item" onClick={handleArchive} role="menuitem">
+                <Icon name="tray" size={14} />
+                <span>Archive</span>
+                <kbd className="wb-chat-menu-kbd">A</kbd>
+              </HouseButton>
+              <HouseButton type="button" className="wb-chat-menu-item wb-chat-menu-item--danger" onClick={handleDelete} role="menuitem">
+                <Icon name="trash" size={14} />
+                <span>Delete</span>
+                <kbd className="wb-chat-menu-kbd">D</kbd>
               </HouseButton>
             </div>
           )}
-
-          {/* Agent / Chat Conversation Title & Actions Menu */}
-          {isChat && (
-            <div className="wb-chat-menu-wrap" ref={chatMenuRef}>
-              {isRenamingTitle ? (
-                <input
-                  ref={renameInputRef}
-                  type="text"
-                  className="wb-chat-rename-input"
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onBlur={commitRename}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitRename()
-                    else if (e.key === 'Escape') setIsRenamingTitle(false)
-                  }}
-                  aria-label="Rename conversation"
-                />
-              ) : (
-                <div className="wb-chat-title-group">
-                  <button
-                    type="button"
-                    className="wb-chat-title-name"
-                    onClick={() => (activeConv ? startRename() : newChat())}
-                    title={activeConv ? 'Click to rename conversation' : 'New chat'}
-                  >
-                    <span className="wb-chat-title-text">
-                      {activeConv?.title || 'New chat'}
-                    </span>
-                  </button>
-                  {activeConv && (
-                    <button
-                      type="button"
-                      className={`wb-chat-menu-trigger${chatMenuOpen ? ' is-open' : ''}`}
-                      onClick={() => setChatMenuOpen((v) => !v)}
-                      aria-haspopup="menu"
-                      aria-expanded={chatMenuOpen}
-                      aria-label="Conversation options"
-                      title="Conversation options"
-                    >
-                      <Icon name="down" size={12} />
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {chatMenuOpen && activeConv && (
-                <div className="wb-chat-menu" role="menu">
-                  <button type="button" className="wb-chat-menu-item" onClick={handleTogglePin} role="menuitem">
-                    <Icon name="pin" size={14} />
-                    <span>{activeConv.pinned ? 'Unpin' : 'Pin'}</span>
-                    <kbd className="wb-chat-menu-kbd">P</kbd>
-                  </button>
-                  <button type="button" className="wb-chat-menu-item" onClick={startRename} role="menuitem">
-                    <Icon name="edit" size={14} />
-                    <span>Rename</span>
-                    <kbd className="wb-chat-menu-kbd">R</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-chat-menu-item"
-                    onClick={() => { setChatMenuOpen(false); newChat() }}
-                    role="menuitem"
-                  >
-                    <Icon name="plus" size={14} />
-                    <span>New chat</span>
-                    <kbd className="wb-chat-menu-kbd">{MOD_LABEL}+⇧+O</kbd>
-                  </button>
-                  <div className="wb-chat-menu-sep" />
-                  <button type="button" className="wb-chat-menu-item" onClick={handleArchive} role="menuitem">
-                    <Icon name="tray" size={14} />
-                    <span>Archive</span>
-                    <kbd className="wb-chat-menu-kbd">A</kbd>
-                  </button>
-                  <button type="button" className="wb-chat-menu-item wb-chat-menu-item--danger" onClick={handleDelete} role="menuitem">
-                    <Icon name="trash" size={14} />
-                    <span>Delete</span>
-                    <kbd className="wb-chat-menu-kbd">D</kbd>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Coding Agents Breadcrumb (only when in Code view) */}
-          {isCode && (
-            <div className="wb-code-breadcrumb">
-              <span className="wb-code-brand">
-                <Icon name="code" size={14} />
-                <span>Coding Agents</span>
-              </span>
-              <span className="wb-breadcrumb-sep">/</span>
-              <span className="wb-code-badge">In Development</span>
-            </div>
-          )}
         </div>
-
-        {/* Center: Search / Command Palette */}
-        <div className="wb-bar-center">
-          <HouseButton
-            type="button"
-            className="wb-search-bar"
-            onClick={() => setOverlay((curr) => (curr === 'palette' ? null : 'palette'))}
-            title={`Search or jump to — ${MOD_LABEL}+K`}
-            aria-label="Search or command palette"
-          >
-            <Icon name="search" size={13} className="wb-search-icon" />
-            <span className="wb-search-placeholder">Search or jump to...</span>
-            <kbd className="wb-search-kbd">{MOD_LABEL}+K</kbd>
-          </HouseButton>
-        </div>
-
-        {/* Right Icon Actions: Artifact Panel + Settings */}
-        <div className="wb-bar-actions">
-          <HouseButton
-            type="button"
-            className={`wb-icon-btn${panel ? ' is-active' : ''}`}
-            onClick={togglePanel}
-            title={panel ? 'Hide detail panel' : 'Show detail panel'}
-            aria-label={panel ? 'Hide detail panel' : 'Show detail panel'}
-            aria-pressed={panel}
-          >
-            <Icon name="layout" size={15} />
-          </HouseButton>
-
-          <HouseButton
-            type="button"
-            className={`wb-icon-btn${view === 'settings' ? ' is-active' : ''}`}
-            onClick={() => setView('settings')}
-            title={`Settings — ${MOD_LABEL}+,`}
-            aria-label="Settings"
-          >
-            <Icon name="sliders" size={15} />
-          </HouseButton>
-        </div>
-      </header>
-    </>
+      </div>
+    </header>
   )
 }
 
@@ -1094,7 +1017,7 @@ export default function App() {
             string is treated as false, which quietly left the page behind the
             drawer fully tabbable. */}
         <div className="wb-main stage" ref={stageRef} inert={drawerOpen}>
-          {view !== 'settings' && <WorkbenchBar />}
+          <ChatTopBar />
           {/* Chat stays mounted, outside <Routes>: unmounting it mid-turn
               would drop the stream. */}
           <main className={`main${isChat ? '' : ' main--hidden'}`}>

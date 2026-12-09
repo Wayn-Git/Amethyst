@@ -1,7 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react'
 import { formatDisplayDate } from '../../dateUtils.js'
+import { getDomain } from '../../LibraryCard.jsx'
 import {
   PcIcon,
+  PcLinkFavicon,
   PcDetailShell,
   PcDetailSidebar,
   usePcDetailItem,
@@ -179,40 +181,56 @@ export default function PcNoteDetail({
         <div className="pc-card-title">Linked saves</div>
         <div style={{ fontSize: 12, color: 'var(--pc-mute)' }}>{linkedSaves.length}</div>
       </div>
-      {linkedSaves.map((ls, idx) => (
-        <div
-          key={idx}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
-            height: 48,
-            borderBottom: idx < linkedSaves.length - 1 ? '1px solid var(--pc-line2)' : 'none',
-          }}
-        >
-          <span
+      {linkedSaves.map((ls, idx) => {
+        const cleanUrl = String(ls.url || '').trim()
+        const isSearchStub = /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(cleanUrl)
+        const displayLabel = isSearchStub
+          ? (ls.title || 'Reference')
+          : (ls.title && ls.title !== cleanUrl ? ls.title : (getDomain(cleanUrl) || cleanUrl))
+        const domain = !isSearchStub ? getDomain(cleanUrl) : ''
+        const canOpen = Boolean(cleanUrl && !isSearchStub)
+        return (
+          <div
+            key={idx}
+            role={canOpen ? 'button' : undefined}
+            tabIndex={canOpen ? 0 : undefined}
+            onClick={canOpen ? () => window.open(cleanUrl, '_blank', 'noopener,noreferrer') : undefined}
+            onKeyDown={canOpen ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                window.open(cleanUrl, '_blank', 'noopener,noreferrer')
+              }
+            } : undefined}
             style={{
               display: 'flex',
-              width: 30,
-              height: 30,
-              borderRadius: 7,
-              background: 'var(--pc-surf3)',
-              color: 'var(--pc-mute)',
               alignItems: 'center',
-              justifyContent: 'center',
-              flex: 'none',
+              gap: 10,
+              minHeight: 48,
+              padding: '6px 0',
+              minWidth: 0,
+              cursor: canOpen ? 'pointer' : 'default',
+              borderBottom: idx < linkedSaves.length - 1 ? '1px solid var(--pc-line2)' : 'none',
             }}
           >
-            <PcIcon name={String(ls.type || ls.kind).toLowerCase() === 'video' ? 'play' : 'file'} size={14} />
-          </span>
-          <span className="pc-clamp1" style={{ flex: 1, fontSize: 13.5, fontWeight: 600 }}>
-            {ls.title || ls.url}
-          </span>
-          <span className="pc-badge" style={{ textTransform: 'capitalize' }}>
-            {ls.type || ls.kind || 'Link'}
-          </span>
-        </div>
-      ))}
+            <span className="pc-link-icon" style={{ width: 30, height: 30, borderRadius: 7 }}>
+              <PcLinkFavicon url={canOpen ? cleanUrl : ''} title={displayLabel} type={ls.type || ls.kind} size={18} />
+            </span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="pc-clamp1" style={{ fontSize: 13, fontWeight: 600 }}>
+                {displayLabel}
+              </div>
+              {domain && (
+                <div className="pc-clamp1" style={{ fontSize: 11.5, color: 'var(--pc-mute)' }}>
+                  {domain}
+                </div>
+              )}
+            </div>
+            <span className="pc-badge" style={{ flex: 'none', textTransform: 'capitalize' }}>
+              {ls.type || ls.kind || 'Link'}
+            </span>
+          </div>
+        )
+      })}
     </div>
   ) : null
 

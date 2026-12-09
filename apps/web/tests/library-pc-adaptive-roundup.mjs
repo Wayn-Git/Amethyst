@@ -50,6 +50,32 @@ test('getDesktopDetailScreen routes synthetic checklist items to their dedicated
   }
 })
 
+test('getDesktopDetailScreen routes recipes with Cuisine/Best For to recipe view and tools with Platforms to video', () => {
+  assert.equal(
+    getDesktopDetailScreen({
+      id: 832329,
+      kind: 'video',
+      category: 'food',
+      title: '🧀🍝 5 Mins Butter Garlic  Pasta',
+      url: 'https://www.instagram.com/reel/DWvqv6Aj_GZ/',
+      entity: { attributes: { Cuisine: 'Fusion / Italian-inspired', 'Prep Time': '5 mins', 'Best For': 'Quick Dinner' } },
+      extra_data: { overview_block: { type: 'ingredients_and_steps', ingredients: [{ name: 'Pasta', amount: '1 cup' }], steps: ['Cook pasta'] } },
+    }, []),
+    'recipe'
+  )
+  assert.equal(
+    getDesktopDetailScreen({
+      id: 832321,
+      kind: 'video',
+      category: 'tool',
+      title: 'VoxelDreamer',
+      url: 'https://www.instagram.com/reel/DgDWIKxKRWs/',
+      entity: { attributes: { Category: '3D Design / Modeling Tool', Platforms: 'Web / Software' } },
+    }, [{ type: 'game', name: 'Minecraft' }]),
+    'video'
+  )
+})
+
 test('buildSyntheticEntityItem maps checklist entry metadata without mutating parent', () => {
   const parent = { id: 10, title: 'Top 2 Sci-Fi Movies', url: 'https://instagram.com/reel/ABC/' }
   const entry = {
@@ -132,4 +158,54 @@ test('Synthetic sub-pages never fall back to parent thumbnailUrl and pass entity
   assert.match(primSrc, /initialItem\?\.extra_data/, 'usePcDetailItem must sync when initialItem.extra_data changes')
   assert.match(checklistSrc, /entity:\s*entry\.entity_data/, 'PcEntityChecklist save must pass entity metadata')
   assert.match(libSrc, /thumbnail_url:/, 'Library handleSaveSynthetic must pass thumbnail_url')
+})
+
+test('Desktop synthetic routing never defaults tools/websites/untyped entries to movie', () => {
+  const parent = { id: 832326, title: '20 Ways to Make AI Animations Beautiful', kind: 'video', category: 'tool', url: 'https://www.instagram.com/reel/Df8UjJyjg4F/' }
+  const untypedSyn = buildSyntheticEntityItem(parent, { id: 'tool-1', title: 'Motion Primitives', url: 'https://motion-primitives.com' })
+  assert.equal(untypedSyn.kind, 'note')
+  assert.equal(getDesktopDetailScreen(untypedSyn, untypedSyn.resources), 'note')
+
+  const toolSyn = buildSyntheticEntityItem(parent, { id: 'tool-2', title: 'GSAP', kind: 'tool', url: 'https://gsap.com' })
+  assert.equal(toolSyn.kind, 'tool')
+  assert.equal(getDesktopDetailScreen(toolSyn, toolSyn.resources), 'note')
+
+  const movieSyn = buildSyntheticEntityItem(parent, { id: 'mov-1', title: 'The Revenant', kind: 'movie' })
+  assert.equal(getDesktopDetailScreen(movieSyn, movieSyn.resources), 'movie')
+})
+
+test('Desktop video detail removes duplicate Mentioned heading and provides Copy all for breakdown', () => {
+  const videoSrc = fs.readFileSync(path.join(webRoot, 'src/views/library/pc/phase-07-video-detail/PcVideoDetail.jsx'), 'utf8')
+  const primSrc = fs.readFileSync(path.join(webRoot, 'src/views/library/pc/phase-07-video-detail/PcDetailPrimitives.jsx'), 'utf8')
+  assert.match(videoSrc, /Found in this post/)
+  assert.match(videoSrc, /Full breakdown/)
+  assert.match(videoSrc, /Copy all/)
+  assert.match(primSrc, /overview_block\?\.type === 'steps'/)
+})
+
+test('Desktop detail views and library cards render enrichment skeletons and accurate game release status', () => {
+  const gameSrc = fs.readFileSync(path.join(webRoot, 'src/views/library/pc/phase-09-watch-detail/PcGameDetail.jsx'), 'utf8')
+  const cardSrc = fs.readFileSync(path.join(webRoot, 'src/views/library/pc/phase-00-shell-and-library-list/PcLibraryCard.jsx'), 'utf8')
+  assert.doesNotMatch(gameSrc, /statusVal === 'in_progress' \? 'Playing' : 'Upcoming'/)
+  assert.match(gameSrc, /pc-game-glance-skeleton/)
+  assert.match(cardSrc, /pc-lib-shimmer/)
+
+  const detailFiles = [
+    'src/views/library/pc/phase-09-watch-detail/PcMovieDetail.jsx',
+    'src/views/library/pc/phase-08-reading-detail/PcBookDetail.jsx',
+    'src/views/library/pc/phase-09-watch-detail/PcPodcastDetail.jsx',
+    'src/views/library/pc/phase-10-place-product-detail/PcProductDetail.jsx',
+    'src/views/library/pc/phase-10-place-product-detail/PcPlaceDetail.jsx',
+    'src/views/library/pc/phase-07-video-detail/PcVideoDetail.jsx',
+    'src/views/library/pc/phase-08-reading-detail/PcArticleDetail.jsx',
+  ]
+  for (const rel of ['src/views/library/pc/phase-09-watch-detail/PcGameDetail.jsx', ...detailFiles]) {
+    const src = fs.readFileSync(path.join(webRoot, rel), 'utf8')
+    if (rel !== 'src/views/library/pc/phase-09-watch-detail/PcGameDetail.jsx') {
+      assert.match(src, /pc-shimmer/, `${rel} missing pc-shimmer loading skeleton`)
+    }
+    if (/\bisProcessing\b/.test(src)) {
+      assert.match(src, /isProcessing\s*[,}]/, `${rel} uses isProcessing without destructuring it`)
+    }
+  }
 })

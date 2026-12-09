@@ -15,6 +15,7 @@ import {
 
 function CardThumbnail({ item, heightClass = '', iconSize = 40 }) {
   const [imgFailed, setImgFailed] = useState(false)
+  const [fitMode, setFitMode] = useState('cover') // 'cover' | 'tiny' | 'contain'
   const thumb = getItemThumbnail(item)
   const duration = formatDuration(item.duration_seconds || item.duration)
   const tint = getKindTint(item.kind)
@@ -23,13 +24,31 @@ function CardThumbnail({ item, heightClass = '', iconSize = 40 }) {
   return (
     <div
       className={`pc-lib-thumb ${heightClass}`}
-      style={{ background: tint }}
+      style={{ background: fitMode === 'contain' ? '#0d0f14' : tint }}
     >
       {thumb && !imgFailed ? (
         <img
           src={thumb}
           alt=""
           loading="lazy"
+          style={
+            fitMode === 'tiny'
+              ? { width: 52, height: 52, objectFit: 'contain', borderRadius: 12, boxShadow: '0 4px 14px rgba(0,0,0,0.12)' }
+              : fitMode === 'contain'
+                ? { objectFit: 'contain' }
+                : undefined
+          }
+          onLoad={(e) => {
+            const w = e.currentTarget?.naturalWidth
+            const h = e.currentTarget?.naturalHeight
+            if (w > 0 && h > 0 && (w <= 8 || h <= 8)) {
+              setImgFailed(true)
+            } else if (w > 0 && h > 0 && w <= 128 && h <= 128) {
+              setFitMode('tiny')
+            } else if (w > 0 && h > 0 && (h > w * 1.15 || w / h >= 1.85)) {
+              setFitMode('contain')
+            }
+          }}
           onError={() => setImgFailed(true)}
         />
       ) : (
@@ -131,12 +150,19 @@ export function PcGridItemCard({ item, onSelect }) {
       >
         {item.title || item.url || 'Untitled'}
       </div>
-      <div
-        className="pc-lib-clamp1"
-        style={{ marginTop: 2, fontSize: 12, color: 'var(--mute)' }}
-      >
-        {meta}
-      </div>
+      {(item.is_enriching || item.status === 'enriching' || item.status === 'processing' || item.status === 'received') ? (
+        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }} data-testid="pc-grid-enrich-skeleton">
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--blue-ink)' }}>Enriching…</div>
+          <div className="pc-lib-shimmer" style={{ height: 10, width: '78%' }} />
+        </div>
+      ) : (
+        <div
+          className="pc-lib-clamp1"
+          style={{ marginTop: 2, fontSize: 12, color: 'var(--mute)' }}
+        >
+          {meta}
+        </div>
+      )}
     </div>
   )
 }
@@ -188,7 +214,7 @@ export function PcTimelineItemCard({
         </div>
       ) : null}
 
-      {!isNote ? <CardThumbnail item={item} iconSize={40} /> : null}
+      {(!isNote || Boolean(item.thumbnail_path || item.has_thumbnail || item.thumbnail_url || item.entity?.poster || item.entity?.cover)) ? <CardThumbnail item={item} iconSize={40} /> : null}
 
       <div style={{ padding: isNote ? '4px 2px 2px' : '14px 2px 2px' }}>
         <div
@@ -238,7 +264,15 @@ export function PcTimelineItemCard({
           </div>
         ) : null}
 
-        {summary ? (
+        {(item.is_enriching || item.status === 'enriching' || item.status === 'processing' || item.status === 'received') ? (
+          <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }} data-testid="pc-timeline-enrich-skeleton">
+            <span className="pc-lib-status-chip" style={{ width: 'fit-content', color: 'var(--blue-ink)' }}>
+              Enriching…
+            </span>
+            <div className="pc-lib-shimmer" style={{ height: 11, width: '92%' }} />
+            <div className="pc-lib-shimmer" style={{ height: 11, width: '72%' }} />
+          </div>
+        ) : summary ? (
           <div className="pc-lib-card-desc pc-lib-clamp3">{summary}</div>
         ) : null}
 

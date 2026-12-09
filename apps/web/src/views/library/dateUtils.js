@@ -137,7 +137,18 @@ function extractCanonicalDateKey(item) {
 }
 
 function getItemSortTimestamp(item) {
-  const raw = item?.saved_at || item?.created_at || item?.consumed_at || item?.consumed_on || ''
+  const key = extractCanonicalDateKey(item)
+  const raw = item?.saved_at || item?.created_at || item?.consumed_on || ''
+  if (key !== 'undated') {
+    const [y, m, d] = key.split('-').map(Number)
+    const dayBase = new Date(y, m - 1, d).getTime()
+    const ts = raw ? new Date(raw) : null
+    if (ts && !isNaN(ts.getTime())) {
+      const tsKey = `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(2, '0')}-${String(ts.getDate()).padStart(2, '0')}`
+      if (tsKey === key) return ts.getTime()
+    }
+    return dayBase + 43200000
+  }
   if (!raw) return 0
   const parsed = new Date(raw)
   return isNaN(parsed.getTime()) ? 0 : parsed.getTime()

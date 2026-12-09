@@ -274,8 +274,10 @@ function LibraryCardComponent({
   }, [isCarousel, slides, currentSlideIndex, item.id, youtubeId, item.thumbnail_path])
 
   const [imgLoaded, setImgLoaded] = useState(false)
+  const [imgContain, setImgContain] = useState(false)
   useEffect(() => {
     setImgLoaded(false)
+    setImgContain(false)
   }, [currentImageUrl])
 
   const handleImageError = useCallback((e) => {
@@ -470,7 +472,7 @@ function LibraryCardComponent({
       {/* Flush Hero Media with Native Video and Carousel Navigation */}
       {hasThumbnail ? (
         <div className="lib-card-media-wrap">
-          <div className="lib-card-media">
+          <div className={`lib-card-media ${imgContain ? 'lib-card-media--contain' : ''}`}>
             {isPlayingVideo ? (
               <div className="lib-card-video-active-wrap" onClick={(e) => e.stopPropagation()}>
                 {isYouTube && youtubeId && !hasLocalVideo ? (
@@ -516,7 +518,14 @@ function LibraryCardComponent({
                   ref={(img) => {
                     if (img && img.complete && !imgLoaded) setImgLoaded(true)
                   }}
-                  onLoad={() => setImgLoaded(true)}
+                  onLoad={(e) => {
+                    const nw = e.currentTarget?.naturalWidth || 0
+                    const nh = e.currentTarget?.naturalHeight || 0
+                    if (nw > 0 && nh > 0 && (nw / nh >= 1.85 || (isNote && nw > nh * 1.4) || (isCarousel && nw > nh * 1.6))) {
+                      setImgContain(true)
+                    }
+                    setImgLoaded(true)
+                  }}
                   onError={handleImageError}
                 />
                 {/* Subtle bottom vignette only */}

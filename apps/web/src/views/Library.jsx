@@ -168,7 +168,7 @@ export default function Library() {
         category: selectedCategories.join(','),
         tag: selectedTags.join(','),
         order,
-        limit: 500,
+        limit: 2000,
         signal: controller.signal,
       })
       if (loadToken.current !== token) return

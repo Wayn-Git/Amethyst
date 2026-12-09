@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useId } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { api } from '../../../../api.js'
 import AppButton from '../../../../components/ui/AppButton.jsx'
 import { isTyping } from '../../../../keys.js'
@@ -22,6 +23,8 @@ export function PcIcon({ name, size = 15, filled = false }) {
   switch (name) {
     case 'back':
       return <svg {...common}><path d="M15 5l-7 7 7 7" /></svg>
+    case 'forward':
+      return <svg {...common}><path d="M9 5l7 7-7 7" /></svg>
     case 'share':
       return <svg {...common}><path d="M12 15V4M8 8l4-4 4 4M5 12v7h14v-7" /></svg>
     case 'external':
@@ -53,6 +56,13 @@ export function PcIcon({ name, size = 15, filled = false }) {
       return <svg {...common}><path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" /></svg>
     case 'check':
       return <svg {...common}><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+    case 'copy':
+      return (
+        <svg {...common}>
+          <rect x="9" y="9" width="11" height="11" rx="2" />
+          <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
+        </svg>
+      )
     case 'plus':
       return <svg {...common}><path d="M12 5v14M5 12h14" /></svg>
     case 'link':
@@ -135,9 +145,9 @@ export function cleanProseText(raw) {
     .replace(/&gt;/g, '>')
     .replace(/&nbsp;/g, ' ')
     // Restore newlines when markdown headings or numbered/checkbox list items were flattened onto one line
-    .replace(/\s+(#{2,4}\s+)/g, '\n\n$1')
-    .replace(/\s+(\d+\.\s+(?:\[[ xX]\]\s+)?(?:\*\*|[^\s]))/g, '\n$1')
-    .replace(/\s+(Key Takeaways\s*:)/gi, '\n\n$1')
+    .replace(/[ \t]+(#{2,4}[ \t]+)/g, '\n\n$1')
+    .replace(/[ \t]+(\d+\.[ \t]+(?:\[[ xX]\][ \t]+)?(?:\*\*|[A-Za-z]))/g, '\n$1')
+    .replace(/[ \t]+(Key Takeaways[ \t]*:)/gi, '\n\n$1')
     .replace(/\s+-\s+(?=\*\*|[A-Z0-9])/g, '\n- ')
     .replace(/([a-z0-9][.?!])([A-Z][a-z]{2,})/g, '$1\n\n$2')
     .replace(/\n{3,}/g, '\n\n')
@@ -177,18 +187,36 @@ export function parseSummaryParts(item) {
       rawSummary = cleanSummaryText(mdSummary)
     }
   }
-  const explicitTakeaways = normalizeArray(item?.takeaways).length
-    ? normalizeArray(item?.takeaways)
-    : normalizeArray(item?.key_points).length
-      ? normalizeArray(item?.key_points)
-      : normalizeArray(extra?.overview_block?.takeaways).length
-        ? normalizeArray(extra?.overview_block?.takeaways)
-        : normalizeArray(extra?.takeaways).length
-          ? normalizeArray(extra?.takeaways)
-          : normalizeArray(extra?.key_points)
+  const stepLines = (
+    extra?.overview_block?.type === 'steps' &&
+    Array.isArray(extra?.overview_block?.steps) &&
+    extra.overview_block.steps.length > 0
+  )
+    ? extra.overview_block.steps.map((st, idx) => {
+        const instr = String(st?.instruction || st || '').trim()
+        return st?.step ? `${st.step}. ${instr}` : `${idx + 1}. ${instr}`
+      }).filter(Boolean)
+    : []
 
-  const stripTakeawaysBlock = (txt) =>
-    txt.replace(/\n*(?:#{1,4}\s*)?Key Takeaways\s*:?[\s\S]*$/i, '').trim()
+  const explicitTakeaways = stepLines.length > 0
+    ? stepLines
+    : normalizeArray(item?.takeaways).length
+      ? normalizeArray(item?.takeaways)
+      : normalizeArray(item?.key_points).length
+        ? normalizeArray(item?.key_points)
+        : normalizeArray(extra?.overview_block?.takeaways).length
+          ? normalizeArray(extra?.overview_block?.takeaways)
+          : normalizeArray(extra?.takeaways).length
+            ? normalizeArray(extra?.takeaways)
+            : normalizeArray(extra?.key_points)
+
+  const stripTakeawaysBlock = (txt) => {
+    let cleaned = txt.replace(/\n*(?:#{1,4}\s*)?Key Takeaways\s*:?[\s\S]*$/i, '').trim()
+    if (extra?.overview_block?.type === 'entity_checklist') {
+      cleaned = cleaned.replace(/\n*(?:#{2,4}\s+[^\n]+\n+)?(?:\d+\.\s+\[[ xX]\]\s+[^\n]+\n*)+/g, '\n\n').trim()
+    }
+    return cleaned
+  }
 
   if (explicitTakeaways.length > 0) {
     return {
@@ -331,6 +359,335 @@ export function PcFormattedProse({ text, className = '', style = {} }) {
   )
 }
 
+export function isGenericFaviconUrl(url) {
+  const low = String(url || '').toLowerCase()
+  if (!low) return false
+  return (
+    low.includes('google.com/s2/favicons') ||
+    low.includes('favicon.ico') ||
+    low.includes('/favicons/') ||
+    low.includes('static.licdn.com/aero-v1/sc/h/') ||
+    low.includes('static.licdn.com/scds/') ||
+    low.includes('apple-touch-icon')
+  )
+}
+
+export function PcCopyButton({ text, label = 'Copy', toast = null }) {
+  const [copied, setCopied] = useState(false)
+  if (!text || !String(text).trim()) return null
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(String(text).trim())
+      setCopied(true)
+      toast?.('Copied to clipboard', 'ok')
+      setTimeout(() => setCopied(false), 1600)
+    } catch {
+      toast?.('Could not copy text', 'bad')
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className="pc-btn g"
+      style={{ height: 28, padding: '0 9px', fontSize: 12, gap: 5 }}
+      onClick={handleCopy}
+      aria-label={copied ? 'Copied' : label}
+      title={copied ? 'Copied' : label}
+    >
+      <PcIcon name={copied ? 'check' : 'copy'} size={12.5} />
+      <span>{copied ? 'Copied' : label}</span>
+    </button>
+  )
+}
+
+export function extractMediaSlides(item) {
+  const extra = normalizeExtraData(item)
+  const resources = normalizeArray(item?.resources)
+  const raw = []
+  const seenKeys = new Set()
+  const isCdnUrl = (u) => /scontent|fbcdn|cdninstagram|instagram\.com/i.test(String(u || ''))
+
+  const pushEntry = (primaryUrl, fallbackUrl = null) => {
+    const clean = String(primaryUrl || '').trim()
+    const cleanFallback = fallbackUrl ? String(fallbackUrl).trim() : null
+    if (!clean || isGenericFaviconUrl(clean)) return
+    if (/\.(mp4|mov|webm|mkv)(\?|$)/i.test(clean)) return
+    if (seenKeys.has(clean)) return
+    seenKeys.add(clean)
+    raw.push(cleanFallback && cleanFallback !== clean ? { url: clean, fallbackUrl: cleanFallback } : clean)
+  }
+
+  let slideIdx = 0
+  for (const r of resources) {
+    if (!r || !['slide', 'image', 'photo'].includes(String(r.type || '').toLowerCase())) continue
+    const orig = String(r.url || r.remote_url || '').trim()
+    if (!orig) continue
+    const idx = r.index !== undefined ? r.index : slideIdx
+    if (!item?.synthetic && item?.id && api.slideUrl && ((orig.startsWith('http') && !orig.includes('/api/library/')) || orig.startsWith('/api/library/'))) {
+      const apiSlide = api.slideUrl(item.id, idx)
+      if (orig.startsWith('/api/library/')) {
+        pushEntry(apiSlide, r.remote_url || null)
+      } else if (isCdnUrl(orig)) {
+        pushEntry(apiSlide, orig)
+      } else {
+        pushEntry(orig, apiSlide)
+      }
+    } else {
+      pushEntry(orig, r.remote_url || null)
+    }
+    slideIdx += 1
+  }
+
+  const pushArraySlides = (arr) => {
+    if (!Array.isArray(arr)) return
+    arr.forEach((u, idx) => {
+      const orig = typeof u === 'string' ? u.trim() : (u?.url || u?.remote_url || '').trim()
+      if (!orig) return
+      if (!item?.synthetic && item?.id && api.slideUrl && isCdnUrl(orig)) {
+        pushEntry(api.slideUrl(item.id, idx), orig)
+      } else {
+        pushEntry(orig, u?.remote_url || null)
+      }
+    })
+  }
+
+  pushArraySlides(extra?.slide_urls)
+  pushArraySlides(extra?.slides)
+  pushArraySlides(item?.slide_urls)
+  return raw
+}
+
+export function buildMentionedEntities(item) {
+  const extra = normalizeExtraData(item)
+  const resources = normalizeArray(item?.resources)
+  const checklistItems = normalizeArray(extra?.overview_block?.items)
+  const explicit = normalizeArray(item?.mentioned).length
+    ? normalizeArray(item?.mentioned)
+    : normalizeArray(item?.entities).length
+      ? normalizeArray(item?.entities)
+      : normalizeArray(extra?.mentioned)
+
+  const normKey = (s) => String(s || '').trim().toLowerCase().replace(/^www\./, '').replace(/[^a-z0-9]+/g, ' ').trim()
+  const stemOf = (title, url) => {
+    const t = String(title || '').trim()
+    if (t && !/\s/.test(t) && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(t)) {
+      return t.toLowerCase().replace(/^www\./, '').split('.')[0]
+    }
+    try {
+      const h = new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+      if (h && !h.includes('google.com')) return h.split('.')[0]
+    } catch {}
+    return normKey(t)
+  }
+  const parentTitleKey = normKey(item?.title || '')
+
+  const list = []
+  const seen = new Set()
+  const addEnt = (raw) => {
+    const title = String(raw?.title || raw?.name || '').trim()
+    if (!title) return
+    const rawKind = String(raw?.kind || raw?.type || 'item').trim()
+    const lowKind = rawKind.toLowerCase()
+    if (['person', 'author', 'creator'].includes(lowKind)) return
+    const rawUrl = String(raw?.url || '').trim()
+    const isGoogleStub = /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(rawUrl)
+    const rawSub = String(raw?.subtitle || raw?.meta || raw?.detail || raw?.description || raw?.note || '').trim()
+    if (isGoogleStub && (!rawSub || /^search for\b/i.test(rawSub))) return
+
+    const key = normKey(title)
+    if (parentTitleKey && key === parentTitleKey) return
+    const stem = stemOf(title, isGoogleStub ? '' : rawUrl)
+    if (seen.has(key) || (stem && seen.has(`stem:${stem}`))) return
+    seen.add(key)
+    if (stem) seen.add(`stem:${stem}`)
+
+    const cleanUrl = isGoogleStub ? '' : rawUrl
+    const poster =
+      raw?.poster ||
+      raw?.cover ||
+      raw?.thumbnail_url ||
+      raw?.entity_data?.poster ||
+      raw?.entity_data?.cover ||
+      ''
+    const kind = rawKind
+    const cleanSub = (/^search for\b/i.test(rawSub) || /^https?:\/\//i.test(rawSub)) ? '' : rawSub
+    list.push({
+      id: raw?.id || key,
+      title,
+      kind,
+      subtitle: [kind, raw?.studio || raw?.author || cleanSub].filter(Boolean).join(' · '),
+      note: raw?.note || cleanSub || '',
+      url: cleanUrl,
+      poster: isGenericFaviconUrl(poster) ? '' : poster,
+      entity_data: raw?.entity_data || {},
+      saved_item_id: raw?.saved_item_id || null,
+      saved: Boolean(raw?.saved || raw?.saved_item_id),
+      checked: Boolean(raw?.checked),
+    })
+  }
+
+  explicit.forEach(addEnt)
+  if (list.length === 0 && checklistItems.length > 0) checklistItems.forEach(addEnt)
+
+  const entityKinds = new Set(['game', 'movie', 'show', 'book', 'product', 'place', 'recipe', 'podcast', 'tool', 'app', 'software', 'library', 'framework', 'website', 'repo'])
+  resources
+    .filter((r) => r && entityKinds.has(String(r.type || '').toLowerCase()))
+    .forEach(addEnt)
+
+  return list
+}
+
+export function PcLinkFavicon({ url, title = '', type = 'link', size = 20 }) {
+  const [failed, setFailed] = useState(false)
+  const host = useMemo(() => getDomain(url), [url])
+  const faviconUrl = useMemo(
+    () => (host && !host.includes('localhost') && !host.includes('127.0.0.1')
+      ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`
+      : null),
+    [host]
+  )
+  useEffect(() => { setFailed(false) }, [faviconUrl])
+
+  if (faviconUrl && !failed) {
+    return (
+      <img
+        src={faviconUrl}
+        alt={host || title || 'Site icon'}
+        width={size}
+        height={size}
+        loading="lazy"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  const lowType = String(type || '').toLowerCase()
+  const fallbackIcon = lowType === 'video' ? 'play' : lowType === 'book' ? 'book' : lowType === 'game' ? 'game' : 'link'
+  return <PcIcon name={fallbackIcon} size={Math.max(13, size - 6)} />
+}
+
+export function PcMediaCarousel({ slides = [], title = '', fallbackThumb = null }) {
+  const [index, setIndex] = useState(0)
+  const [direction, setDirection] = useState(1)
+  const [failedUrls, setFailedUrls] = useState(() => new Set())
+  const shouldReduce = useReducedMotion()
+
+  const normalizedSlides = useMemo(
+    () =>
+      (slides || [])
+        .map((s) => (typeof s === 'string' ? { url: s, fallbackUrl: null } : s))
+        .filter((s) => s && s.url),
+    [slides]
+  )
+
+  const validSlides = useMemo(() => {
+    const alive = normalizedSlides
+      .map((s) => {
+        if (!failedUrls.has(s.url)) return s.url
+        if (s.fallbackUrl && !failedUrls.has(s.fallbackUrl)) return s.fallbackUrl
+        return null
+      })
+      .filter(Boolean)
+    if (alive.length > 0) return alive
+    if (fallbackThumb && !failedUrls.has(fallbackThumb)) return [fallbackThumb]
+    return []
+  }, [normalizedSlides, failedUrls, fallbackThumb])
+
+  useEffect(() => {
+    setIndex(0)
+    setFailedUrls(new Set())
+  }, [slides?.length, fallbackThumb])
+
+  if (validSlides.length === 0) return null
+  const safeIdx = ((index % validSlides.length) + validSlides.length) % validSlides.length
+  const current = validSlides[safeIdx]
+
+  const go = (delta) => {
+    setDirection(delta >= 0 ? 1 : -1)
+    setIndex((prev) => (prev + delta + validSlides.length) % validSlides.length)
+  }
+
+  return (
+    <div
+      className="pc-carousel"
+      tabIndex={0}
+      role="region"
+      aria-roledescription="carousel"
+      aria-label={title ? `${title} gallery` : 'Media gallery'}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowRight') { e.preventDefault(); go(1) }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1) }
+      }}
+    >
+      <img src={current} alt="" aria-hidden="true" className="pc-media-portrait-bg" />
+      <div className="pc-carousel-track">
+        <AnimatePresence initial={false} mode="popLayout" custom={direction}>
+          <motion.img
+            key={current}
+            src={current}
+            alt={title ? `${title} slide ${safeIdx + 1}` : `Slide ${safeIdx + 1}`}
+            className="pc-media-portrait-fg"
+            custom={direction}
+            initial={shouldReduce ? { opacity: 0 } : { opacity: 0, x: direction > 0 ? 28 : -28 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={shouldReduce ? { opacity: 0 } : { opacity: 0, x: direction > 0 ? -28 : 28 }}
+            transition={{ duration: shouldReduce ? 0.1 : 0.22, ease: [0.16, 1, 0.3, 1] }}
+            draggable={false}
+            onError={() => {
+              setFailedUrls((prev) => {
+                const next = new Set(prev)
+                next.add(current)
+                return next
+              })
+            }}
+          />
+        </AnimatePresence>
+      </div>
+
+      {validSlides.length > 1 && (
+        <>
+          <button
+            type="button"
+            aria-label="Previous slide"
+            className="pc-glass-dark pc-carousel-nav prev"
+            onClick={() => go(-1)}
+          >
+            <PcIcon name="back" size={16} />
+          </button>
+          <button
+            type="button"
+            aria-label="Next slide"
+            className="pc-glass-dark pc-carousel-nav next"
+            onClick={() => go(1)}
+          >
+            <PcIcon name="forward" size={16} />
+          </button>
+          <div className="pc-glass-dark pc-mono pc-carousel-count">
+            {safeIdx + 1} / {validSlides.length}
+          </div>
+          <div className="pc-glass-dark pc-carousel-dots" role="tablist" aria-label="Slide pagination">
+            {validSlides.map((s, i) => (
+              <button
+                key={`${s}-${i}`}
+                type="button"
+                role="tab"
+                aria-selected={i === safeIdx}
+                aria-label={`Slide ${i + 1}`}
+                className={`pc-carousel-dot ${i === safeIdx ? 'active' : ''}`}
+                onClick={() => {
+                  setDirection(i >= safeIdx ? 1 : -1)
+                  setIndex(i)
+                }}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 export function PcItemMedia({
   item,
   fallbackIcon = 'file',
@@ -339,33 +696,58 @@ export function PcItemMedia({
   style = {},
   fullRes = true,
   autoContainPortrait = false,
+  autoContainNonWide = false,
+  enableCarousel = true,
+  onMediaStatus = null,
 }) {
   const [imgFailed, setImgFailed] = useState(false)
   const [isTinyIcon, setIsTinyIcon] = useState(false)
-  const [isPortrait, setIsPortrait] = useState(false)
+  const [isContained, setIsContained] = useState(false)
+  const carouselSlides = useMemo(
+    () => (enableCarousel && !item?.synthetic ? extractMediaSlides(item) : []),
+    [enableCarousel, item]
+  )
   const thumbUrl = useMemo(() => {
     const entity = normalizeEntity(item)
     const extra = normalizeExtraData(item)
     const entityImage = entity?.poster || entity?.cover || extra?.poster || extra?.cover || ''
     const rawThumb = item?.thumbnail_url || item?.thumbnailUrl || ''
     if (item?.synthetic) return entityImage || (rawThumb && !rawThumb.includes('/api/library/') ? rawThumb : null)
-    if (rawThumb && !rawThumb.includes('/api/library/')) return rawThumb
+    if (rawThumb && !rawThumb.includes('/api/library/') && !isGenericFaviconUrl(rawThumb)) return rawThumb
     if (!item?.synthetic && item?.id && api.thumbnailUrl && (rawThumb || item?.has_thumbnail || item?.thumbnail_path)) {
       return api.thumbnailUrl(item.id, { full: fullRes })
     }
-    if (entityImage) return entityImage
+    if (entityImage && !isGenericFaviconUrl(entityImage)) return entityImage
+    if (rawThumb && !rawThumb.includes('/api/library/')) return rawThumb
     if (!item?.synthetic && item?.id && api.thumbnailUrl) return api.thumbnailUrl(item.id, { full: fullRes })
     return null
   }, [item, fullRes])
 
+  const urlIsTinyFavicon = useMemo(() => isGenericFaviconUrl(thumbUrl), [thumbUrl])
+
   useEffect(() => {
     setImgFailed(false)
-    setIsTinyIcon(false)
-    setIsPortrait(false)
-  }, [thumbUrl])
+    setIsTinyIcon(urlIsTinyFavicon)
+    setIsContained(false)
+    if (!thumbUrl) {
+      onMediaStatus?.({ hasRealCover: false, isTinyIcon: false, isPortrait: false })
+    } else if (urlIsTinyFavicon) {
+      onMediaStatus?.({ hasRealCover: false, isTinyIcon: true, isPortrait: false })
+    }
+  }, [thumbUrl, urlIsTinyFavicon])
+
+  if (carouselSlides.length > 1) {
+    return (
+      <PcMediaCarousel
+        slides={carouselSlides}
+        title={item?.title}
+        fallbackThumb={thumbUrl}
+      />
+    )
+  }
 
   if (thumbUrl && !imgFailed) {
-    if (autoContainPortrait && isPortrait && !isTinyIcon) {
+    if ((autoContainPortrait || autoContainNonWide) && isContained && !isTinyIcon) {
       return (
         <div className="pc-media-portrait-wrap">
           <img src={thumbUrl} alt="" aria-hidden="true" className="pc-media-portrait-bg" />
@@ -374,7 +756,10 @@ export function PcItemMedia({
             alt={item?.title || ''}
             className={`pc-media-portrait-fg ${className}`}
             style={style}
-            onError={() => setImgFailed(true)}
+            onError={() => {
+              setImgFailed(true)
+              onMediaStatus?.({ hasRealCover: false, isTinyIcon: false, isPortrait: false })
+            }}
           />
         </div>
       )
@@ -387,7 +772,7 @@ export function PcItemMedia({
         className={className}
         style={
           isTinyIcon
-            ? { width: 72, height: 72, borderRadius: 14, objectFit: 'contain', boxShadow: '0 4px 18px rgba(0,0,0,0.12)', ...style }
+            ? { width: 56, height: 56, borderRadius: 12, objectFit: 'contain', boxShadow: '0 4px 16px rgba(0,0,0,0.14)', ...style }
             : { width: '100%', height: '100%', objectFit: 'cover', ...style }
         }
         onLoad={(e) => {
@@ -395,15 +780,25 @@ export function PcItemMedia({
           const h = e.currentTarget.naturalHeight
           if (w > 0 && h > 0 && (w <= 8 || h <= 8)) {
             setImgFailed(true)
+            onMediaStatus?.({ hasRealCover: false, isTinyIcon: false, isPortrait: false })
             return
           }
-          if (w > 0 && h > 0 && w <= 128 && h <= 128) {
+          const portrait = w > 0 && h > w * 1.02
+          const nonWide = w > 0 && h > 0 && w < h * 1.45
+          if (urlIsTinyFavicon || (w > 0 && h > 0 && w <= 128 && h <= 128)) {
             setIsTinyIcon(true)
-          } else if (autoContainPortrait && w > 0 && h > w * 1.02) {
-            setIsPortrait(true)
+            onMediaStatus?.({ hasRealCover: false, isTinyIcon: true, isPortrait: portrait })
+          } else {
+            if ((autoContainPortrait && portrait) || (autoContainNonWide && nonWide)) {
+              setIsContained(true)
+            }
+            onMediaStatus?.({ hasRealCover: true, isTinyIcon: false, isPortrait: portrait })
           }
         }}
-        onError={() => setImgFailed(true)}
+        onError={() => {
+          setImgFailed(true)
+          onMediaStatus?.({ hasRealCover: false, isTinyIcon: false, isPortrait: false })
+        }}
       />
     )
   }
@@ -805,7 +1200,8 @@ export function PcDetailSidebar({
   const isSyntheticChecked = Boolean(item?.checked)
 
   const handleDiscuss = () => {
-    const prompt = `Let's discuss this saved item: "${item?.title || 'Untitled'}"${item?.url ? ` (${item.url})` : ''}`
+    const typeHint = item?.category || item?.kind || 'item'
+    const prompt = `Let's discuss this saved ${typeHint}: "${item?.title || 'Untitled'}"${item?.url ? ` (${item.url})` : ''}. Use lookup_library_metadata or search_web if I ask for latest updates, release dates, ratings, or cast.`
     navigate('/chat', { state: { initialPrompt: prompt } })
   }
 
@@ -910,22 +1306,51 @@ export function PcDetailSidebar({
 }
 
 export function PcTabs({ tabs, activeTab, onChange }) {
+  const groupId = useId()
+  const shouldReduce = useReducedMotion()
   return (
     <div className="pc-tabs" role="tablist">
-      {tabs.map((tab) => (
-        <button
-          key={tab.id}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === tab.id}
-          className={`pc-tab ${activeTab === tab.id ? 'active' : ''}`}
-          onClick={() => onChange(tab.id)}
-        >
-          <span>{tab.label}</span>
-          {tab.count != null && tab.count > 0 && <span>{tab.count}</span>}
-        </button>
-      ))}
+      {tabs.map((tab) => {
+        const isActive = activeTab === tab.id
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            className={`pc-tab ${isActive ? 'active' : ''}`}
+            onClick={() => onChange(tab.id)}
+          >
+            <span>{tab.label}</span>
+            {tab.count != null && tab.count > 0 && <span>{tab.count}</span>}
+            {isActive && (
+              <motion.span
+                layoutId={`pc-tab-bar-${groupId}`}
+                className="pc-tab-indicator"
+                transition={shouldReduce ? { duration: 0.05 } : { type: 'spring', stiffness: 460, damping: 34 }}
+              />
+            )}
+          </button>
+        )
+      })}
     </div>
+  )
+}
+
+export function PcTabPanel({ tabKey, children }) {
+  const shouldReduce = useReducedMotion()
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div
+        key={tabKey}
+        initial={shouldReduce ? { opacity: 0 } : { opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={shouldReduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
+        transition={{ duration: shouldReduce ? 0.08 : 0.18, ease: [0.16, 1, 0.3, 1] }}
+      >
+        {children}
+      </motion.div>
+    </AnimatePresence>
   )
 }
 
@@ -1018,11 +1443,14 @@ export function PcLinksTab({ item, harvestedLinks = [], onPatchItem, toast }) {
             Source link
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
+            <span className="pc-link-icon">
+              <PcLinkFavicon url={item.url} title={item.title} type="link" size={20} />
+            </span>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="pc-clamp1" style={{ fontSize: 14, fontWeight: 600 }}>
                 {item.title || item.url}
               </div>
-              <div style={{ fontSize: 12, color: 'var(--pc-mute)' }}>{getDomain(item.url)}</div>
+              <div className="pc-clamp1" style={{ fontSize: 12, color: 'var(--pc-mute)' }}>{getDomain(item.url)}</div>
             </div>
             <span className="pc-badge blue">Original</span>
             <button
@@ -1056,7 +1484,7 @@ export function PcLinksTab({ item, harvestedLinks = [], onPatchItem, toast }) {
               return (
                 <div key={`${res.url || res.title}-${idx}`} className="pc-link-row">
                   <span className="pc-link-icon">
-                    <PcIcon name="link" size={15} />
+                    <PcLinkFavicon url={res.url} title={res.title} type={res.type} size={20} />
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="pc-clamp1" style={{ fontSize: 13.5, fontWeight: 600 }}>

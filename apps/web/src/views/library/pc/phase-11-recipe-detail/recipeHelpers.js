@@ -212,8 +212,8 @@ export function normalizeRecipeData(item) {
     }
   })
 
-  const prepTime = attrs.prep_time || extra.prep_time || overviewBlock.prep_time || entity.prep_time || null
-  const cookTime = attrs.cook_time || extra.cook_time || overviewBlock.cook_time || entity.cook_time || null
+  const prepTime = attrs['Prep Time'] || attrs.prep_time || extra.prep_time || overviewBlock.prep_time || entity.prep_time || null
+  const cookTime = attrs['Cook Time'] || attrs.cook_time || extra.cook_time || overviewBlock.cook_time || entity.cook_time || null
   const extractMinutes = (val) => {
     const m = String(val || '').match(/(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes)?/i)
     if (!m) return 0
@@ -223,14 +223,15 @@ export function normalizeRecipeData(item) {
   }
   const combinedPrepCookMins = extractMinutes(prepTime) + extractMinutes(cookTime)
   const totalTime =
-    item.duration ||
     attrs.total_time ||
     attrs.time ||
     extra.total_time ||
     overviewBlock.total_time ||
     entity.total_time ||
-    parsed?.totalTime ||
+    (prepTime && !cookTime ? String(prepTime) : null) ||
     (combinedPrepCookMins > 0 ? `${combinedPrepCookMins} min` : null) ||
+    parsed?.totalTime ||
+    item.duration ||
     (item.duration_seconds ? `${Math.round(item.duration_seconds / 60)} min` : null)
   const rawServes =
     parsed?.servings ||

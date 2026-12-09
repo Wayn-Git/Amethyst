@@ -49,6 +49,7 @@ export default function PcGameDetail({
     harvestedLinks,
     lists,
     enriching,
+    isProcessing,
     patchItem,
     handleEnrich,
     handleToggleFavorite,
@@ -93,11 +94,27 @@ export default function PcGameDetail({
   const developer = attr('developer', 'publisher', 'studio') || item?.author || ''
   const genre = attr('genre', 'genres', 'category')
   const platforms = attr('platforms', 'platform')
-  const release = attr('release', 'release_date', 'released', 'year')
+  const release = attr('released', 'release_date', 'release', 'year')
+  const score = attr('score', 'metacritic', 'rating')
   const statusVal = normalizeGameProgress(item?.progress)
-  const gameStatus = attr('release_status', 'game_status', 'status') || (
-    statusVal === 'completed' ? 'Played' : (statusVal === 'in_progress' ? 'Playing' : 'Upcoming')
-  )
+  const loadingEnrich = Boolean(enriching || isProcessing)
+  const rawReleaseStatus = attr('release_status', 'game_status', 'status')
+  const gameStatus = (() => {
+    if (rawReleaseStatus) return rawReleaseStatus
+    if (release) {
+      const parsed = Date.parse(release)
+      if (!Number.isNaN(parsed)) {
+        return parsed > Date.now() ? 'Upcoming' : 'Released'
+      }
+      const yearMatch = String(release).match(/\b(19\d\d|20\d\d)\b/)
+      if (yearMatch) {
+        return Number(yearMatch[1]) > new Date().getFullYear() ? 'Upcoming' : 'Released'
+      }
+    }
+    if (statusVal === 'completed') return 'Played'
+    if (statusVal === 'in_progress') return 'Playing'
+    return loadingEnrich ? 'Checking…' : ''
+  })()
   const releaseAlertOn = Boolean(item?.remind_at)
 
   const effectiveUrl = useMemo(() => extractMarkdownUrl(item), [item])
@@ -163,6 +180,7 @@ export default function PcGameDetail({
     { label: 'Release', value: release },
     { label: 'Platforms', value: platforms },
     { label: 'Genre', value: genre },
+    { label: 'Score', value: score },
   ].filter((r) => r.value)
 
   const subtitle = [developer, genre, platforms].filter(Boolean).join(' · ')
@@ -261,17 +279,28 @@ export default function PcGameDetail({
             </div>
           </div>
 
-          {glanceRows.length > 0 && (
+          {(loadingEnrich || glanceRows.length > 0) && (
             <div className="pc-card-compact">
               <div className="pc-card-head">
                 <div className="pc-card-title">At a glance</div>
               </div>
-              {glanceRows.map((r) => (
-                <div key={r.label} className="pc-kv-row">
-                  <span className="pc-kv-label">{r.label}</span>
-                  <span className="pc-kv-val">{r.value}</span>
+              {loadingEnrich ? (
+                <div data-testid="pc-game-glance-skeleton" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {[1, 2, 3, 4].map((idx) => (
+                    <div key={idx} className="pc-kv-row">
+                      <span className="pc-shimmer" style={{ height: 12, width: 72 }} />
+                      <span className="pc-shimmer" style={{ height: 12, width: 110 }} />
+                    </div>
+                  ))}
                 </div>
-              ))}
+              ) : (
+                glanceRows.map((r) => (
+                  <div key={r.label} className="pc-kv-row">
+                    <span className="pc-kv-label">{r.label}</span>
+                    <span className="pc-kv-val">{r.value}</span>
+                  </div>
+                ))
+              )}
             </div>
           )}
 
@@ -316,7 +345,18 @@ export default function PcGameDetail({
             </div>
           </div>
 
-          {description && (
+          {loadingEnrich && !description ? (
+            <div className="pc-section" data-testid="pc-game-overview-skeleton">
+              <div className="pc-section-head">
+                <h2 className="pc-section-title">Overview</h2>
+              </div>
+              <div className="pc-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="pc-shimmer" style={{ height: 13, width: '92%' }} />
+                <div className="pc-shimmer" style={{ height: 13, width: '84%' }} />
+                <div className="pc-shimmer" style={{ height: 13, width: '68%' }} />
+              </div>
+            </div>
+          ) : description ? (
             <div className="pc-section">
               <div className="pc-section-head">
                 <h2 className="pc-section-title">Overview</h2>
@@ -325,7 +365,7 @@ export default function PcGameDetail({
                 <p style={{ margin: 0, fontSize: 14, lineHeight: '22px' }}>{description}</p>
               </div>
             </div>
-          )}
+          ) : null}
 
           {item?.notes && String(item.notes).trim() && (
             <div className="pc-section">

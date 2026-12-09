@@ -82,11 +82,15 @@ export function getItemSourceLabel(item) {
 
 export function getItemThumbnail(item) {
   if (!item) return ''
-  if (item.thumbnail_url && /^https?:\/\//i.test(item.thumbnail_url)) {
+  if (item.thumbnail_url && /^(https?:\/\/|data:|blob:)/i.test(item.thumbnail_url)) {
     return item.thumbnail_url
   }
+  const entCover = item.entity?.poster || item.entity?.cover || item.extra_data?.poster || item.extra_data?.cover
   if (item.thumbnail_path || item.has_thumbnail) {
     return api.thumbnailUrl(item.id)
+  }
+  if (typeof entCover === 'string' && /^https?:\/\//i.test(entCover)) {
+    return entCover
   }
   if (item.id && !String(item.id).startsWith('local-')) {
     return api.thumbnailUrl(item.id)
@@ -126,17 +130,50 @@ export function getProgressLabel(item) {
   return p
 }
 
+function parseCalendarDateLocal(dateValue) {
+  if (!dateValue) return null
+  const str = String(dateValue).trim()
+  const ymd = str.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (ymd) {
+    return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]))
+  }
+  const d = new Date(str)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+function getTimelineDateKey(item) {
+  const raw = item?.consumed_on || item?.saved_at || item?.created_at || item?.updated_at
+  const str = String(raw || '').trim()
+  const ymd = str.match(/^(\d{4}-\d{2}-\d{2})/)
+  if (ymd) return ymd[1]
+  const d = parseCalendarDateLocal(raw)
+  if (!d) return '0000-00-00'
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function getTimelineSortTime(item) {
+  const raw = item?.consumed_on || item?.saved_at || item?.created_at || item?.updated_at
+  const d = parseCalendarDateLocal(raw)
+  if (!d) return 0
+  const fallback = parseCalendarDateLocal(item?.saved_at || item?.created_at)
+  const str = String(raw || '').trim()
+  // Combine calendar day from consumed_on with intra-day timestamp when both share the same day
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str) && fallback) {
+    const fKey = `${fallback.getFullYear()}-${String(fallback.getMonth() + 1).padStart(2, '0')}-${String(fallback.getDate()).padStart(2, '0')}`
+    if (fKey === str) return fallback.getTime()
+  }
+  return d.getTime()
+}
+
 export function formatShortDate(dateValue) {
-  if (!dateValue) return ''
-  const d = new Date(dateValue)
-  if (Number.isNaN(d.getTime())) return ''
+  const d = parseCalendarDateLocal(dateValue)
+  if (!d) return ''
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 export function formatTimelineHeading(dateValue) {
-  if (!dateValue) return 'EARLIER'
-  const d = new Date(dateValue)
-  if (Number.isNaN(d.getTime())) return 'EARLIER'
+  const d = parseCalendarDateLocal(dateValue)
+  if (!d) return 'EARLIER'
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const startOfItem = new Date(d.getFullYear(), d.getMonth(), d.getDate())
@@ -156,17 +193,23 @@ export function formatTimelineHeading(dateValue) {
 }
 
 export function groupItemsByTimeline(items) {
-  const groups = []
   const map = new Map()
   for (const item of items || []) {
-    const rawDate = item.consumed_on || item.created_at || item.updated_at
-    const label = formatTimelineHeading(rawDate)
-    if (!map.has(label)) {
-      const group = { label, items: [] }
-      map.set(label, group)
-      groups.push(group)
+    const key = getTimelineDateKey(item)
+    if (!map.has(key)) {
+      const label = key === '0000-00-00' ? 'EARLIER' : formatTimelineHeading(key)
+      map.set(key, { key, label, items: [] })
     }
-    map.get(label).items.push(item)
+    map.get(key).items.push(item)
+  }
+  const groups = Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key))
+  for (const g of groups) {
+    g.items.sort((a, b) => {
+      const ta = getTimelineSortTime(a)
+      const tb = getTimelineSortTime(b)
+      if (ta !== tb) return tb - ta
+      return (Number(b.id) || 0) - (Number(a.id) || 0)
+    })
   }
   return groups
 }

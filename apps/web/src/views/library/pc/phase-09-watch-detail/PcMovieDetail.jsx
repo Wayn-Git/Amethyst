@@ -158,6 +158,7 @@ export default function PcMovieDetail({
     harvestedLinks,
     lists,
     enriching,
+    isProcessing,
     patchItem,
     handleEnrich,
     handleToggleFavorite,
@@ -205,6 +206,39 @@ export default function PcMovieDetail({
   const { overview } = useMemo(() => parseSummaryParts(item), [item])
   const rawSynopsis = entity?.synopsis || overview || entity?.summary || entity?.description || item?.summary || ''
   const synopsis = rawSynopsis && !/^saved as plain link$/i.test(String(rawSynopsis).trim()) ? rawSynopsis : ''
+
+  // Auto-hydrate unenriched synthetic movie items (e.g. from large roundups) on mount
+  useEffect(() => {
+    if (!item?.synthetic || !item?.title) return
+    const hasPoster = Boolean(item?.thumbnail_url || entity?.poster || entity?.cover || extra?.poster || extra?.cover)
+    if (hasPoster && synopsis && synopsis.length > 35) return
+    let cancelled = false
+    api.searchLibraryLookup('movie', item.title, 3)
+      .then((res) => {
+        const hits = res?.items || []
+        const chosen = hits.find((h) => !/(film series|franchise)/i.test(String(h?.id || ''))) || hits[0]
+        if (!chosen?.id || cancelled) return null
+        return api.lookupLibraryItem('movie', String(chosen.id))
+      })
+      .then((lookupRes) => {
+        if (cancelled || !lookupRes?.fields) return
+        const fMap = {}
+        for (const [k, v] of Object.entries(lookupRes.fields)) {
+          fMap[k] = (v && typeof v === 'object' && 'value' in v) ? v.value : v
+        }
+        const nextPoster = fMap.poster || fMap.cover || ''
+        const nextEntity = { ...entity, ...fMap }
+        const nextExtra = { ...extra, ...fMap }
+        patchItem({
+          thumbnail_url: nextPoster || item?.thumbnail_url || '',
+          summary: fMap.synopsis || item?.summary || '',
+          entity: nextEntity,
+          extra_data: nextExtra,
+        })
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [item?.synthetic, item?.checklistItemId, item?.title])
 
   const resources = useMemo(() => normalizeArray(item?.resources), [item?.resources])
   const entityActions = useMemo(() => normalizeArray(entity?.actions), [entity?.actions])
@@ -831,9 +865,17 @@ export default function PcMovieDetail({
               </button>
             </div>
             <div className="pc-card">
-              <p style={{ margin: 0, fontSize: 14, lineHeight: '22px', color: synopsis ? 'var(--pc-ink)' : 'var(--pc-mute)' }}>
-                {synopsis || 'No synopsis available yet.'}
-              </p>
+              {(enriching || isProcessing) && !synopsis ? (
+                <div data-testid="pc-movie-synopsis-skeleton" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div className="pc-shimmer" style={{ height: 13, width: '92%' }} />
+                  <div className="pc-shimmer" style={{ height: 13, width: '84%' }} />
+                  <div className="pc-shimmer" style={{ height: 13, width: '68%' }} />
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: 14, lineHeight: '22px', color: synopsis ? 'var(--pc-ink)' : 'var(--pc-mute)' }}>
+                  {synopsis || 'No synopsis available yet.'}
+                </p>
+              )}
             </div>
           </div>
 

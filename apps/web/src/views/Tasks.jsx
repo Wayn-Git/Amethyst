@@ -1588,6 +1588,13 @@ export default function Tasks() {
                   <Icon name={bucket.icon} size={15} />
                   <span>{bucket.label}</span>
                   {count != null && <span className="tasks-tab-badge">({count})</span>}
+                  {isActive && (
+                    <motion.div
+                      layoutId="tasksActiveTab"
+                      className="tasks-tab-indicator"
+                      transition={{ type: 'spring', stiffness: 500, damping: 35 }}
+                    />
+                  )}
                 </HouseButton>
               )
             })}
@@ -1609,6 +1616,13 @@ export default function Tasks() {
                   <Icon name="folder" size={15} className="tasks-list-tab-icon" />
                   <span>{l.name}</span>
                   {l.open != null && <span className="tasks-tab-badge">({l.open})</span>}
+                  {isActive && (
+                    <motion.div
+                      layoutId="tasksActiveTab"
+                      className="tasks-tab-indicator"
+                      transition={{ type: 'spring', stiffness: 500, damping: 35 }}
+                    />
+                  )}
                 </HouseButton>
               )
             })}

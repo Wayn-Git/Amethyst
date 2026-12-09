@@ -611,9 +611,9 @@ body {
   font-weight: 400;
   font-feature-settings: 'calt' on, 'liga' on;
   font-variant-ligatures: contextual common-ligatures;
-  -webkit-font-smoothing: auto;
-  -moz-osx-font-smoothing: auto;
-  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   color-scheme: light dark;
 }
 
@@ -13893,9 +13893,9 @@ a.text-reveal-wrap {
   position: relative;
   z-index: 20;
   user-select: none;
-  -webkit-font-smoothing: auto;
-  -moz-osx-font-smoothing: auto;
-  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   transition: margin-left 0.28s cubic-bezier(0.2, 0, 0, 1), opacity 0.2s ease, border-color 0.2s ease;
   overflow: hidden;
   box-sizing: border-box;
@@ -20725,9 +20725,9 @@ a.text-reveal-wrap {
   background: var(--canvas-deep);
   color: var(--text);
   font-family: var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif) !important;
-  -webkit-font-smoothing: auto;
-  -moz-osx-font-smoothing: auto;
-  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   transition: background 0.25s ease;
 }
 
@@ -24777,9 +24777,9 @@ body {
   font-weight: 400;
   font-feature-settings: 'calt' on, 'liga' on;
   font-variant-ligatures: contextual common-ligatures;
-  -webkit-font-smoothing: auto;
-  -moz-osx-font-smoothing: auto;
-  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   color-scheme: light dark;
 }
 
@@ -38335,9 +38335,9 @@ a.text-reveal-wrap {
   position: relative;
   z-index: 20;
   user-select: none;
-  -webkit-font-smoothing: auto;
-  -moz-osx-font-smoothing: auto;
-  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   transition: margin-left 0.28s cubic-bezier(0.2, 0, 0, 1), opacity 0.2s ease, border-color 0.2s ease;
   overflow: hidden;
   box-sizing: border-box;
@@ -44557,9 +44557,9 @@ a.text-reveal-wrap {
   background: var(--canvas-deep);
   color: var(--text);
   font-family: var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif) !important;
-  -webkit-font-smoothing: auto;
-  -moz-osx-font-smoothing: auto;
-  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   transition: background 0.25s ease;
 }
 
