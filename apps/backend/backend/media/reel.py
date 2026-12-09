@@ -476,13 +476,23 @@ def _fetch_embed_fallback(url: str, dest: Path | None = None) -> Reel:
             author = m_owner.group(1).strip()
 
     thumb = ""
-    m_thumb = re.search(r'"display_url":\s*"([^"]+)"', content)
-    if m_thumb:
-        thumb = m_thumb.group(1).replace(r"\u0026", "&").replace(r"\/", "/")
+    slide_urls: list[str] = []
+    seen_slides: set[str] = set()
+    for m_s in re.finditer(r'"display_url":\s*"([^"]+)"', content):
+        s_url = m_s.group(1).replace(r"\u0026", "&").replace(r"\/", "/")
+        if s_url.startswith("http") and s_url not in seen_slides:
+            seen_slides.add(s_url)
+            slide_urls.append(s_url)
+    if slide_urls:
+        thumb = slide_urls[0]
     else:
-        m_img = re.search(r'<img [^>]*class="EmbeddedMediaImage"[^>]*src="([^"]+)"', content)
-        if m_img:
-            thumb = html.unescape(m_img.group(1))
+        for m_img in re.finditer(r'<img [^>]*class="EmbeddedMediaImage"[^>]*src="([^"]+)"', content):
+            s_url = html.unescape(m_img.group(1))
+            if s_url.startswith("http") and s_url not in seen_slides:
+                seen_slides.add(s_url)
+                slide_urls.append(s_url)
+        if slide_urls:
+            thumb = slide_urls[0]
 
     video_url = ""
     m_video = re.search(r'"video_url":\s*"([^"]+)"', content)
@@ -516,6 +526,7 @@ def _fetch_embed_fallback(url: str, dest: Path | None = None) -> Reel:
         duration=None,
         thumbnail_url=thumb or None,
         video_path=None,
+        slide_urls=slide_urls,
         direct_video_url=video_url or None,
         hashtags=re.findall(r"#(\w+)", clean_caption),
     )

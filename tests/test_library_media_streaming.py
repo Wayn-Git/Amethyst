@@ -19,8 +19,8 @@ def test_library_media_streams_post_with_video(db, tmp_path, monkeypatch):
     # Place a dummy video file on disk at candidate media_path
     video_file = media_path(item_id, ".mp4")
     video_file.parent.mkdir(parents=True, exist_ok=True)
-    # Write at least 1500 bytes so it passes size check (> 1000)
-    video_file.write_bytes(b"\x00" * 2048)
+    # Write a valid ISO BMFF MP4 box header (>= 2048 bytes) so is_valid_media_file passes
+    video_file.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isom" + b"\x00" * 4096)
 
     client = TestClient(app)
     response = client.get(f"/api/library/{item_id}/media")

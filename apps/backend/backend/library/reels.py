@@ -402,20 +402,60 @@ class ReelCapture:
             if duration is not None:
                 self.library.store.update(item_id, duration_seconds=int(duration))
 
-        if reel.video_path and Path(reel.video_path).is_file():
+        video_source: Path | None = (
+            Path(reel.video_path) if reel.video_path and Path(reel.video_path).is_file() else None
+        )
+        ephemeral_video: Path | None = None
+        ephemeral_dir: Path | None = None
+        if video_source is None and reel.direct_video_url and self._download is not None:
+            try:
+                base_dir = scratch or Path(tempfile.mkdtemp(prefix="amethyst-vprobe-"))
+                if scratch is None:
+                    ephemeral_dir = base_dir
+                ephemeral_video = base_dir / "probe_video.mp4"
+                await self._download(
+                    reel.direct_video_url,
+                    ephemeral_video,
+                    max_bytes=35 * 1024 * 1024,
+                    timeout=45.0,
+                )
+                if ephemeral_video.is_file() and ephemeral_video.stat().st_size > 1024:
+                    video_source = ephemeral_video
+            except Exception as exc:
+                log.debug("ephemeral video frame download skipped for item %s: %s", item_id, exc)
+
+        if video_source is not None and video_source.is_file():
             frames_dir = (scratch or Path(tempfile.mkdtemp(prefix="amethyst-frames-"))) / "frames"
             try:
                 from backend.media.vision import extract_frames
                 from backend.runtime.vision import extract_visual_text
 
-                frame_count = 4 if (duration and duration < 15) else 8
-                frames = await extract_frames(Path(reel.video_path), frames_dir, count=frame_count)
+                frame_count = 8 if (duration and duration < 15) else 12
+                frames = await extract_frames(video_source, frames_dir, count=frame_count)
                 if frames:
-                    visual_text = await extract_visual_text([f.read_bytes() for f in frames])
+                    frame_prompt = (
+                        "Read EVERY frame carefully in order. Extract ALL visible on-screen text, titles, headings, "
+                        "numbered items (e.g. 1 through 20), laws, tips, UI/animation libraries, tools, websites, "
+                        "and URLs/domains shown across EVERY frame (never summarize only a subset). "
+                        "ALWAYS respond in English unless the on-screen text is clearly in another language."
+                    )
+                    visual_text = await extract_visual_text(
+                        [f.read_bytes() for f in frames],
+                        prompt=frame_prompt,
+                    )
             except Exception as exc:
                 log.debug("video frame visual extraction failed for item %s: %s", item_id, exc)
             finally:
                 shutil.rmtree(frames_dir, ignore_errors=True)
+                if ephemeral_video is not None:
+                    ephemeral_video.unlink(missing_ok=True)
+                if ephemeral_dir is not None:
+                    shutil.rmtree(ephemeral_dir, ignore_errors=True)
+        elif ephemeral_video is not None or ephemeral_dir is not None:
+            if ephemeral_video is not None:
+                ephemeral_video.unlink(missing_ok=True)
+            if ephemeral_dir is not None:
+                shutil.rmtree(ephemeral_dir, ignore_errors=True)
 
         music_note = ""
         if detected_music:
@@ -571,7 +611,15 @@ class ReelCapture:
             return ""
 
         try:
-            visual_text = await extract_visual_text(slide_images)
+            slide_prompt = (
+                f"You are analyzing a {len(slide_images)}-slide carousel post. "
+                "Go through EVERY slide from Slide 1 to Slide "
+                f"{len(slide_images)} in order. For each slide, transcribe all readable text, headings, "
+                "list items, creator handles, named mods/tools/products/movies/games/books/recipes, URLs, "
+                "and briefly describe what is shown visually. Format clearly as `Slide 1: ...`, `Slide 2: ...`, etc. "
+                "Do not skip slides or collapse them into one sentence."
+            )
+            visual_text = await extract_visual_text(slide_images, prompt=slide_prompt)
             if visual_text:
                 effective_caption = reel.caption if reel.has_text else (fallback_caption or "").strip()
                 has_caption = bool(effective_caption)
@@ -579,7 +627,7 @@ class ReelCapture:
                 new_text = (
                     f"## Caption\n\n{effective_caption}\n\n## Slide Analysis\n\n{visual_text}"
                     if has_caption
-                    else visual_text
+                    else f"## Slide Analysis\n\n{visual_text}"
                 )
                 await self.library.replace_text(item_id, new_text, text_source=source)
         except Exception as exc:

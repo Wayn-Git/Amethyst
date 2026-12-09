@@ -9389,7 +9389,7 @@ async def list_library(
     from backend.library.service import LibraryService, as_dict
 
     service = LibraryService()
-    limit = max(1, min(limit, 500))
+    limit = max(1, min(limit, 2000))
     resolved_kind = kind or types or ""
     resolved_tag = tag or tags_filter or ""
     kinds = {value.strip() for value in resolved_kind.split(",") if value.strip()}
@@ -9520,14 +9520,18 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
     # Selection notes/highlights/quotes embed their source URL in Markdown body
     # ("Source: [title](url)") and must stay manual notes rather than URL captures.
     from backend.media.reel import is_reel_url
-    is_note_with_body = (
-        not body.url
-        and bool((body.text or "").strip())
+    has_substantive_note_body = (
+        bool((body.text or "").strip())
+        and not re.fullmatch(r"https?://\S+", str(body.text).strip())
         and (
             normalized_kind == "note"
-            or (isinstance(body.extra_data, dict) and bool(body.extra_data.get("capture_mode")))
+            or (isinstance(body.extra_data, dict) and body.extra_data.get("capture_mode") in ("quote", "selection", "note"))
         )
-        and not re.fullmatch(r"https?://\S+", str(body.text).strip())
+    )
+    is_note_with_body = has_substantive_note_body and (
+        not body.url
+        or normalized_kind == "note"
+        or (isinstance(body.extra_data, dict) and body.extra_data.get("capture_mode") in ("quote", "selection", "note"))
     )
     if not body.url and not is_note_with_body:
         for cand in (body.title, body.text):
@@ -9575,8 +9579,22 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         if parsed:
             body.checklist = parsed
     try:
-        # When a URL is present, ALWAYS run URL capture/skeleton pipeline
-        if body.url and body.url.strip():
+        # Notes/quotes with substantive body text keep their captured text & source URL instead of scraping login walls.
+        if is_note_with_body and body.text and body.text.strip():
+            text_content = body.text.strip()
+            captured = await service.log_manual(
+                title=body.title or text_content.splitlines()[0][:120] or "Note",
+                kind=normalized_kind or "note",
+                category=body.category,
+                text=text_content,
+                url=(body.url or "").strip() or None,
+                author=body.author,
+                notes=body.notes,
+                consumed_on=body.consumed_on,
+                rating=body.rating,
+            )
+        # When a URL is present without a manual quote/note body, run URL capture/skeleton pipeline
+        elif body.url and body.url.strip():
             notes_val = body.notes or (body.text.strip() if body.text and body.text.strip() != body.url.strip() else None)
             if body.fast:
                 captured = await service.stage_skeleton(
@@ -10312,7 +10330,7 @@ def _get_library_keys_status() -> dict[str, Any]:
     model_name = (
         (getattr(google_cfg, "default_model", None) if google_cfg else None)
         or (google_preset.default_model if google_preset else None)
-        or "gemini-3.5-flash-lite"
+        or "gemini-3.5-flash"
     )
 
     return {
@@ -10586,8 +10604,11 @@ async def library_thumbnail(item_id: int, size: str = "card", full: bool = False
         if not path or not path.is_file() or opt_cand.stat().st_mtime >= path.stat().st_mtime:
             return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
 
-    # If missing or not yet downloaded, try on-demand fetch once with a short timeout
-    if not path and not any(d in (row.get("url") or "") for d in ("drive.google.com", "127.0.0.1", "localhost")):
+    # If missing or not yet downloaded, try on-demand fetch once with a short timeout (skip auth-walled sites)
+    _url_low = (row.get("url") or "").lower()
+    _note_low = (row.get("capture_note") or "").lower()
+    _skip_fetch = any(d in _url_low for d in ("drive.google.com", "127.0.0.1", "localhost", "linkedin.com", "claude.ai")) or ("login" in _note_low or "auth" in _note_low)
+    if not path and not _skip_fetch:
         service = LibraryService(store)
         try:
             fetched = await asyncio.wait_for(service.fetch_thumbnail_for_item(item_id), timeout=4.0)
@@ -10698,13 +10719,13 @@ async def library_slide(item_id: int, index: int) -> FileResponse:
 
 
 @app.api_route("/api/library/{item_id}/media", methods=["GET", "HEAD"])
-async def library_media(item_id: int) -> FileResponse:
-    """Stream raw media content from local disk, cache, or Google Drive, downloading on-demand if needed."""
+async def library_media(item_id: int, request: Request):
+    """Stream raw media from local disk/cache, live CDN range proxy, or last-resort fallback."""
     import mimetypes
     from pathlib import Path
 
     from backend.library.store import LibraryStore
-    from backend.library.storage.accessor import FileContentAccessor
+    from backend.library.storage.accessor import FileContentAccessor, is_valid_media_file
 
     with get_connection() as conn:
         row = LibraryStore(conn).get(item_id)
@@ -10716,13 +10737,58 @@ async def library_media(item_id: int) -> FileResponse:
     # 1. Resolve from stored source (local disk, media_dir, cache, or Google Drive cloud)
     accessor = FileContentAccessor()
     stored_path = await accessor.get_media_path(item_id)
-    if stored_path and stored_path.is_file() and stored_path.stat().st_size > 1000:
+    if stored_path and is_valid_media_file(stored_path):
         mime_type, _ = mimetypes.guess_type(str(stored_path))
         return FileResponse(stored_path, media_type=mime_type or "video/mp4")
 
     # 2. On-demand download for videos / reels (Instagram, TikTok, Twitter/X, Reddit, etc.)
     from backend.library.store import media_path, media_dir
     from backend.library.storage.sync import trigger_auto_sync
+
+    # Skip yt-dlp on pure Instagram /p/ photo carousels (zero video streams)
+    url = row.get("url")
+    url_lower = (url or "").lower()
+    has_slide_only = False
+    has_video_res = False
+    if row.get("resources"):
+        try:
+            import json as _json
+            _res_arr = _json.loads(row["resources"])
+            if isinstance(_res_arr, list):
+                has_video_res = any(
+                    isinstance(r, dict) and r.get("type") in ("video", "mp4")
+                    for r in _res_arr
+                )
+                has_slides = any(
+                    isinstance(r, dict) and r.get("type") in ("slide", "image", "photo")
+                    for r in _res_arr
+                )
+                has_slide_only = bool(has_slides and not has_video_res and "instagram.com/p/" in url_lower)
+        except Exception:
+            pass
+    if has_slide_only:
+        raise HTTPException(404, "carousel post has photo slides only")
+
+    # 1.5 Zero-download live HTTP Range proxy for uncached social reels / videos
+    if url and url.startswith(("http://", "https://")) and any(
+        d in url_lower for d in ("instagram.com", "instagr.am", "tiktok.com", "twitter.com", "x.com", "threads.net", "threads.com", "reddit.com", "redd.it")
+    ):
+        from backend.media.stream import (
+            invalidate_live_video_cache,
+            resolve_live_video_url,
+            stream_remote_video,
+        )
+        range_hdr = request.headers.get("range")
+        live_url = await resolve_live_video_url(url)
+        if live_url:
+            stream_resp = await stream_remote_video(live_url, range_hdr, method=request.method)
+            if stream_resp is None:
+                invalidate_live_video_cache(url)
+                live_url = await resolve_live_video_url(url, force_refresh=True)
+                if live_url:
+                    stream_resp = await stream_remote_video(live_url, range_hdr, method=request.method)
+            if stream_resp is not None:
+                return stream_resp
 
     # Check if a direct video URL exists in resources
     if row.get("resources"):
@@ -10736,23 +10802,25 @@ async def library_media(item_id: int) -> FileResponse:
                     is_vid = r.get("type") in ("video", "mp4") or (".mp4" in v_url or ".webm" in v_url or ".mov" in v_url)
                     if is_vid and v_url.startswith("http"):
                         target = media_path(item_id, ".mp4")
-                        if not target.is_file() or target.stat().st_size < 1000:
+                        if not is_valid_media_file(target):
                             v_headers = {}
                             if any(h in v_url for h in ("cdninstagram.com", "fbcdn.net", "instagram.com")):
                                 v_headers["Referer"] = "https://www.instagram.com/"
                                 v_headers["Origin"] = "https://www.instagram.com"
-                            with httpx.Client(timeout=45.0, follow_redirects=True) as client:
-                                resp = client.get(v_url, headers=v_headers)
-                                if resp.status_code == 200 and len(resp.content) > 1000:
+                            async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+                                resp = await client.get(v_url, headers=v_headers)
+                                if resp.status_code == 200 and len(resp.content) > 2048:
                                     target.parent.mkdir(parents=True, exist_ok=True)
                                     target.write_bytes(resp.content)
-                        if target.is_file() and target.stat().st_size > 1000:
+                        if is_valid_media_file(target):
                             with get_connection() as conn:
                                 conn.execute("UPDATE library_items SET media_path = ? WHERE id = ?", (str(target), item_id))
                                 conn.commit()
                             trigger_auto_sync(item_id)
                             mime_type, _ = mimetypes.guess_type(str(target))
                             return FileResponse(target, media_type=mime_type or "video/mp4")
+                        elif target.is_file():
+                            target.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -10792,15 +10860,23 @@ async def library_media(item_id: int) -> FileResponse:
             }
             if settings.cookies_from_browser:
                 ydl_opts["cookiesfrombrowser"] = (settings.cookies_from_browser,)
-            try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.download([url])
-            except Exception:
-                # Retry anonymously without browser cookies if browser locked
-                if "cookiesfrombrowser" in ydl_opts:
-                    ydl_opts.pop("cookiesfrombrowser", None)
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        ydl.download([url])
+            def _dl_with_ydl():
+                browsers_to_try = [settings.cookies_from_browser] if settings.cookies_from_browser else [None, "chromium", "chrome", "brave", "firefox"]
+                for browser in browsers_to_try:
+                    attempt_opts = dict(ydl_opts)
+                    if browser:
+                        attempt_opts["cookiesfrombrowser"] = (browser,)
+                    else:
+                        attempt_opts.pop("cookiesfrombrowser", None)
+                    try:
+                        with yt_dlp.YoutubeDL(attempt_opts) as ydl:
+                            ydl.download([url])
+                        if any(p.is_file() and p.stat().st_size > 1000 and not p.name.endswith("-thumb.jpg") for p in m_dir.glob(f"{item_id:06d}.*")):
+                            return
+                    except Exception:
+                        continue
+
+            await asyncio.to_thread(_dl_with_ydl)
             for cand in m_dir.glob(f"{item_id:06d}.*"):
                 if cand.is_file() and cand.stat().st_size > 1000 and not cand.name.endswith("-thumb.jpg"):
                     if cand.name.endswith(".mp4.mp4"):
@@ -10816,6 +10892,45 @@ async def library_media(item_id: int) -> FileResponse:
                     return FileResponse(cand, media_type=mime_type or "video/mp4")
         except Exception:
             pass
+
+        # Last-resort Instagram captioned embed fallback for direct_video_url & missing thumbnail
+        if "instagram." in url_lower or "instagr.am" in url_lower:
+            try:
+                import httpx
+                from backend.media.reel import _fetch_embed_fallback
+                from backend.library.store import thumbnail_path as _thumb_path
+                embed_reel = await asyncio.to_thread(_fetch_embed_fallback, url, None)
+                if embed_reel.thumbnail_url and not row.get("thumbnail_path"):
+                    t_target = _thumb_path(item_id)
+                    if not t_target.is_file() or t_target.stat().st_size < 500:
+                        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+                            tr = await client.get(embed_reel.thumbnail_url)
+                            if tr.status_code == 200 and len(tr.content) > 500:
+                                t_target.parent.mkdir(parents=True, exist_ok=True)
+                                t_target.write_bytes(tr.content)
+                                with get_connection() as conn:
+                                    conn.execute("UPDATE library_items SET thumbnail_path = ? WHERE id = ?", (str(t_target), item_id))
+                                    conn.commit()
+                if embed_reel.direct_video_url:
+                    target = media_path(item_id, ".mp4")
+                    async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+                        vr = await client.get(
+                            embed_reel.direct_video_url,
+                            headers={"Referer": "https://www.instagram.com/", "Origin": "https://www.instagram.com"},
+                        )
+                        if vr.status_code == 200 and len(vr.content) > 2048:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(vr.content)
+                    if is_valid_media_file(target):
+                        with get_connection() as conn:
+                            conn.execute("UPDATE library_items SET media_path = ? WHERE id = ?", (str(target), item_id))
+                            conn.commit()
+                        trigger_auto_sync(item_id)
+                        return FileResponse(target, media_type="video/mp4")
+                    elif target.is_file():
+                        target.unlink(missing_ok=True)
+            except Exception:
+                pass
 
     raise HTTPException(404, "there is no media for that item")
 

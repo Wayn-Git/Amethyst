@@ -30,7 +30,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import httpx
 
@@ -91,9 +91,69 @@ _SCRIPTS = re.compile(
 _CHROME = re.compile(r"<(nav|header|footer|aside|form)[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
 _BLOCK_END = re.compile(r"</(p|div|section|article|li|h[1-6]|tr|blockquote)>", re.IGNORECASE)
 _BR = re.compile(r"<br\s*/?>", re.IGNORECASE)
-_TAGS = re.compile(r"<[^>]+>")
+_TAGS = re.compile(r'<(?:[^>"\']+|"[^"\r\n]*"|\'[^\'\r\n]*\')+>|[^>]*>')
+_DANGLING_TAG_ATTR = re.compile(r'(?:^|\n)[^\n]{0,120}(?:\[&>svg\]|data-layout-|supports-\[height:1cap\])[^\n]*', re.IGNORECASE)
 _COMMENTS = re.compile(r"<!--.*?-->", re.DOTALL)
 _BLANK_RUN = re.compile(r"\n{3,}")
+
+_AUTHWALL_MARKERS = (
+    "agree & join linkedin",
+    "new to linkedin? join now",
+    "linkedin password (6+ characters)",
+    "security verification continue with google",
+    "sign in to view more",
+    "just a moment...\nenable javascript and cookies",
+    "verify you are human",
+    "anthropic pbc | 사업자등록번호",
+    "continue with google\ncontinue with email\nclaude",
+)
+
+
+def is_authwall_text(text: str, url: str = "") -> str | None:
+    """Return a short reason string when scraped text is an auth/bot wall, else None."""
+    low = (text or "").lower()
+    if not low.strip():
+        return None
+    for marker in _AUTHWALL_MARKERS:
+        if marker in low:
+            return marker
+    host = (urlparse(url).hostname or "").lower() if url else ""
+    if "linkedin.com" in host and ("skip to main content" in low or "user agreement" in low and "cookie policy" in low):
+        return "linkedin_authwall"
+    return None
+
+
+def linkedin_slug_title(url: str) -> str | None:
+    """Derive a clean readable name or title from a LinkedIn URL slug."""
+    parsed = urlparse(url or "")
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) >= 2 and parts[0] in ("in", "company", "school", "showcase"):
+        slug = unquote(parts[1])
+        slug = re.sub(r"-[0-9a-f]{6,}$", "", slug)
+        slug = re.sub(r"-\d{5,}$", "", slug)
+        words = [w.capitalize() if w.islower() else w for w in slug.split("-") if w]
+        if words:
+            return " ".join(words)
+    return None
+
+
+def is_generic_brand_icon(image_url: str | None) -> bool:
+    """True when an image URL is only a small generic site icon/favicon rather than content media."""
+    low = (image_url or "").lower()
+    if not low:
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "google.com/s2/favicons",
+            "favicon.ico",
+            "favicon-",
+            "/favicons/",
+            "static.licdn.com/aero-v1/sc/h/",
+            "static.licdn.com/scds/",
+            "apple-touch-icon",
+        )
+    )
 
 
 def reduce_html(page: str) -> str:
@@ -107,6 +167,7 @@ def reduce_html(page: str) -> str:
     text = _BR.sub("\n", text)
     text = _TAGS.sub("", text)
     text = html.unescape(text)
+    text = _DANGLING_TAG_ATTR.sub("", text)
     lines = [line.strip() for line in text.splitlines()]
     return _BLANK_RUN.sub("\n\n", "\n".join(line for line in lines if line))
 
@@ -542,6 +603,8 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
     m_id = re.search(r"/(?:status|statuses)/(\d+)", url)
     tweet_id = m_id.group(1) if m_id else None
 
+    syndication_fallback: dict[str, Any] | None = None
+
     # Attempt 1: Twitter Syndication API (gives text, user, full attachments, high-res photos)
     if tweet_id:
         token = _tweet_token(tweet_id)
@@ -551,7 +614,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                 resp = await client.get(syndication_url, headers=DEFAULT_HEADERS)
             if resp.status_code == 200:
                 data = resp.json()
-                if data and isinstance(data, dict):
+                if data and isinstance(data, dict) and data.get("text"):
                     user = data.get("user") or {}
                     name = user.get("name") or ""
                     screen_name = user.get("screen_name") or ""
@@ -568,7 +631,27 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                         m.get("media_url_https") for m in data.get("mediaDetails", [])
                         if isinstance(m, dict) and m.get("media_url_https")
                     ]
-                    all_media = list(dict.fromkeys(photos + media))
+                    card_imgs = []
+                    card_obj = data.get("card") if isinstance(data.get("card"), dict) else {}
+                    bv = card_obj.get("binding_values") if isinstance(card_obj.get("binding_values"), dict) else {}
+                    for ck in (
+                        "photo_image_full_size_original",
+                        "photo_image_full_size_large",
+                        "summary_photo_image_original",
+                        "summary_photo_image_large",
+                        "player_image_large",
+                        "thumbnail_image_large",
+                    ):
+                        iv = (bv.get(ck) or {}).get("image_value") or {}
+                        if iv.get("url"):
+                            card_imgs.append(iv["url"])
+                            break
+                    article_img = (
+                        ((data.get("article") or {}).get("cover_media") or {}).get("media_info") or {}
+                    ).get("original_img_url")
+                    if article_img:
+                        card_imgs.append(article_img)
+                    all_media = list(dict.fromkeys(photos + media + card_imgs))
                     avatar = user.get("profile_image_url_https") or (f"https://unavatar.io/x/{screen_name}" if screen_name else None)
                     thumb = all_media[0] if all_media else None
                     title = f"@{screen_name}: {text.splitlines()[0][:80]}" if screen_name and text else (text[:80] or f"Post by @{screen_name or 'author'}")
@@ -589,7 +672,7 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                                         break
                             if video_url:
                                 break
-                    return {
+                    syndication_fallback = {
                         "title": title,
                         "author": author,
                         "site": "x.com",
@@ -600,23 +683,32 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                         "slide_urls": all_media if len(all_media) > 1 else [],
                         "external_links": external_links,
                     }
+                    # If syndication already found media or video and there is no article shell, return fast.
+                    if (all_media or video_url) and not data.get("article"):
+                        return syndication_fallback
         except Exception as exc:
             log.debug("Twitter syndication fetch failed for %s: %s", url, exc)
 
-    # Attempt 2: fxtwitter / fixupx public API
+    # Attempt 2: fxtwitter / fixupx public API (note: Chrome UA returns 403; use clean API User-Agent)
+    fx_headers = {"User-Agent": "Amethyst/1.0 (+https://amethyst.local)", "Accept": "application/json"}
     if tweet_id:
         try:
             async with httpx.AsyncClient(timeout=min(timeout, 8.0), follow_redirects=True) as client:
-                fx_resp = await client.get(f"https://api.fxtwitter.com/status/{tweet_id}", headers=DEFAULT_HEADERS)
+                fx_resp = await client.get(f"https://api.fxtwitter.com/status/{tweet_id}", headers=fx_headers)
             if fx_resp.status_code == 200:
                 fx_json = fx_resp.json()
                 tweet = fx_json.get("tweet") or {}
-                if tweet and tweet.get("text"):
+                article_obj = tweet.get("article") or {}
+                raw_text = (tweet.get("text") or "").strip()
+                article_title = (article_obj.get("title") or "").strip()
+                article_preview = (article_obj.get("preview_text") or "").strip()
+                if not raw_text and article_title:
+                    raw_text = f"{article_title}\n\n{article_preview}".strip()
+                if tweet and raw_text:
                     author_obj = tweet.get("author") or {}
                     name = author_obj.get("name") or ""
                     screen_name = author_obj.get("screen_name") or ""
                     author = f"{name} (@{screen_name})" if (name and screen_name) else (screen_name or name or None)
-                    raw_text = (tweet.get("text") or "").strip()
                     text, external_links = _expand_x_entities(
                         raw_text,
                         _fx_entities(tweet),
@@ -626,10 +718,24 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                     media = tweet.get("media") or {}
                     photos = [p.get("url") for p in media.get("photos", []) if isinstance(p, dict) and p.get("url")]
                     videos = [v.get("url") for v in media.get("videos", []) if isinstance(v, dict) and v.get("url")]
-                    all_media = list(dict.fromkeys(photos + videos))
+                    article_cover = (
+                        ((article_obj.get("cover_media") or {}).get("media_info") or {}).get("original_img_url")
+                    )
+                    all_media = list(dict.fromkeys(([article_cover] if article_cover else []) + photos + videos))
+                    if not all_media and isinstance(tweet.get("card"), dict):
+                        bv = tweet["card"].get("binding_values") or {}
+                        for ck in ("photo_image_full_size_large", "summary_photo_image_large", "thumbnail_image_large"):
+                            iv = (bv.get(ck) or {}).get("image_value") or {}
+                            if iv.get("url"):
+                                all_media.append(iv["url"])
+                                break
                     avatar = author_obj.get("avatar_url") or (f"https://unavatar.io/x/{screen_name}" if screen_name else None)
                     thumb = all_media[0] if all_media else None
-                    title = f"@{screen_name}: {text.splitlines()[0][:80]}" if screen_name and text else (text[:80] or f"Post by @{screen_name or 'author'}")
+                    title = (
+                        article_title[:100]
+                        if article_title
+                        else (f"@{screen_name}: {text.splitlines()[0][:80]}" if screen_name and text else (text[:80] or f"Post by @{screen_name or 'author'}"))
+                    )
                     return {
                         "title": title,
                         "author": author,
@@ -644,11 +750,14 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
         except Exception as exc:
             log.debug("fxtwitter API fetch failed for %s: %s", url, exc)
 
+    if syndication_fallback:
+        return syndication_fallback
+
     # Attempt 3: vxTwitter public API
     if tweet_id:
         try:
             async with httpx.AsyncClient(timeout=min(timeout, 8.0), follow_redirects=True) as client:
-                vx_resp = await client.get(f"https://api.vxtwitter.com/Twitter/status/{tweet_id}", headers=DEFAULT_HEADERS)
+                vx_resp = await client.get(f"https://api.vxtwitter.com/Twitter/status/{tweet_id}", headers=fx_headers)
             if vx_resp.status_code == 200:
                 data = vx_resp.json()
                 if data and isinstance(data, dict) and data.get("text"):
@@ -916,7 +1025,80 @@ async def reddit_post(url: str, *, timeout: float = 10.0) -> dict[str, Any] | No
     except Exception as exc:
         log.debug("Reddit JSON fetch failed for %s: %s", url, exc)
 
-    # 2. Second attempt: Reddit Atom RSS feed (<api_base>.rss)
+    # 2. Second attempt: PullPush Reddit archive API (bypasses Reddit IP 403/429 blocks)
+    m_post_id = re.search(r"/comments/([a-z0-9]+)", clean_url, re.IGNORECASE)
+    if m_post_id:
+        post_id = m_post_id.group(1)
+        try:
+            async with httpx.AsyncClient(timeout=min(timeout, 8.0), follow_redirects=True) as client:
+                pp_resp = await client.get(
+                    f"https://api.pullpush.io/reddit/search/submission/?ids={post_id}",
+                    headers={"User-Agent": "Amethyst/1.0", "Accept": "application/json"},
+                )
+            if pp_resp.status_code == 200:
+                pp_rows = (pp_resp.json() or {}).get("data") or []
+                post = pp_rows[0] if pp_rows and isinstance(pp_rows[0], dict) else None
+                if post and (post.get("title") or post.get("selftext")):
+                    title = html.unescape(post.get("title") or "Reddit Post").strip()
+                    author_name = post.get("author") or ""
+                    author = f"/u/{author_name}" if author_name and author_name != "[deleted]" else None
+                    sub = post.get("subreddit") or ""
+                    selftext = html.unescape(post.get("selftext") or "").strip()
+                    dest_url = post.get("url") or ""
+                    has_external_dest = bool(
+                        dest_url
+                        and "reddit.com" not in dest_url
+                        and not any(h in dest_url for h in ("i.redd.it", "v.redd.it", "preview.redd.it"))
+                    )
+                    external_links = [{"url": dest_url, "title": dest_url}] if has_external_dest else []
+                    slide_urls = []
+                    media_meta = post.get("media_metadata") or {}
+                    gallery_items = (post.get("gallery_data") or {}).get("items") or []
+                    if media_meta and gallery_items:
+                        for item in gallery_items:
+                            mid = item.get("media_id")
+                            entry = media_meta.get(mid) or {}
+                            raw_u = (entry.get("s") or {}).get("u") or ""
+                            if raw_u:
+                                slide_urls.append(html.unescape(raw_u))
+                    thumb = None
+                    if slide_urls:
+                        thumb = slide_urls[0]
+                    elif dest_url and any(dest_url.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif")):
+                        thumb = dest_url
+                    elif post.get("preview") and post["preview"].get("images"):
+                        src_url = (post["preview"]["images"][0].get("source") or {}).get("url")
+                        if src_url:
+                            thumb = html.unescape(src_url)
+                    elif str(post.get("thumbnail") or "").startswith("http"):
+                        thumb = post["thumbnail"]
+                    video_url = None
+                    if post.get("is_video") and isinstance(post.get("media"), dict):
+                        rv = post["media"].get("reddit_video") or {}
+                        video_url = rv.get("fallback_url") or rv.get("hls_url")
+                    body_parts = []
+                    if sub:
+                        body_parts.append(f"Subreddit: r/{sub}")
+                    if selftext:
+                        body_parts.append(selftext)
+                    if has_external_dest and (not selftext or dest_url not in selftext):
+                        body_parts.append(f"Link: {dest_url}")
+                    text = "\n\n".join(body_parts) or title
+                    return {
+                        "title": title,
+                        "author": author,
+                        "site": "reddit.com",
+                        "text": text,
+                        "thumbnail_url": thumb,
+                        "video_url": video_url,
+                        "slide_urls": slide_urls if len(slide_urls) > 1 else [],
+                        "subreddit": sub or None,
+                        "external_links": external_links,
+                    }
+        except Exception as exc:
+            log.debug("PullPush Reddit fetch failed for %s: %s", url, exc)
+
+    # 3. Third attempt: Reddit Atom RSS feed (<api_base>.rss)
     rss_url = api_base + ".rss"
     try:
         import xml.etree.ElementTree as ET
@@ -967,7 +1149,34 @@ async def reddit_post(url: str, *, timeout: float = 10.0) -> dict[str, Any] | No
     except Exception as exc:
         log.debug("Reddit RSS fetch failed for %s: %s", url, exc)
 
-    # 2. Second attempt: Reddit oEmbed
+    # 4. Fourth attempt: rxddit OpenGraph mirror (when Reddit .json/.rss are blocked with 403/429)
+    try:
+        rx_url = re.sub(r"^https?://(?:www\.|old\.|new\.)?reddit\.com", "https://rxddit.com", clean_url)
+        if rx_url != clean_url or "rxddit.com" in rx_url:
+            async with httpx.AsyncClient(timeout=min(timeout, 8.0), follow_redirects=True) as client:
+                rx_resp = await client.get(rx_url, headers={"User-Agent": "Amethyst/1.0"})
+            if rx_resp.status_code == 200 and "<meta" in rx_resp.text:
+                rx_meta = extract_metadata(rx_resp.text)
+                og_title = (rx_meta.get("title") or "").strip()
+                og_desc = (rx_meta.get("description") or "").strip()
+                og_img = (rx_meta.get("image") or "").strip() or None
+                m_sub = re.search(r"/r/([^/]+)", clean_url)
+                sub = m_sub.group(1) if m_sub else None
+                if og_title or og_desc:
+                    body = "\n\n".join(p for p in (f"Subreddit: r/{sub}" if sub else "", og_desc) if p)
+                    return {
+                        "title": og_title or "Reddit Post",
+                        "author": rx_meta.get("author"),
+                        "site": "reddit.com",
+                        "text": body or og_title,
+                        "thumbnail_url": og_img,
+                        "subreddit": sub,
+                        "external_links": [],
+                    }
+    except Exception as exc:
+        log.debug("rxddit OpenGraph fetch failed for %s: %s", url, exc)
+
+    # 5. Fifth attempt: Reddit oEmbed
     try:
         oembed_url = f"https://www.reddit.com/oembed?url={quote(clean_url, safe='')}"
         async with httpx.AsyncClient(timeout=min(timeout, 6.0), follow_redirects=True) as client:
