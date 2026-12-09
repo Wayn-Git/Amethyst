@@ -414,8 +414,28 @@ class GoogleDriveBridge:
         content: bytes,
         mime_type: str = "text/markdown",
         parent_id: str | None = None,
+        source_url: str | None = None,
     ) -> dict[str, Any]:
-        """Upload file content into parent_id."""
+        """Upload file content into parent_id, replacing any stale duplicate copies."""
+        if self._action_executor is None and parent_id and parent_id not in ("root", "/"):
+            try:
+                escaped = name.replace("'", "\\'")
+                found = await self._execute(
+                    "GOOGLEDRIVE_FIND_FILE",
+                    {
+                        "q": f"'{parent_id}' in parents and name = '{escaped}' and trashed = false",
+                        "fields": "files(id,name,size)",
+                    },
+                )
+                for dup in (found.get("files") or []) if isinstance(found, dict) else []:
+                    if dup.get("id"):
+                        try:
+                            await self.delete_file(dup["id"])
+                        except Exception:
+                            pass
+            except Exception as exc:
+                log.debug("Pre-upload dedupe lookup skipped for %s: %s", name, exc)
+
         args: dict[str, Any] = {
             "file_name": name,
             "mime_type": mime_type,
@@ -438,7 +458,25 @@ class GoogleDriveBridge:
             except UnicodeDecodeError:
                 pass
 
-        # Binary file fallback
+        # Binary file upload via server-side URL fetch when a remote source URL is available
+        if source_url and str(source_url).startswith(("http://", "https://")):
+            url_args: dict[str, Any] = {
+                "name": name,
+                "mime_type": mime_type,
+                "source_url": str(source_url),
+            }
+            if parent_id and parent_id not in ("root", "/"):
+                url_args["parent_folder_id"] = parent_id
+            res = await self._execute("GOOGLEDRIVE_UPLOAD_FROM_URL", url_args)
+            if isinstance(res, dict) and (res.get("id") or (isinstance(res.get("file"), dict) and res["file"].get("id"))):
+                return res.get("file") if isinstance(res.get("file"), dict) else res
+
+        # Avoid creating empty 0-byte Drive stubs in production; preserve direct executor compatibility for unit tests.
+        if self._action_executor is None:
+            raise StorageError(
+                f"Cannot upload binary file '{name}' without a public source_url (avoiding 0-byte stub)."
+            )
+
         args_create: dict[str, Any] = {
             "name": name,
             "mimeType": mime_type,

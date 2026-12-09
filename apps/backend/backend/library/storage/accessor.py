@@ -23,6 +23,25 @@ from backend.library.store import LibraryStore
 
 log = logging.getLogger(__name__)
 
+_TEXT_LIKE_PREFIXES = (b"---", b"# ", b"<!doctype", b"<html", b"<?xml", b"{", b"403 ", b"404 ", b"error")
+_MEDIA_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".m4v", ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus"}
+
+
+def is_valid_media_file(path: Path) -> bool:
+    """Reject empty/zeroed stubs, Markdown files, or HTML error pages saved under media extensions."""
+    try:
+        if not path.is_file() or path.stat().st_size < 512:
+            return False
+        head = path.read_bytes()[:64]
+        if not head or head.strip(b"\x00") == b"":
+            return False
+        low_head = head.lstrip().lower()
+        if any(low_head.startswith(p) for p in _TEXT_LIKE_PREFIXES):
+            return False
+        return path.suffix.lower() in _MEDIA_EXTS
+    except Exception:
+        return False
+
 
 class FileContentAccessor:
     """Manages file resolution and caching for Library items."""
@@ -119,27 +138,31 @@ class FileContentAccessor:
         media_path_str = row["media_path"]
         if media_path_str:
             p = Path(media_path_str).expanduser()
-            if p.is_file() and p.stat().st_size > 1000:
+            if is_valid_media_file(p):
                 return p
+            if p.is_file():
+                p.unlink(missing_ok=True)
+            store.update(item_id, media_path=None)
 
         # 2. Check standard media_dir for files matching item_id
         from backend.library.store import media_path
         for ext in (".mp4", ".webm", ".mov", ".mkv"):
             candidate = media_path(item_id, ext)
-            if candidate.is_file() and candidate.stat().st_size > 1000:
+            if is_valid_media_file(candidate):
                 store.update(item_id, media_path=str(candidate))
                 return candidate
+            if candidate.is_file():
+                candidate.unlink(missing_ok=True)
 
         # 3. Check cache directory
-        cache_pattern = [
-            f for f in self.cache_dir.glob(f"{item_id:06d}-media.*")
-            if f.is_file() and f.stat().st_size > 1000
-        ]
-        if cache_pattern:
-            return cache_pattern[0]
+        for cf in self.cache_dir.glob(f"{item_id:06d}-media.*"):
+            if is_valid_media_file(cf):
+                return cf
+            if cf.is_file():
+                cf.unlink(missing_ok=True)
 
-        # 4. Check storage_migration_manifest for existing local_path or external_id
-        m_row = None
+        # 4. Check storage_migration_manifest for explicit media entry only
+        # NOTE: Never fall back to library_items.external_id, which often points to the item's Markdown document.
         with get_connection() as conn:
             m_row = conn.execute(
                 "SELECT external_id, local_path, status FROM storage_migration_manifest WHERE item_id = ? AND file_type = 'media'",
@@ -148,15 +171,13 @@ class FileContentAccessor:
 
         if m_row and m_row["local_path"]:
             p = Path(m_row["local_path"]).expanduser()
-            if p.is_file() and p.stat().st_size > 1000:
+            if is_valid_media_file(p):
                 store.update(item_id, media_path=str(p))
                 return p
 
-        # 5. On-demand cloud download if external_id exists (in manifest or library_items)
+        # 5. On-demand cloud download ONLY when manifest confirms external_id belongs to a binary media file
         external_id = m_row["external_id"] if (m_row and m_row["external_id"]) else None
         provider_name = row["storage_provider"] or ("google_drive" if external_id else "local")
-        if not external_id and provider_name == "google_drive":
-            external_id = row["external_id"]
 
         if external_id and provider_name == "google_drive":
             try:
@@ -170,8 +191,10 @@ class FileContentAccessor:
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
                 target = self.cache_dir / f"{item_id:06d}-media{ext}"
                 target.write_bytes(content)
-                store.update(item_id, cached_locally=1, media_path=str(target))
-                return target
+                if is_valid_media_file(target):
+                    store.update(item_id, cached_locally=1, media_path=str(target))
+                    return target
+                target.unlink(missing_ok=True)
             except Exception as exc:
                 log.warning("Failed to fetch cloud media for item %s: %s", item_id, exc)
 

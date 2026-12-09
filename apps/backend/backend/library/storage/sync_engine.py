@@ -15,6 +15,7 @@ import logging
 import mimetypes
 from pathlib import Path
 import re
+import threading
 from typing import Any
 from urllib.parse import unquote
 
@@ -1156,15 +1157,13 @@ class LibrarySyncEngine:
                 "GOOGLEDRIVE_FIND_FILE",
                 {"q": f"'{root_folder_id}' in parents and name = 'library-catalog.json' and trashed = false"},
             )
-            file_id = None
             if isinstance(existing, dict) and existing.get("files"):
-                file_id = existing["files"][0]["id"]
-
-            if file_id:
-                try:
-                    await self.bridge.delete_file(file_id)
-                except Exception:
-                    pass
+                for old_f in existing["files"]:
+                    if old_f.get("id"):
+                        try:
+                            await self.bridge.delete_file(old_f["id"])
+                        except Exception:
+                            pass
             await self.bridge.upload_file(
                 name="library-catalog.json",
                 content=catalog_bytes,
@@ -1173,6 +1172,78 @@ class LibrarySyncEngine:
             )
         except Exception as exc:
             log.warning("Could not export library-catalog.json to Drive: %s", exc)
+
+    async def reconcile_drive_structure(self, root_folder_id: str) -> dict[str, int]:
+        """Prune duplicate filenames, deleted-item artifacts, 0-byte binary stubs, and orphan stubs."""
+        conn = get_connection()
+        active_rows = conn.execute(
+            "SELECT id, source_ref, text_path FROM library_items WHERE deleted_at IS NULL OR deleted_at = ''"
+        ).fetchall()
+        active_ids = {int(r["id"]) for r in active_rows}
+        active_stems: set[str] = set()
+        for r in active_rows:
+            if r["source_ref"]:
+                active_stems.add(str(r["source_ref"]).strip())
+            if r["text_path"]:
+                active_stems.add(Path(r["text_path"]).stem)
+
+        deleted_count = 0
+        kept_count = 0
+        hash_stub_re = re.compile(r"^[A-Za-z0-9_-]{6,12}-[A-Za-z0-9_-]{6,12}-[0-9a-f]{12,}\.md$")
+        id_prefix_re = re.compile(r"^0*(\d+)-")
+        to_delete: list[str] = []
+
+        root_entries = await self.bridge.list_files_in_folder(root_folder_id)
+        for folder in root_entries:
+            if folder.get("mimeType") != "application/vnd.google-apps.folder":
+                continue
+            fname = (folder.get("name") or "").lower()
+            if fname in ("inbox", "done", "summaries"):
+                continue
+            fid = folder.get("id")
+            if not fid:
+                continue
+            files = await self.bridge.list_files_in_folder(fid)
+            by_name: dict[str, list[dict[str, Any]]] = {}
+            for f in files:
+                if f.get("mimeType") == "application/vnd.google-apps.folder":
+                    continue
+                name = str(f.get("name") or "")
+                size_int = int(f.get("size") or 0) if str(f.get("size") or "").isdigit() else -1
+                m_id = id_prefix_re.match(name)
+                if m_id and int(m_id.group(1)) not in active_ids:
+                    to_delete.append(f["id"])
+                    continue
+                if fname == "media" and not name.endswith(".md") and size_int == 0:
+                    to_delete.append(f["id"])
+                    continue
+                if hash_stub_re.match(name) and Path(name).stem not in active_stems and size_int <= 512:
+                    to_delete.append(f["id"])
+                    continue
+                by_name.setdefault(name, []).append(f)
+
+            for name, group in by_name.items():
+                if len(group) > 1:
+                    group.sort(key=lambda x: str(x.get("modifiedTime") or ""), reverse=True)
+                    kept_count += 1
+                    for dup in group[1:]:
+                        to_delete.append(dup["id"])
+                else:
+                    kept_count += 1
+
+        if to_delete:
+            sem = asyncio.Semaphore(10)
+
+            async def _del(fid_to_del: str) -> int:
+                async with sem:
+                    try:
+                        return 1 if await self.bridge.delete_file(fid_to_del) else 0
+                    except Exception:
+                        return 0
+
+            results = await asyncio.gather(*[_del(fid_d) for fid_d in to_delete])
+            deleted_count = sum(results)
+        return {"deleted": deleted_count, "kept": kept_count}
 
     async def run_two_way_sync(self, root_folder_id: str | None = None) -> dict[str, Any]:
         """Execute complete two-way synchronization."""
@@ -1294,9 +1365,13 @@ class LibrarySyncEngine:
 _EXPORT_TASK: asyncio.Task | None = None
 
 
+_EXPORT_TIMER: threading.Timer | None = None
+_EXPORT_LOCK = threading.Lock()
+
+
 def schedule_catalog_export(delay: float = 3.0) -> None:
-    """Schedule background catalog export to Google Drive with debounce."""
-    global _EXPORT_TASK
+    """Schedule background catalog export to Google Drive with debounce (async or sync thread safe)."""
+    global _EXPORT_TASK, _EXPORT_TIMER
     try:
         from backend.library.storage.config import StorageConfigStore
         cfg = StorageConfigStore().get_config()
@@ -1310,13 +1385,16 @@ def schedule_catalog_export(delay: float = 3.0) -> None:
     except Exception:
         return
 
+    async def _run_export() -> None:
+        bridge = GoogleDriveBridge()
+        if bridge.is_connected():
+            engine = LibrarySyncEngine(bridge=bridge)
+            await engine.export_catalog_to_drive(root_id)
+
     async def _debounced_export():
         try:
             await asyncio.sleep(delay)
-            bridge = GoogleDriveBridge()
-            if bridge.is_connected():
-                engine = LibrarySyncEngine(bridge=bridge)
-                await engine.export_catalog_to_drive(root_id)
+            await _run_export()
         except Exception as exc:
             log.debug("Debounced catalog export skipped: %s", exc)
 
@@ -1326,4 +1404,16 @@ def schedule_catalog_export(delay: float = 3.0) -> None:
             _EXPORT_TASK.cancel()
         _EXPORT_TASK = loop.create_task(_debounced_export())
     except RuntimeError:
-        pass
+        def _thread_export() -> None:
+            try:
+                asyncio.run(_run_export())
+            except Exception as exc:
+                log.debug("Threaded catalog export skipped: %s", exc)
+
+        with _EXPORT_LOCK:
+            if _EXPORT_TIMER is not None:
+                _EXPORT_TIMER.cancel()
+            timer = threading.Timer(max(0.2, float(delay)), _thread_export)
+            timer.daemon = True
+            _EXPORT_TIMER = timer
+            timer.start()

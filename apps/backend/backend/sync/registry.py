@@ -272,8 +272,9 @@ register(Entity(
     table="library_items",
     key_column="uuid",
     fields=(
-        "kind", "title", "url", "author", "site", "published_on",
+        "kind", "category", "title", "url", "author", "site", "published_on",
         "consumed_on", "notes", "rating", "summary", "tags",
+        "resources", "checklist", "progress", "is_pinned", "deleted_at",
         "word_count", "duration_seconds", "source_ref",
         "position_value", "position_unit", "position_total",
     ),

@@ -276,6 +276,12 @@ def _publish_runs(conn, clock, limit: int) -> int:
     return published
 
 
+def _cap_sync_text(val: str | None, max_len: int) -> str | None:
+    if not isinstance(val, str) or len(val) <= max_len:
+        return val
+    return val[:max_len]
+
+
 def _publish_library(conn, clock, limit: int) -> int:
     """What you have saved, so a phone can look it up while away from the disk.
 
@@ -285,8 +291,9 @@ def _publish_library(conn, clock, limit: int) -> int:
     mark = _cursor(conn, LIBRARY_WATERMARK)
     where, binds = _unseen("updated_at", mark)
     rows = conn.execute(
-        "SELECT id, uuid, kind, title, url, author, site, published_on, consumed_on,"
-        " notes, rating, summary, tags, word_count, duration_seconds, source_ref,"
+        "SELECT id, uuid, kind, category, title, url, author, site, published_on, consumed_on,"
+        " notes, rating, summary, tags, resources, checklist, progress, is_pinned, deleted_at,"
+        " word_count, duration_seconds, source_ref,"
         " position_value, position_unit, position_total, updated_at"
         f" FROM library_items WHERE {where} ORDER BY updated_at, id LIMIT ?",
         (*binds, limit),
@@ -298,15 +305,33 @@ def _publish_library(conn, clock, limit: int) -> int:
             row_uuid = str(uuidlib.uuid4())
             conn.execute("UPDATE library_items SET uuid = ? WHERE id = ?", (row_uuid, row[0]))
         emitted = ops.emit(conn, clock, "library", row_uuid, {
-            "kind": row[2], "title": row[3], "url": row[4], "author": row[5],
-            "site": row[6], "published_on": row[7], "consumed_on": row[8],
-            "notes": row[9], "rating": row[10], "summary": row[11], "tags": row[12],
-            "word_count": row[13], "duration_seconds": row[14], "source_ref": row[15],
-            "position_value": row[16], "position_unit": row[17], "position_total": row[18],
+            "kind": row[2],
+            "category": row[3],
+            "title": row[4],
+            "url": row[5],
+            "author": row[6],
+            "site": row[7],
+            "published_on": row[8],
+            "consumed_on": row[9],
+            "notes": _cap_sync_text(row[10], 8_000),
+            "rating": row[11],
+            "summary": _cap_sync_text(row[12], 12_000),
+            "tags": row[13],
+            "resources": _cap_sync_text(row[14], 12_000),
+            "checklist": _cap_sync_text(row[15], 4_000),
+            "progress": row[16],
+            "is_pinned": row[17],
+            "deleted_at": row[18],
+            "word_count": row[19],
+            "duration_seconds": row[20],
+            "source_ref": row[21],
+            "position_value": row[22],
+            "position_unit": row[23],
+            "position_total": row[24],
         })
         if emitted is not None:
             published += 1
-        mark = _advance(mark, row[19], row[0])
+        mark = _advance(mark, row[25], row[0])
         _set_cursor(conn, LIBRARY_WATERMARK, *mark)
     return published
 

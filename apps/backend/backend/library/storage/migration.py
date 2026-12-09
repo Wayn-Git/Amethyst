@@ -28,6 +28,54 @@ def _compute_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _resolve_remote_source_url(conn: Any, item_id: int, file_type: str) -> str | None:
+    """Best-effort public HTTPS URL for binary media/thumbnails when uploading via Drive URL fetch."""
+    import json
+    import re
+    row = conn.execute(
+        "SELECT url, resources, extra_data, entity FROM library_items WHERE id = ?",
+        (item_id,),
+    ).fetchone()
+    if not row:
+        return None
+    if file_type == "thumbnail":
+        if row["url"]:
+            yt_m = re.search(r"(?:watch\?v=|shorts/|youtu\.be/)([\w-]{11})", str(row["url"]))
+            if yt_m:
+                return f"https://img.youtube.com/vi/{yt_m.group(1)}/hqdefault.jpg"
+        for col in ("extra_data", "entity", "resources"):
+            raw = row[col]
+            if not raw:
+                continue
+            try:
+                parsed = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(parsed, dict):
+                    for key in ("thumbnail_url", "cover", "poster", "icon"):
+                        tu = parsed.get(key)
+                        if isinstance(tu, str) and tu.startswith("https://") and "google.com/s2/favicons" not in tu:
+                            return tu
+                elif isinstance(parsed, list):
+                    for res in parsed:
+                        if isinstance(res, dict) and res.get("type") in ("slide", "image", "avatar"):
+                            ru = res.get("url") or res.get("remote_url")
+                            if isinstance(ru, str) and ru.startswith("https://"):
+                                return ru
+            except Exception:
+                pass
+    elif file_type == "media" and row["resources"]:
+        try:
+            parsed = json.loads(row["resources"]) if isinstance(row["resources"], str) else row["resources"]
+            if isinstance(parsed, list):
+                for res in parsed:
+                    if isinstance(res, dict) and res.get("type") == "video":
+                        ru = res.get("url") or res.get("remote_url")
+                        if isinstance(ru, str) and ru.startswith("https://"):
+                            return ru
+        except Exception:
+            pass
+    return None
+
+
 def classify_target_folder(kind: str | None) -> str:
     """Classify item kind into destination Google Drive subfolder."""
     k = (kind or "article").lower()
@@ -46,28 +94,66 @@ def classify_target_folder(kind: str | None) -> str:
     return "other"
 
 
-def ensure_item_markdown_file(conn: Any, item_id: int) -> Path | None:
-    """Ensure a local markdown file exists on disk for item_id, synthesizing if needed."""
+def ensure_item_markdown_file(conn: Any, item_id: int, *, force: bool = False) -> Path | None:
+    """Ensure a local structured markdown file exists on disk for item_id, synthesizing if needed."""
     row = conn.execute("SELECT * FROM library_items WHERE id = ?", (item_id,)).fetchone()
     if not row:
         return None
 
     tp_str = row["text_path"]
-    if tp_str:
+    if not force and tp_str:
         p = Path(tp_str).expanduser()
         if p.is_file() and p.stat().st_size > 0:
-            return p
+            head = p.read_text(encoding="utf-8", errors="replace")[:16]
+            if head.startswith("---\n"):
+                return p
 
-    # Synthesize clean markdown from item fields & metadata
+    # Synthesize clean structured markdown from item fields & metadata
     from backend.config import write_atomic
     from backend.library.store import text_path
     import json
 
-    title = row["title"] or f"Item {row['id']}"
-    kind = row["kind"] or "article"
+    def _col(name: str, default: Any = None) -> Any:
+        try:
+            return row[name]
+        except (IndexError, KeyError):
+            return default
+
+    title = _col("title") or f"Item {row['id']}"
+    kind = _col("kind") or "article"
     dest = text_path(row["id"], title)
 
-    lines = [f"# {title}", ""]
+    tags_list: list[str] = []
+    if _col("tags"):
+        try:
+            t_data = json.loads(_col("tags")) if isinstance(_col("tags"), str) else _col("tags")
+            if isinstance(t_data, list):
+                tags_list = [str(t).strip() for t in t_data if str(t).strip()]
+            elif t_data:
+                tags_list = [str(t_data).strip()]
+        except Exception:
+            pass
+
+    def _yaml_scalar(v: Any) -> str:
+        return json.dumps("" if v is None else str(v), ensure_ascii=False)
+
+    fm_lines = [
+        "---",
+        f"id: {int(row['id'])}",
+        f"uuid: {_yaml_scalar(_col('uuid') or '')}",
+        f"kind: {_yaml_scalar(kind)}",
+        f"category: {_yaml_scalar(_col('category') or 'general')}",
+        f"title: {_yaml_scalar(title)}",
+        f"url: {_yaml_scalar(_col('url') or '')}",
+        f"author: {_yaml_scalar(_col('author') or '')}",
+        f"site: {_yaml_scalar(_col('site') or '')}",
+        f"consumed_on: {_yaml_scalar(_col('consumed_on') or '')}",
+        f"tags: {json.dumps(tags_list, ensure_ascii=False)}",
+        "---",
+        "",
+    ]
+
+    lines = fm_lines + [f"# {title}", ""]
     if row["url"]:
         lines.append(f"**URL:** {row['url']}")
         lines.append("")
@@ -87,6 +173,15 @@ def ensure_item_markdown_file(conn: Any, item_id: int) -> Path | None:
         lines.append("## Notes")
         lines.append(str(row["notes"]).strip())
         lines.append("")
+
+    if tp_str:
+        old_p = Path(tp_str).expanduser()
+        if old_p.is_file() and old_p.stat().st_size > 0 and old_p.resolve() != dest.resolve():
+            old_txt = old_p.read_text(encoding="utf-8", errors="replace").strip()
+            if old_txt and not old_txt.startswith("---\n") and not row["summary"]:
+                lines.append("## Content")
+                lines.append(old_txt)
+                lines.append("")
 
     # Parse entity/extra_data for recipes, places, structured items
     raw_entity = row["entity"] or row["extra_data"]
@@ -136,9 +231,19 @@ def ensure_item_markdown_file(conn: Any, item_id: int) -> Path | None:
                         lines.append(f"- **Coordinates:** {row['latitude']}, {row['longitude']}")
                     lines.append("")
                 else:
-                    lines.append("## Details")
-                    for k, v in ent.items():
-                        lines.append(f"- **{k.replace('_', ' ').title()}:** {v}")
+                    skip_detail_keys = {
+                        "overview_block", "slide_urls", "slides", "key_points", "takeaways",
+                        "description_line", "title_edited", "poster", "backdrop", "images",
+                        "similar", "cast_crew", "actions", "where_to_watch", "ratings",
+                    }
+                    detail_lines = [
+                        f"- **{k.replace('_', ' ').title()}:** {v}"
+                        for k, v in ent.items()
+                        if k not in skip_detail_keys and not isinstance(v, (dict, list)) and v not in (None, "")
+                    ]
+                    if detail_lines:
+                        lines.append("## Details")
+                        lines.extend(detail_lines)
                     lines.append("")
         except Exception:
             pass
@@ -197,15 +302,29 @@ class MigrationEngine:
     async def build_manifest(self) -> int:
         """Scan all local library items and enqueue manifest rows for unmigrated files."""
         conn = get_connection()
+        conn.execute(
+            """
+            UPDATE storage_migration_manifest
+            SET status = 'pending', updated_at = datetime('now')
+            WHERE status = 'in_progress' AND updated_at <= datetime('now', '-2 minutes')
+            """
+        )
         existing = {
-            (r["item_id"], r["file_type"])
-            for r in conn.execute("SELECT item_id, file_type FROM storage_migration_manifest").fetchall()
+            (r["item_id"], r["file_type"]): dict(r)
+            for r in conn.execute(
+                "SELECT item_id, file_type, checksum, status, local_path FROM storage_migration_manifest"
+            ).fetchall()
         }
 
+        lib_cols = {
+            c[1] for c in conn.execute("PRAGMA table_info(library_items)").fetchall()
+        }
+        del_filter = "WHERE deleted_at IS NULL OR deleted_at = ''" if "deleted_at" in lib_cols else ""
         rows = conn.execute(
-            """
+            f"""
             SELECT id, kind, title, text_path, media_path, thumbnail_path, storage_provider, external_id
             FROM library_items
+            {del_filter}
             """
         ).fetchall()
 
@@ -215,12 +334,13 @@ class MigrationEngine:
             kind = r["kind"] or "article"
             target_folder = classify_target_folder(kind)
 
-            # 1. Check/synthesize text_path
-            if (item_id, "text") not in existing:
-                tp = ensure_item_markdown_file(conn, item_id)
-                if tp and tp.is_file():
-                    size = tp.stat().st_size
-                    checksum = _compute_sha256(tp)
+            # 1. Check/synthesize structured text_path and refresh if stale
+            tp = ensure_item_markdown_file(conn, item_id)
+            if tp and tp.is_file():
+                size = tp.stat().st_size
+                checksum = _compute_sha256(tp)
+                prev = existing.get((item_id, "text"))
+                if not prev:
                     cur = conn.execute(
                         """
                         INSERT OR IGNORE INTO storage_migration_manifest (
@@ -231,12 +351,24 @@ class MigrationEngine:
                     )
                     if cur.rowcount > 0:
                         inserted += 1
-                        existing.add((item_id, "text"))
+                        existing[(item_id, "text")] = {"checksum": checksum, "status": "pending"}
+                elif prev.get("checksum") != checksum or prev.get("local_path") != str(tp):
+                    conn.execute(
+                        """
+                        UPDATE storage_migration_manifest
+                        SET local_path = ?, file_size = ?, checksum = ?, target_folder = ?,
+                            status = 'pending', error_message = NULL, updated_at = datetime('now')
+                        WHERE item_id = ? AND file_type = 'text'
+                        """,
+                        (str(tp), size, checksum, target_folder, item_id),
+                    )
+                    inserted += 1
 
             # 2. Check media_path
             if (item_id, "media") not in existing and r["media_path"]:
+                from backend.library.storage.accessor import is_valid_media_file
                 mp = Path(r["media_path"]).expanduser()
-                if mp.is_file():
+                if mp.is_file() and is_valid_media_file(mp):
                     size = mp.stat().st_size
                     checksum = _compute_sha256(mp)
                     cur = conn.execute(
@@ -249,7 +381,7 @@ class MigrationEngine:
                     )
                     if cur.rowcount > 0:
                         inserted += 1
-                        existing.add((item_id, "media"))
+                        existing[(item_id, "media")] = {"checksum": checksum, "status": "pending"}
 
             # 3. Check thumbnail_path
             thp_cand = None
@@ -276,7 +408,7 @@ class MigrationEngine:
                 )
                 if cur.rowcount > 0:
                     inserted += 1
-                    existing.add((item_id, "thumbnail"))
+                    existing[(item_id, "thumbnail")] = {"checksum": checksum, "status": "pending"}
 
         conn.commit()
         return inserted
@@ -284,6 +416,14 @@ class MigrationEngine:
     async def build_manifest_for_item(self, item_id: int) -> int:
         """Scan a specific library item and enqueue manifest rows for unmigrated files."""
         conn = get_connection()
+        conn.execute(
+            """
+            UPDATE storage_migration_manifest
+            SET status = 'pending', updated_at = datetime('now')
+            WHERE item_id = ? AND status = 'in_progress' AND updated_at <= datetime('now', '-2 minutes')
+            """,
+            (item_id,),
+        )
         existing = {
             r["file_type"]
             for r in conn.execute(
@@ -304,16 +444,25 @@ class MigrationEngine:
         if not row:
             return 0
 
+        existing_map = {
+            r["file_type"]: {"checksum": r["checksum"], "local_path": r["local_path"]}
+            for r in conn.execute(
+                "SELECT file_type, checksum, local_path FROM storage_migration_manifest WHERE item_id = ?",
+                (item_id,),
+            ).fetchall()
+        }
+
         kind = row["kind"] or "article"
         target_folder = classify_target_folder(kind)
 
         inserted = 0
-        # 1. Text path
-        if "text" not in existing:
-            tp = ensure_item_markdown_file(conn, item_id)
-            if tp and tp.is_file():
-                size = tp.stat().st_size
-                checksum = _compute_sha256(tp)
+        # 1. Text path (always refresh structured .md and re-queue if checksum changed)
+        tp = ensure_item_markdown_file(conn, item_id)
+        if tp and tp.is_file():
+            size = tp.stat().st_size
+            checksum = _compute_sha256(tp)
+            prev_text = existing_map.get("text")
+            if not prev_text:
                 cur = conn.execute(
                     """
                     INSERT OR IGNORE INTO storage_migration_manifest (
@@ -324,18 +473,30 @@ class MigrationEngine:
                 )
                 if cur.rowcount > 0:
                     inserted += 1
+            elif prev_text.get("checksum") != checksum or prev_text.get("local_path") != str(tp):
+                conn.execute(
+                    """
+                    UPDATE storage_migration_manifest
+                    SET local_path = ?, file_size = ?, checksum = ?, target_folder = ?,
+                        status = 'pending', error_message = NULL, updated_at = datetime('now')
+                    WHERE item_id = ? AND file_type = 'text'
+                    """,
+                    (str(tp), size, checksum, target_folder, item_id),
+                )
+                inserted += 1
 
         # 2. Media path
+        from backend.library.storage.accessor import is_valid_media_file
         mp_cand = None
         if row["media_path"]:
             p = Path(row["media_path"]).expanduser()
-            if p.is_file():
+            if p.is_file() and is_valid_media_file(p):
                 mp_cand = p
         if not mp_cand:
             from backend.library.store import media_path
             for ext in (".mp4", ".webm", ".mov", ".mkv"):
                 cand = media_path(item_id, ext)
-                if cand.is_file() and cand.stat().st_size > 1000:
+                if cand.is_file() and cand.stat().st_size > 1000 and is_valid_media_file(cand):
                     mp_cand = cand
                     break
 
@@ -382,6 +543,111 @@ class MigrationEngine:
         conn.commit()
         return inserted
 
+    def _recover_stale_in_progress(self, conn) -> int:
+        """Reset crashed or hung 'in_progress' manifest rows older than 10 minutes."""
+        cur = conn.execute(
+            """
+            UPDATE storage_migration_manifest
+            SET status = 'pending', updated_at = datetime('now')
+            WHERE status = 'in_progress'
+              AND datetime(updated_at) < datetime('now', '-10 minutes')
+            """
+        )
+        if cur.rowcount:
+            conn.commit()
+        return cur.rowcount
+
+    async def _process_manifest_entry(self, conn, store, provider, bridge, entry) -> str:
+        """Upload or skip a single manifest row; returns 'completed', 'skipped', or 'failed'."""
+        manifest_id = entry["id"]
+        item_id = entry["item_id"]
+        file_type = entry["file_type"]
+        path = Path(entry["local_path"])
+        target_folder = entry["target_folder"]
+
+        if not path.is_file():
+            if file_type in ("thumbnail", "media"):
+                conn.execute(
+                    """
+                    UPDATE storage_migration_manifest
+                    SET status = 'skipped', error_message = 'Skipped optional binary missing on disk', updated_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (manifest_id,),
+                )
+                conn.commit()
+                return "skipped"
+            conn.execute(
+                """
+                UPDATE storage_migration_manifest
+                SET status = 'failed', error_message = 'File missing on local disk', updated_at = datetime('now')
+                WHERE id = ?
+                """,
+                (manifest_id,),
+            )
+            conn.commit()
+            return "failed"
+
+        remote_src = None
+        if file_type != "text":
+            remote_src = _resolve_remote_source_url(conn, item_id, file_type)
+            if not remote_src and bridge is not None and getattr(bridge, "_action_executor", None) is None:
+                conn.execute(
+                    """
+                    UPDATE storage_migration_manifest
+                    SET status = 'skipped', error_message = 'Skipped binary upload without public source_url', updated_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (manifest_id,),
+                )
+                conn.commit()
+                return "skipped"
+
+        conn.execute(
+            "UPDATE storage_migration_manifest SET status = 'in_progress', updated_at = datetime('now') WHERE id = ?",
+            (manifest_id,),
+        )
+        conn.commit()
+
+        mime_type, _ = mimetypes.guess_type(path.name)
+        mime_type = mime_type or (
+            "text/markdown" if file_type == "text" else "application/octet-stream"
+        )
+        content = path.read_bytes()
+        actual_checksum = _compute_sha256(path)
+        write_kwargs: dict[str, Any] = {
+            "name": path.name,
+            "data": content,
+            "mime_type": mime_type,
+            "parent_folder_id": target_folder,
+            "expected_checksum": actual_checksum,
+        }
+        if file_type != "text" and remote_src and "source_url" in inspect.signature(provider.write).parameters:
+            write_kwargs["source_url"] = remote_src
+        obj = await provider.write(**write_kwargs)
+
+        conn.execute(
+            """
+            UPDATE storage_migration_manifest
+            SET status = 'completed', external_id = ?, checksum = ?, file_size = ?, error_message = NULL, updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (obj.external_id, actual_checksum, len(content), manifest_id),
+        )
+
+        if file_type in ("text", "media") or not store.get(item_id)["external_id"]:
+            store.update(
+                item_id,
+                storage_provider="google_drive",
+                external_id=obj.external_id,
+                checksum=actual_checksum,
+                cached_locally=1,
+                sync_state="synced",
+                last_synced_at=conn.execute("SELECT datetime('now')").fetchone()[0],
+            )
+        conn.commit()
+        return "completed"
+
     async def sync_item(self, item_id: int) -> dict[str, Any]:
         """Synchronize all unmigrated files for an item to Google Drive."""
         await self.build_manifest_for_item(item_id)
@@ -389,18 +655,21 @@ class MigrationEngine:
         bridge = getattr(provider, "bridge", None)
         if bridge and hasattr(bridge, "is_connected"):
             res = bridge.is_connected()
-            if not inspect.iscoroutine(res) and not res:
+            if inspect.iscoroutine(res):
+                res.close()
+            elif not res:
                 return {
                     "synced": False,
                     "error": "Google Drive is not connected or requires re-authentication.",
                 }
 
         conn = get_connection()
+        self._recover_stale_in_progress(conn)
         pending = conn.execute(
             """
             SELECT id, item_id, file_type, local_path, file_size, checksum, target_folder
             FROM storage_migration_manifest
-            WHERE item_id = ? AND status = 'pending'
+            WHERE item_id = ? AND status IN ('pending', 'failed')
             ORDER BY id ASC
             """,
             (item_id,),
@@ -412,66 +681,23 @@ class MigrationEngine:
         store = LibraryStore(conn)
         uploaded = 0
         for entry in pending:
-            manifest_id = entry["id"]
-            file_type = entry["file_type"]
-            path = Path(entry["local_path"])
-            target_folder = entry["target_folder"]
-
-            if not path.is_file():
-                conn.execute(
-                    "UPDATE storage_migration_manifest SET status = 'failed', error_message = 'File missing on local disk', updated_at = datetime('now') WHERE id = ?",
-                    (manifest_id,),
-                )
-                conn.commit()
-                continue
-
-            conn.execute(
-                "UPDATE storage_migration_manifest SET status = 'in_progress' WHERE id = ?",
-                (manifest_id,),
-            )
-            conn.commit()
-
             try:
-                mime_type, _ = mimetypes.guess_type(path.name)
-                mime_type = mime_type or (
-                    "text/markdown" if file_type == "text" else "application/octet-stream"
-                )
-                content = path.read_bytes()
-                actual_checksum = _compute_sha256(path)
-                obj = await provider.write(
-                    name=path.name,
-                    data=content,
-                    mime_type=mime_type,
-                    parent_folder_id=target_folder,
-                    expected_checksum=actual_checksum,
-                )
-
-                conn.execute(
-                    """
-                    UPDATE storage_migration_manifest
-                    SET status = 'completed', external_id = ?, checksum = ?, file_size = ?, updated_at = datetime('now')
-                    WHERE id = ?
-                    """,
-                    (obj.external_id, actual_checksum, len(content), manifest_id),
-                )
-
-                if file_type in ("text", "media") or not store.get(item_id)["external_id"]:
-                    store.update(
-                        item_id,
-                        storage_provider="google_drive",
-                        external_id=obj.external_id,
-                        checksum=actual_checksum,
-                        cached_locally=1,
-                        sync_state="synced",
-                        last_synced_at=conn.execute("SELECT datetime('now')").fetchone()[0],
-                    )
-                conn.commit()
-                uploaded += 1
+                outcome = await self._process_manifest_entry(conn, store, provider, bridge, entry)
+                if outcome == "completed":
+                    uploaded += 1
             except Exception as exc:
-                log.exception("Auto-sync failed for item %s file %s: %s", item_id, path, exc)
+                err_s = str(exc)
+                if entry["file_type"] != "text" and any(k in err_s for k in ("403", "404", "Forbidden", "Access to this resource is denied", "Failed to download file from source URL")):
+                    conn.execute(
+                        "UPDATE storage_migration_manifest SET status = 'skipped', error_message = ?, updated_at = datetime('now') WHERE id = ?",
+                        (err_s[:300], entry["id"]),
+                    )
+                    conn.commit()
+                    continue
+                log.exception("Auto-sync failed for item %s file %s: %s", item_id, entry["local_path"], exc)
                 conn.execute(
                     "UPDATE storage_migration_manifest SET status = 'failed', error_message = ?, attempt_count = attempt_count + 1, updated_at = datetime('now') WHERE id = ?",
-                    (str(exc), manifest_id),
+                    (str(exc), entry["id"]),
                 )
                 conn.commit()
 
@@ -483,7 +709,9 @@ class MigrationEngine:
         bridge = getattr(provider, "bridge", None)
         if bridge and hasattr(bridge, "is_connected"):
             res = bridge.is_connected()
-            if not inspect.iscoroutine(res) and not res:
+            if inspect.iscoroutine(res):
+                res.close()
+            elif not res:
                 return {
                     "completed": 0,
                     "failed": 0,
@@ -491,6 +719,7 @@ class MigrationEngine:
                 }
 
         conn = get_connection()
+        self._recover_stale_in_progress(conn)
         pending = conn.execute(
             """
             SELECT id, item_id, file_type, local_path, file_size, checksum, target_folder, attempt_count
@@ -507,81 +736,29 @@ class MigrationEngine:
         store = LibraryStore(conn)
 
         for entry in pending:
-            manifest_id = entry["id"]
-            item_id = entry["item_id"]
-            file_type = entry["file_type"]
-            path = Path(entry["local_path"])
-            target_folder = entry["target_folder"]
-            expected_checksum = entry["checksum"]
-
-            if not path.is_file():
-                conn.execute(
-                    """
-                    UPDATE storage_migration_manifest
-                    SET status = 'failed', error_message = 'File missing on local disk', updated_at = datetime('now')
-                    WHERE id = ?
-                    """,
-                    (manifest_id,),
-                )
-                conn.commit()
-                failed += 1
-                continue
-
-            # Mark in_progress
-            conn.execute(
-                "UPDATE storage_migration_manifest SET status = 'in_progress' WHERE id = ?",
-                (manifest_id,),
-            )
-            conn.commit()
-
             try:
-                mime_type, _ = mimetypes.guess_type(path.name)
-                mime_type = mime_type or (
-                    "text/markdown" if file_type == "text" else "application/octet-stream"
-                )
-
-                content = path.read_bytes()
-                actual_checksum = _compute_sha256(path)
-                obj = await provider.write(
-                    name=path.name,
-                    data=content,
-                    mime_type=mime_type,
-                    parent_folder_id=target_folder,
-                    expected_checksum=actual_checksum,
-                )
-
-                # Update manifest
-                conn.execute(
-                    """
-                    UPDATE storage_migration_manifest
-                    SET status = 'completed', external_id = ?, checksum = ?, file_size = ?, updated_at = datetime('now')
-                    WHERE id = ?
-                    """,
-                    (obj.external_id, actual_checksum, len(content), manifest_id),
-                )
-
-                # Update library_items row
-                if file_type in ("text", "media") or not store.get(item_id)["external_id"]:
-                    store.update(
-                        item_id,
-                        storage_provider="google_drive",
-                        external_id=obj.external_id,
-                        checksum=actual_checksum,
-                        cached_locally=1,
-                        sync_state="synced",
-                        last_synced_at=conn.execute("SELECT datetime('now')").fetchone()[0],
-                    )
-                conn.commit()
-                completed += 1
+                outcome = await self._process_manifest_entry(conn, store, provider, bridge, entry)
+                if outcome == "completed":
+                    completed += 1
+                elif outcome == "failed":
+                    failed += 1
             except Exception as exc:
-                log.exception("Migration failed for item %s file %s: %s", item_id, path, exc)
+                err_s = str(exc)
+                if entry["file_type"] != "text" and any(k in err_s for k in ("403", "404", "Forbidden", "Access to this resource is denied", "Failed to download file from source URL")):
+                    conn.execute(
+                        "UPDATE storage_migration_manifest SET status = 'skipped', error_message = ?, updated_at = datetime('now') WHERE id = ?",
+                        (err_s[:300], entry["id"]),
+                    )
+                    conn.commit()
+                    continue
+                log.exception("Migration failed for item %s file %s: %s", entry["item_id"], entry["local_path"], exc)
                 conn.execute(
                     """
                     UPDATE storage_migration_manifest
                     SET status = 'failed', error_message = ?, attempt_count = attempt_count + 1, updated_at = datetime('now')
                     WHERE id = ?
                     """,
-                    (str(exc), manifest_id),
+                    (str(exc), entry["id"]),
                 )
                 conn.commit()
                 failed += 1
@@ -594,6 +771,7 @@ class MigrationEngine:
     def get_status(self) -> dict[str, Any]:
         """Aggregate migration status counts and failure diagnostics."""
         conn = get_connection()
+        self._recover_stale_in_progress(conn)
         rows = conn.execute(
             """
             SELECT status, COUNT(*) AS cnt
@@ -602,7 +780,8 @@ class MigrationEngine:
             """
         ).fetchall()
         counts = {r["status"]: r["cnt"] for r in rows}
-        total = sum(counts.values())
+        skipped = counts.get("skipped", 0)
+        total = max(0, sum(counts.values()) - skipped)
 
         last_err_row = conn.execute(
             """
@@ -631,14 +810,16 @@ class MigrationEngine:
             "pending": counts.get("pending", 0),
             "in_progress": counts.get("in_progress", 0),
             "failed": counts.get("failed", 0),
+            "skipped": skipped,
             "last_error": last_error,
             "error_category": error_category,
             "is_running": MigrationEngine._is_running or counts.get("in_progress", 0) > 0,
         }
 
     def retry_failed(self) -> int:
-        """Reset failed items to pending state for retry."""
+        """Reset failed and stale in-progress items to pending state for retry."""
         conn = get_connection()
+        self._recover_stale_in_progress(conn)
         cur = conn.execute(
             """
             UPDATE storage_migration_manifest
