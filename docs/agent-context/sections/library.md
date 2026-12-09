@@ -108,17 +108,17 @@ flowchart LR
 - Video and reel captures use zero video download (`dest=None`), immediately creating
   the item card and thumbnail within ~1 second while deferring ephemeral audio transcription
   to background workers (with no persistent `.mp4` video downloads or Google Drive video sync).
-- Playback uses responsive platform iframe embeds (YouTube nocookie, Instagram, TikTok) or remote streaming URLs.
+- Playback uses native `<video>` backed by the zero-download HTTP Range streaming proxy (`backend/media/stream.py` via `/api/library/{id}/media`), responsive carousel slides (`/api/library/{id}/slides/{idx}`), or platform embeds when streaming URLs expire.
 - Legacy video files can be cleaned up using `POST /api/library/purge-media`.
-- `backend/library/enrich.py` and `backend/library/enrichment/` generate structured summaries, ground resource links against `<known_links>`, and detect curated entity roundups (`overview_block.type = "entity_checklist"` for 2+ catalogable `movie`/`book`/`game`/`product`/`place` items, rejecting advice/task lists as `steps`/`takeaways`). Roundup items hydrate concurrently via `ProviderRegistry` without overwriting the parent item title.
+- `backend/library/enrich.py` and `backend/library/enrichment/` (`web_research.py`, `summarizer.py`, `links_resolver.py`) run date-aware live web research, generate thorough structured summaries, resolve real creator/mod/official URLs instead of search stubs when available, and detect curated entity roundups (`overview_block.type = "entity_checklist"` for 2+ catalogable `movie`/`book`/`game`/`product`/`place` items, rejecting advice/task lists as `steps`/`takeaways`). Roundup items hydrate concurrently via `ProviderRegistry` without overwriting the parent item title.
 - Polling in `Library.jsx` simultaneously updates grid cards and any open detail modal
   the moment background processing finishes.
-- `backend/library/runner.py` sweeps unsummarized items in the background.
+- `backend/library/runner.py` sweeps unsummarized and shallow/unenriched (`local*`, `flash-lite`, null-model) items in the background.
 - `backend/retrieval/indexer.py` chunks and indexes. `search.py` combines
   keyword and vector candidates.
 - `POST /api/library/{id}/reindex` rebuilds one item.
-- `POST /api/library/{id}/enrich` re-runs enrichment. Explicit model selections strictly execute against the requested model and do not fall back to random background chains.
-- Enrichment strictly defaults to Google Gemini `gemini-3.5-flash-lite` for the Library section only (chat and other tiers remain untouched). If no API key or model is configured, a clean fallback note prompts specifically for Gemini 3.5 Flash Lite in Settings.
+- `POST /api/library/{id}/enrich` re-runs enrichment. Explicit non-default provider selections execute strictly against the requested model and do not fall back to random background chains.
+- Enrichment defaults to Google Gemini (`gemini-3.5-flash` with fallback cascade to `gemini-3-flash-preview` and `gemini-3.8-flash`) for the Library section only (chat and other tiers remain untouched). If no Gemini API key or model is configured, a clean fallback note prompts for Google Gemini in Settings.
 - `POST /api/models/test` tests a candidate model before setting it as the library's enrichment model.
 
 ## Search
@@ -206,7 +206,7 @@ revamp live in `docs/widget-playground/` reference material and follow the
 Mobile Library UX invariants:
 - **Strict `notes` invariant**: `item.notes` stores user-authored notes only, never post `caption` or `summary`.
 - **Place map & fullscreen modal**: `PlaceScreen.jsx` renders an interactive `AmethystMap` with an expandable fullscreen modal; `geoEngine.js` uses a neutral empty fallback when coordinates are missing (never defaulting to a city).
-- **Entity deduplication & navigation**: `entityDedup.js` (`dedupeEntityEntries`, `dedupeStoreLinks`, `foldSingleProductStoreLinks`) collapses duplicate entity/store cards; `MobileLibraryItem.jsx` resets `mainScrollRef` scroll position across entity and item transitions; `ProductScreen`, `BookScreen`, `GameScreen`, `PlaceScreen`, and `MovieScreen` support `Saved from` parent return via `onBackToParent` and external opening via `onOpenLink` / `openUrl` (with `ProductScreen`, `BookScreen`, `GameScreen`, and `PlaceScreen` falling back directly to `openUrl` and `MovieScreen` delegating via `onOpenLink`).
+- **Entity deduplication & navigation**: `entityDedup.js` (`dedupeEntityEntries`, `dedupeStoreLinks`, `foldSingleProductStoreLinks`, `buildFoundItemsForPost`) collapses duplicate entity/brand/store cards, drops self-referencing post entities and Google search stubs, and never defaults non-movies to `movie` (routing tools/websites/concepts to `note`); `MobileLibraryItem.jsx` resets `mainScrollRef` scroll position across entity and item transitions; `ProductScreen`, `BookScreen`, `GameScreen`, `PlaceScreen`, and `MovieScreen` support `Saved from` parent return via `onBackToParent` and external opening via `onOpenLink` / `openUrl` (with `ProductScreen`, `BookScreen`, `GameScreen`, and `PlaceScreen` falling back directly to `openUrl` and `MovieScreen` delegating via `onOpenLink`).
 
 The item menu sheet rows (`.lb-act`) and the delete confirm dialog follow the
 design boards; "Archive" is intentionally not wired — `LibraryPatch` has no
@@ -252,5 +252,6 @@ Thumbnails across Mobile Library, Jump Back In cards, grid items, and collection
 
 - `frontend/src/views/Library.jsx` supports `/library?item=<id>` deep-linking (opens item detail modal in `detailStack` and strips `item` param).
 - `POST /api/library` (`backend/api/main.py`) skips automatic URL extraction (`is_note_with_body`) when `kind: "note"` or `extra_data.capture_mode` is sent with non-URL text (preserving `Source: [...](url)` markdown on extension highlights/quotes/notes for `LibraryService.log_manual`) and persists `extra_data`.
+- Game metadata & UI skeletons (`GameScreen.jsx`, `PcGameDetail.jsx`, `PcLibraryCard.jsx`, `libraryUi.jsx`, `providers/game.py`, `providers/steam.py`): release status is derived from `release_status`/parsed `released` date instead of defaulting `unstarted` items to `'Upcoming'`; non-movie re-enrichment strips stale movie attributes; `links_resolver.py` discovers official tool/library URLs via `search_web` when `allow_web_search=True`.
 
-_Last verified: 2026-12-07 · Browser extension v2 capture, `is_note_with_body` routing, and `/library?item=<id>` deep-link._
+_Last verified: 2026-12-09 · Ephemeral multi-frame reel extraction, exhaustive breakdown note cards, `buildFoundItemsForPost`, non-movie routing, game status inference, enrichment shimmers, and web-search link resolution._
