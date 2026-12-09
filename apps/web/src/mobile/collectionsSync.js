@@ -222,7 +222,7 @@ export async function syncCollections({
   try {
     const [listsRes, libRes] = await Promise.allSettled([
       apiClient.get ? apiClient.get('/library/lists') : null,
-      apiClient.library ? apiClient.library({ limit: 500 }) : null,
+      apiClient.library ? apiClient.library({ limit: 2000 }) : null,
     ])
 
     if (listsRes.status === 'fulfilled' && Array.isArray(listsRes.value) && listsRes.value.length > 0) {
@@ -235,8 +235,8 @@ export async function syncCollections({
     }
   } catch {}
 
-  // Strategy 2: If API was unavailable or returned empty, sync directly from Google Drive / Composio
-  if (pulledLists.length === 0 && (driveConfig?.root_folder_id || driveConfig?.rootFolderId)) {
+  // Strategy 2: If API was unavailable or returned empty items, sync directly from Google Drive / Composio
+  if ((pulledItems.length === 0 || pulledLists.length === 0) && (driveConfig?.root_folder_id || driveConfig?.rootFolderId)) {
     const rootFolderId = driveConfig.root_folder_id || driveConfig.rootFolderId
 
     // 2a. Download library-catalog.json via Composio or direct Drive API
@@ -320,8 +320,8 @@ export async function syncCollections({
   let nextLists = []
   let nextItems = []
 
-  if (isFreshInstall || pulledLists.length > 0) {
-    // Full pull or clean replace of pulled lists
+  if (isFreshInstall || pulledLists.length > 0 || pulledItems.length > 0) {
+    // Full pull or authoritative replacement from PC API / library-catalog.json
     nextLists = pulledLists.length > 0 ? pulledLists : existingStore.lists || []
     nextItems = pulledItems.length > 0 ? pulledItems : existingStore.items || []
   } else {

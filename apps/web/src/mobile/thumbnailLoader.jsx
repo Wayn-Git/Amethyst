@@ -10,9 +10,15 @@ import {
   resolveInstantThumbnail,
   resolveWebOrFallbackThumbnail,
   getCleanDomain,
+  isSmallFaviconUrl,
+  extractMobileMediaSlides as _extractSlides,
 } from './linkPlatform.js'
 
-export { thumbnailBlobCache, resolveInstantThumbnail, resolveWebOrFallbackThumbnail }
+export { thumbnailBlobCache, resolveInstantThumbnail, resolveWebOrFallbackThumbnail, isSmallFaviconUrl }
+
+export function extractMobileMediaSlides(item, apiClient = api) {
+  return _extractSlides(item, apiClient, getResolvedBase?.() || '')
+}
 
 const MAX_BLOB_CACHE = 300
 let hasLoggedFirstThumbnail = false
@@ -205,17 +211,33 @@ export function useItemThumbnail(item) {
 /**
  * Thumbnail renderer component enforcing safe rendering with multi-tier web & offline fallbacks.
  */
-export function LibraryThumbnail({ item, alt, style, className }) {
+export function LibraryThumbnail({ item, alt, style, className, hideSmallIcons = false }) {
   const resolvedSrc = useItemThumbnail(item)
   const [overrideSrc, setOverrideSrc] = useState(null)
+  const [tinyIcon, setTinyIcon] = useState(false)
+  const [wideBanner, setWideBanner] = useState(false)
   const [error, setError] = useState(false)
+  const imgRef = React.useRef(null)
 
   const activeSrc = overrideSrc || resolvedSrc
 
   useEffect(() => {
     setOverrideSrc(null)
     setError(false)
+    const el = imgRef.current
+    if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0 && el.naturalWidth <= 160 && el.naturalHeight <= 160) {
+      setTinyIcon(true)
+    } else {
+      setTinyIcon(false)
+    }
   }, [resolvedSrc])
+
+  useEffect(() => {
+    const el = imgRef.current
+    if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0 && el.naturalWidth <= 160 && el.naturalHeight <= 160) {
+      setTinyIcon(true)
+    }
+  }, [activeSrc])
 
   const handleImageError = () => {
     // Cascade through fallbacks: web/offline fallback -> domain favicon -> done
@@ -237,21 +259,158 @@ export function LibraryThumbnail({ item, alt, style, className }) {
 
   if (!activeSrc || error) return null
 
+  const isFavicon = isSmallFaviconUrl(activeSrc) || tinyIcon
+  if (hideSmallIcons && isFavicon) return null
+
+  const imgStyle = isFavicon
+    ? {
+        position: 'absolute',
+        inset: 0,
+        margin: 'auto',
+        width: 52,
+        height: 52,
+        maxWidth: '62%',
+        maxHeight: '62%',
+        objectFit: 'contain',
+        borderRadius: 12,
+        padding: 6,
+        background: 'rgba(255,255,255,0.08)',
+        zIndex: 1,
+        ...style,
+      }
+    : {
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        objectFit: wideBanner ? 'contain' : 'cover',
+        background: wideBanner ? '#0d0f14' : undefined,
+        borderRadius: 'inherit',
+        zIndex: 1,
+        ...style,
+      }
+
   return React.createElement('img', {
+    ref: imgRef,
     src: activeSrc,
     alt: alt || item?.title || '',
     loading: 'lazy',
     className,
-    style: {
-      position: 'absolute',
-      inset: 0,
-      width: '100%',
-      height: '100%',
-      objectFit: 'cover',
-      borderRadius: 'inherit',
-      zIndex: 1,
-      ...style,
+    style: imgStyle,
+    onLoad: (e) => {
+      const w = e.currentTarget?.naturalWidth || 0
+      const h = e.currentTarget?.naturalHeight || 0
+      if (w > 0 && h > 0 && w <= 160 && h <= 160) {
+        setTinyIcon(true)
+      } else if (w > 0 && h > 0 && w / h >= 1.75) {
+        setWideBanner(true)
+      }
     },
     onError: handleImageError,
+  })
+}
+
+const slideBlobCache = new Map()
+
+function resolveSlideEndpoint(src, fallbackSrc = null) {
+  if (!src) return fallbackSrc || null
+  if (src.startsWith('/api/')) {
+    const host = getResolvedBase?.()
+    if (host) return appendAuthToken(`${host.replace(/\/+$/, '')}${src}`)
+  }
+  return src
+}
+
+export async function prefetchMobileSlide(src, fallbackSrc = null) {
+  const effectiveSrc = resolveSlideEndpoint(src, fallbackSrc)
+  if (!effectiveSrc || !effectiveSrc.includes('/api/library/') || slideBlobCache.has(effectiveSrc)) return
+  try {
+    await initializeCredentials()
+    const token = getAuthToken()
+    const headers = {}
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+      headers['X-Amethyst-Device-Token'] = token
+    }
+    const res = await fetch(effectiveSrc, { headers })
+    if (!res.ok) return
+    const ctype = res.headers.get('content-type') || ''
+    if (ctype.includes('text/html')) return
+    const blob = await res.blob()
+    const objUrl = URL.createObjectURL(blob)
+    slideBlobCache.set(effectiveSrc, objUrl)
+  } catch {}
+}
+
+/**
+ * Render an authenticated carousel slide (fetching /api/library/.../slides/... with auth headers
+ * so Android HTTPS WebView mixed-content and device tokens always load cleanly).
+ */
+export function AuthorizedSlideImg({ src, fallbackSrc = null, alt = '', style = {} }) {
+  const effectiveSrc = React.useMemo(() => resolveSlideEndpoint(src, fallbackSrc), [src, fallbackSrc])
+
+  const [resolvedSrc, setResolvedSrc] = useState(() => {
+    if (!effectiveSrc) return fallbackSrc || null
+    if (slideBlobCache.has(effectiveSrc)) return slideBlobCache.get(effectiveSrc)
+    return effectiveSrc.includes('/api/library/') ? null : effectiveSrc
+  })
+
+  useEffect(() => {
+    let active = true
+    if (!effectiveSrc) {
+      setResolvedSrc(fallbackSrc || null)
+      return undefined
+    }
+    if (slideBlobCache.has(effectiveSrc)) {
+      setResolvedSrc(slideBlobCache.get(effectiveSrc))
+      return undefined
+    }
+    if (!effectiveSrc.includes('/api/library/')) {
+      setResolvedSrc(effectiveSrc)
+      return undefined
+    }
+
+    ;(async () => {
+      try {
+        await initializeCredentials()
+        const token = getAuthToken()
+        const headers = {}
+        if (token) {
+          headers['Authorization'] = `Bearer ${token}`
+          headers['X-Amethyst-Device-Token'] = token
+        }
+        const res = await fetch(effectiveSrc, { headers })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const ctype = res.headers.get('content-type') || ''
+        if (ctype.includes('text/html')) throw new Error('HTML fallback instead of image')
+        const blob = await res.blob()
+        const objUrl = URL.createObjectURL(blob)
+        if (slideBlobCache.size >= 80) {
+          const oldest = slideBlobCache.entries().next().value
+          if (oldest) {
+            if (oldest[1]?.startsWith('blob:')) URL.revokeObjectURL(oldest[1])
+            slideBlobCache.delete(oldest[0])
+          }
+        }
+        slideBlobCache.set(effectiveSrc, objUrl)
+        if (active) setResolvedSrc(objUrl)
+      } catch {
+        if (active) setResolvedSrc(fallbackSrc || effectiveSrc)
+      }
+    })()
+
+    return () => { active = false }
+  }, [effectiveSrc, fallbackSrc])
+
+  if (!resolvedSrc) return null
+  return React.createElement('img', {
+    src: resolvedSrc,
+    alt,
+    style,
+    onError: () => {
+      if (fallbackSrc && resolvedSrc !== fallbackSrc) {
+        setResolvedSrc(fallbackSrc)
+      }
+    },
   })
 }

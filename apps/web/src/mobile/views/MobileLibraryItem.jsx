@@ -40,6 +40,12 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     setTimeout(() => setToast((prev) => ({ ...prev, visible: false })), 3000)
   }
 
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0
+    }
+  }, [initialItem?.id])
+
   // Load latest enriched item details & links if id exists
   useEffect(() => {
     if (!initialItem || initialItem.is_optimistic) return

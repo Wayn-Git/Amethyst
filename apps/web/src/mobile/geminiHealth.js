@@ -36,7 +36,7 @@ export function classifyGeminiError(err) {
       code: 'MODEL_NOT_FOUND',
       status: 404,
       message: 'Gemini model not found (404)',
-      remediation: 'Select gemini-3.5-flash-lite or update model settings.',
+      remediation: 'Select gemini-3.5-flash or update model settings.',
       isAuthError: false,
     }
   }

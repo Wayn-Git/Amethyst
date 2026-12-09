@@ -32,7 +32,19 @@ export function parseStructuredSummary(item) {
 
   const directItems = parseArrayMaybe(item.items).length > 0
     ? parseArrayMaybe(item.items)
-    : parseArrayMaybe(extra.items)
+    : parseArrayMaybe(extra.items).length > 0
+      ? parseArrayMaybe(extra.items)
+      : (overviewBlock.type === 'steps' && Array.isArray(overviewBlock.steps) && overviewBlock.steps.length > 0)
+        ? overviewBlock.steps.map((st, idx) => {
+            const rawInstr = String(st?.instruction || st || '').trim()
+            const boldMatch = rawInstr.match(/^\*\*([^*]+)\*\*:?\s*(.*)$/)
+            return {
+              label: boldMatch ? boldMatch[1].replace(/:$/, '').trim() : `Step ${st?.step || idx + 1}`,
+              detail: boldMatch ? boldMatch[2].trim() : rawInstr,
+              badge: st?.time || '',
+            }
+          })
+        : []
 
   const directKeyPoints = (
     parseArrayMaybe(item.key_points).length > 0 ? parseArrayMaybe(item.key_points) :
@@ -43,7 +55,9 @@ export function parseStructuredSummary(item) {
     parseArrayMaybe(overviewBlock.takeaways).length > 0 ? parseArrayMaybe(overviewBlock.takeaways) :
     []
   )
-  const directLayout = item.layout_type || item.layoutType || extra.layout_type || (directItems.length > 0 ? 'principles' : 'takeaways')
+  const directLayout = item.layout_type || item.layoutType || extra.layout_type || (
+    overviewBlock.type === 'steps' ? 'steps' : (directItems.length > 0 ? 'principles' : 'takeaways')
+  )
 
   // 2. Parse raw or fenced JSON if leaked into summary string
   if (typeof rawCandidate === 'string' && (rawCandidate.trim().startsWith('{') || rawCandidate.includes('```'))) {
@@ -149,10 +163,25 @@ export function parseStructuredSummary(item) {
 
   const layoutType = parsed?.layout_type || directLayout
 
+  // Deduplicate keyPoints against structured items so points do not repeat twice
+  const itemFingerprintSet = new Set(
+    normalizedItems.map((it) => `${it.label} ${it.detail}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()).filter(Boolean)
+  )
+  const dedupedKeyPoints = normalizedItems.length > 0
+    ? keyPoints.filter((pt) => {
+        const normPt = String(pt || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+        if (!normPt) return false
+        for (const fp of itemFingerprintSet) {
+          if (fp.includes(normPt) || normPt.includes(fp)) return false
+        }
+        return true
+      })
+    : keyPoints
+
   return {
     summary: summary || '',
     items: normalizedItems,
-    keyPoints,
+    keyPoints: dedupedKeyPoints,
     layoutType,
   }
 }
@@ -171,7 +200,9 @@ export function formatItemForClipboard(item, structured) {
 
   if (structured.items && structured.items.length > 0) {
     const isSteps = structured.layoutType === 'steps'
-    lines.push('', `### ${isSteps ? 'Steps' : 'Key Principles & Laws'}`)
+    const isResources = structured.layoutType === 'resources'
+    const heading = isSteps ? 'Steps' : isResources ? 'Referenced Tools & Links' : 'Full Breakdown'
+    lines.push('', `### ${heading}`)
     structured.items.forEach((entry, idx) => {
       const num = isSteps ? `${idx + 1}.` : '-'
       const badgeText = entry.badge ? ` _(${entry.badge})_` : ''

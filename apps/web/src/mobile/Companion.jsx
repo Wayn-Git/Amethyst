@@ -165,8 +165,18 @@ export default function Companion({ onUnpair }) {
       loadCachedLibraryFromDb,
     })
 
-    if (seq !== openItemSeqRef.current || !active.current || !resolved) return
-    handleSelectLibraryItem(resolved)
+    if (seq !== openItemSeqRef.current || !active.current) return
+    if (resolved) handleSelectLibraryItem(resolved)
+
+    const numId = Number(openItemId)
+    if (Number.isInteger(numId) && numId > 0) {
+      api.libraryItem(numId)
+        .then((freshItem) => {
+          if (seq !== openItemSeqRef.current || !active.current || !freshItem || !freshItem.id) return
+          handleSelectLibraryItem(freshItem)
+        })
+        .catch(() => {})
+    }
   }, [handleSelectLibraryItem])
 
   useEffect(() => {
@@ -403,7 +413,7 @@ export default function Companion({ onUnpair }) {
       // Load full items from API or Drive/Composio sync without stripping metadata
       let loadedItems = null
       try {
-        const libRes = await api.library({ limit: 500 }).catch(() => null)
+        const libRes = await api.library({ limit: 2000 }).catch(() => null)
         if (libRes?.items && libRes.items.length > 0) {
           loadedItems = libRes.items
         }

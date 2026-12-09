@@ -682,22 +682,24 @@ CRITICAL LANGUAGE & GROUNDING RULES:
 - Ground every claim strictly in the provided title, caption, creator, music, or transcript.
 - If the caption and transcript are minimal or missing, give a concise, honest description based only on the creator/URL/audio—NEVER invent fake plotlines, unrelated tutorials, or hallucinated facts!
 
-CRITICAL INSTRUCTIONS FOR PRINCIPLES, RULES, STEPS, OR LAWS:
-If this video describes rules, laws, principles, steps, tools, tips, recipes, or mental models (e.g. "Laws of UX", "3 Rules for Clean Code", "Top 5 Tools"):
+CRITICAL INSTRUCTIONS FOR LISTS, PRINCIPLES, RULES, STEPS, OR LIBRARIES:
+If this video describes rules, laws, principles, ways, steps, tools, libraries, tips, recipes, or mental models (e.g. "20 Ways to Make AI Animations Beautiful", "Laws of UX", "5 UI Libraries"):
 1. Set "layout_type":
-   - "principles" for design laws, UX laws, cognitive biases, mental models, guidelines, dos/don'ts.
+   - "principles" for design laws, UX laws, numbered ways/tips, cognitive biases, mental models, guidelines, dos/don'ts.
    - "steps" for tutorials, workflows, recipes, procedures.
-   - "resources" for apps, websites, tools, books, gear recommendations.
+   - "resources" for apps, websites, UI/animation libraries, tools, books, gear recommendations.
    - "takeaways" for general advice, observations, or reflections.
-2. Exhaustively extract ALL enumerated items into the "items" array. DO NOT cap or truncate at 3-4 items. If there are 7 or 10 laws of UX mentioned, extract all 7 or 10!
+2. Exhaustively extract ALL enumerated items into the "items" array. DO NOT cap or truncate at 2, 3, or 5 items! If there are 20 ways or 10 laws or 5 animation libraries mentioned, extract ALL 20 ways, ALL 10 laws, or ALL 5 libraries!
 3. For each item provide:
-   - "label": The concise name of the law, rule, step, or tool (e.g. "Jakob's Law", "Fitts's Law", "Step 1: Wireframe").
-   - "detail": A clear, informative 1-2 sentence explanation of what it is, how it works, and why it matters.
-   - "badge": Optional category or tag (e.g. "Mental Models", "Motor Skills", "01").
+   - "label": The concise name of the law, rule, step, library, or tool (e.g. "Jakob's Law", "0.97 Press Scale", "Motion Primitives").
+   - "detail": A clear, informative 1-2 sentence explanation of what it is, how it works, URL/domain if shown, and why it matters.
+   - "badge": Optional category or tag (e.g. "Micro-interactions", "Library", "01").
 
 CRITICAL INSTRUCTIONS FOR MEDIA, MOVIES, SHOWS, GAMES, BOOKS:
-If this reel features, discusses, or is about a specific movie, TV show, anime, book, game, product, or tool:
-Include an "entity" object with:
+ONLY include an "entity" object when the post is specifically recommending or reviewing a discrete external work or product (a movie, TV show, anime, book, game, or physical product).
+- NEVER set "entity" for general tip/list/principle guides like "20 Ways to Make AI Animations Beautiful" or "10 UX Laws".
+- NEVER set "category": "movie" unless it is genuinely a film, TV show, series, or anime.
+If applicable, "entity" has:
 - "title": Exact title of the work (e.g. "Runner", "Reacher", "Batman Begins", "Hades II").
 - "category": "movie" | "show" | "book" | "game" | "tool" | "product".
 - "year": Release year if mentioned or known (e.g. "2026").
@@ -804,7 +806,8 @@ Return ONLY valid JSON matching this exact structure:
 
       const detectedEntity = (parsed?.entity && parsed.entity.title) ? {
         title: parsed.entity.title,
-        category: parsed.entity.category || 'movie',
+        category: parsed.entity.category || 'tool',
+        type: parsed.entity.category || 'tool',
         year: parsed.entity.year || '',
         creator: parsed.entity.creator || '',
         genre: parsed.entity.genre || '',
@@ -813,11 +816,15 @@ Return ONLY valid JSON matching this exact structure:
 
       const updatedCategory = detectedEntity?.category || item.category || 'video'
       const updatedResources = Array.isArray(item.resources) ? [...item.resources] : []
-      if (detectedEntity && !updatedResources.some((r) => r.name?.toLowerCase() === detectedEntity.title.toLowerCase())) {
+      if (
+        detectedEntity &&
+        ['movie', 'show', 'book', 'game', 'product', 'place'].includes(detectedEntity.category) &&
+        !updatedResources.some((r) => r.name?.toLowerCase() === detectedEntity.title.toLowerCase())
+      ) {
         updatedResources.push({
-          type: detectedEntity.category || 'movie',
+          type: detectedEntity.category,
           name: detectedEntity.title,
-          detail: detectedEntity.synopsis || `${detectedEntity.genre || ''} ${detectedEntity.category || 'media'}`.trim(),
+          detail: detectedEntity.synopsis || `${detectedEntity.genre || ''} ${detectedEntity.category}`.trim(),
         })
       }
 

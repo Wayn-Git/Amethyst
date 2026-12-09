@@ -1,11 +1,12 @@
 import { useState, useMemo } from 'react'
 import { api } from '../../../api.js'
-import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
+import { LibraryThumbnail, AuthorizedSlideImg, extractMobileMediaSlides, useItemThumbnail } from '../../thumbnailLoader.jsx'
+import MobileCarouselViewer from './MobileCarouselViewer.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import { getLinkPlatform, RealLinkIcon } from '../../linkIcons.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
-import { dedupeEntityEntries, foldSingleProductStoreLinks } from './entityDedup.js'
+import { dedupeEntityEntries, foldSingleProductStoreLinks, buildFoundItemsForPost } from './entityDedup.js'
 
 function formatDate(dateVal) {
   if (!dateVal) return 'Yesterday'
@@ -135,7 +136,6 @@ export default function PostArticleScreen({
   onNavigateToEntity,
 }) {
   const [activeTab, setActiveTab] = useState('overview')
-  const [activeSlide, setActiveSlide] = useState(0)
   const [isRead, setIsRead] = useState(Boolean(item.is_read || item.read_at))
   const [userNote, setUserNote] = useState(item.notes || '')
   const [savingNote, setSavingNote] = useState(false)
@@ -144,27 +144,7 @@ export default function PostArticleScreen({
   const [newTagText, setNewTagText] = useState('')
 
   // Multi-image slides / carousel extraction
-  const slides = useMemo(() => {
-    let resList = item.resources
-    if (typeof resList === 'string') {
-      try { resList = JSON.parse(resList) } catch {}
-    }
-    const slideRes = (Array.isArray(resList) ? resList : []).filter(
-      (r) => r && typeof r === 'object' && (r.type === 'slide' || r.type === 'image' || (typeof r.url === 'string' && /\.(jpg|jpeg|png|webp)(\?|$)/i.test(r.url)))
-    )
-    return slideRes.map((s, idx) => {
-      const slideIdx = s.index !== undefined ? s.index : idx
-      let sUrl = s.url
-      if (!sUrl || (!sUrl.startsWith('http') && !sUrl.startsWith('/api/'))) {
-        sUrl = api?.slideUrl ? api.slideUrl(item.id, slideIdx) : s.url
-      }
-      return {
-        url: sUrl,
-        remoteUrl: s.remote_url || (s.url && s.url.startsWith('http') ? s.url : null),
-        index: slideIdx,
-      }
-    })
-  }, [item.id, item.resources])
+  const slides = useMemo(() => extractMobileMediaSlides(item, api), [item])
 
   const isVertical = useMemo(() => {
     if (item.is_vertical || item.kind === 'reel' || item.type === 'reel') return true
@@ -312,7 +292,7 @@ export default function PostArticleScreen({
     const filtered = raw.filter(
       (r) => r && (r.url || r.name || r.title) && !(r.url && String(r.url).startsWith('/api/library/')),
     )
-    return dedupeEntityEntries(filtered)
+    return foldSingleProductStoreLinks(dedupeEntityEntries(filtered), filtered)
   }, [resources, item.resources])
 
   const hasEntityChecklist = useMemo(() => {
@@ -325,47 +305,7 @@ export default function PostArticleScreen({
   }, [item.overview_block, item.extra_data])
 
   const foundItems = useMemo(() => {
-    const list = []
-    let ent = item.entity || item.extra_data?.entity
-    if (typeof ent === 'string' && ent.trim()) {
-      try { ent = JSON.parse(ent) } catch {}
-    }
-    if (ent && (ent.title || ent.name) && !String(ent.title || ent.name).toLowerCase().startsWith('list of')) {
-      const rawType = String(ent.type || ent.category || item.category || item.kind || 'entity').toLowerCase()
-      const kind = ['hardware', 'gear', 'gadget'].includes(rawType) ? 'product' : rawType
-      list.push({
-        id: ent.id || `ent-${item.id}`,
-        title: ent.title || ent.name,
-        subtitle: ent.subtitle || kind.charAt(0).toUpperCase() + kind.slice(1),
-        kind,
-        poster: ent.poster || ent.cover || item.thumbnail_url || item.thumbnailUrl,
-        url: ent.actions?.[0]?.url || item.url,
-        entity: ent,
-        rawItem: item,
-      })
-    }
-
-    dedupedResources.forEach((r, idx) => {
-      const type = String(r.type || '').toLowerCase()
-      const title = String(r.name || r.title || '').trim()
-      if (!title || title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
-      if (['movie', 'show', 'film', 'series', 'book', 'game', 'place', 'product', 'restaurant', 'tool', 'hardware', 'gear', 'gadget'].includes(type)) {
-        const normalizedType = ['hardware', 'gear', 'gadget'].includes(type) ? 'product' : (type === 'series' || type === 'film' ? 'movie' : type)
-        list.push({
-          id: `res-${idx}`,
-          title,
-          subtitle: normalizedType.charAt(0).toUpperCase() + normalizedType.slice(1),
-          kind: normalizedType,
-          poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
-          url: r.url,
-          rawItem: item,
-          resource: r,
-          entity: { title, category: normalizedType, ...(r.entity || {}), ...r },
-        })
-      }
-    })
-
-    return foldSingleProductStoreLinks(dedupeEntityEntries(list), dedupedResources)
+    return buildFoundItemsForPost(item, dedupedResources)
   }, [item, dedupedResources])
 
   const linksCount = (item.url ? 1 : 0) + dedupedResources.length
@@ -374,156 +314,37 @@ export default function PostArticleScreen({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', boxSizing: 'border-box' }}>
       {/* Dynamic Sized Post / Article Hero Banner */}
-      <div
-        style={{
-          position: 'relative',
-          width: '100%',
-          maxWidth: (isVertical || isSquare) ? 440 : '100%',
-          aspectRatio: isVertical ? '4 / 5' : isSquare ? '1 / 1' : '16 / 9',
-          maxHeight: isVertical ? 'min(68vh, 520px)' : isSquare ? 'min(58vh, 440px)' : 'none',
-          margin: (isVertical || isSquare) ? '0 auto' : '0',
-          borderRadius: 28,
-          overflow: 'hidden',
-          background: '#1F2433',
-          boxShadow: CARD_SHADOW,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {slides.length > 1 ? (
+      {slides.length > 1 ? (
+        <MobileCarouselViewer
+          slides={slides}
+          title={item.title}
+          aspectRatio={isVertical ? '4 / 5' : isSquare ? '1 / 1' : '16 / 9'}
+          maxHeight={isVertical ? '68vh' : isSquare ? '58vh' : '50vh'}
+          borderRadius={28}
+        />
+      ) : (
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            maxWidth: (isVertical || isSquare) ? 440 : '100%',
+            aspectRatio: isVertical ? '4 / 5' : isSquare ? '1 / 1' : '16 / 9',
+            maxHeight: isVertical ? 'min(68vh, 520px)' : isSquare ? 'min(58vh, 440px)' : 'none',
+            margin: (isVertical || isSquare) ? '0 auto' : '0',
+            borderRadius: 28,
+            overflow: 'hidden',
+            background: '#1F2433',
+            boxShadow: CARD_SHADOW,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          {slides.length === 1 ? (
           <>
-            <img
-              src={slides[activeSlide]?.url}
-              alt={item.title || 'Slide'}
-              style={{
-                position: 'absolute',
-                inset: 0,
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-              }}
-              onError={(e) => {
-                const rem = slides[activeSlide]?.remoteUrl
-                if (rem && e.currentTarget.src !== rem) {
-                  e.currentTarget.src = rem
-                }
-              }}
-            />
-
-            {/* Slide Navigation Buttons */}
-            {activeSlide > 0 && (
-              <button
-                type="button"
-                aria-label="Previous slide"
-                className="libi-glass-dark"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setActiveSlide((prev) => Math.max(0, prev - 1))
-                }}
-                style={{
-                  position: 'absolute',
-                  left: 12,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 38,
-                  height: 38,
-                  borderRadius: 19,
-                  border: 0,
-                  color: '#fff',
-                  fontSize: 22,
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  zIndex: 3,
-                }}
-              >
-                ‹
-              </button>
-            )}
-
-            {activeSlide < slides.length - 1 && (
-              <button
-                type="button"
-                aria-label="Next slide"
-                className="libi-glass-dark"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setActiveSlide((prev) => Math.min(slides.length - 1, prev + 1))
-                }}
-                style={{
-                  position: 'absolute',
-                  right: 12,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 38,
-                  height: 38,
-                  borderRadius: 19,
-                  border: 0,
-                  color: '#fff',
-                  fontSize: 22,
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  zIndex: 3,
-                }}
-              >
-                ›
-              </button>
-            )}
-
-            {/* Slide Counter Pill */}
-            <span
-              className="libi-glass-dark"
-              style={{
-                position: 'absolute',
-                right: 14,
-                top: 14,
-                padding: '4px 10px',
-                borderRadius: 12,
-                color: '#fff',
-                fontSize: 12,
-                fontWeight: 700,
-                zIndex: 3,
-              }}
-            >
-              {activeSlide + 1} / {slides.length}
-            </span>
-
-            {/* Dot Indicators */}
-            <div
-              style={{
-                position: 'absolute',
-                bottom: 14,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                display: 'flex',
-                gap: 5,
-                zIndex: 3,
-              }}
-            >
-              {slides.map((_, i) => (
-                <span
-                  key={i}
-                  style={{
-                    width: i === activeSlide ? 16 : 6,
-                    height: 6,
-                    borderRadius: 3,
-                    background: i === activeSlide ? '#fff' : 'rgba(255,255,255,0.4)',
-                    transition: 'all 0.2s ease',
-                  }}
-                />
-              ))}
-            </div>
-          </>
-        ) : slides.length === 1 ? (
-          <>
-            <img
+            <AuthorizedSlideImg
               src={slides[0].url}
+              fallbackSrc={slides[0].remoteUrl}
               alt={item.title || 'Image'}
               style={{
                 position: 'absolute',
@@ -533,19 +354,13 @@ export default function PostArticleScreen({
                 objectFit: 'cover',
                 zIndex: 1,
               }}
-              onError={(e) => {
-                const rem = slides[0].remoteUrl
-                if (rem && e.currentTarget.src !== rem) {
-                  e.currentTarget.src = rem
-                }
-              }}
             />
           </>
         ) : (
           <>
             {/* Standard Single Thumbnail with Centering */}
-            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1 }}>
-              <LibraryThumbnail item={item} />
+            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2, pointerEvents: 'none' }}>
+              <LibraryThumbnail item={item} hideSmallIcons />
             </div>
 
             {/* Non-blank fallback surface */}
@@ -606,6 +421,7 @@ export default function PostArticleScreen({
           {item.kind === 'post' ? 'POST' : isVertical ? 'PORTRAIT' : 'ARTICLE'}
         </span>
       </div>
+      )}
 
       {/* Title & Metadata */}
       <div style={{ padding: 0 }}>

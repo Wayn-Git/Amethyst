@@ -61,3 +61,56 @@ export function clearTombstone(id, url) {
   }
 }
 
+/**
+ * Remove stale URL/duplicate tombstones when the authoritative server still holds live items
+ * (and no pending local delete targets that item). Prevents deleting an old duplicate from
+ * permanently hiding the surviving server item on the same URL.
+ */
+export function reconcileTombstonesWithServer(serverItems = [], pendingDeletes = []) {
+  try {
+    const raw = safeStorage.getItem(TOMBSTONES_STORAGE_KEY)
+    if (!raw) return false
+    const tombstones = JSON.parse(raw)
+    if (!tombstones || typeof tombstones !== 'object') return false
+    const pendingIds = new Set(
+      (Array.isArray(pendingDeletes) ? pendingDeletes : [])
+        .map((j) => (j?.id != null ? String(j.id) : j?.backendId != null ? String(j.backendId) : ''))
+        .filter(Boolean)
+    )
+    const pendingUrls = new Set(
+      (Array.isArray(pendingDeletes) ? pendingDeletes : [])
+        .map((j) => (j?.url ? String(j.url) : ''))
+        .filter(Boolean)
+    )
+    let changed = false
+    for (const srv of Array.isArray(serverItems) ? serverItems : []) {
+      if (!srv) continue
+      const sid = srv.id != null ? String(srv.id) : ''
+      const surl = srv.url || ''
+      if (sid && pendingIds.has(sid)) continue
+      if (surl && pendingUrls.has(surl)) continue
+      if (sid && Object.prototype.hasOwnProperty.call(tombstones, sid)) {
+        delete tombstones[sid]
+        changed = true
+      }
+      if (surl) {
+        if (Object.prototype.hasOwnProperty.call(tombstones, surl)) {
+          delete tombstones[surl]
+          changed = true
+        }
+        const h = computeItemHash(surl)
+        if (h && Object.prototype.hasOwnProperty.call(tombstones, h)) {
+          delete tombstones[h]
+          changed = true
+        }
+      }
+    }
+    if (changed) {
+      safeStorage.setItem(TOMBSTONES_STORAGE_KEY, JSON.stringify(tombstones))
+    }
+    return changed
+  } catch {
+    return false
+  }
+}
+

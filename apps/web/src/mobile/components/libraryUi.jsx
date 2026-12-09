@@ -463,6 +463,25 @@ export function formatCardSubtitle(item, kind, meta) {
   return `${meta?.label || 'Saved'}${item.site || item.author ? ` · ${item.site || item.author}` : ''}`
 }
 
+export function formatCardDateLabel(rawDate) {
+  if (!rawDate) return ''
+  const str = String(rawDate).trim()
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(str)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const itemStart = new Date(d.getFullYear(), d.getMonth(), d.getDate())
+  const diffDays = Math.round((todayStart - itemStart) / 86400000)
+  if (diffDays === 0) return 'Today'
+  if (diffDays === 1) return 'Yesterday'
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  })
+}
+
 export function getCardDescription(item) {
   const raw = item.description || item.summary || item.capture_note || item.notes || item.excerpt || ''
   if (!raw) return ''
@@ -494,6 +513,7 @@ export const ListRowCard = memo(function ListRowCard({
   const meta = KIND_META[kind] || KIND_META.article
   const progressLabel = statusLabelFor(kind, item.progress)
   const subtitle = formatCardSubtitle(item, kind, meta)
+  const dateLabel = formatCardDateLabel(item.consumed_on || item.saved_at || item.created_at)
   const description = getCardDescription(item)
   const tags = normalizeTags(item?.tags)
 
@@ -714,8 +734,15 @@ export const ListRowCard = memo(function ListRowCard({
           {item.title || item.url || 'Untitled save'}
         </h3>
 
-        <div style={{ fontSize: 13, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {subtitle}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 13, color: MUTED, minWidth: 0 }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+            {subtitle}
+          </span>
+          {dateLabel && (
+            <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+              · {dateLabel}
+            </span>
+          )}
         </div>
 
         {description && (
@@ -737,9 +764,14 @@ export const ListRowCard = memo(function ListRowCard({
         )}
 
         {/* Tags or Status chips */}
-        {(tags.length > 0 || (item.progress && item.progress !== 'unstarted') || item.is_favorite || item.favorite || item.drive_file_id || item.drive_web_url || item.is_enriching || item.is_deleting) && (
+        {(tags.length > 0 || (item.progress && item.progress !== 'unstarted') || item.is_favorite || item.favorite || item.drive_file_id || item.drive_web_url || item.is_enriching || item.status === 'enriching' || item.status === 'processing' || item.status === 'received' || item.is_deleting) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
-            {item.is_enriching && (
+            {(item.is_enriching || item.status === 'enriching' || item.status === 'processing' || item.status === 'received') && (
+              <>
+                <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 2 }} data-testid="list-row-enrich-skeleton">
+                  <div className="libi-shimmer" style={{ height: 10, width: '86%', borderRadius: 5 }} />
+                  <div className="libi-shimmer" style={{ height: 10, width: '62%', borderRadius: 5 }} />
+                </div>
               <span
                 style={{
                   display: 'inline-flex',
@@ -766,6 +798,7 @@ export const ListRowCard = memo(function ListRowCard({
                 />
                 Enriching…
               </span>
+              </>
             )}
             {item.is_deleting && (
               <span

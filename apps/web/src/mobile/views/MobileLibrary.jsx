@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { App } from '@capacitor/app'
-import { api } from '../../api.js'
+import { api, onServerState } from '../../api.js'
 import { safeStorage } from '../../lib/storage.js'
 import { storedIdentity } from '../../lib/credentials.js'
 import { getTransportManager } from '../../lib/sync/transportManager.js'
@@ -15,7 +15,12 @@ import {
   formatLastSyncedTime,
   subscribeCollections,
 } from '../collectionsSync.js'
-import { mergeOptimisticItems, pickFresherLibraryItem, reconcileHydratedLibraryItems } from '../libraryMerge.js'
+import {
+  mergeOptimisticItems,
+  pickFresherLibraryItem,
+  reconcileHydratedLibraryItems,
+  reconcileSavedItemsWithServer,
+} from '../libraryMerge.js'
 import {
   loadSavedItems,
   persistSavedItems,
@@ -24,13 +29,15 @@ import {
   initCapturePipeline,
   refreshSavedItemsFromDb,
 } from '../capturePipeline.js'
-import { resolveWebOrFallbackThumbnail, preloadThumbnails } from '../thumbnailLoader.jsx'
-import { deleteLibraryItemEverywhere, flushPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
+import { resolveWebOrFallbackThumbnail, preloadThumbnails, isSmallFaviconUrl } from '../thumbnailLoader.jsx'
+import { deleteLibraryItemEverywhere, flushPendingDeletes, getPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
+import { reconcileTombstonesWithServer } from '../tombstones.js'
 import { resolveItemDate } from '../driveSync.js'
 import {
   migrateLegacyLocalStorageToIdb,
   loadCachedLibraryFromDb,
   persistCachedLibraryToDb,
+  pruneThumbnailsFromDb,
 } from '../storageDb.js'
 import { GlassIconButton, Segmented } from '../components/libraryUi.jsx'
 import { INK, MUTED, BLUE, BLUE_SOFT, ALL_11_TYPES, GLASS_STYLE } from '../components/library/tokens.js'
@@ -123,6 +130,47 @@ function mapSavedPipelineItem(p) {
     is_favorite: Boolean(p.is_favorite || p.favorite),
     favorite: Boolean(p.is_favorite || p.favorite),
   }
+}
+
+const INFLIGHT_SERVER_PUSH_KEYS = new Set()
+
+async function pushUnsyncedSavedItemsToServer(toPush, apiClient) {
+  if (!Array.isArray(toPush) || !toPush.length || !apiClient?.createLibraryItem) return false
+  let pushedAny = false
+  for (const item of toPush) {
+    const normTitle = String(item.title || '').trim().toLowerCase()
+    const notePushKey = !item.url && normTitle ? `note:${String(item.kind || 'note').toLowerCase()}:${normTitle}` : ''
+    const key = String(item.url || notePushKey || item.id || '')
+    if (!key || INFLIGHT_SERVER_PUSH_KEYS.has(key)) continue
+    INFLIGHT_SERVER_PUSH_KEYS.add(key)
+    try {
+      const payload = {
+        url: item.url || undefined,
+        title: item.title || undefined,
+        kind: item.kind || 'article',
+        notes: item.notes || undefined,
+        text: item.url ? undefined : (item.text || item.summary || item.notes || item.title),
+        tags: Array.isArray(item.tags) ? item.tags : undefined,
+      }
+      const created = await apiClient.createLibraryItem(payload)
+      if (created && created.id) {
+        pushedAny = true
+        const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
+        const nextList = currentSaved.map((entry) =>
+          String(entry.id) === String(item.id)
+            ? { ...entry, backend_id: created.id, local_only: false, is_offline: false, synced_to_backend: true }
+            : entry
+        )
+        await persistSavedItems(nextList)
+        apiClient.enrichLibraryItem?.(created.id).catch(() => {})
+      }
+    } catch {
+      // Keep local item untouched for next sync opportunity
+    } finally {
+      INFLIGHT_SERVER_PUSH_KEYS.delete(key)
+    }
+  }
+  return pushedAny
 }
 
 const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
@@ -233,19 +281,85 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     }, 3200)
   }, [])
 
+  const serverSyncedRef = useRef(false)
+
   // 1. Initial Load & Background Refresh from API
   const loadData = useCallback(async () => {
     try {
       const [libRes, resumeRes, listsRes] = await Promise.allSettled([
-        api.library({ limit: 500 }),
+        api.library({ limit: 2000 }),
         api.libraryResume(),
         api.getLibraryLists(),
       ])
 
-      if (libRes.status === 'fulfilled' && libRes.value?.items) {
+      if (libRes.status === 'fulfilled' && Array.isArray(libRes.value?.items)) {
+        serverSyncedRef.current = true
+        reconcileTombstonesWithServer(libRes.value.items, getPendingDeletes())
         const fresh = libRes.value.items.filter((it) => !isTombstoned(it.id, it.url))
-        setItems((prev) => mergeOptimisticItems(prev, fresh).filter((it) => !isTombstoned(it.id, it.url)))
+        const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
+        const { nextSaved, toPush, changed } = reconcileSavedItemsWithServer(currentSaved, fresh, isTombstoned)
+        if (changed) {
+          await persistSavedItems(nextSaved).catch(() => {})
+        }
+        setItems(
+          reconcileHydratedLibraryItems(
+            nextSaved.map(formatPipelineItem).filter(Boolean),
+            fresh
+          ).filter((it) => !isTombstoned(it.id, it.url))
+        )
         persistCachedLibraryToDb(fresh).catch(() => {})
+        const thumbKeepIds = [
+          ...fresh
+            .filter((it) => Boolean(it.has_thumbnail || it.thumbnail_path || (typeof it.thumbnail_url === 'string' && !isSmallFaviconUrl(it.thumbnail_url))))
+            .map((it) => String(it.id)),
+          ...nextSaved.filter((s) => Boolean(s?.local_thumbnail || s?.thumbnail)).map((s) => String(s.id)),
+        ]
+        pruneThumbnailsFromDb(thumbKeepIds).catch(() => {})
+        const syncedIso = new Date().toISOString()
+        setLastSynced(formatLastSyncedTime(syncedIso))
+        try {
+          const curStore = getStoredCollections()
+          saveCollectionsToStore({
+            lists: Array.isArray(curStore?.lists) ? curStore.lists : [],
+            items: Array.isArray(curStore?.items) ? curStore.items : [],
+            lastSyncedAt: syncedIso,
+          }).catch(() => {})
+        } catch {}
+        try {
+          safeStorage.setItem('amethyst.cached_library', JSON.stringify(fresh.slice(0, 1000)))
+        } catch {}
+        if (toPush.length > 0) {
+          pushUnsyncedSavedItemsToServer(toPush, api)
+            .then((pushed) => {
+              if (pushed && mountedRef.current) loadData()
+            })
+            .catch(() => {})
+        }
+      } else {
+        // Off-LAN fallback: pull structured library-catalog.json via Drive / Composio store
+        const synced = await syncCollections({ apiClient: api }).catch(() => null)
+        const fallbackItems = synced?.store?.items || loadCollectionsFromStore()?.items || []
+        if (Array.isArray(fallbackItems) && fallbackItems.length > 0) {
+          const fresh = fallbackItems.filter((it) => !isTombstoned(it.id, it.url))
+          const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
+          const { nextSaved, changed } = reconcileSavedItemsWithServer(currentSaved, fresh, isTombstoned)
+          if (changed) {
+            await persistSavedItems(nextSaved).catch(() => {})
+          }
+          setItems(
+            reconcileHydratedLibraryItems(
+              nextSaved.map(formatPipelineItem).filter(Boolean),
+              fresh
+            ).filter((it) => !isTombstoned(it.id, it.url))
+          )
+          persistCachedLibraryToDb(fresh).catch(() => {})
+          try {
+            safeStorage.setItem('amethyst.cached_library', JSON.stringify(fresh.slice(0, 1000)))
+          } catch {}
+        }
+        if (synced?.store?.lists?.length) {
+          setCollections(synced.store.lists)
+        }
       }
 
       if (resumeRes.status === 'fulfilled' && Array.isArray(resumeRes.value?.items)) {
@@ -265,6 +379,11 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
 
   useEffect(() => {
     loadData()
+    const unsubServer = onServerState((st) => {
+      if (st?.verified && !serverSyncedRef.current) {
+        loadData()
+      }
+    })
     const unsub = subscribeCollections((cols) => {
       if (Array.isArray(cols)) {
         setCollections(cols)
@@ -279,6 +398,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       }
     })
     return () => {
+      unsubServer?.()
       unsub?.()
       unsubPipeline?.()
     }
@@ -334,7 +454,8 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     const fallbackCached = idbCached.length > 0 ? idbCached : rawCached
 
     setItems((prev) => {
-      const base = prev.length > 0 ? prev : fallbackCached
+      if (serverSyncedRef.current && prev.length > 0) return prev
+      const base = idbCached.length > 0 ? idbCached : (prev.length > 0 ? prev : fallbackCached)
       const reconciled = reconcileHydratedLibraryItems(mappedSaved, base)
       return reconciled.filter((it) => !isTombstoned(it.id, it.url))
     })
@@ -595,13 +716,29 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       }
     }
 
-    // Sort order
+    // Sort order using canonical date key (consumed_on -> saved_at -> created_at) matching section headers
+    const getSortMs = (it) => {
+      const key = String(it?.consumed_on || it?.saved_at || it?.created_at || '').slice(0, 10)
+      const tsStr = it?.saved_at || it?.created_at || it?.consumed_on || ''
+      const ts = new Date(tsStr).getTime()
+      if (/^\d{4}-\d{2}-\d{2}$/.test(key)) {
+        const [y, m, d] = key.split('-').map(Number)
+        const base = new Date(y, m - 1, d).getTime()
+        if (!Number.isNaN(ts)) {
+          const tsDay = new Date(ts)
+          const sameDay = tsDay.getFullYear() === y && (tsDay.getMonth() + 1) === m && tsDay.getDate() === d
+          if (sameDay) return ts
+        }
+        return base + 43200000
+      }
+      return Number.isNaN(ts) ? 0 : ts
+    }
     if (sortOrder === 'old') {
-      list.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0))
+      list.sort((a, b) => getSortMs(a) - getSortMs(b) || (Number(a.id) || 0) - (Number(b.id) || 0))
     } else if (sortOrder === 'alpha') {
       list.sort((a, b) => (a.title || '').localeCompare(b.title || ''))
     } else {
-      list.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))
+      list.sort((a, b) => getSortMs(b) - getSortMs(a) || (Number(b.id) || 0) - (Number(a.id) || 0))
     }
 
     return list
@@ -710,7 +847,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         safeStorage.getItem('GEMINI_API_KEY')
       )
       if (!hasKey) {
-        showToast('Enrichment requires Google Gemini (gemini-3.5-flash-lite)', 'info', 'Configure', () => setSettingsOpen(true))
+        showToast('Enrichment requires Google Gemini (gemini-3.5-flash)', 'info', 'Configure', () => setSettingsOpen(true))
       }
     }
   }

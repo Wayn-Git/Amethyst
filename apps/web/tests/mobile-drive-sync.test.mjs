@@ -67,9 +67,9 @@ test('Drive Sync: getTargetDriveFolder extracts inbox_folder_id or root_folder_i
 
   // Case 3: fallback when drive object has no ID
   const b3 = { drive: {} }
-  assert.deepEqual(getTargetDriveFolder(b3), { folderId: null, fallbackFolderName: 'amethyst-spike' })
+  assert.deepEqual(getTargetDriveFolder(b3), { folderId: null, fallbackFolderName: 'Amethyst/Library' })
 
   // Case 4: null bundle
-  assert.deepEqual(getTargetDriveFolder(null), { folderId: null, fallbackFolderName: 'amethyst-spike' })
+  assert.deepEqual(getTargetDriveFolder(null), { folderId: null, fallbackFolderName: 'Amethyst/Library' })
 })
 

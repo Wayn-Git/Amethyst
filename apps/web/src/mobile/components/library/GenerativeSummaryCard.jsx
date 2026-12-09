@@ -5,6 +5,28 @@ import { parseStructuredSummary, formatItemForClipboard } from './generativeSumm
 
 export { parseStructuredSummary, formatItemForClipboard }
 
+function renderInlineMarkdown(text) {
+  if (!text) return null
+  const regex = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)]+)\))/g
+  const parts = []
+  let lastIdx = 0
+  let m
+  let k = 0
+  while ((m = regex.exec(text)) !== null) {
+    if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index))
+    if (m[2]) {
+      parts.push(<strong key={k++} style={{ fontWeight: 700, color: '#111827' }}>{m[2]}</strong>)
+    } else if (m[3]) {
+      parts.push(<code key={k++} style={{ background: 'rgba(0,0,0,0.06)', padding: '1px 5px', borderRadius: 4, fontSize: '0.9em' }}>{m[3]}</code>)
+    } else if (m[4] && m[5]) {
+      parts.push(m[4])
+    }
+    lastIdx = m.index + m[0].length
+  }
+  if (lastIdx < text.length) parts.push(text.slice(lastIdx))
+  return parts
+}
+
 export default function GenerativeSummaryCard({
   item,
   isEnriching = false,
@@ -13,7 +35,7 @@ export default function GenerativeSummaryCard({
 }) {
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [copiedAll, setCopiedAll] = useState(false)
-  const [copiedItemIdx, setCopiedItemIdx] = useState(null)
+  const [copiedBreakdown, setCopiedBreakdown] = useState(false)
 
   const structured = useMemo(() => {
     return parseStructuredSummary(item)
@@ -35,16 +57,25 @@ export default function GenerativeSummaryCard({
     }
   }, [item, structured, showToast])
 
-  // Copy single principle or item
-  const handleCopySingleItem = useCallback(async (entry, idx, e) => {
+  // One-tap copy breakdown list only
+  const handleCopyBreakdown = useCallback(async (e) => {
     e?.stopPropagation()
-    const text = `**${entry.label}:** ${entry.detail}${entry.badge ? ` (${entry.badge})` : ''}`
-    const ok = await copyText(text)
+    const lines = items.map((entry, idx) => {
+      const prefix = `${idx + 1}.`
+      const badgeText = entry.badge ? ` (${entry.badge})` : ''
+      const titlePart = entry.label ? `**${entry.label}**${badgeText}` : ''
+      const detailPart = entry.detail || ''
+      return [prefix, [titlePart, detailPart].filter(Boolean).join(': ')].filter(Boolean).join(' ')
+    })
+    const ok = await copyText(lines.join('\n'))
     if (ok) {
-      setCopiedItemIdx(idx)
-      setTimeout(() => setCopiedItemIdx(null), 1800)
+      setCopiedBreakdown(true)
+      showToast?.('Copied full breakdown')
+      setTimeout(() => setCopiedBreakdown(false), 2000)
+    } else {
+      showToast?.('Could not copy to clipboard', 'error')
     }
-  }, [])
+  }, [items, showToast])
 
   const paragraphs = useMemo(() => {
     if (!summary) return []
@@ -52,9 +83,9 @@ export default function GenerativeSummaryCard({
   }, [summary])
 
   const categoryLabel = useMemo(() => {
-    if (layoutType === 'principles') return 'Laws & Principles'
     if (layoutType === 'steps') return 'Workflow & Steps'
     if (layoutType === 'resources') return 'Referenced Tools'
+    if (layoutType === 'principles') return 'Full Breakdown'
     return 'Executive Summary'
   }, [layoutType])
 
@@ -187,7 +218,7 @@ export default function GenerativeSummaryCard({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {paragraphs.map((p, i) => (
                   <p key={i} style={{ margin: 0, fontSize: 16, lineHeight: '25px', color: '#1F2937', wordBreak: 'break-word' }}>
-                    {p}
+                    {renderInlineMarkdown(p)}
                   </p>
                 ))}
               </div>
@@ -205,7 +236,7 @@ export default function GenerativeSummaryCard({
                   wordBreak: 'break-word',
                 }}
               >
-                {paragraphs.join(' ')}
+                {renderInlineMarkdown(paragraphs.join(' '))}
               </p>
             )}
 
@@ -238,53 +269,83 @@ export default function GenerativeSummaryCard({
         )}
       </div>
 
-      {/* CARD 2: GENERATIVE STRUCTURED ITEMS (Principles, Laws, Steps, Resources) */}
+      {/* CARD 2: UNIFIED BREAKDOWN NOTE CARD (All items together, one-tap copy all) */}
       {items.length > 0 && !isEnriching && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, letterSpacing: '-0.01em', color: INK }}>
-              {layoutType === 'principles' ? 'Laws & Principles' : layoutType === 'steps' ? 'Steps & Actions' : 'Key Concepts'}
-            </h3>
-            <span style={{ fontSize: 12, fontWeight: 700, color: MUTED, background: '#ECECF0', padding: '2px 9px', borderRadius: 10 }}>
-              {items.length} {items.length === 1 ? 'item' : 'items'}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, letterSpacing: '-0.01em', color: INK }}>
+                {layoutType === 'steps' ? 'Steps & Workflow' : layoutType === 'resources' ? 'Tools & Resources' : 'Full Breakdown'}
+              </h3>
+              <span style={{ fontSize: 12, fontWeight: 700, color: MUTED, background: '#ECECF0', padding: '2px 9px', borderRadius: 10 }}>
+                {items.length} {items.length === 1 ? 'item' : 'items'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyBreakdown}
+              aria-label="Copy full breakdown"
+              style={{
+                height: 28,
+                padding: '0 10px',
+                borderRadius: 14,
+                border: `1px solid ${copiedBreakdown ? '#34C759' : '#D1D5DB'}`,
+                background: copiedBreakdown ? '#E8F8EE' : '#F9FAFB',
+                color: copiedBreakdown ? '#15803D' : INK,
+                fontSize: 12,
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                cursor: 'pointer',
+              }}
+            >
+              <span>{copiedBreakdown ? 'Copied ✓' : 'Copy all'}</span>
+            </button>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div
+            className="libi-card"
+            style={{
+              background: CARD,
+              borderRadius: 20,
+              border: `1px solid ${LINE}`,
+              padding: '6px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '0 4px 18px -2px rgba(0, 0, 0, 0.04)',
+            }}
+          >
             {items.map((entry, idx) => {
-              const isCopied = copiedItemIdx === idx
               const numStr = String(idx + 1).padStart(2, '0')
+              const isLast = idx === items.length - 1
 
               return (
                 <div
                   key={idx}
                   style={{
-                    background: CARD,
-                    borderRadius: 16,
-                    border: `1px solid ${LINE}`,
-                    padding: '14px 16px',
+                    padding: '12px 0',
+                    borderBottom: isLast ? 'none' : `1px solid ${LINE}`,
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 6,
-                    boxShadow: '0 2px 10px rgba(0, 0, 0, 0.03)',
+                    gap: 4,
                   }}
                 >
-                  {/* Top Bar: Number Pill + Label + Badge + Copy single */}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          fontWeight: 800,
-                          color: BLUE,
-                          background: BLUE_SOFT,
-                          padding: '2px 7px',
-                          borderRadius: 6,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {numStr}
-                      </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 800,
+                        color: BLUE,
+                        background: BLUE_SOFT,
+                        padding: '2px 7px',
+                        borderRadius: 6,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {numStr}
+                    </span>
+                    {entry.label && (
                       <strong
                         style={{
                           fontSize: 15,
@@ -295,59 +356,27 @@ export default function GenerativeSummaryCard({
                       >
                         {entry.label}
                       </strong>
-                      {entry.badge && (
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            color: '#4B5563',
-                            background: '#F3F4F6',
-                            padding: '2px 8px',
-                            borderRadius: 6,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {entry.badge}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Single Item Copy Button */}
-                    <button
-                      type="button"
-                      onClick={(e) => handleCopySingleItem(entry, idx, e)}
-                      aria-label={`Copy ${entry.label}`}
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 14,
-                        border: 0,
-                        background: isCopied ? '#E8F8EE' : '#F9FAFB',
-                        color: isCopied ? '#15803D' : '#9CA3AF',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {isCopied ? (
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                      ) : (
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                        </svg>
-                      )}
-                    </button>
+                    )}
+                    {entry.badge && (
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: '#4B5563',
+                          background: '#F3F4F6',
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {entry.badge}
+                      </span>
+                    )}
                   </div>
 
-                  {/* Detail description */}
                   {entry.detail && (
-                    <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: '#4B5563', wordBreak: 'break-word' }}>
-                      {entry.detail}
+                    <p style={{ margin: 0, paddingLeft: 34, fontSize: 14, lineHeight: '21px', color: '#374151', wordBreak: 'break-word' }}>
+                      {renderInlineMarkdown(entry.detail)}
                     </p>
                   )}
                 </div>

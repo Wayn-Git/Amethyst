@@ -455,9 +455,40 @@ export default function PodcastScreen({ item, resources = [], sourceText = '', i
 
         {/* Summary (§8.12.6) */}
         <Section delay={0.1}>
-          <div className="pc-lbl">Summary</div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8 }}>
+            <div className="pc-lbl" style={{ margin: 0 }}>Summary</div>
+            {typeof onReEnrich === 'function' ? (
+              <button
+                type="button"
+                onClick={() => onReEnrich()}
+                disabled={Boolean(isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(128,128,128,0.22)',
+                  background: 'transparent',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  opacity: (isEnriching || item?.is_enriching) ? 0.65 : 1,
+                }}
+              >
+                {(isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing') ? 'Enriching…' : 'Re-enrich'}
+              </button>
+            ) : null}
+          </div>
           <div className="pc-summary">
-            <p>{summary}</p>
+            {(isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing') && !summary ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="libi-shimmer" style={{ height: 13, width: '92%', borderRadius: 6 }} />
+                <div className="libi-shimmer" style={{ height: 13, width: '80%', borderRadius: 6 }} />
+              </div>
+            ) : (
+              <p>{summary}</p>
+            )}
           </div>
         </Section>
 

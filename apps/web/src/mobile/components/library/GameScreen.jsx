@@ -216,13 +216,32 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
   const studio = attr('developer', 'studio', 'publisher') || entity.developer || ''
   const genre = attr('genre', 'genres', 'category') || entity.genre || (item.category && String(item.category).trim()) || ''
 
-  // At a glance fields
-  const glanceStatus = attr('release_status', 'game_status', 'status') || (
-    item.progress === 'completed' ? 'Played' : (item.progress === 'in_progress' ? 'Playing' : 'Upcoming')
+  const loadingEnrich = Boolean(
+    isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing'
   )
-  const glanceRelease = attr('released', 'release_date', 'release') || entity.release_date || 'TBA'
-  const glancePlatforms = platforms.length > 0 ? platforms.join(' · ') : 'TBA'
-  const glanceGenre = genre || 'Game'
+
+  const glanceRelease = attr('released', 'release_date', 'release') || entity.release_date || ''
+  const rawReleaseStatus = attr('release_status', 'game_status', 'status')
+  const inferredReleaseStatus = (() => {
+    if (rawReleaseStatus) return rawReleaseStatus
+    if (glanceRelease) {
+      const parsed = Date.parse(glanceRelease)
+      if (!Number.isNaN(parsed)) {
+        return parsed > Date.now() ? 'Upcoming' : 'Released'
+      }
+      const yearMatch = String(glanceRelease).match(/\b(19\d\d|20\d\d)\b/)
+      if (yearMatch) {
+        return Number(yearMatch[1]) > new Date().getFullYear() ? 'Upcoming' : 'Released'
+      }
+    }
+    if (item.progress === 'completed') return 'Played'
+    if (item.progress === 'in_progress') return 'Playing'
+    return loadingEnrich ? 'Checking…' : 'Not fetched'
+  })()
+  const glanceStatus = inferredReleaseStatus
+  const glanceReleaseDisplay = glanceRelease || (loadingEnrich ? 'Fetching…' : 'Not listed')
+  const glancePlatforms = platforms.length > 0 ? platforms.join(' · ') : (loadingEnrich ? 'Fetching…' : 'Not listed')
+  const glanceGenre = genre || (loadingEnrich ? 'Fetching…' : 'Game')
 
   // Source video card data
   const hasUrl = Boolean(item.url && /^https?:\/\//i.test(item.url))
@@ -500,25 +519,61 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
 
             {/* At A Glance (§8.8.7: 2x2 Grid) */}
             <Section delay={0.12}>
-              <h2 className="gm-label">At a glance</h2>
-              <div className="gm-glance-grid">
-                <div className="gm-glance-card">
-                  <div className="gm-glance-eyebrow">Status</div>
-                  <div className="gm-glance-val">{glanceStatus}</div>
-                </div>
-                <div className="gm-glance-card">
-                  <div className="gm-glance-eyebrow">Release</div>
-                  <div className="gm-glance-val">{glanceRelease}</div>
-                </div>
-                <div className="gm-glance-card">
-                  <div className="gm-glance-eyebrow">Platforms</div>
-                  <div className="gm-glance-val">{glancePlatforms}</div>
-                </div>
-                <div className="gm-glance-card">
-                  <div className="gm-glance-eyebrow">Genre</div>
-                  <div className="gm-glance-val">{glanceGenre}</div>
-                </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8 }}>
+                <h2 className="gm-label" style={{ margin: 0 }}>At a glance</h2>
+                {typeof onReEnrich === 'function' ? (
+                  <button
+                    type="button"
+                    className="gm-action-pill"
+                    onClick={() => onReEnrich()}
+                    disabled={loadingEnrich}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '5px 11px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(128,128,128,0.22)',
+                      background: 'transparent',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: loadingEnrich ? 'default' : 'pointer',
+                      opacity: loadingEnrich ? 0.65 : 1,
+                    }}
+                  >
+                    {loadingEnrich ? 'Enriching…' : 'Re-enrich'}
+                  </button>
+                ) : null}
               </div>
+              {loadingEnrich ? (
+                <div className="gm-glance-grid" data-testid="game-glance-skeleton">
+                  {['Status', 'Release', 'Platforms', 'Genre'].map((lbl) => (
+                    <div key={lbl} className="gm-glance-card">
+                      <div className="gm-glance-eyebrow">{lbl}</div>
+                      <div className="libi-shimmer" style={{ height: 15, width: '78%', borderRadius: 6, marginTop: 4 }} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="gm-glance-grid">
+                  <div className="gm-glance-card">
+                    <div className="gm-glance-eyebrow">Status</div>
+                    <div className="gm-glance-val">{glanceStatus}</div>
+                  </div>
+                  <div className="gm-glance-card">
+                    <div className="gm-glance-eyebrow">Release</div>
+                    <div className="gm-glance-val">{glanceReleaseDisplay}</div>
+                  </div>
+                  <div className="gm-glance-card">
+                    <div className="gm-glance-eyebrow">Platforms</div>
+                    <div className="gm-glance-val">{glancePlatforms}</div>
+                  </div>
+                  <div className="gm-glance-card">
+                    <div className="gm-glance-eyebrow">Genre</div>
+                    <div className="gm-glance-val">{glanceGenre}</div>
+                  </div>
+                </div>
+              )}
             </Section>
 
             {/* Release Alert (§8.8.8: Tell me at release) */}
@@ -547,7 +602,15 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
             </Section>
 
             {/* From the Video (§8.8.9) */}
-            {videoTakeaway ? (
+            {loadingEnrich && !videoTakeaway ? (
+              <Section delay={0.16}>
+                <h2 className="gm-label">From the video</h2>
+                <div className="gm-video-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className="libi-shimmer" style={{ height: 13, width: '92%', borderRadius: 6 }} />
+                  <div className="libi-shimmer" style={{ height: 13, width: '76%', borderRadius: 6 }} />
+                </div>
+              </Section>
+            ) : videoTakeaway ? (
               <Section delay={0.16}>
                 <h2 className="gm-label">From the video</h2>
                 <div className="gm-video-card">

@@ -87,9 +87,35 @@ const KIND_ALIASES = {
   hardware: 'product',
   gear: 'product',
   gadget: 'product',
+  app: 'tool',
+  software: 'tool',
+  library: 'tool',
+  framework: 'tool',
+  repo: 'tool',
+  code: 'tool',
+  website: 'website',
+  site: 'website',
 }
 
-const GENERIC_KINDS = new Set(['', 'link', 'site', 'other', 'url', 'entity'])
+const GENERIC_KINDS = new Set(['', 'link', 'other', 'url', 'entity'])
+const EXPLICIT_MOVIE_KINDS = new Set(['movie', 'film', 'show', 'series', 'tv', 'anime', 'documentary'])
+const NOTE_FALLBACK_KINDS = new Set(['tool', 'website', 'person', 'concept', 'article', 'post', 'note', 'general'])
+
+function isGoogleSearchStubUrl(url) {
+  return /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(String(url || '').trim())
+}
+
+function brandStemFromTitleOrUrl(title, url = '') {
+  const t = String(title || '').trim()
+  if (t && !/\s/.test(t) && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(t)) {
+    return t.toLowerCase().replace(/^www\./, '').split('.')[0]
+  }
+  const host = url ? hostOf(url).toLowerCase() : ''
+  if (host && !isGoogleSearchStubUrl(url) && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) {
+    return host.split('.')[0]
+  }
+  return ''
+}
 
 function hostOf(url) {
   try {
@@ -224,12 +250,14 @@ export function dedupeEntityEntries(entries) {
 
     const rawTitle = String(raw.title || raw.name || raw.entity?.title || '').trim()
     const rawUrl = String(raw.url || '').trim()
-    const isGenericTitle = isGenericOrDomainTitle(rawTitle, rawUrl)
-    const normName = isGenericTitle ? '' : normalizeEntityKey(rawTitle)
+    const cleanRawUrl = isGoogleSearchStubUrl(rawUrl) ? '' : rawUrl
+    const isGenericTitle = isGenericOrDomainTitle(rawTitle, cleanRawUrl)
+    const stemKey = brandStemFromTitleOrUrl(rawTitle, cleanRawUrl)
+    const normName = isGenericTitle ? stemKey : normalizeEntityKey(rawTitle)
     const kind = normalizeKind(raw.kind || raw.type || raw.entity?.category || raw.entity?.type)
     const parentUrlKey = canonicalUrlKey(raw.rawItem?.url || raw.savedFrom?.url || '')
-    const rawUrlKey = canonicalUrlKey(rawUrl)
-    const entryActions = collectActionsFromEntry(raw, parentUrlKey)
+    const rawUrlKey = canonicalUrlKey(cleanRawUrl)
+    const entryActions = collectActionsFromEntry({ ...raw, url: cleanRawUrl }, parentUrlKey)
 
     const entryUrlKeys = new Set()
     if (rawUrlKey && rawUrlKey !== parentUrlKey) entryUrlKeys.add(rawUrlKey)
@@ -242,7 +270,8 @@ export function dedupeEntityEntries(entries) {
     if (!match) {
       for (const bucket of buckets) {
         const sharesUrl = [...entryUrlKeys].some((k) => bucket.urlKeys.has(k))
-        const compatibleKind = !kind || !bucket.kind || kind === bucket.kind
+        const compatibleKind = !kind || !bucket.kind || kind === bucket.kind ||
+          (new Set(['tool', 'website']).has(kind) && new Set(['tool', 'website']).has(bucket.kind))
         const sharesName = Boolean(normName && bucket.normName === normName && compatibleKind)
         if (sharesUrl || sharesName) {
           match = bucket
@@ -260,6 +289,7 @@ export function dedupeEntityEntries(entries) {
       }
       const initialEntry = {
         ...raw,
+        ...(cleanRawUrl !== rawUrl ? { url: cleanRawUrl } : {}),
         ...(clonedEntity ? { entity: clonedEntity } : {}),
       }
       if (!initialEntry.url && entryActions[0]?.url) {
@@ -319,8 +349,8 @@ export function dedupeEntityEntries(entries) {
     if (!existing.poster && raw.poster) existing.poster = raw.poster
     if (!existing.subtitle && raw.subtitle) existing.subtitle = raw.subtitle
     if (!existing.detail && raw.detail) existing.detail = raw.detail
-    if ((!existing.url || canonicalUrlKey(existing.url) === parentUrlKey) && rawUrl) {
-      existing.url = rawUrl
+    if ((!existing.url || isGoogleSearchStubUrl(existing.url) || canonicalUrlKey(existing.url) === parentUrlKey) && cleanRawUrl) {
+      existing.url = cleanRawUrl
     }
 
     if (raw.entity && typeof raw.entity === 'object') {
@@ -417,11 +447,23 @@ export function buildSyntheticEntityItem(parentItem, found) {
   const parentExtra = parseObjectField(parentItem.extra_data)
 
   const rawKind = String(found.kind || ent.category || ent.type || '').toLowerCase()
-  const resolvedKind = normalizeKind(rawKind) || (
-    (parentItem.category === 'movie' || parentItem.kind === 'movie') ? 'movie' : 'movie'
+  const normalized = normalizeKind(rawKind)
+  const parentCat = String(parentItem.category || '').toLowerCase()
+  const parentKind = String(parentItem.kind || '').toLowerCase()
+  const resolvedKind = normalized || (
+    (EXPLICIT_MOVIE_KINDS.has(parentCat) || EXPLICIT_MOVIE_KINDS.has(parentKind))
+      ? 'movie'
+      : 'note'
   )
   const cleanEntityTitle = found.title || ent.title || parentItem.title
   const { overview_block: _parentOverviewBlock, ...restExtra } = parentExtra
+
+  const screen = NOTE_FALLBACK_KINDS.has(resolvedKind) ? 'note' : resolvedKind
+  const foundUrl = found.url && !isGoogleSearchStubUrl(found.url) ? found.url : ''
+  const resolvedUrl = foundUrl || ent.actions?.[0]?.url || parentItem.url
+  const fallbackNote = ent.synopsis || found.note || found.detail || (
+    screen === 'note' && resolvedUrl && resolvedUrl !== parentItem.url ? `Source: ${resolvedUrl}` : ''
+  )
 
   const syntheticItem = {
     ...parentItem,
@@ -433,7 +475,7 @@ export function buildSyntheticEntityItem(parentItem, found) {
     title: cleanEntityTitle,
     kind: resolvedKind,
     category: resolvedKind,
-    url: found.url || ent.actions?.[0]?.url || parentItem.url,
+    url: resolvedUrl,
     sourceUrl: parentItem.url,
     thumbnail_url: found.poster || ent.poster || ent.cover || null,
     thumbnail: found.poster || ent.poster || ent.cover || null,
@@ -445,13 +487,15 @@ export function buildSyntheticEntityItem(parentItem, found) {
     coordinates: ent.coordinates ?? found.coordinates ?? null,
     location: ent.location || ent.attributes?.location || ent.attributes?.address || found.location || '',
     progress: found.progress || ent.progress || 'unstarted',
-    notes: found.user_notes || '',
+    notes: found.user_notes || (screen === 'note' ? fallbackNote : ''),
     private_notes: found.private_notes || '',
     rating: found.rating ?? ent.rating ?? null,
     overview_block: undefined,
     resources: Array.isArray(found.resources)
       ? found.resources
-      : (Array.isArray(ent.resources) ? ent.resources : []),
+      : (Array.isArray(ent.resources)
+          ? ent.resources
+          : (foundUrl ? [{ type: resolvedKind, name: cleanEntityTitle, url: foundUrl }] : [])),
     extra_data: {
       ...restExtra,
       trailers: ent.trailers || parentExtra.trailers,
@@ -478,10 +522,96 @@ export function buildSyntheticEntityItem(parentItem, found) {
   }
 
   return {
-    screen: resolvedKind === 'movie' ? 'movie' : resolvedKind,
+    screen,
     item: syntheticItem,
     parentItem,
   }
+}
+
+const FOUND_IN_POST_TYPES = new Set([
+  'movie', 'show', 'film', 'series', 'book', 'game', 'place',
+  'product', 'restaurant', 'cafe', 'tool', 'app', 'software',
+  'library', 'framework', 'repo', 'website', 'hardware', 'gear', 'gadget',
+])
+
+const SELF_ONLY_ENTITY_KINDS = new Set(['article', 'post', 'video', 'note', 'general', 'entity'])
+
+/**
+ * Build a clean, deduplicated "Found in this post" list.
+ * Excludes the post's own self-describing entity, Google search stubs, and person credits.
+ */
+export function buildFoundItemsForPost(item, resources = []) {
+  if (!item) return []
+  const list = []
+  const parentTitleKey = normalizeEntityKey(item.title || '')
+
+  let ent = item.entity || item.extra_data?.entity
+  if (typeof ent === 'string' && ent.trim()) {
+    try { ent = JSON.parse(ent) } catch { ent = null }
+  }
+
+  if (ent && typeof ent === 'object' && (ent.title || ent.name)) {
+    const entTitle = String(ent.title || ent.name).trim()
+    const entKey = normalizeEntityKey(entTitle)
+    const rawEntKind = String(ent.type || ent.category || '').toLowerCase()
+    const isNoiseEntity = /^(list of|linkedin sign|sign (up|in)|log in|agree\s*&\s*join|security verification)/i.test(entTitle)
+    const isSameAsPostTitle = Boolean(parentTitleKey && entKey && (entKey === parentTitleKey || parentTitleKey.includes(entKey) && entKey.length >= 6))
+    const isNonCatalogPostEntity = !rawEntKind || SELF_ONLY_ENTITY_KINDS.has(rawEntKind)
+    const isCatalogable = ['movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place'].includes(rawEntKind)
+
+    // Only surface primary item.entity inside "Found in this post" when it identifies an external
+    // catalogable work distinct from the post headline (e.g. a reel titled "Best scene ever" about "The Revenant").
+    if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle) && !isSameAsPostTitle) {
+      const normKind = normalizeKind(rawEntKind) || rawEntKind
+      list.push({
+        id: ent.id || `ent-${item.id}`,
+        title: entTitle,
+        subtitle: ent.subtitle || normKind.charAt(0).toUpperCase() + normKind.slice(1),
+        kind: normKind,
+        poster: ent.poster || ent.cover || ent.backdrop || item.thumbnail_url || item.thumbnailUrl,
+        url: (ent.actions?.[0]?.url && !isGoogleSearchStubUrl(ent.actions[0].url)) ? ent.actions[0].url : item.url,
+        entity: ent,
+        rawItem: item,
+      })
+    }
+  }
+
+  const resList = Array.isArray(resources) ? resources : []
+  resList.forEach((r, idx) => {
+    if (!r || typeof r !== 'object') return
+    const type = String(r.type || '').toLowerCase()
+    const title = String(r.name || r.title || '').trim()
+    if (!title || title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
+    if (type === 'person' || type === 'author' || type === 'creator') return
+    if (!FOUND_IN_POST_TYPES.has(type)) return
+
+    const rUrl = String(r.url || '').trim()
+    const cleanUrl = isGoogleSearchStubUrl(rUrl) ? '' : rUrl
+    // Drop pure Google-search stub entries with no real URL unless they carry a concrete description
+    if (isGoogleSearchStubUrl(rUrl) && /^search for\b/i.test(String(r.detail || '').trim())) return
+
+    const normalizedType = normalizeKind(type) || type
+    const labelType = normalizedType.charAt(0).toUpperCase() + normalizedType.slice(1)
+    const detailText = String(r.detail || '').trim()
+    const cleanDetail = (detailText && !/^search for\b/i.test(detailText) && !/^https?:\/\//i.test(detailText))
+      ? detailText
+      : ''
+
+    list.push({
+      id: `res-${idx}`,
+      title,
+      subtitle: cleanDetail ? `${labelType} · ${cleanDetail}` : labelType,
+      detail: cleanDetail,
+      kind: normalizedType,
+      poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
+      url: cleanUrl,
+      rawItem: item,
+      resource: r,
+      entity: { title, category: normalizedType, ...(r.entity || {}), ...r, url: cleanUrl },
+    })
+  })
+
+  return foldSingleProductStoreLinks(dedupeEntityEntries(list), resList)
 }
 
 /**

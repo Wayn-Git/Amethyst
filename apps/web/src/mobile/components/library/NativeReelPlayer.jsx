@@ -33,12 +33,14 @@ export default function NativeReelPlayer({
   onResolveStream = null,
   onStreamResolved = null,
   onStreamUnavailable = null,
+  onVideoMetrics = null,
   onExit,
 }) {
   const videoRef = useRef(null)
   const [activeSrc, setActiveSrc] = useState(src || null)
   const [resolving, setResolving] = useState(!src && typeof onResolveStream === 'function')
   const [streamError, setStreamError] = useState(false)
+  const [fillFrame, setFillFrame] = useState(true)
   const recoveryAttemptedRef = useRef(false)
 
   const [isPlaying, setIsPlaying] = useState(true)
@@ -57,6 +59,27 @@ export default function NativeReelPlayer({
     setStreamError(false)
     recoveryAttemptedRef.current = false
   }, [src])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !activeSrc || streamError) return
+    let cancelled = false
+    const tryPlay = () => {
+      const p = video.play()
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          if (cancelled) return
+          // Android WebView blocks unmuted autoplay once async stream URL resolves;
+          // fall back seamlessly to muted playback so video frames always start decoding.
+          video.muted = true
+          setIsMuted(true)
+          video.play().catch(() => {})
+        })
+      }
+    }
+    tryPlay()
+    return () => { cancelled = true }
+  }, [activeSrc, streamError])
 
   const attemptResolveStream = useCallback(async () => {
     if (typeof onResolveStream !== 'function') {
@@ -179,7 +202,7 @@ export default function NativeReelPlayer({
         position: 'relative',
         width: '100%',
         height: '100%',
-        background: '#000',
+        background: poster && !streamError ? 'transparent' : 'linear-gradient(160deg, #141724 0%, #0d0f14 100%)',
         borderRadius: isVertical ? 28 : 24,
         overflow: 'hidden',
         userSelect: 'none',
@@ -190,6 +213,25 @@ export default function NativeReelPlayer({
         cursor: 'pointer',
       }}
     >
+      {/* Ambient blurred poster backdrop eliminates dead solid black bars */}
+      {poster && !streamError && (
+        <img
+          src={poster}
+          alt=""
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            filter: 'blur(26px) brightness(0.54) saturate(1.15)',
+            transform: 'scale(1.14)',
+            pointerEvents: 'none',
+            zIndex: 0,
+          }}
+        />
+      )}
       {/* Native HTML5 Video Element */}
       {activeSrc && !streamError ? (
         <video
@@ -204,16 +246,27 @@ export default function NativeReelPlayer({
           onLoadedMetadata={() => {
             const video = videoRef.current
             if (video?.duration) setDuration(video.duration)
+            if (video?.videoWidth > 0 && video?.videoHeight > 0) {
+              const aspect = video.videoWidth / video.videoHeight
+              onVideoMetrics?.({ width: video.videoWidth, height: video.videoHeight, aspect })
+              const rect = video.parentElement?.getBoundingClientRect?.()
+              if (rect?.width > 0 && rect?.height > 0) {
+                const containerAspect = rect.width / rect.height
+                setFillFrame(Math.abs(containerAspect - aspect) <= 0.12)
+              }
+            }
           }}
           onError={handleVideoError}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           style={{
+            position: 'relative',
+            zIndex: 1,
             width: '100%',
             height: '100%',
-            objectFit: isVertical ? 'cover' : 'contain',
+            objectFit: fillFrame ? 'cover' : 'contain',
             display: 'block',
-            background: '#000',
+            background: 'transparent',
           }}
         />
       ) : (

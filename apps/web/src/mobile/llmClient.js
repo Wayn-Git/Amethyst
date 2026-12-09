@@ -96,7 +96,7 @@ export function resolveProviderConfig(llmConfig, targetProvider = null) {
 export function getDefaultModelForProvider(provider) {
   const p = (provider || '').toLowerCase()
   if (p === 'anthropic') return 'claude-3-5-sonnet-20241022'
-  if (p === 'google' || p === 'gemini') return 'gemini-3.5-flash-lite'
+  if (p === 'google' || p === 'gemini') return 'gemini-3.5-flash'
   if (p === 'openai') return 'gpt-4o'
   if (p === 'openrouter') return 'anthropic/claude-3.5-sonnet'
   if (p === 'groq') return 'llama-3.3-70b-versatile'
@@ -301,10 +301,10 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
   // 2. Google Gemini
   // IMPORTANT: Key is passed via header 'x-goog-api-key', NEVER in query parameter.
   if (provider === 'google' || provider === 'gemini') {
-    let cleanModel = (model || 'gemini-3.5-flash-lite').trim()
+    let cleanModel = (model || 'gemini-3.5-flash').trim()
     if (cleanModel.startsWith('models/')) cleanModel = cleanModel.slice(7)
-    if (cleanModel === 'gemini-2.0-flash' || cleanModel === 'gemini-2.5-flash') {
-      cleanModel = 'gemini-3.5-flash-lite'
+    if (cleanModel === 'gemini-2.0-flash' || cleanModel === 'gemini-2.5-flash' || cleanModel === 'gemini-3.5-flash-lite') {
+      cleanModel = 'gemini-3.5-flash'
     }
 
     const geminiData = {

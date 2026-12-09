@@ -2,7 +2,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem'
 import { Capacitor } from '@capacitor/core'
 import { httpGet, httpPost } from './nativeHttp.js'
 
-export const GEMINI_MODEL = 'gemini-3.5-flash-lite'
+export const GEMINI_MODEL = 'gemini-3.5-flash'
 const MIN_REQUEST_INTERVAL_MS = 4000 // 15 RPM Free Tier ceiling
 
 let lastRequestTimestamp = 0
@@ -211,8 +211,9 @@ ${musicContext}
 
 CRITICAL RULES:
 - ALWAYS write "title", "summary", "tags", and any visual description in English, unless the spoken audio AND caption are clearly in another language. NEVER output Chinese characters for English, silent, or music-only videos.
-- Carefully watch the video frames, read all on-screen text/captions/titles, and listen to spoken audio.
-- If there is only background music or ambient sound (no speech), set "transcript" to "" and describe what happens visually in the video in "summary" so the title and summary accurately reflect the actual video content.
+- Carefully watch the video frames, read EVERY on-screen text overlay, numbered tip, law, library/tool name, URL/domain, and listen to spoken audio.
+- If the video lists numbered ways, rules, laws, or multiple tools/libraries (e.g. "20 ways...", "5 UI libraries"), transcribe ALL of them in "transcript" in order so none are skipped.
+- If there is only background music or ambient sound (no speech) with on-screen text/list items, capture ALL visible on-screen text and items in "transcript" and summarize the full video in "summary". If completely silent with no text, set "transcript" to "" and describe what happens visually in "summary".
 - Ground "title" strictly in what is actually shown or said in the video and caption (4-9 words, concise and specific). Do NOT invent unrelated topics.
 
 Return a valid JSON object matching this schema exactly:
@@ -285,7 +286,7 @@ Post caption: "${caption}"
 
 CRITICAL RULES:
 - ALWAYS write "title", "summary", and "tags" in English, unless the slides and caption are clearly in another language. NEVER output Chinese characters for English or sparse content.
-- Ground everything strictly in visible slide text, slide visuals, and caption. Do not invent facts.
+- Ground everything strictly in visible slide text, slide visuals, and caption. Extract EVERY numbered item, law, library, tool, and URL shown on every slide without skipping any. Do not invent facts.
 
 Analyze all slides sequentially and return a single valid JSON object:
 {

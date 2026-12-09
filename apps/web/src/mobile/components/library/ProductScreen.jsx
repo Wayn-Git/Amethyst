@@ -151,11 +151,15 @@ export default function ProductScreen({
   }
 
   const rawPrice = attr(...PRICE_KEYS)
-  const price = rawPrice ? (rawPrice.startsWith('$') || rawPrice.startsWith('€') || rawPrice.startsWith('£') || rawPrice.startsWith('¥') ? rawPrice : `$${rawPrice}`) : null
+  const hasCurrencyPrefix = Boolean(
+    rawPrice && (/^[$€£¥₹₩CHF]|^(?:Rs\.?|INR|USD|EUR|GBP|JPY|KRW)\b/i.test(rawPrice))
+  )
+  const price = rawPrice ? (hasCurrencyPrefix ? rawPrice : `$${rawPrice}`) : null
   const meta = entity.subtitle || attributes.merchant || ''
 
+  const HIDDEN_DETAIL_KEYS = new Set([...PRICE_KEYS, 'poster', 'cover', 'thumbnail', 'thumbnail_url', 'image', 'actions', 'similar'])
   const kvRows = Object.entries(attributes)
-    .filter(([key]) => !PRICE_KEYS.includes(key))
+    .filter(([key, value]) => !HIDDEN_DETAIL_KEYS.has(key) && !/^https?:\/\//i.test(String(value || '').trim()))
     .map(([key, value]) => [humanize(key), value])
 
   /* Where to buy — the saved page first (when not the parent social post), then entity actions. */

@@ -485,12 +485,14 @@ export async function extractXPost(url, { http = httpGet } = {}) {
       })
       const json = res?.status === 200 ? parseJsonSafe(res.data) : null
       const tweet = json?.tweet
-      if (tweet && (tweet.text || tweet.author)) {
+      const article = tweet?.article || null
+      const articleCover = article?.cover_media?.media_info?.original_img_url || null
+      if (tweet && (tweet.text || article?.title || tweet.author)) {
         const a = tweet.author || {}
         const screenName = a.screen_name || ''
         const name = a.name || ''
         const author = name && screenName ? `${name} (@${screenName})` : (screenName ? `@${screenName}` : name)
-        const rawText = String(tweet.text || '').trim()
+        const rawText = String(tweet.text || (article ? `${article.title || ''}\n\n${article.preview_text || ''}` : '')).trim()
         const { text, externalLinks } = expandXEntities(
           rawText,
           fxEntities(tweet),
@@ -498,9 +500,20 @@ export async function extractXPost(url, { http = httpGet } = {}) {
           tweet.quote || tweet.quoted_tweet
         )
         const resources = externalLinksToResources(externalLinks)
-        const photos = (tweet.media?.photos || []).map((p) => p?.url).filter(Boolean)
+        const photos = [
+          ...(articleCover ? [articleCover] : []),
+          ...(tweet.media?.photos || []).map((p) => p?.url).filter(Boolean),
+        ]
+        if (photos.length === 0 && tweet.card?.binding_values) {
+          const bv = tweet.card.binding_values
+          const cardUrl =
+            bv.photo_image_full_size_large?.image_value?.url ||
+            bv.summary_photo_image_large?.image_value?.url ||
+            bv.thumbnail_image_large?.image_value?.url
+          if (cardUrl) photos.push(cardUrl)
+        }
         const videos = (tweet.media?.videos || []).map((v) => v?.url).filter(Boolean)
-        const title = buildXTitle(screenName, text)
+        const title = article?.title ? article.title.slice(0, 100) : buildXTitle(screenName, text)
         return {
           status: 'ready',
           platform: 'x',
@@ -770,7 +783,68 @@ export async function extractRedditPost(url, { http = httpGet } = {}) {
     }
   } catch {}
 
-  // 2. Reddit Atom RSS feed
+  // 2. PullPush Reddit archive API (resilient when Reddit .json returns 403/429)
+  const postIdMatch = cleanUrl.match(/\/comments\/([a-z0-9]+)/i)
+  if (postIdMatch) {
+    try {
+      const ppRes = await http({
+        url: `https://api.pullpush.io/reddit/search/submission/?ids=${postIdMatch[1]}`,
+        headers: { 'User-Agent': BOT_UA, Accept: 'application/json' },
+        timeout: 10000,
+        retryOnNetworkError: false,
+      })
+      const ppJson = ppRes?.status === 200 ? parseJsonSafe(ppRes.data) : null
+      const post = Array.isArray(ppJson?.data) ? ppJson.data[0] : null
+      if (post && (post.title || post.selftext)) {
+        const sub = post.subreddit ? `r/${post.subreddit}` : ''
+        const author = post.author && post.author !== '[deleted]' ? `/u/${post.author}` : ''
+        const selftext = String(post.selftext || '').trim()
+        const slideUrls = []
+        if (post.media_metadata && post.gallery_data?.items) {
+          for (const gi of post.gallery_data.items) {
+            const u = post.media_metadata[gi.media_id]?.s?.u
+            if (u) slideUrls.push(String(u).replace(/&amp;/g, '&'))
+          }
+        }
+        const destUrl = String(post.url || '').trim()
+        const isImageDest = /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(destUrl)
+        const thumbnailUrl =
+          slideUrls[0] ||
+          (isImageDest ? destUrl : null) ||
+          (post.preview?.images?.[0]?.source?.url ? String(post.preview.images[0].source.url).replace(/&amp;/g, '&') : null) ||
+          (post.thumbnail && /^https?:\/\//i.test(post.thumbnail) ? post.thumbnail : null)
+        const videoUrl = post.is_video ? (post.media?.reddit_video?.fallback_url || null) : null
+        const hasExternalDest = /^https?:\/\//i.test(destUrl) && !isRedditUrl(destUrl)
+        const externalLinks = []
+        const seenExt = new Set()
+        if (selftext) {
+          for (const extractedUrl of extractUrlsFromText(selftext)) {
+            addExternalLink(externalLinks, seenExt, extractedUrl, { excludeReddit: true })
+          }
+        }
+        if (hasExternalDest) addExternalLink(externalLinks, seenExt, destUrl, { excludeReddit: true })
+        return {
+          status: 'ready',
+          platform: 'reddit',
+          site: 'reddit.com',
+          kind: videoUrl ? 'video' : 'post',
+          title: post.title || 'Reddit Post',
+          author: author || sub,
+          subreddit: post.subreddit || sub,
+          text: [sub ? `Subreddit: ${sub}` : '', selftext, hasExternalDest ? `Referenced link: ${destUrl}` : ''].filter(Boolean).join('\n\n') || post.title,
+          caption: selftext || post.title,
+          thumbnailUrl,
+          videoUrl,
+          slideUrls,
+          externalLink: hasExternalDest ? destUrl : (externalLinks[0]?.url || null),
+          externalLinks,
+          resources: externalLinksToResources(externalLinks),
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Reddit Atom RSS feed
   try {
     const res = await http({
       url: `${apiBase}.rss`,
@@ -816,7 +890,42 @@ export async function extractRedditPost(url, { http = httpGet } = {}) {
     }
   } catch {}
 
-  // 3. Reddit oEmbed
+  // 4. rxddit OpenGraph mirror (when Reddit .json/.rss are blocked)
+  try {
+    const rxUrl = apiBase.replace(/^https?:\/\/(?:www\.|old\.|new\.)?reddit\.com/i, 'https://rxddit.com')
+    if (rxUrl !== apiBase || rxUrl.includes('rxddit.com')) {
+      const rxRes = await http({
+        url: rxUrl,
+        headers: { 'User-Agent': BOT_UA, Accept: 'text/html' },
+        timeout: 8000,
+        retryOnNetworkError: false,
+      })
+      if (rxRes?.status === 200 && typeof rxRes.data === 'string' && rxRes.data.includes('<meta')) {
+        const meta = parseMetaTags(rxRes.data)
+        if (meta.title || meta.description) {
+          const subMatch = cleanUrl.match(/\/r\/([^/]+)/i)
+          return {
+            status: 'ready',
+            platform: 'reddit',
+            site: 'reddit.com',
+            kind: 'post',
+            title: meta.title || 'Reddit Post',
+            author: meta.author || (subMatch ? `r/${subMatch[1]}` : ''),
+            subreddit: subMatch?.[1] || '',
+            text: [subMatch ? `Subreddit: r/${subMatch[1]}` : '', meta.description || meta.title].filter(Boolean).join('\n\n'),
+            caption: meta.description || meta.title,
+            thumbnailUrl: meta.image || null,
+            videoUrl: null,
+            slideUrls: [],
+            externalLinks: [],
+            resources: [],
+          }
+        }
+      }
+    }
+  } catch {}
+
+  // 5. Reddit oEmbed
   try {
     const res = await http({
       url: `https://www.reddit.com/oembed?url=${encodeURIComponent(apiBase)}`,

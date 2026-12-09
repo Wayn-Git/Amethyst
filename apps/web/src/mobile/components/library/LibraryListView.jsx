@@ -452,64 +452,59 @@ export default function LibraryListView({
     return () => observer.disconnect()
   }, [handleLoadMore, hasMore])
 
-  /* Date grouping by consumed_on / created_at */
+  /* Exact calendar-day date grouping (Today, Yesterday, or exact calendar day e.g. "Thu, Dec 4") */
   const groupedSections = useMemo(() => {
     if (!displayedItems.length) return []
 
+    const toLocalDateKey = (dt) =>
+      `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
     const now = new Date()
-    const todayStr = now.toISOString().slice(0, 10)
-    const yesterday = new Date(now)
-    yesterday.setDate(now.getDate() - 1)
-    const yestStr = yesterday.toISOString().slice(0, 10)
+    const todayStr = toLocalDateKey(now)
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+    const yestStr = toLocalDateKey(yesterday)
 
-    const sevenDaysAgo = new Date(now)
-    sevenDaysAgo.setDate(now.getDate() - 7)
-    const sevenDaysStr = sevenDaysAgo.toISOString().slice(0, 10)
-
-    const todayItems = []
-    const yesterdayItems = []
-    const thisWeekItems = []
-    const monthGroups = new Map()
+    const dayGroups = new Map()
 
     for (const item of displayedItems) {
-      const dateStr = (item.consumed_on || item.created_at || '').slice(0, 10)
-      if (dateStr === todayStr) {
-        todayItems.push(item)
-      } else if (dateStr === yestStr) {
-        yesterdayItems.push(item)
-      } else if (dateStr && dateStr >= sevenDaysStr) {
-        thisWeekItems.push(item)
-      } else {
-        // Group by Month and Year (e.g., "October 2026", "September 2026")
-        let monthTitle = 'Past Saves'
-        const rawDate = item.consumed_on || item.created_at
-        if (rawDate) {
-          const d = new Date(rawDate)
-          if (!isNaN(d.getTime())) {
-            const isSameYear = d.getFullYear() === now.getFullYear()
-            monthTitle = d.toLocaleDateString('en-US', {
-              month: 'long',
-              year: isSameYear ? undefined : 'numeric',
-            })
-          }
-        }
-        if (!monthGroups.has(monthTitle)) {
-          monthGroups.set(monthTitle, { title: monthTitle, items: [] })
-        }
-        monthGroups.get(monthTitle).items.push(item)
+      const rawDate = item.consumed_on || item.saved_at || item.created_at || ''
+      const str = String(rawDate || '').trim()
+      const ymdMatch = str.match(/^(\d{4}-\d{2}-\d{2})/)
+      let dayKey = ymdMatch ? ymdMatch[1] : ''
+      if (!dayKey && str) {
+        const parsed = new Date(str)
+        if (!Number.isNaN(parsed.getTime())) dayKey = toLocalDateKey(parsed)
       }
+      if (!dayKey) dayKey = '0000-00-00'
+
+      if (!dayGroups.has(dayKey)) {
+        let title = 'Earlier'
+        if (dayKey === todayStr) {
+          const [yy, mm, dd] = dayKey.split('-').map(Number)
+          const d = new Date(yy, mm - 1, dd)
+          title = `Today · ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+        } else if (dayKey === yestStr) {
+          const [yy, mm, dd] = dayKey.split('-').map(Number)
+          const d = new Date(yy, mm - 1, dd)
+          title = `Yesterday · ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+        } else if (/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) {
+          const [yy, mm, dd] = dayKey.split('-').map(Number)
+          const d = new Date(yy, mm - 1, dd)
+          const isSameYear = yy === now.getFullYear()
+          title = d.toLocaleDateString('en-US', {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+            year: isSameYear ? undefined : 'numeric',
+          })
+        }
+        dayGroups.set(dayKey, { title, dayKey, items: [] })
+      }
+      dayGroups.get(dayKey).items.push(item)
     }
 
-    const sections = []
-    if (todayItems.length > 0) sections.push({ title: 'Today', items: todayItems })
-    if (yesterdayItems.length > 0) sections.push({ title: 'Yesterday', items: yesterdayItems })
-    if (thisWeekItems.length > 0) sections.push({ title: 'This week', items: thisWeekItems })
-
-    for (const mg of monthGroups.values()) {
-      if (mg.items.length > 0) sections.push(mg)
-    }
-
-    return sections
+    return Array.from(dayGroups.values())
+      .sort((a, b) => b.dayKey.localeCompare(a.dayKey))
+      .map(({ title, items: groupItems }) => ({ title, items: groupItems }))
   }, [displayedItems])
 
   if (loading && items.length === 0) {

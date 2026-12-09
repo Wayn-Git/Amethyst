@@ -307,3 +307,32 @@ export async function saveThumbnailToDb(id, data) {
   })
 }
 
+/**
+ * Remove cached thumbnails whose item IDs no longer exist in the synced library.
+ */
+export async function pruneThumbnailsFromDb(validIds) {
+  const db = await openStorageDb()
+  if (!db) return false
+  const validSet = new Set(Array.isArray(validIds) ? validIds.map((id) => String(id)) : [])
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction('thumbnails', 'readwrite')
+      const store = tx.objectStore('thumbnails')
+      const req = store.getAllKeys()
+      req.onsuccess = () => {
+        const keys = Array.isArray(req.result) ? req.result : []
+        for (const key of keys) {
+          if (!validSet.has(String(key))) {
+            store.delete(key)
+          }
+        }
+      }
+      tx.oncomplete = () => resolve(true)
+      tx.onerror = () => resolve(false)
+    } catch {
+      resolve(false)
+    }
+  })
+}
+

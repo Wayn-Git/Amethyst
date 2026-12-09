@@ -25,7 +25,7 @@ export default function LibrarySettingsScreen({
 
   // Real backend library settings & keys
   const [autoEnrich, setAutoEnrich] = useState(true)
-  const [enrichModel, setEnrichModel] = useState('gemini-3.5-flash-lite')
+  const [enrichModel, setEnrichModel] = useState('gemini-3.5-flash')
   const [geminiKeyConfigured, setGeminiKeyConfigured] = useState(false)
   const [geminiKeyInput, setGeminiKeyInput] = useState('')
   const [showKeyInput, setShowKeyInput] = useState(false)
@@ -424,9 +424,9 @@ export default function LibrarySettingsScreen({
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {[
-                { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Default)' },
-                { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-                { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
+                { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash (Default)' },
+                { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
+                { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
               ].map((m) => {
                 const active = enrichModel === m.id
                 return (

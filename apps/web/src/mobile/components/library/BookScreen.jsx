@@ -423,7 +423,16 @@ export default function BookScreen({
             )}
 
             {/* Synopsis */}
-            {synopsis ? (
+            {((isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing') && !synopsis) ? (
+              <Section delay={0.17}>
+                <h2 className="bk-label">Synopsis</h2>
+                <div className="bk-card bk-synopsis-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className="libi-shimmer" style={{ height: 13, width: '94%', borderRadius: 6 }} />
+                  <div className="libi-shimmer" style={{ height: 13, width: '82%', borderRadius: 6 }} />
+                  <div className="libi-shimmer" style={{ height: 13, width: '66%', borderRadius: 6 }} />
+                </div>
+              </Section>
+            ) : synopsis ? (
               <Section delay={0.17}>
                 <h2 className="bk-label">Synopsis</h2>
                 <div className="bk-card bk-synopsis-card">
@@ -522,14 +531,47 @@ export default function BookScreen({
 
             {/* Details */}
             <Section delay={0.26}>
-              <h2 className="bk-label">Details</h2>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8 }}>
+                <h2 className="bk-label" style={{ margin: 0 }}>Details</h2>
+                {typeof onReEnrich === 'function' ? (
+                  <button
+                    type="button"
+                    onClick={() => onReEnrich()}
+                    disabled={Boolean(isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing')}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(128,128,128,0.22)',
+                      background: 'transparent',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      opacity: (isEnriching || item?.is_enriching) ? 0.65 : 1,
+                    }}
+                  >
+                    {(isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing') ? 'Enriching…' : 'Re-enrich'}
+                  </button>
+                ) : null}
+              </div>
               <div className="bk-card bk-kv-card">
-                {kvDetails.map((row) => (
-                  <div key={row.label} className="bk-kv">
-                    <span className="bk-kv-k">{row.label}</span>
-                    <span className="bk-kv-v">{row.value}</span>
-                  </div>
-                ))}
+                {(isEnriching || item?.is_enriching || item?.status === 'enriching' || item?.status === 'processing') ? (
+                  [1, 2, 3].map((idx) => (
+                    <div key={idx} className="bk-kv">
+                      <span className="libi-shimmer" style={{ height: 12, width: 72, borderRadius: 5 }} />
+                      <span className="libi-shimmer" style={{ height: 12, width: 120, borderRadius: 5 }} />
+                    </div>
+                  ))
+                ) : (
+                  kvDetails.map((row) => (
+                    <div key={row.label} className="bk-kv">
+                      <span className="bk-kv-k">{row.label}</span>
+                      <span className="bk-kv-v">{row.value}</span>
+                    </div>
+                  ))
+                )}
               </div>
             </Section>
 

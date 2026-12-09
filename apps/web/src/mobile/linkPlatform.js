@@ -507,3 +507,96 @@ export function resolveInstantThumbnail(item, hostBase = '') {
 
   return null
 }
+
+/**
+ * Detect whether a thumbnail URL is a small site favicon or shortcut icon rather than cover art.
+ */
+export function isSmallFaviconUrl(src) {
+  if (!src || typeof src !== 'string') return false
+  const low = src.toLowerCase()
+  return low.includes('google.com/s2/favicons') || /\/favicon\.(ico|png|svg)(\?|$)/.test(low)
+}
+
+export function normalizeMobileSlideUrl(rawUrl, itemId, slideIndex, apiClient = null, hostBase = '') {
+  const clean = String(rawUrl || '').trim()
+  if (!clean || /\.(mp4|mov|webm|mkv)(\?|$)/i.test(clean)) return { url: '', remoteUrl: null }
+  const isCdn = /scontent|fbcdn|cdninstagram|instagram\.com/i.test(clean)
+  const isLocalApiSlide = clean.startsWith('/api/library/') && clean.includes('/slides/')
+  if (isLocalApiSlide || isCdn) {
+    let resolvedIdx = slideIndex
+    const match = clean.match(/\/slides\/(\d+)/)
+    if (match) resolvedIdx = Number(match[1])
+    if (itemId && apiClient?.slideUrl) {
+      return {
+        url: apiClient.slideUrl(itemId, resolvedIdx),
+        remoteUrl: isCdn ? clean : null,
+      }
+    }
+    if (clean.startsWith('/api/')) {
+      const host = (hostBase || '').replace(/\/+$/, '')
+      return {
+        url: host ? appendAuthToken(`${host}${clean}`) : clean,
+        remoteUrl: null,
+      }
+    }
+  }
+  if (clean.startsWith('/api/')) {
+    const host = (hostBase || '').replace(/\/+$/, '')
+    return {
+      url: host ? appendAuthToken(`${host}${clean}`) : clean,
+      remoteUrl: null,
+    }
+  }
+  return { url: clean, remoteUrl: clean.startsWith('http') ? clean : null }
+}
+
+/**
+ * Extract normalized, backend-proxied slide list for mobile carousel detail screens.
+ */
+export function extractMobileMediaSlides(item, apiClient = null, hostBase = '') {
+  if (!item) return []
+  let resList = item.resources
+  if (typeof resList === 'string') {
+    try { resList = JSON.parse(resList) } catch {}
+  }
+  const list = []
+  const seen = new Set()
+  const pushSlide = (orig, idx, explicitFallback = null) => {
+    if (!orig && (item.synthetic || !item.id || !apiClient?.slideUrl)) return
+    const resolved = orig
+      ? normalizeMobileSlideUrl(orig, item.synthetic ? null : item.id, idx, apiClient, hostBase)
+      : { url: apiClient.slideUrl(item.id, idx), remoteUrl: null }
+    if (!resolved.url || seen.has(resolved.url)) return
+    seen.add(resolved.url)
+    const fallback = (explicitFallback && !String(explicitFallback).startsWith('/api/'))
+      ? explicitFallback
+      : resolved.remoteUrl
+    list.push({ url: resolved.url, remoteUrl: fallback || null, index: idx })
+  }
+
+  const slideRes = (Array.isArray(resList) ? resList : []).filter(
+    (r) => r && typeof r === 'object' && (
+      ['slide', 'image', 'photo'].includes(String(r.type || '').toLowerCase()) ||
+      (typeof r.url === 'string' && /\.(jpg|jpeg|png|webp)(\?|$)/i.test(r.url))
+    )
+  )
+  slideRes.forEach((s, idx) => {
+    const slideIdx = s.index !== undefined ? s.index : idx
+    pushSlide(s.url || s.remote_url, slideIdx, s.remote_url || (s.url?.startsWith('http') ? s.url : null))
+  })
+
+  let extraObj = item.extra_data
+  if (typeof extraObj === 'string') {
+    try { extraObj = JSON.parse(extraObj) } catch { extraObj = null }
+  }
+  if (Array.isArray(extraObj?.slide_urls)) {
+    extraObj.slide_urls.forEach((u, idx) => pushSlide(u, idx, typeof u === 'string' ? u : null))
+  }
+  if (Array.isArray(extraObj?.slides)) {
+    extraObj.slides.forEach((u, idx) => {
+      const rawUrl = typeof u === 'string' ? u : (u?.url || u?.remote_url)
+      pushSlide(rawUrl, idx, u?.remote_url || (typeof u === 'string' && u.startsWith('http') ? u : null))
+    })
+  }
+  return list
+}

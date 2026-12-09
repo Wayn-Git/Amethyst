@@ -161,7 +161,7 @@ export function getTargetDriveFolder(bundle) {
   const folderId = bundle?.drive?.inbox_folder_id || bundle?.drive?.root_folder_id || bundle?.drive?.folder_id || null
   return {
     folderId,
-    fallbackFolderName: folderId ? null : (bundle?.drive?.folder_name || 'amethyst-spike'),
+    fallbackFolderName: folderId ? null : (bundle?.drive?.folder_name || 'Amethyst/Library'),
   }
 }
 
@@ -169,7 +169,7 @@ export function getTargetDriveFolder(bundle) {
  * Find or resolve target Drive folder ID by name or direct ID.
  */
 let cachedFolderId = null
-export async function resolveDriveFolderId({ folderName = 'amethyst-spike', folderId, apiKey }) {
+export async function resolveDriveFolderId({ folderName = 'Amethyst/Library', folderId, apiKey }) {
   if (folderId) return folderId
   if (cachedFolderId) return cachedFolderId
 
@@ -342,7 +342,7 @@ export async function findDriveFileByName({ fileName, folderId, apiKey }) {
  * Sync batch of items to Google Drive in ONE multi-execute call.
  * Deduplication guardrail: checks local index first, then queries remote Drive by exact filename before create.
  */
-export async function syncItemsBatchToDrive({ items, folderId: explicitFolderId, folderName = 'amethyst-spike', apiKey }) {
+export async function syncItemsBatchToDrive({ items, folderId: explicitFolderId, folderName = 'Amethyst/Library', apiKey }) {
   if (!items || items.length === 0) return { syncedCount: 0, skippedCount: 0, results: [] }
 
   const index = getLocalDriveHashIndex()
@@ -574,7 +574,7 @@ export async function reconcileDriveDuplicates({
 /**
  * Permanently delete an item's file from Google Drive via Composio.
  */
-export async function deleteItemFromDrive({ item, apiKey, folderId: explicitFolderId, folderName = 'amethyst-spike', bundle }) {
+export async function deleteItemFromDrive({ item, apiKey, folderId: explicitFolderId, folderName = 'Amethyst/Library', bundle }) {
   if (!apiKey || apiKey.includes('fixture') || apiKey.includes('fake') || !item) {
     return { deleted: false, reason: 'fixture_or_missing_params' }
   }

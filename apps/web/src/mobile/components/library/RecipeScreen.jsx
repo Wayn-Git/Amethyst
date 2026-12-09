@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { api } from '../../../api.js'
 import { parseRecipe, scaleQuantity, splitIngredient, splitStep, getIngredientEmoji } from '../../views/recipeParser.js'
-import { useItemThumbnail } from '../../thumbnailLoader.jsx'
+import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
 import {
   extractYoutubeId,
   extractInstagramShortcode,
@@ -10,7 +10,7 @@ import {
   RealLinkIcon,
 } from '../../linkIcons.jsx'
 import NativeReelPlayer from './NativeReelPlayer.jsx'
-import { resolvePlayableMediaUrl } from '../../socialExtractor.js'
+import { resolveInitialMobileVideoUrl, resolveMobileVideoStream } from '../../videoStreamResolver.js'
 import { BLUE, DEEP_BLUE, INK, MUTED, KIND_META, canonicalKind } from './tokens.js'
 import RecipeReminderSheet from './RecipeReminderSheet.jsx'
 import './recipe.css'
@@ -154,13 +154,23 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
   const [isPlaying, setIsPlaying] = useState(false)
   const [resolvedStreamUrl, setResolvedStreamUrl] = useState(null)
   const [streamUnavailable, setStreamUnavailable] = useState(false)
+  const [videoAspect, setVideoAspect] = useState(null)
+
+  useEffect(() => {
+    setIsPlaying(false)
+    setResolvedStreamUrl(null)
+    setStreamUnavailable(false)
+    setVideoAspect(null)
+  }, [item?.id])
+
   if (!item) return null
 
   const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
   const extra = item.extra_data && typeof item.extra_data === 'object' ? item.extra_data : {}
   const attrs = entity.attributes && typeof entity.attributes === 'object' ? entity.attributes : {}
-  const difficulty = attrs.difficulty || entity.difficulty || 'Easy'
-  const duration = item.duration || (item.duration_seconds ? `${Math.round(item.duration_seconds / 60)} min` : '35 min')
+  const difficulty = attrs.difficulty || attrs.Difficulty || entity.difficulty || 'Easy'
+  const prepTime = attrs['Prep Time'] || attrs.prep_time || extra.prep_time || extra?.overview_block?.prep_time || extra?.overview_block?.total_time || attrs.total_time || extra.total_time
+  const duration = prepTime || item.duration || (item.duration_seconds ? `${Math.round(item.duration_seconds / 60)} min` : '35 min')
 
   const isVertical = useMemo(() => {
     if (item.is_reel || item.kind === 'reel' || item.type === 'reel') return true
@@ -179,25 +189,7 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
   const igShortcode = useMemo(() => extractInstagramShortcode(item.url), [item.url])
   const tiktokId = useMemo(() => extractTikTokId(item.url), [item.url])
 
-  const directVideoUrl = useMemo(() => {
-    if (item.video_url) return item.video_url
-    if (item.videoUrl) return item.videoUrl
-    if (item.media_url) return item.media_url
-    if (item.mediaUrl) return item.mediaUrl
-    if (item.media_path && /\.(mp4|webm|mov)(\?|$)/i.test(item.media_path)) {
-      return api?.mediaUrl ? api.mediaUrl(item.id) : item.media_path
-    }
-    let resList = item.resources
-    if (typeof resList === 'string') {
-      try { resList = JSON.parse(resList) } catch {}
-    }
-    const directRes = (Array.isArray(resList) ? resList : []).find(
-      (r) => r && (r.type === 'video' || r.type === 'mp4' || (typeof (r.url || r.remote_url) === 'string' && /\.(mp4|webm|mov)(\?|$)/i.test(r.url || r.remote_url)))
-    )
-    if (directRes) return directRes.remote_url || directRes.url
-    if (item.url && /\.(mp4|webm|mov)(\?|$)/i.test(item.url)) return item.url
-    return null
-  }, [item.id, item.media_path, item.resources, item.url, item.video_url, item.videoUrl, item.media_url, item.mediaUrl])
+  const directVideoUrl = useMemo(() => resolveInitialMobileVideoUrl(item), [item])
 
   const effectiveVideoUrl = directVideoUrl || resolvedStreamUrl
   const isNativeSocialVideo = useMemo(() => {
@@ -239,21 +231,35 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
 
   const rawCover = entity.cover || extra.cover || entity.image || extra.image || item.cover || item.image || item.thumbnail_url || item.thumbnail
   const resolvedCover = (typeof rawCover === 'string' && rawCover.startsWith('http')) ? rawCover : null
-  const heroImageSrc = thumb || resolvedCover || (item.id ? api.thumbnailUrl(item.id) : null) || fallbackDishImage
+  const heroImageSrc = thumb || resolvedCover || (item.id && api?.thumbnailUrl ? api.thumbnailUrl(item.id) : null) || null
 
   return (
     <>
-      <section className={`rc-hero ${isPlaying ? 'is-playing' : ''} ${isVertical ? 'is-vertical' : ''}`}>
+      <section
+        className={`rc-hero ${isPlaying ? 'is-playing' : ''} ${isVertical ? 'is-vertical' : ''}`}
+        style={
+          isPlaying
+            ? {
+                aspectRatio: videoAspect ? String(videoAspect) : (isVertical ? '9 / 16' : '16 / 9'),
+                maxHeight: isVertical ? '76vh' : 300,
+                background: 'transparent',
+              }
+            : { background: 'linear-gradient(155deg, #27202c 0%, #141724 100%)' }
+        }
+      >
         {isPlaying ? (
           <div className="rc-hero-player-wrap">
-            {effectiveVideoUrl || (isNativeSocialVideo && !streamUnavailable) ? (
+            {!streamUnavailable && (effectiveVideoUrl || isNativeSocialVideo) ? (
               <NativeReelPlayer
                 src={effectiveVideoUrl}
                 poster={heroImageSrc}
                 isVertical={isVertical}
                 url={item.url}
                 title={item.title}
-                onResolveStream={() => resolvePlayableMediaUrl(item)}
+                onVideoMetrics={({ aspect }) => {
+                  if (aspect && Number.isFinite(aspect)) setVideoAspect(aspect)
+                }}
+                onResolveStream={() => resolveMobileVideoStream(item)}
                 onStreamResolved={(freshUrl) => {
                   setResolvedStreamUrl(freshUrl)
                   setStreamUnavailable(false)
@@ -300,15 +306,19 @@ export function RecipeHeader({ item, servings, isEnriching = false }) {
           </div>
         ) : (
           <>
-            <img
-              className="rc-hero-img"
-              src={heroImageSrc}
+            {isVertical && (
+              <LibraryThumbnail
+                item={item}
+                hideSmallIcons
+                className="rc-hero-img"
+                style={{ objectFit: 'cover', filter: 'blur(26px) brightness(0.54) saturate(1.15)', transform: 'scale(1.12)', zIndex: 1 }}
+              />
+            )}
+            <LibraryThumbnail
+              item={item}
               alt={item.title || 'Recipe'}
-              onError={(event) => {
-                if (event.currentTarget.src !== fallbackDishImage) {
-                  event.currentTarget.src = fallbackDishImage
-                }
-              }}
+              className="rc-hero-img"
+              style={{ objectFit: isVertical ? 'contain' : 'cover', background: 'transparent', zIndex: 2 }}
             />
             {canPlayInline && (
               <button

@@ -46,7 +46,7 @@ test('Generative Summary: formatItemForClipboard produces clean Markdown for cop
 
   assert.ok(md.startsWith('# Top UX Laws'))
   assert.ok(md.includes('Essential UX design guidelines.'))
-  assert.ok(md.includes('### Key Principles & Laws'))
+  assert.ok(md.includes('### Full Breakdown'))
   assert.ok(md.includes("- **Jakob's Law:** _(Mental Models)_ Users prefer familiarity."))
   assert.ok(md.includes("- **Hick's Law:** _(Choices)_ More choices mean longer decision times."))
   assert.ok(md.includes('### Key Takeaways'))
@@ -66,4 +66,29 @@ test('Generative Summary: handles plain text gracefully without crashing', () =>
   assert.equal(structured.summary, 'Simple pasta recipe.')
   assert.equal(structured.keyPoints.length, 3)
   assert.equal(structured.keyPoints[0], 'Boil water')
+})
+
+test('Generative Summary: extracts all 20 steps from overview_block without truncation and dedupes overlapping keyPoints', () => {
+  const steps = Array.from({ length: 20 }, (_, i) => ({
+    step: i + 1,
+    instruction: `**Rule ${i + 1}:** Use subtle easing ${i + 1} for UI motion.`,
+  }))
+  const item = {
+    title: '20 Ways to Make AI Animations Beautiful',
+    summary: 'Micro-animations make UI feel physical.',
+    extra_data: {
+      overview_block: {
+        type: 'steps',
+        steps,
+      },
+      takeaways: ['Rule 1: Use subtle easing 1 for UI motion.', 'Keep exits shorter than entrances.'],
+    },
+  }
+
+  const structured = parseStructuredSummary(item)
+  assert.equal(structured.layoutType, 'steps')
+  assert.equal(structured.items.length, 20)
+  assert.equal(structured.items[0].label, 'Rule 1')
+  assert.equal(structured.items[19].label, 'Rule 20')
+  assert.deepEqual(structured.keyPoints, ['Keep exits shorter than entrances.'])
 })

@@ -8,7 +8,42 @@
 
 const PENDING_STATUSES = new Set(['processing', 'pending', 'received', 'enriching', 'queued'])
 
-const normalizeUrl = (url) => (typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '')
+const TRACKING_QUERY_PARAMS = new Set([
+  'igsh', 'img_index', 'xtok', 'mdxt', 'cplk', 'vrfl', 'dlrf', 'psln',
+  'jplx', 'stkn', 'knvt', 'lqvp', 'gwpx', 'fbclid', 'gclid', 'dpr',
+  'ref', 'ref_src', 'ref_url', 'source', 'obrf', 't', 's', 'si',
+  'feature', 'context', 'mibextid', 'sender_device', 'rdid', 'share_id',
+  'trk', 'trkid', 'lipi', 'lici', 'midtoken', 'midsig', 'otptoken', 'a',
+])
+
+const normalizeUrl = (url) => {
+  if (typeof url !== 'string') return ''
+  const trimmed = url.trim()
+  if (!trimmed) return ''
+  try {
+    const u = new URL(trimmed)
+    const host = u.hostname.toLowerCase()
+    if (host === 'twitter.com' || host === 'www.twitter.com' || host === 'mobile.twitter.com' || host === 'www.x.com') {
+      u.hostname = 'x.com'
+    } else if (host === 'instagram.com' || host === 'instagr.am') {
+      u.hostname = 'www.instagram.com'
+    }
+    if (u.hostname === 'www.instagram.com') {
+      u.pathname = u.pathname.replace(/^\/share\/p\//, '/p/').replace(/^\/share\/reel\//, '/reel/')
+      if (/^\/(?:p|reel|reels|tv)\//.test(u.pathname)) {
+        u.search = ''
+      }
+    }
+    for (const k of Array.from(u.searchParams.keys())) {
+      if (k.toLowerCase().startsWith('utm_') || TRACKING_QUERY_PARAMS.has(k.toLowerCase())) {
+        u.searchParams.delete(k)
+      }
+    }
+    return u.toString().replace(/\/+$/, '')
+  } catch {
+    return trimmed.replace(/\/+$/, '')
+  }
+}
 
 const getTimestamp = (item) => {
   const ts = new Date(item?.created_at || item?.savedAt || 0).getTime()
@@ -329,4 +364,111 @@ export async function resolveLibraryItemById(
     kind: best.mediaType === 'video' ? 'video' : (best.kind || 'article'),
     resources: best.resources || best.slides || [],
   }
+}
+
+/**
+ * Reconcile persistent mobile saved_items against an authoritative full library snapshot
+ * from PC or Google Drive:
+ * - Binds backend_id and clears local_only when a mobile save matches by id, uuid, or normalized URL.
+ * - Drops backend-synced rows that were deleted/deduped on PC or Drive.
+ * - Returns genuine unsynced local-only entries that still need upload to PC/Drive.
+ */
+export function reconcileSavedItemsWithServer(savedItems = [], serverItems = [], isTombstonedFn = null) {
+  const saved = Array.isArray(savedItems) ? savedItems : []
+  const server = Array.isArray(serverItems) ? serverItems : []
+  if (!server.length) {
+    return { nextSaved: saved, toPush: [], changed: false }
+  }
+
+  const byId = new Map()
+  const byUuid = new Map()
+  const byUrl = new Map()
+  const byNoteKey = new Map()
+  const buildNoteKey = (it) => {
+    if (!it || normalizeUrl(it.url || it.canonicalUrl)) return ''
+    const title = String(it.title || '').trim().toLowerCase()
+    if (!title) return ''
+    const k = String(it.kind || 'note').trim().toLowerCase()
+    return `${k}:${title}`
+  }
+  for (const srv of server) {
+    if (!srv || srv.id == null) continue
+    byId.set(String(srv.id), srv)
+    if (srv.uuid) byUuid.set(String(srv.uuid), srv)
+    const nu = normalizeUrl(srv.url || srv.canonicalUrl).toLowerCase()
+    if (nu) byUrl.set(nu, srv)
+    const nk = buildNoteKey(srv)
+    if (nk && !byNoteKey.has(nk)) byNoteKey.set(nk, srv)
+  }
+
+  const nextSaved = []
+  const toPush = []
+  const seenServerIds = new Set()
+  const seenPushKeys = new Set()
+  let changed = false
+
+  for (const item of saved) {
+    if (!item || item.id == null) {
+      changed = true
+      continue
+    }
+    if (isTombstonedFn && isTombstonedFn(item.id, item.url)) {
+      changed = true
+      continue
+    }
+
+    const nu = normalizeUrl(item.url || item.canonicalUrl).toLowerCase()
+    const nk = buildNoteKey(item)
+    const match =
+      byId.get(String(item.id)) ||
+      (item.backend_id != null ? byId.get(String(item.backend_id)) : null) ||
+      (item.uuid ? byUuid.get(String(item.uuid)) : null) ||
+      (nu ? byUrl.get(nu) : null) ||
+      (nk ? byNoteKey.get(nk) : null)
+
+    if (match) {
+      const mId = String(match.id)
+      if (seenServerIds.has(mId)) {
+        changed = true
+        continue
+      }
+      seenServerIds.add(mId)
+      const needsBind = item.backend_id !== match.id || Boolean(item.local_only) || Boolean(item.is_offline)
+      if (needsBind) changed = true
+      nextSaved.push(
+        needsBind
+          ? { ...item, backend_id: match.id, local_only: false, is_offline: false, synced_to_backend: true }
+          : item
+      )
+      continue
+    }
+
+    const idStr = String(item.id)
+    const looksNumericServerId = /^\d+$/.test(idStr)
+    const isOfflineCreated =
+      Boolean(item.local_only) ||
+      Boolean(item.is_offline) ||
+      (typeof item.id === 'string' && item.id.length === 16 && !item.backend_id) ||
+      idStr.startsWith('local-')
+
+    // Drop items that were previously synced/numeric on PC/Drive and no longer exist there
+    if (!isOfflineCreated || (item.backend_id != null && !item.local_only) || looksNumericServerId) {
+      changed = true
+      continue
+    }
+
+    const pushKey = nu || nk || idStr
+    if (seenPushKeys.has(pushKey)) {
+      changed = true
+      continue
+    }
+    seenPushKeys.add(pushKey)
+
+    nextSaved.push(item)
+    if (!item.is_enriching && !item.is_deleting) {
+      toPush.push(item)
+    }
+  }
+
+  return { nextSaved, toPush, changed }
 }

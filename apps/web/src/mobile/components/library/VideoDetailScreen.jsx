@@ -1,13 +1,13 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { api, openUrl } from '../../../api.js'
-import { LibraryThumbnail, useItemThumbnail } from '../../thumbnailLoader.jsx'
+import { resolveInitialMobileVideoUrl, resolveMobileVideoStream } from '../../videoStreamResolver.js'
+import { LibraryThumbnail, AuthorizedSlideImg, extractMobileMediaSlides, useItemThumbnail, prefetchMobileSlide } from '../../thumbnailLoader.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import NativeReelPlayer from './NativeReelPlayer.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
-import { dedupeEntityEntries, foldSingleProductStoreLinks } from './entityDedup.js'
+import { dedupeEntityEntries, foldSingleProductStoreLinks, buildFoundItemsForPost } from './entityDedup.js'
 import { extractInstagramTier1 } from '../../instagramExtractor.js'
-import { resolvePlayableMediaUrl } from '../../socialExtractor.js'
 import {
   extractYoutubeId,
   extractInstagramShortcode,
@@ -300,7 +300,6 @@ export default function VideoDetailScreen({
   const [savingNote, setSavingNote] = useState(false)
   const [summaryExpanded, setSummaryExpanded] = useState(true)
   const [captionExpanded, setCaptionExpanded] = useState(false)
-  const [savedEntities, setSavedEntities] = useState(new Set())
   const [isAddingLink, setIsAddingLink] = useState(false)
   const [newLinkUrl, setNewLinkUrl] = useState('')
   const [newLinkTitle, setNewLinkTitle] = useState('')
@@ -310,6 +309,48 @@ export default function VideoDetailScreen({
   const [isPlaying, setIsPlaying] = useState(false)
   const [resolvedStreamUrl, setResolvedStreamUrl] = useState(null)
   const [streamUnavailable, setStreamUnavailable] = useState(false)
+  const [videoAspect, setVideoAspect] = useState(null)
+  const heroThumb = useItemThumbnail(item)
+  const [activeSlide, setActiveSlide] = useState(0)
+
+  const mediaSlides = useMemo(() => extractMobileMediaSlides(item, api), [item])
+
+  // Direct video URL / inline embed extraction
+  const ytId = useMemo(() => extractYoutubeId(item.url), [item.url])
+  const igShortcode = useMemo(() => extractInstagramShortcode(item.url), [item.url])
+  const tiktokId = useMemo(() => extractTikTokId(item.url), [item.url])
+
+  const directVideoUrl = useMemo(() => resolveInitialMobileVideoUrl(item), [item])
+
+  const isPureCarouselPost = Boolean(
+    mediaSlides.length > 1 &&
+    item.url &&
+    /instagram\.com\/p\//i.test(item.url) &&
+    !item.media_path
+  )
+  const prefersSlidesHero = Boolean(
+    mediaSlides.length > 1 &&
+    (/instagram\.com\/p\//i.test(item.url || '') || isPureCarouselPost || !directVideoUrl)
+  )
+  const [heroMode, setHeroMode] = useState(() => (prefersSlidesHero ? 'slides' : 'video'))
+  const slideSwipeXRef = useRef(null)
+
+  useEffect(() => {
+    setActiveSlide(0)
+    setHeroMode(prefersSlidesHero ? 'slides' : 'video')
+    setIsPlaying(false)
+    setResolvedStreamUrl(null)
+    setStreamUnavailable(false)
+    setVideoAspect(null)
+  }, [item.id, prefersSlidesHero])
+
+  useEffect(() => {
+    if (heroMode !== 'slides' || mediaSlides.length <= 1) return
+    const next = mediaSlides[activeSlide + 1]
+    const prev = mediaSlides[activeSlide - 1]
+    if (next) prefetchMobileSlide(next.url, next.remoteUrl)
+    if (prev) prefetchMobileSlide(prev.url, prev.remoteUrl)
+  }, [heroMode, activeSlide, mediaSlides])
 
   // Dynamic aspect ratio calculation: 9:16 for reels/shorts/tiktok, 16:9 for landscape
   const isVertical = useMemo(() => {
@@ -323,31 +364,6 @@ export default function VideoDetailScreen({
     if (w && h && Number(h) > Number(w)) return true
     return false
   }, [item])
-
-  // Direct video URL / inline embed extraction
-  const ytId = useMemo(() => extractYoutubeId(item.url), [item.url])
-  const igShortcode = useMemo(() => extractInstagramShortcode(item.url), [item.url])
-  const tiktokId = useMemo(() => extractTikTokId(item.url), [item.url])
-
-  const directVideoUrl = useMemo(() => {
-    if (item.video_url) return item.video_url
-    if (item.videoUrl) return item.videoUrl
-    if (item.media_url) return item.media_url
-    if (item.mediaUrl) return item.mediaUrl
-    if (item.media_path && /\.(mp4|webm|mov)(\?|$)/i.test(item.media_path)) {
-      return api?.mediaUrl ? api.mediaUrl(item.id) : item.media_path
-    }
-    let resList = item.resources
-    if (typeof resList === 'string') {
-      try { resList = JSON.parse(resList) } catch {}
-    }
-    const directRes = (Array.isArray(resList) ? resList : []).find(
-      (r) => r && (r.type === 'video' || r.type === 'mp4' || (typeof (r.url || r.remote_url) === 'string' && /\.(mp4|webm|mov)(\?|$)/i.test(r.url || r.remote_url)))
-    )
-    if (directRes) return directRes.remote_url || directRes.url
-    if (item.url && /\.(mp4|webm|mov)(\?|$)/i.test(item.url)) return item.url
-    return null
-  }, [item.id, item.media_path, item.resources, item.url, item.video_url, item.videoUrl, item.media_url, item.mediaUrl])
 
   const effectiveVideoUrl = directVideoUrl || resolvedStreamUrl
   const isNativeSocialVideo = useMemo(() => {
@@ -442,16 +458,9 @@ export default function VideoDetailScreen({
     return dedupeEntityEntries(filtered)
   }, [resources, item.resources])
 
-  // Real mentioned entities (only real items, no fake games)
-  const mentionedEntities = useMemo(() => {
-    if (Array.isArray(item.mentioned) && item.mentioned.length > 0) return dedupeEntityEntries(item.mentioned)
-    if (Array.isArray(item.entities) && item.entities.length > 0) return dedupeEntityEntries(item.entities)
-    // Check if resources contains entity types (games, movies, books, products, tools)
-    const entityTypes = ['game', 'movie', 'book', 'product', 'tool', 'place', 'restaurant', 'hardware', 'software']
-    const matched = realResources.filter((r) => r.type && entityTypes.includes(r.type.toLowerCase()))
-    if (matched.length > 0) return dedupeEntityEntries(matched)
-    return []
-  }, [item.mentioned, item.entities, realResources])
+  const filteredResources = useMemo(() => {
+    return realResources
+  }, [realResources])
 
   const isInstagram = useMemo(() => {
     return Boolean(
@@ -623,42 +632,9 @@ export default function VideoDetailScreen({
         },
         rawItem: item,
       })
-    } else if (ent && (ent.title || ent.name) && !String(ent.title || ent.name).toLowerCase().startsWith('list of')) {
-      const isMovie = ent.category === 'movie' || item.category === 'movie' || item.kind === 'movie' || ent.type === 'movie' || Boolean(ent.attributes?.Genre)
-      list.push({
-        id: ent.id || `ent-${item.id}`,
-        title: ent.title || ent.name,
-        subtitle: isMovie ? 'Movie' : (ent.subtitle || ent.category || ent.type || 'Entity'),
-        kind: isMovie ? 'movie' : (ent.type || ent.category || 'entity'),
-        poster: ent.poster || ent.backdrop || item.thumbnail_url || item.thumbnailUrl,
-        url: ent.actions?.[0]?.url || item.url,
-        entity: ent,
-        rawItem: item,
-      })
+    } else {
+      list.push(...buildFoundItemsForPost(item, filteredResources))
     }
-
-    // 2. Extracted resources of entity types (skipping Wikipedia maintenance "List of..." pages)
-    realResources.forEach((r, idx) => {
-      const type = String(r.type || '').toLowerCase()
-      const title = (r.name || r.title || '').trim()
-      if (title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
-      if (['movie', 'show', 'film', 'series', 'book', 'game', 'place', 'product', 'restaurant', 'tool', 'hardware', 'gear', 'gadget'].includes(type)) {
-        if (title) {
-          const normalizedType = ['hardware', 'gear', 'gadget'].includes(type) ? 'product' : (type === 'series' || type === 'film' ? 'movie' : type)
-          list.push({
-            id: `res-${idx}`,
-            title,
-            subtitle: normalizedType.charAt(0).toUpperCase() + normalizedType.slice(1),
-            kind: normalizedType,
-            poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
-            url: r.url,
-            rawItem: item,
-            resource: r,
-            entity: { title, category: normalizedType, ...r },
-          })
-        }
-      }
-    })
 
     // 3. Fallback Heuristics for movie/show detection when no structured entity exists yet
     if (list.length === 0) {
@@ -740,7 +716,7 @@ export default function VideoDetailScreen({
     }
 
     return foldSingleProductStoreLinks(dedupeEntityEntries(list), realResources)
-  }, [item.entity, item.extra_data, item.category, item.kind, item.id, item.title, item.summary, item.caption, item.notes, item.tags, item.thumbnail_url, item.thumbnailUrl, item.slides, item.url, realResources])
+  }, [item, realResources, filteredResources])
 
   // Real tags list
   const tagList = useMemo(() => {
@@ -768,20 +744,6 @@ export default function VideoDetailScreen({
     } finally {
       setSavingNote(false)
     }
-  }
-
-  const toggleSaveEntity = (id) => {
-    setSavedEntities((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) {
-        next.delete(id)
-        showToast?.('Removed from saved')
-      } else {
-        next.add(id)
-        showToast?.('Saved to your Library')
-      }
-      return next
-    })
   }
 
   const handleAddLinkSubmit = async () => {
@@ -836,29 +798,62 @@ export default function VideoDetailScreen({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', boxSizing: 'border-box' }}>
       {/* Video Player / Thumbnail Hero Banner with Dynamic Aspect Ratio */}
       <div
+        onTouchStart={(e) => {
+          if (heroMode === 'slides' && mediaSlides.length > 1 && e.touches?.length === 1) {
+            slideSwipeXRef.current = e.touches[0].clientX
+          } else {
+            slideSwipeXRef.current = null
+          }
+        }}
+        onTouchEnd={(e) => {
+          if (slideSwipeXRef.current == null || heroMode !== 'slides' || mediaSlides.length <= 1) return
+          const endX = e.changedTouches?.[0]?.clientX
+          if (typeof endX !== 'number') return
+          const deltaX = endX - slideSwipeXRef.current
+          slideSwipeXRef.current = null
+          if (deltaX < -36) setActiveSlide((prev) => Math.min(mediaSlides.length - 1, prev + 1))
+          else if (deltaX > 36) setActiveSlide((prev) => Math.max(0, prev - 1))
+        }}
         style={{
           position: 'relative',
           width: '100%',
-          aspectRatio: isVertical ? '9 / 16' : '16 / 9',
+          aspectRatio:
+            isPlaying && heroMode === 'video'
+              ? (videoAspect ? String(videoAspect) : (isVertical ? '9 / 16' : '16 / 9'))
+              : (isVertical || (heroMode === 'slides' && mediaSlides.length > 1))
+                ? '4 / 5'
+                : '16 / 9',
+          maxHeight:
+            isPlaying && heroMode === 'video'
+              ? (isVertical ? '76vh' : 300)
+              : (isVertical || (heroMode === 'slides' && mediaSlides.length > 1))
+                ? '58vh'
+                : 260,
+          margin: '0 auto',
           borderRadius: isVertical ? 28 : 24,
           overflow: 'hidden',
-          background: '#151517',
+          background: 'linear-gradient(160deg, #141724 0%, #0d0f14 100%)',
           boxShadow: CARD_SHADOW,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
+          touchAction: heroMode === 'slides' && mediaSlides.length > 1 ? 'pan-y' : 'auto',
+          transition: 'max-height 0.24s ease',
         }}
       >
-        {isPlaying ? (
-          <div style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', background: '#000' }}>
-            {effectiveVideoUrl || (isNativeSocialVideo && !streamUnavailable) ? (
+        {isPlaying && heroMode === 'video' ? (
+          <div style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', background: 'transparent' }}>
+            {!streamUnavailable && (effectiveVideoUrl || isNativeSocialVideo) ? (
               <NativeReelPlayer
                 src={effectiveVideoUrl}
-                poster={item.thumbnail_url || item.thumbnailUrl}
+                poster={heroThumb || item.thumbnail_url || item.thumbnailUrl}
                 isVertical={isVertical}
                 url={item.url}
                 title={item.title}
-                onResolveStream={() => resolvePlayableMediaUrl(item)}
+                onVideoMetrics={({ aspect }) => {
+                  if (aspect && Number.isFinite(aspect)) setVideoAspect(aspect)
+                }}
+                onResolveStream={() => resolveMobileVideoStream(item)}
                 onStreamResolved={(freshUrl) => {
                   setResolvedStreamUrl(freshUrl)
                   setStreamUnavailable(false)
@@ -925,10 +920,52 @@ export default function VideoDetailScreen({
                 style={{ width: '100%', height: '100%', border: 0 }}
                 allowFullScreen
               />
-            ) : null}
+            ) : (
+              <div
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  padding: 20,
+                  textAlign: 'center',
+                  color: '#fff',
+                  background: 'radial-gradient(circle at center, rgba(255,255,255,0.08), #0d0f14)',
+                }}
+              >
+                <span style={{ fontSize: 13, fontWeight: 600, opacity: 0.85 }}>
+                  Inline video playback is blocked by the source platform.
+                </span>
+                {item?.url && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      openUrl(item.url)
+                    }}
+                    style={{
+                      height: 36,
+                      padding: '0 16px',
+                      borderRadius: 18,
+                      border: '1px solid rgba(255,255,255,0.25)',
+                      background: 'rgba(255,255,255,0.14)',
+                      color: '#fff',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Watch on Original Site
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Exit inline player button (for iframes, NativeReelPlayer handles its own) */}
-            {!(effectiveVideoUrl || (isNativeSocialVideo && !streamUnavailable)) && (
+            {!(!streamUnavailable && (effectiveVideoUrl || isNativeSocialVideo)) && (
               <button
                 type="button"
                 aria-label="Exit video player"
@@ -956,11 +993,173 @@ export default function VideoDetailScreen({
               </button>
             )}
           </div>
+        ) : mediaSlides.length > 1 && heroMode === 'slides' ? (
+          <>
+            <AuthorizedSlideImg
+              src={mediaSlides[activeSlide]?.url}
+              fallbackSrc={mediaSlides[activeSlide]?.remoteUrl}
+              alt=""
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                filter: 'blur(26px) brightness(0.54) saturate(1.15)',
+                transform: 'scale(1.12)',
+                pointerEvents: 'none',
+                zIndex: 0,
+              }}
+            />
+            <AuthorizedSlideImg
+              src={mediaSlides[activeSlide]?.url}
+              fallbackSrc={mediaSlides[activeSlide]?.remoteUrl}
+              alt={item.title || `Slide ${activeSlide + 1}`}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+                background: 'transparent',
+                zIndex: 1,
+              }}
+            />
+            {activeSlide > 0 && (
+              <button
+                type="button"
+                aria-label="Previous slide"
+                className="libi-glass-dark"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setActiveSlide((prev) => Math.max(0, prev - 1))
+                }}
+                style={{
+                  position: 'absolute',
+                  left: 12,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 38,
+                  height: 38,
+                  borderRadius: 19,
+                  border: 0,
+                  color: '#fff',
+                  fontSize: 22,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  zIndex: 3,
+                }}
+              >
+                ‹
+              </button>
+            )}
+            {activeSlide < mediaSlides.length - 1 && (
+              <button
+                type="button"
+                aria-label="Next slide"
+                className="libi-glass-dark"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setActiveSlide((prev) => Math.min(mediaSlides.length - 1, prev + 1))
+                }}
+                style={{
+                  position: 'absolute',
+                  right: 12,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 38,
+                  height: 38,
+                  borderRadius: 19,
+                  border: 0,
+                  color: '#fff',
+                  fontSize: 22,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  zIndex: 3,
+                }}
+              >
+                ›
+              </button>
+            )}
+            <span
+              className="libi-glass-dark"
+              style={{
+                position: 'absolute',
+                right: 14,
+                top: 14,
+                padding: '4px 10px',
+                borderRadius: 12,
+                color: '#fff',
+                fontSize: 12,
+                fontWeight: 700,
+                zIndex: 3,
+              }}
+            >
+              {activeSlide + 1} / {mediaSlides.length}
+            </span>
+            <div
+              style={{
+                position: 'absolute',
+                left: '50%',
+                bottom: 12,
+                transform: 'translateX(-50%)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '5px 10px',
+                borderRadius: 999,
+                background: 'rgba(13, 15, 20, 0.55)',
+                backdropFilter: 'blur(8px)',
+                WebkitBackdropFilter: 'blur(8px)',
+                zIndex: 3,
+              }}
+            >
+              {mediaSlides.slice(0, 12).map((_, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  aria-label={`Go to slide ${idx + 1}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setActiveSlide(idx)
+                  }}
+                  style={{
+                    width: activeSlide === idx ? 16 : 6,
+                    height: 6,
+                    borderRadius: 999,
+                    border: 0,
+                    padding: 0,
+                    background: activeSlide === idx ? '#fff' : 'rgba(255,255,255,0.42)',
+                    cursor: 'pointer',
+                    transition: 'width 0.18s ease, background 0.18s ease',
+                  }}
+                />
+              ))}
+            </div>
+          </>
         ) : (
           <>
-            {/* Thumbnail Image Container */}
-            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1 }}>
-              <LibraryThumbnail item={item} />
+            {/* Thumbnail Image Container with ambient blurred fill (no flat black bars) */}
+            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2, pointerEvents: 'none', overflow: 'hidden' }}>
+              {isVertical && (
+                <LibraryThumbnail
+                  item={item}
+                  hideSmallIcons
+                  style={{ objectFit: 'cover', filter: 'blur(26px) brightness(0.54) saturate(1.15)', transform: 'scale(1.12)', zIndex: 1 }}
+                />
+              )}
+              <LibraryThumbnail
+                item={item}
+                hideSmallIcons
+                style={{ objectFit: isVertical ? 'contain' : 'cover', background: 'transparent', zIndex: 2 }}
+              />
             </div>
 
             {/* Fallback surface if thumbnail image is not available so it is never completely blank */}
@@ -1003,7 +1202,7 @@ export default function VideoDetailScreen({
               <button
                 type="button"
                 aria-label="Play video"
-                className="libi-glass"
+                className="libi-glass-dark"
                 onClick={() => {
                   if (canPlayInline) {
                     setIsPlaying(true)
@@ -1075,6 +1274,50 @@ export default function VideoDetailScreen({
           </>
         )}
       </div>
+
+      {mediaSlides.length > 1 && (!isPureCarouselPost || Boolean(directVideoUrl || item?.media_path || item?.has_media)) && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            className="libi-btn-tap"
+            onClick={() => {
+              setIsPlaying(false)
+              setHeroMode('slides')
+            }}
+            style={{
+              height: 32,
+              padding: '0 14px',
+              borderRadius: 16,
+              border: '1px solid rgba(255,255,255,0.12)',
+              background: heroMode === 'slides' ? BLUE : 'transparent',
+              color: heroMode === 'slides' ? '#fff' : INK,
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Slides ({mediaSlides.length})
+          </button>
+          <button
+            type="button"
+            className="libi-btn-tap"
+            onClick={() => setHeroMode('video')}
+            style={{
+              height: 32,
+              padding: '0 14px',
+              borderRadius: 16,
+              border: '1px solid rgba(255,255,255,0.12)',
+              background: heroMode === 'video' ? BLUE : 'transparent',
+              color: heroMode === 'video' ? '#fff' : INK,
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Video
+          </button>
+        </div>
+      )}
 
       {/* Title & Author Info */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 0, minWidth: 0 }}>
@@ -1316,7 +1559,7 @@ export default function VideoDetailScreen({
                         />
                       ) : null}
                       <span style={{ color: '#fff', fontSize: 18, fontWeight: 700 }}>
-                        {(fi.title || 'M')[0].toUpperCase()}
+                        {(fi.title || 'E')[0].toUpperCase()}
                       </span>
                     </div>
 
@@ -1326,7 +1569,7 @@ export default function VideoDetailScreen({
                         {fi.title}
                       </div>
                       <div style={{ fontSize: 13, color: '#636366', marginTop: 2 }} className="libi-clip">
-                        {fi.subtitle || fi.kind || 'Movie'}
+                        {fi.subtitle || fi.kind || 'Item'}
                       </div>
                     </div>
 
@@ -1453,111 +1696,6 @@ export default function VideoDetailScreen({
               <span>Add tags</span>
             </button>
           </div>
-
-          {/* Card 3: MENTIONED IN THIS VIDEO (real entities only) */}
-          {mentionedEntities.length > 0 && (
-            <>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'baseline',
-                  justifyContent: 'space-between',
-                  margin: '8px 0 2px',
-                }}
-              >
-                <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
-                  Mentioned in this video
-                </h2>
-                <span style={{ fontSize: 14, color: '#636366' }}>
-                  {mentionedEntities.length} {mentionedEntities.length === 1 ? 'item' : 'items'}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {mentionedEntities.map((ent, idx) => {
-                  const entId = ent.id || ent.title || ent.name || idx
-                  const isSaved = ent.saved || savedEntities.has(entId)
-                  const title = ent.name || ent.title
-                  const detail = ent.detail || ent.description || ent.category || [ent.type, ent.developer || ent.author].filter(Boolean).join(' · ')
-
-                  return (
-                    <div
-                      key={idx}
-                      className="libi-card"
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 12,
-                        padding: 12,
-                        cursor: ent.url ? 'pointer' : 'default',
-                        boxSizing: 'border-box',
-                        minWidth: 0,
-                      }}
-                      onClick={() => ent.url && onOpenLink?.(ent.url)}
-                    >
-                      <div
-                        style={{
-                          flex: 'none',
-                          width: 68,
-                          height: 68,
-                          borderRadius: 18,
-                          background: ent.bg || (idx % 2 === 0 ? '#0c4a54' : '#103a8a'),
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: '#fff',
-                        }}
-                      >
-                        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="3" y="7" width="18" height="11" rx="5" />
-                          <path d="M8 10v4M6 12h4M15.5 11h.01M18 13.5h.01" />
-                        </svg>
-                      </div>
-
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 16, fontWeight: 650, letterSpacing: '-0.01em', color: INK }} className="libi-clip">
-                          {title}
-                        </div>
-                        {detail ? (
-                          <div style={{ fontSize: 13, color: '#636366', marginTop: 2 }} className="libi-clip">
-                            {detail}
-                          </div>
-                        ) : null}
-                      </div>
-
-                      {ent.url ? (
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#636366" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M9 5l7 7-7 7" />
-                        </svg>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            toggleSaveEntity(entId)
-                          }}
-                          style={{
-                            flex: 'none',
-                            height: 40,
-                            padding: '0 16px',
-                            borderRadius: 20,
-                            border: 0,
-                            background: isSaved ? '#E3F3E9' : '#E4EDFC',
-                            color: isSaved ? '#12663A' : '#0A55C4',
-                            fontSize: 14,
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {isSaved ? 'Saved' : 'Save'}
-                        </button>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </>
-          )}
 
           {/* Card 4: DETAILS TABLE (real metadata only) */}
           <div style={{ margin: '8px 0 2px' }}>
