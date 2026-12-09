@@ -20,8 +20,10 @@ KNOWN_VISION_MODELS: dict[str, list[str]] = {
         "microsoft/phi-3-vision-128k-instruct",
     ],
     "google": [
-        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3-flash-preview",
         "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
         "gemini-flash-latest",
     ],
     "mistral": [
@@ -30,6 +32,7 @@ KNOWN_VISION_MODELS: dict[str, list[str]] = {
         "pixtral-large-latest",
     ],
     "opencode-zen": [
+        "gemini-3.5-flash",
         "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
         "gpt-5.4-mini",

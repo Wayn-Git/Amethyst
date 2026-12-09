@@ -37,6 +37,20 @@ def build_card_description(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """
     kind = (item.get("kind") or "article").lower()
     cat = (item.get("category") or "").lower()
+def _flatten_field(val: Any) -> str:
+    """Format scalars or lists into readable text without Python bracket literals."""
+    if isinstance(val, (list, tuple)):
+        return ", ".join(str(x).strip() for x in val if x is not None and str(x).strip())
+    return str(val).strip() if val is not None else ""
+
+
+def build_card_description(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """
+    Build standardized subtitle + structured field provenance from item/entity/extra_data.
+    Never returns an arbitrary multi-paragraph wall of text or Python list literals.
+    """
+    kind = (item.get("kind") or "article").lower()
+    cat = (item.get("category") or "general").lower()
     fields: dict[str, Any] = {}
     parts: list[str] = []
 
@@ -57,41 +71,42 @@ def build_card_description(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     attrs = entity.get("attributes") or {}
 
     if kind in ("movie", "film", "series") or cat == "movie":
-        year = attrs.get("Year") or extra.get("year")
-        genre = attrs.get("Genre") or extra.get("genre")
-        director = attrs.get("Director") or attrs.get("Creator") or item.get("author")
-        score = attrs.get("Rating") or attrs.get("Score") or entity.get("rating")
-        
+        year = _flatten_field(attrs.get("Year") or extra.get("year"))
+        genre = _flatten_field(attrs.get("Genre") or extra.get("genre"))
+        director = _flatten_field(attrs.get("Director") or attrs.get("Creator") or item.get("author"))
+        score = _flatten_field(attrs.get("Rating") or attrs.get("Score") or entity.get("rating"))
+
         if year:
-            parts.append(str(year))
+            parts.append(year)
             fields["year"] = {"value": year, "source": "provider"}
         if genre:
-            parts.append(str(genre).split(",")[0].strip())
+            parts.append(genre.split(",")[0].strip())
             fields["genre"] = {"value": genre, "source": "provider"}
         if director:
             parts.append(f"Dir. {director}")
             fields["director"] = {"value": director, "source": "provider"}
         if score:
-            parts.append(str(score))
+            parts.append(score)
             fields["score"] = {"value": score, "source": "provider"}
 
     elif kind == "game" or cat == "game":
-        platforms = attrs.get("Platforms") or extra.get("platforms")
-        developer = attrs.get("Developer") or item.get("author")
-        price = attrs.get("Price") or extra.get("price")
-        score = attrs.get("Score") or entity.get("rating")
+        raw_platforms = attrs.get("Platforms") or entity.get("platforms") or extra.get("platforms")
+        platforms = _flatten_field(raw_platforms)
+        developer = _flatten_field(attrs.get("Developer") or entity.get("developer") or item.get("author"))
+        price = _flatten_field(attrs.get("Price") or extra.get("price"))
+        score = _flatten_field(attrs.get("Score") or entity.get("rating"))
 
         if platforms:
-            parts.append(str(platforms).split("/")[0].strip())
+            parts.append(platforms.split("/")[0].split(",")[0].strip())
             fields["platforms"] = {"value": platforms, "source": "provider"}
         if developer:
-            parts.append(str(developer))
+            parts.append(developer)
             fields["developer"] = {"value": developer, "source": "provider"}
         if price:
-            parts.append(str(price))
+            parts.append(price)
             fields["price"] = {"value": price, "source": "provider"}
         if score:
-            parts.append(str(score))
+            parts.append(score)
             fields["score"] = {"value": score, "source": "provider"}
 
     elif kind == "book" or cat == "book":

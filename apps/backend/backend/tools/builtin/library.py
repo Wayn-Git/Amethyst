@@ -176,21 +176,48 @@ async def lookup_library_metadata(args: dict[str, Any], _: ToolContext) -> ToolR
     reg = ProviderRegistry.get_instance()
     try:
         res = await reg.lookup(type_name, query)
-        if not res or not res.get("fields"):
+        if not res or not res.get("fields") or "may refer to:" in str((res.get("fields") or {}).get("synopsis", "")).lower():
             search_items = await reg.search(type_name, query, limit=3)
             if search_items:
-                res = await reg.lookup(type_name, search_items[0].id)
-        if not res or not res.get("fields"):
-            return ToolResult.ok(f"No {type_name} metadata found for '{query}'.")
-
-        fields = res.get("fields", {})
+                first_id = search_items[0].get("id") if isinstance(search_items[0], dict) else getattr(search_items[0], "id", None)
+                if first_id:
+                    res = await reg.lookup(type_name, str(first_id))
+        fields = res.get("fields", {}) if isinstance(res, dict) else {}
         def val(k):
             item = fields.get(k)
             return item.get("value") if isinstance(item, dict) else item
 
+        synopsis_str = str(val("synopsis") or val("notes") or "")
+        attrs = val("attributes") or {}
+        needs_web = (
+            not fields
+            or not synopsis_str.strip()
+            or "may refer to:" in synopsis_str.lower()
+            or (type_name in ("movie", "game", "book") and not (isinstance(attrs, dict) and (attrs.get("released") or attrs.get("release_date") or attrs.get("year"))))
+        )
+        web_context: list[str] = []
+        if needs_web:
+            try:
+                import asyncio as _asyncio
+                from backend.web.search_service import search_web
+                hits = await _asyncio.wait_for(
+                    search_web(f"{query} {type_name} release date rating overview", limit=4),
+                    timeout=6.0,
+                )
+                for h in (hits or [])[:4]:
+                    t = (h.get("title") or "").strip()
+                    s = (h.get("snippet") or "").strip()
+                    u = (h.get("url") or "").strip()
+                    if t or s:
+                        web_context.append(f"- {t}: {s[:220]}" + (f" ({u})" if u else ""))
+            except Exception:
+                pass
+
+        if not fields and not web_context:
+            return ToolResult.ok(f"No {type_name} metadata found for '{query}'.")
+
         title = val("title") or query
         synopsis = val("synopsis") or val("notes") or ""
-        attrs = val("attributes") or {}
         actions = val("actions") or []
         rating = val("rating") or (attrs.get("score") if isinstance(attrs, dict) else None)
         cover = val("cover") or val("poster")
@@ -224,6 +251,8 @@ async def lookup_library_metadata(args: dict[str, Any], _: ToolContext) -> ToolR
                 lines.append(f"- Platforms: {attrs['platforms']}")
             if attrs.get("release_date"):
                 lines.append(f"- Release date: {attrs['release_date']}")
+            elif attrs.get("released"):
+                lines.append(f"- Release date: {attrs['released']}")
             # Recipe fields
             if attrs.get("prep time") or attrs.get("prep_time"):
                 lines.append(f"- Prep time: {attrs.get('prep time') or attrs.get('prep_time')}")
@@ -274,6 +303,9 @@ async def lookup_library_metadata(args: dict[str, Any], _: ToolContext) -> ToolR
             for act in actions:
                 if isinstance(act, dict):
                     lines.append(f"- {act.get('label', 'Link')}: {act.get('url')}")
+        if web_context:
+            lines.append("\n**Live Web Search Results:**")
+            lines.extend(web_context)
         return ToolResult.ok("\n".join(lines))
     except Exception as exc:
         return ToolResult.error(f"lookup failed: {exc}")
@@ -298,10 +330,8 @@ def tools() -> list[Tool]:
             name="lookup_library_metadata",
             description=(
                 "Look up verified metadata, trailers, ratings, cast, director, summary,"
-                " ingredients, steps, prices, and details for an entity (movie, show, book, game, podcast, recipe, product, or place)"
-                " using authoritative external registries. Use whenever the user asks for a"
-                " movie trailer, cast, release info, where to watch, book details, game details, recipe ingredients, or product info,"
-                " instead of improvising with YouTube search."
+                " ingredients, steps, prices, latest release dates, and live web search results for any entity"
+                " (movie, show, book, game, podcast, recipe, product, or place). Also combine with search_web when asked for newest updates."
             ),
             parameters={
                 "type": "object",

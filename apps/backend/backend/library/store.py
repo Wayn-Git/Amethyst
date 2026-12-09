@@ -506,10 +506,42 @@ class LibraryStore:
         ).fetchone()
 
     def by_url(self, url: str) -> sqlite3.Row | None:
-        """The most recent item logged for this URL, if any."""
-        return self.conn.execute(
-            "SELECT * FROM library_items WHERE url = ? ORDER BY id DESC LIMIT 1", (url,)
+        """The most recent non-deleted item logged for this URL (canonicalized), if any."""
+        raw = (url or "").strip()
+        if not raw:
+            return None
+        row = self.conn.execute(
+            "SELECT * FROM library_items WHERE deleted_at IS NULL AND url = ? ORDER BY id DESC LIMIT 1",
+            (raw,),
         ).fetchone()
+        if row is not None:
+            return row
+        from backend.library.enrich import normalize_url
+        canon = normalize_url(raw) or raw
+        base = canon.split("?")[0].rstrip("/")
+        if canon != raw:
+            row = self.conn.execute(
+                "SELECT * FROM library_items WHERE deleted_at IS NULL AND url = ? ORDER BY id DESC LIMIT 1",
+                (canon,),
+            ).fetchone()
+            if row is not None:
+                return row
+        # Match tracking-query variants or twitter.com/x.com/instagram.com/instagr.am equivalents
+        path_part = base.split("://", 1)[-1]
+        for host_prefix in ("www.", "twitter.com/", "x.com/", "instagram.com/", "www.instagram.com/", "instagr.am/"):
+            if path_part.startswith(host_prefix):
+                path_part = path_part[len(host_prefix):]
+                break
+        if len(path_part) >= 8:
+            candidates = self.conn.execute(
+                "SELECT * FROM library_items WHERE deleted_at IS NULL AND url LIKE ? ORDER BY id DESC LIMIT 20",
+                (f"%{path_part}%",),
+            ).fetchall()
+            for cand in candidates:
+                c_url = (cand["url"] or "").strip()
+                if c_url and (normalize_url(c_url) or c_url).rstrip("/") == canon.rstrip("/"):
+                    return cand
+        return None
 
     def by_source_ref(self, ref: str) -> sqlite3.Row | None:
         """The most recent item logged under this external identity, if any."""
@@ -1028,31 +1060,59 @@ class LibraryStore:
         return updated
 
     def unsummarized(
-        self, limit: int = 50, exclude_ids: tuple[int, ...] = ()
+        self,
+        limit: int = 50,
+        exclude_ids: tuple[int, ...] = (),
+        *,
+        include_stale: bool = False,
     ) -> list[sqlite3.Row]:
-        """Items that currently have no summary and are not already being enriched."""
+        """Items that need initial or upgraded enrichment and are not currently enriching."""
+        not_note = "(COALESCE(kind, '') != 'note' AND COALESCE(text_source, '') NOT IN ('note', 'notes', 'manual'))"
+        if include_stale:
+            need_clause = f"""(
+                (summary IS NULL OR summary = '')
+                OR (
+                    {not_note}
+                    AND (
+                        enrichment_model IS NULL
+                        OR enrichment_model = ''
+                        OR enrichment_model LIKE 'local%'
+                        OR enrichment_model LIKE '%flash-lite%'
+                        OR LENGTH(TRIM(COALESCE(summary, ''))) < 120
+                    )
+                )
+            )"""
+            order_clause = f"""
+                CASE
+                    WHEN (summary IS NULL OR summary = '') THEN 0
+                    WHEN {not_note} AND (enrichment_model IS NULL OR enrichment_model = '' OR enrichment_model LIKE 'local%' OR enrichment_model LIKE '%flash-lite%') THEN 1
+                    ELSE 2
+                END ASC,
+                id DESC
+            """
+        else:
+            need_clause = "(summary IS NULL OR summary = '')"
+            order_clause = "id DESC"
+
+        exclude_sql = ""
+        params: list[Any] = []
         if exclude_ids:
             placeholders = ",".join("?" * len(exclude_ids))
-            return self.conn.execute(
-                f"""
-                SELECT * FROM library_items
-                WHERE (summary IS NULL OR summary = '')
-                  AND status != 'enriching'
-                  AND id NOT IN ({placeholders})
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (*exclude_ids, limit),
-            ).fetchall()
+            exclude_sql = f"AND id NOT IN ({placeholders})"
+            params.extend(exclude_ids)
+        params.append(limit)
+
         return self.conn.execute(
-            """
+            f"""
             SELECT * FROM library_items
-            WHERE (summary IS NULL OR summary = '')
+            WHERE {need_clause}
               AND status != 'enriching'
-            ORDER BY id DESC
+              AND (deleted_at IS NULL OR deleted_at = '')
+              {exclude_sql}
+            ORDER BY {order_clause}
             LIMIT ?
             """,
-            (limit,),
+            tuple(params),
         ).fetchall()
 
     def unfiled(

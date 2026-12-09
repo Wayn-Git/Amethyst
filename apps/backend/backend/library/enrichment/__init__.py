@@ -19,6 +19,7 @@ from backend.library.enrichment.overview_block import (
 )
 from backend.library.enrichment.summarizer import LibrarySummarizer
 from backend.library.enrichment.wayback import WaybackClient, should_trigger_wayback_fallback
+from backend.library.enrichment.web_research import clean_search_subject, gather_web_research
 
 __all__ = [
     "build_card_description",
@@ -35,5 +36,7 @@ __all__ = [
     "LibrarySummarizer",
     "WaybackClient",
     "should_trigger_wayback_fallback",
+    "clean_search_subject",
+    "gather_web_research",
 ]
 

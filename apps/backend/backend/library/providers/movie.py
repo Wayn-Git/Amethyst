@@ -34,7 +34,7 @@ class MovieProvider(BaseProvider):
         self.tmdb = tmdb or TMDBProvider()
         self.omdb = omdb or OMDbProvider()
 
-    async def fetch(self, identifier: str) -> ProviderResult:
+    async def fetch(self, identifier: str, *, include_extras: bool = True) -> ProviderResult:
         """Fetch movie details and critical scores, merging both into MovieScreen fields."""
         clean_id = (identifier or "").strip()
         result = ProviderResult(id=clean_id, type="movie", provider=self.name)
@@ -138,8 +138,8 @@ class MovieProvider(BaseProvider):
 
         # Zero-key fallback: if TMDB and OMDb are unkeyed or returned no details/trailer
         open_data: dict[str, Any] = {}
-        if not title or not synopsis or not director or not cast or not (tmdb_fields.get("trailer") and tmdb_fields["trailer"].value):
-            open_data = await self._fetch_open_fallback(clean_id, known_title=title)
+        if not title or not synopsis or not director or not cast or (include_extras and not (tmdb_fields.get("trailer") and tmdb_fields["trailer"].value)):
+            open_data = await self._fetch_open_fallback(clean_id, known_title=title, include_extras=include_extras)
             if open_data:
                 if not title and open_data.get("title"):
                     title = open_data["title"]
@@ -268,8 +268,8 @@ class MovieProvider(BaseProvider):
 
         return result
 
-    async def _fetch_open_fallback(self, identifier: str, known_title: str | None = None) -> dict[str, Any]:
-        """Zero-key movie fallback using Wikipedia REST API and YouTube trailer search."""
+    async def _fetch_open_fallback(self, identifier: str, known_title: str | None = None, *, include_extras: bool = True) -> dict[str, Any]:
+        """Zero-key movie fallback using Wikipedia REST API and optional bounded trailer/cast enrichment."""
         import asyncio
         import httpx
         import urllib.parse
@@ -282,55 +282,85 @@ class MovieProvider(BaseProvider):
         headers = {"User-Agent": "Amethyst/1.0 (https://amethyst.app; contact@amethyst.app)"}
         open_data: dict[str, Any] = {}
 
+        def _norm_title_cmp(s: str) -> str:
+            s = re.sub(r"\s*\([^)]*\)", "", s or "").strip().lower()
+            s = re.sub(r"^the\s+", "", s)
+            return re.sub(r"[^a-z0-9]", "", s)
+
+        async def _get_with_retry(client: httpx.AsyncClient, url: str):
+            r = await client.get(url, headers=headers)
+            if r.status_code == 429:
+                await asyncio.sleep(0.45)
+                r = await client.get(url, headers=headers)
+            return r
+
         try:
-            async with httpx.AsyncClient(timeout=6.0) as client:
-                slug = title_query.replace(" ", "_")
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                clean_for_slug = re.sub(r"\s*\([^)]*film[^)]*\)", "", title_query, flags=re.I).strip()
+                slug = clean_for_slug.replace(" ", "_")
                 d: dict[str, Any] | None = None
 
+                # 0. Exact identifier lookup first when it already contains disambiguator like '(2003 film)'
+                if "(" in title_query:
+                    r0 = await _get_with_retry(
+                        client,
+                        f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(title_query.replace(' ', '_'))}",
+                    )
+                    if r0.status_code == 200:
+                        cand0 = r0.json()
+                        if cand0.get("type") != "disambiguation" and "disambiguation" not in (cand0.get("description") or "").lower():
+                            d = cand0
+
                 # 1. Try direct '{slug}_(film)'
-                r1 = await client.get(
-                    f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(slug)}_(film)",
-                    headers=headers,
-                )
-                if r1.status_code == 200:
-                    cand = r1.json()
-                    desc_low = (cand.get("description") or "").lower()
-                    if "disambiguation" not in desc_low and cand.get("type") != "disambiguation":
-                        d = cand
+                if not d:
+                    r1 = await _get_with_retry(
+                        client,
+                        f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(slug)}_(film)",
+                    )
+                    if r1.status_code == 200:
+                        cand = r1.json()
+                        desc_low = (cand.get("description") or "").lower()
+                        if "disambiguation" not in desc_low and cand.get("type") != "disambiguation":
+                            d = cand
 
                 # 2. Try direct slug
                 if not d:
-                    r2 = await client.get(
+                    r2 = await _get_with_retry(
+                        client,
                         f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(slug)}",
-                        headers=headers,
                     )
                     if r2.status_code == 200:
                         cand = r2.json()
                         desc_low = (cand.get("description") or "").lower()
                         ext_low = (cand.get("extract") or "").lower()
-                        if "film" in desc_low or "directed by" in desc_low or "movie" in desc_low or "film" in ext_low:
+                        is_disambig = (
+                            cand.get("type") == "disambiguation"
+                            or "disambiguation" in desc_low
+                            or "may refer to:" in ext_low
+                        )
+                        if not is_disambig and ("film" in desc_low or "directed by" in desc_low or "movie" in desc_low or "film" in ext_low or "directed by" in ext_low):
                             d = cand
 
                 # 3. Search Wikipedia with '{title} film'
                 if not d:
-                    sq = urllib.parse.quote(f"{title_query} film")
-                    sr = await client.get(
+                    sq = urllib.parse.quote(f"{clean_for_slug} film")
+                    sr = await _get_with_retry(
+                        client,
                         f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={sq}&format=json",
-                        headers=headers,
                     )
                     if sr.status_code == 200:
                         items = sr.json().get("query", {}).get("search", [])
-                        # Pass A: Prioritize exact base title match (e.g. 'Men in Black (1997 film)' for 'Men in Black')
+                        q_norm = _norm_title_cmp(clean_for_slug)
+                        # Pass A: Normalized title match (handles 'Silence of the Lambs' <-> 'The Silence of the Lambs (film)', 'Old Boy' <-> 'Oldboy (2003 film)')
                         for it in items:
                             t = it.get("title", "")
                             t_low = t.lower()
-                            if "disambiguation" in t_low or "film series" in t_low or "franchise" in t_low or ": the series" in t_low:
+                            if "disambiguation" in t_low or "film series" in t_low or "franchise" in t_low or ": the series" in t_low or "soundtrack" in t_low:
                                 continue
-                            clean_t = re.sub(r"\s*\([^)]*film[^)]*\)", "", t, flags=re.I).strip().lower()
-                            if clean_t == title_query.lower():
-                                rd = await client.get(
+                            if _norm_title_cmp(t) == q_norm:
+                                rd = await _get_with_retry(
+                                    client,
                                     f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(t.replace(' ', '_'))}",
-                                    headers=headers,
                                 )
                                 if rd.status_code == 200:
                                     cand = rd.json()
@@ -342,14 +372,14 @@ class MovieProvider(BaseProvider):
 
                         # Pass B: First valid film candidate
                         if not d:
-                            for it in items:
+                            for it in items[:6]:
                                 t = it.get("title", "")
                                 t_low = t.lower()
-                                if "disambiguation" in t_low or "film series" in t_low or "franchise" in t_low:
+                                if "disambiguation" in t_low or "film series" in t_low or "franchise" in t_low or "soundtrack" in t_low:
                                     continue
-                                rd = await client.get(
+                                rd = await _get_with_retry(
+                                    client,
                                     f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(t.replace(' ', '_'))}",
-                                    headers=headers,
                                 )
                                 if rd.status_code == 200:
                                     cand = rd.json()
@@ -412,9 +442,15 @@ class MovieProvider(BaseProvider):
                         raw_g = re.sub(r"\s*(film|movie)\s*$", "", m_genre.group(1), flags=re.I).strip()
                         open_data["genre"] = ", ".join([w.capitalize() for w in re.split(r"\s+(?:and\s+)?", raw_g) if w.lower() not in ("and",)])
 
-                    # Runtime from Wikidata
-                    wb_item = d.get("wikibase_item")
-                    if wb_item:
+                    # Fast exit for batch roundup hydration after core metadata is ready
+                    if not include_extras:
+                        return open_data
+
+                    # Bounded extras for single-item detail screens (runtime, cast portraits, similar)
+                    async def _fetch_wikidata_runtime():
+                        wb_item = d.get("wikibase_item")
+                        if not wb_item:
+                            return
                         try:
                             wr = await client.get(
                                 f"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={wb_item}&props=claims&format=json",
@@ -430,94 +466,121 @@ class MovieProvider(BaseProvider):
                         except Exception:
                             pass
 
-                    # Rating from critical reception in text
-                    m_rt = re.search(r"(\d{1,3}%)\s+(?:approval\s+rating\s+)?(?:on\s+)?Rotten Tomatoes", extract, re.I)
-                    if m_rt:
-                        open_data["rating"] = f"{m_rt.group(1)} RT"
-                    else:
-                        m_imdb = re.search(r"(\d(?:\.\d)?)\s*(?:/10|\s*stars)?\s*(?:on\s+)?IMDb", extract, re.I)
-                        if m_imdb:
-                            open_data["rating"] = f"{m_imdb.group(1)} IMDb"
+                    async def _fetch_cast_portraits():
+                        cast_names_to_fetch = []
+                        if open_data.get("director"):
+                            cast_names_to_fetch.append((open_data["director"], "Director"))
+                        if open_data.get("cast"):
+                            raw_c = re.split(r"[,;]\s*", open_data["cast"])
+                            for act in raw_c[:5]:
+                                act_clean = act.strip()
+                                if act_clean and len(act_clean) > 2 and act_clean != open_data.get("director"):
+                                    cast_names_to_fetch.append((act_clean, "Cast"))
 
-                    # Cast with real portrait images
-                    cast_names_to_fetch = []
-                    if open_data.get("director"):
-                        cast_names_to_fetch.append((open_data["director"], "Director"))
-                    if open_data.get("cast"):
-                        raw_c = re.split(r"[,;]\s*", open_data["cast"])
-                        for act in raw_c[:6]:
-                            act_clean = act.strip()
-                            if act_clean and len(act_clean) > 2 and act_clean != open_data.get("director"):
-                                cast_names_to_fetch.append((act_clean, "Cast"))
-
-                    cast_crew_list = []
-                    for c_name, c_role in cast_names_to_fetch[:6]:
-                        c_img = None
-                        try:
-                            c_slug = c_name.replace(" ", "_")
-                            c_res = await client.get(
-                                f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(c_slug)}",
-                                headers=headers,
-                            )
-                            if c_res.status_code == 200:
-                                c_img = c_res.json().get("thumbnail", {}).get("source")
-                        except Exception:
-                            pass
-                        cast_crew_list.append({
-                            "name": c_name,
-                            "role": c_role,
-                            "image": c_img,
-                        })
-                    if cast_crew_list:
-                        open_data["cast_crew"] = cast_crew_list
-
-                    # Similar movies via Wikipedia search
-                    try:
-                        sim_q = urllib.parse.quote(f"{resolved_title} film similar")
-                        sim_r = await client.get(
-                            f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={sim_q}&format=json",
-                            headers=headers,
-                        )
-                        if sim_r.status_code == 200:
-                            sim_hits = sim_r.json().get("query", {}).get("search", [])
-                            similar_list = []
-                            for hit in sim_hits:
-                                hit_t = hit.get("title", "")
-                                if resolved_title.lower() in hit_t.lower() or "list of" in hit_t.lower() or "disambiguation" in hit_t.lower():
-                                    continue
-                                h_sum = await client.get(
-                                    f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(hit_t.replace(' ', '_'))}",
+                        async def _one_cast(c_name: str, c_role: str):
+                            c_img = None
+                            try:
+                                c_res = await client.get(
+                                    f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(c_name.replace(' ', '_'))}",
                                     headers=headers,
                                 )
-                                if h_sum.status_code == 200:
-                                    hd = h_sum.json()
-                                    h_thumb = hd.get("thumbnail", {}).get("source")
-                                    if h_thumb:
-                                        h_clean = re.sub(r"\s*\([^)]*film[^)]*\)", "", hd.get("title") or hit_t, flags=re.I).strip()
-                                        h_desc = hd.get("description") or ""
-                                        h_year = re.search(r"\b(19\d\d|20\d\d)\b", h_desc)
-                                        similar_list.append({
-                                            "title": h_clean,
-                                            "year": h_year.group(1) if h_year else "",
-                                            "poster": h_thumb,
-                                            "score": "8.2",
-                                            "reason": "Similar story",
-                                        })
-                                        if len(similar_list) >= 4:
-                                            break
-                            if similar_list:
-                                open_data["similar"] = similar_list
-                    except Exception:
-                        pass
+                                if c_res.status_code == 200:
+                                    c_img = c_res.json().get("thumbnail", {}).get("source")
+                            except Exception:
+                                pass
+                            return {"name": c_name, "role": c_role, "image": c_img}
+
+                        if cast_names_to_fetch:
+                            open_data["cast_crew"] = await asyncio.gather(
+                                *(_one_cast(n, r) for n, r in cast_names_to_fetch[:6])
+                            )
+
+                    async def _fetch_similar():
+                        try:
+                            sim_q = urllib.parse.quote(f"{resolved_title} film similar")
+                            sim_r = await client.get(
+                                f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={sim_q}&format=json",
+                                headers=headers,
+                            )
+                            if sim_r.status_code == 200:
+                                sim_hits = sim_r.json().get("query", {}).get("search", [])
+                                cands = [
+                                    h.get("title", "") for h in sim_hits[:6]
+                                    if resolved_title.lower() not in h.get("title", "").lower()
+                                    and "list of" not in h.get("title", "").lower()
+                                    and "disambiguation" not in h.get("title", "").lower()
+                                ]
+                                async def _one_sim(hit_t: str):
+                                    try:
+                                        h_sum = await client.get(
+                                            f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(hit_t.replace(' ', '_'))}",
+                                            headers=headers,
+                                        )
+                                        if h_sum.status_code == 200:
+                                            hd = h_sum.json()
+                                            h_thumb = hd.get("thumbnail", {}).get("source")
+                                            if h_thumb:
+                                                h_clean = re.sub(r"\s*\([^)]*film[^)]*\)", "", hd.get("title") or hit_t, flags=re.I).strip()
+                                                h_desc = hd.get("description") or ""
+                                                h_year = re.search(r"\b(19\d\d|20\d\d)\b", h_desc)
+                                                return {
+                                                    "title": h_clean,
+                                                    "year": h_year.group(1) if h_year else "",
+                                                    "poster": h_thumb,
+                                                    "score": "8.2",
+                                                    "reason": "Similar story",
+                                                }
+                                    except Exception:
+                                        pass
+                                    return None
+                                sim_res = [x for x in await asyncio.gather(*(_one_sim(t) for t in cands)) if x]
+                                if sim_res:
+                                    open_data["similar"] = sim_res[:4]
+                        except Exception:
+                            pass
+
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(
+                            asyncio.gather(_fetch_wikidata_runtime(), _fetch_cast_portraits(), _fetch_similar()),
+                            timeout=3.5,
+                        )
         except Exception as exc:
             log.debug("wikipedia open movie fallback error: %s", exc)
 
-        # Trailer lookup via yt-dlp flat search
+        # Live web search fallback when Wikipedia / keyed providers leave gaps
+        if not open_data.get("synopsis") or not open_data.get("year"):
+            try:
+                from backend.web.search_service import search_web
+                web_hits = await asyncio.wait_for(
+                    search_web(f"{clean_for_slug} film movie release year director cast", limit=4),
+                    timeout=6.0,
+                )
+                if web_hits:
+                    snippets = []
+                    for h in web_hits[:3]:
+                        snip = (h.get("snippet") or h.get("title") or "").strip()
+                        if snip:
+                            snippets.append(snip)
+                    if not open_data.get("synopsis") and snippets:
+                        open_data["synopsis"] = " ".join(snippets)[:550]
+                        open_data.setdefault("title", title_query)
+                    if not open_data.get("year"):
+                        for h in web_hits[:3]:
+                            ym = re.search(r"\b(19\d{2}|20[0-3]\d)\b", f"{h.get('title', '')} {h.get('snippet', '')}")
+                            if ym:
+                                open_data["year"] = ym.group(1)
+                                break
+            except Exception as exc:
+                log.debug("web search movie fallback error: %s", exc)
+
+        # Trailer lookup via yt-dlp flat search (only on full detail lookup)
+        if not include_extras:
+            return open_data
         target_title = open_data.get("title") or title_query
         if target_title:
             try:
                 def _get_trailer():
-                    opts = {"quiet": True, "extract_flat": True, "skip_download": True, "socket_timeout": 8}
+                    opts = {"quiet": True, "extract_flat": True, "skip_download": True, "socket_timeout": 5}
                     with yt_dlp.YoutubeDL(opts) as ydl:
                         t_res = ydl.extract_info(f"ytsearch1:{target_title} official trailer", download=False)
                         entries = t_res.get("entries") or []
@@ -528,7 +591,7 @@ class MovieProvider(BaseProvider):
                             return yt_url, top.get("title") or "Official Trailer", yt_id
                     return None, None, None
 
-                yt_url, tr_title, yt_id = await asyncio.to_thread(_get_trailer)
+                yt_url, tr_title, yt_id = await asyncio.wait_for(asyncio.to_thread(_get_trailer), timeout=4.5)
                 if yt_url:
                     open_data["trailer_url"] = yt_url
                     open_data["trailer_title"] = tr_title

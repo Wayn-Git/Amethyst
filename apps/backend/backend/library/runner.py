@@ -10,7 +10,7 @@ from backend.library.service import LibraryService
 
 log = logging.getLogger(__name__)
 
-SWEEP_INTERVAL_SECONDS = 30.0
+SWEEP_INTERVAL_SECONDS = 20.0
 
 
 class LibraryRunner:

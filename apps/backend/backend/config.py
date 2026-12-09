@@ -1271,11 +1271,8 @@ class LibrarySettings:
 
 
 def get_default_library_model() -> tuple[str, str]:
-    """Find the default provider & model for the library section.
-
-    Strictly defaults to Gemini 3.5 Flash Lite for Library only.
-    """
-    return "google", "gemini-3.5-flash-lite"
+    """Find the default provider & model for the library section."""
+    return "google", "gemini-3.5-flash"
 
 
 def load_library() -> LibrarySettings:
@@ -1299,7 +1296,7 @@ def load_library() -> LibrarySettings:
     def_prov, def_model = get_default_library_model()
     provider = str(raw_provider).strip() if (raw_provider and str(raw_provider).strip()) else def_prov
     model = str(raw_model).strip() if (raw_model and str(raw_model).strip()) else def_model
-    if model in ("cohere/north-mini-code:free", "openrouter/free"):
+    if model in ("cohere/north-mini-code:free", "openrouter/free", "gemini-3.5-flash-lite"):
         provider = def_prov
         model = def_model
 

@@ -147,12 +147,12 @@ def build_credentials_bundle(
         if gemini_key and not has_google:
             providers_list.append({
                 "provider": "google",
-                "model": "gemini-3.5-flash-lite",
+                "model": "gemini-3.5-flash",
                 "api_key": gemini_key,
             })
             if not default_api_key:
                 default_provider_name = "google"
-                default_model = "gemini-3.5-flash-lite"
+                default_model = "gemini-3.5-flash"
                 default_api_key = gemini_key
                 default_idx = len(providers_list) - 1
 

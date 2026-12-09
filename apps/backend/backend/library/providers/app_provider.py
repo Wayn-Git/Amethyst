@@ -76,9 +76,21 @@ class AppProvider(BaseProvider):
                 f["actions"] = FieldResult(name="actions", value=actions, source=self.name)
                 return result
 
-        # Default fallback to GitHub search/lookup
-        return await self.github.fetch(clean_id)
+        # Only fall back to GitHub lookup when identifier looks like an explicit owner/repo slug
+        if "/" in clean_id and " " not in clean_id and not clean_id.startswith("http"):
+            return await self.github.fetch(clean_id)
+        return result
 
     async def search(self, query: str, limit: int = 5) -> list[SearchResult]:
-        """Search apps and tools across GitHub."""
-        return await self.github.search(query, limit=limit)
+        """Search apps and tools across GitHub, filtering out unrelated repo hits."""
+        hits = await self.github.search(query, limit=limit)
+        q_norm = "".join(ch for ch in (query or "").lower() if ch.isalnum())
+        if not q_norm:
+            return []
+        filtered: list[SearchResult] = []
+        for h in hits:
+            repo_part = (h.id or "").split("/")[-1]
+            r_norm = "".join(ch for ch in repo_part.lower() if ch.isalnum())
+            if r_norm and (r_norm == q_norm or q_norm in r_norm or r_norm in q_norm):
+                filtered.append(h)
+        return filtered

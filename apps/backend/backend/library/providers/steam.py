@@ -43,10 +43,18 @@ class SteamProvider(BaseProvider):
         if match and (clean_id.isdigit() or "steampowered.com" in clean_id or "steamcommunity.com" in clean_id):
             app_id = match.group(1)
         else:
-            # Search by title to find AppID
-            candidates = await self.search(clean_id, limit=1)
-            if candidates:
-                app_id = candidates[0].id
+            # Search by title and verify match so e.g. "GTA VI" never resolves to "GTA V"
+            candidates = await self.search(clean_id, limit=5)
+            q_tokens = re.findall(r"[a-z0-9]+", clean_id.lower())
+            for cand in candidates:
+                c_tokens = re.findall(r"[a-z0-9]+", (cand.title or "").lower())
+                if not c_tokens:
+                    continue
+                if cand.title.strip().lower() == clean_id.lower() or (
+                    q_tokens and all(t in c_tokens for t in q_tokens) and len(c_tokens) <= len(q_tokens) + 2
+                ):
+                    app_id = cand.id
+                    break
 
         if not app_id:
             return result

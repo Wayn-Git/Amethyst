@@ -124,14 +124,17 @@ class ProviderRegistry:
     def get_provider(self, type_or_name: str) -> BaseProvider | None:
         return self._providers.get(type_or_name.strip().lower())
 
-    async def lookup(self, type_str: str, identifier: str) -> dict[str, Any]:
+    async def lookup(self, type_str: str, identifier: str, *, include_extras: bool = True) -> dict[str, Any]:
         """Fetch item metadata by type and identifier with cache and error safety."""
         clean_type = type_str.strip().lower()
         clean_id = identifier.strip()
 
-        # 1. Check cache first
-        cache_key = f"{clean_type}:{clean_id}"
-        cached_data = self.cache.get("lookup", cache_key)
+        # 1. Check cache first (full cache always satisfies fast/no-extras requests too)
+        full_key = f"{clean_type}:{clean_id}"
+        fast_key = f"{clean_type}:fast:{clean_id}"
+        cached_data = self.cache.get("lookup", full_key)
+        if cached_data is None and not include_extras:
+            cached_data = self.cache.get("lookup", fast_key)
         if cached_data is not None:
             cached_data["cached"] = True
             return cached_data
@@ -149,11 +152,16 @@ class ProviderRegistry:
 
         # 3. Call provider with error isolation
         try:
-            res = await provider.fetch(clean_id)
+            import inspect
+            fetch_sig = inspect.signature(provider.fetch)
+            if "include_extras" in fetch_sig.parameters:
+                res = await provider.fetch(clean_id, include_extras=include_extras)
+            else:
+                res = await provider.fetch(clean_id)
             health_tracker.record_success(provider.name)
             data = res.to_dict()
             data["cached"] = False
-            # Store in cache
+            cache_key = full_key if include_extras else fast_key
             self.cache.set("lookup", cache_key, data, ttl_seconds=provider.cache_ttl_seconds)
             return data
         except Exception as e:

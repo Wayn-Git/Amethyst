@@ -7,6 +7,7 @@ Free public API, requires no API key.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from backend.config import is_library_provider_enabled
@@ -35,7 +36,7 @@ class CheapSharkProvider(BaseProvider):
             log.info("CheapShark provider is disabled in settings")
             return result
 
-        params: dict[str, Any] = {"limit": 1}
+        params: dict[str, Any] = {"limit": 5}
         if clean_id.isdigit():
             params["steamAppID"] = clean_id
         else:
@@ -55,7 +56,21 @@ class CheapSharkProvider(BaseProvider):
         if not items:
             return result
 
-        item = items[0]
+        item = None
+        if clean_id.isdigit():
+            item = items[0]
+        else:
+            q_tokens = re.findall(r"[a-z0-9]+", clean_id.lower())
+            for cand in items:
+                c_title = cand.get("external") or ""
+                c_tokens = re.findall(r"[a-z0-9]+", c_title.lower())
+                if c_title.strip().lower() == clean_id.lower() or (
+                    q_tokens and c_tokens and all(t in c_tokens for t in q_tokens) and len(c_tokens) <= len(q_tokens) + 3
+                ):
+                    item = cand
+                    break
+        if not item:
+            return result
         game_id = item.get("gameID")
         title = item.get("external") or ""
         cheapest_price = item.get("cheapest")
