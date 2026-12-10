@@ -302,7 +302,7 @@ function spawnBackend(port = activePort) {
         ...nectarlinkEnvironment({
           isPackaged: app.isPackaged,
           resourcesPath: process.resourcesPath,
-          projectRoot: path.join(__dirname, '..'),
+          projectRoot: path.join(__dirname, '..', '..'),
         }),
         PATH: envPath,
         AMETHYST_PORT: port.toString(),

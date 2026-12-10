@@ -223,4 +223,14 @@ Rules:
   in-place updater.
 - The Electron splash error screen shows only the last 20 backend log lines.
 
+## Native phone engine
+
+The Electron supervisor resolves the separately built NectarLink CLI through
+`apps/desktop/nectarlink.cjs` and passes its path as `AMETHYST_NECTARLINK_BIN`.
+An explicit environment setting takes precedence. `npm run build:nectarlink`
+builds the pinned upstream CLI; `npm run build:all` includes this step.
+`npm run package:desktop` checks that the native engine and its redistribution
+materials are staged before packaging. No executable is downloaded at app startup.
+See [phone hub](../sections/phone.md) and `apps/desktop/resources/nectarlink/README.md`.
+
 _Last verified: 2026-12-10 · commit `915f2e12` · unified on-device updates._

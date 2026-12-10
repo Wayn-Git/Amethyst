@@ -591,8 +591,19 @@ export default function Sidebar() {
                       onClick={leave(() => setView('today'))}
                     >
                       <div className="sb-fennel-nav-item-left">
-                        <Icon name="home" size={16} filled={view === 'today'} />
-                        <span>Home</span>
+                        <Icon name="mobile" size={16} filled={view === 'today'} />
+                        <span>Phone</span>
+                      </div>
+                    </HouseButton>
+
+                    <HouseButton
+                      type="button"
+                      className={`sb-fennel-nav-item${view === 'dashboard' ? ' is-active' : ''}`}
+                      onClick={leave(() => setView('dashboard'))}
+                    >
+                      <div className="sb-fennel-nav-item-left">
+                        <Icon name="grid" size={16} filled={view === 'dashboard'} />
+                        <span>Dashboard</span>
                       </div>
                     </HouseButton>
 

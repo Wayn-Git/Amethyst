@@ -1505,7 +1505,6 @@ export default function Library() {
               onCancel={() => setConfirmDeleteState({ open: false, items: [] })}
             />
           </motion.div>
-          </div>
         )}
       </AnimatePresence>
     </div>
