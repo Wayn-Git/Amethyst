@@ -3,6 +3,7 @@ const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
 const { autoUpdater } = require('electron-updater');
+const { nectarlinkEnvironment } = require('./nectarlink.cjs');
 
 let activePort = parseInt(process.env.AMETHYST_PORT || '8000', 10);
 const IS_DEV = process.env.ELECTRON_DEV === '1' || !app.isPackaged;
@@ -203,6 +204,11 @@ function spawnBackend(port = activePort) {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        ...nectarlinkEnvironment({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          projectRoot: path.join(__dirname, '..'),
+        }),
         PATH: envPath,
         AMETHYST_PORT: port.toString(),
         AMETHYST_HOST: '127.0.0.1',
