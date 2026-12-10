@@ -218,23 +218,22 @@ export function parseSummaryParts(item) {
     return cleaned
   }
 
-  if (explicitTakeaways.length > 0) {
-    return {
-      overview: stripTakeawaysBlock(rawSummary),
-      takeaways: explicitTakeaways.map((t) => (typeof t === 'string' ? t : t?.text || t?.title || '')).filter(Boolean),
-    }
-  }
-
-  const lines = rawSummary.split('\n').map((l) => l.trim()).filter(Boolean)
+  const lines = stripTakeawaysBlock(rawSummary).split('\n').map((l) => l.trim()).filter(Boolean)
   const bullets = []
   const paras = []
   let inTakeaways = false
+  let inSteps = false
   for (const line of lines) {
     if (/^(?:#{1,4}\s*)?Key Takeaways\s*:?$/i.test(line)) {
       inTakeaways = true
+      inSteps = false
       continue
     }
-    if (inTakeaways) {
+    if (/^(?:#{1,4}\s*)?(?:Steps|Step-by-step|Build Ideas|Checklist|Breakdown)\s*:?$/i.test(line)) {
+      inSteps = true
+      continue
+    }
+    if (inTakeaways || inSteps) {
       if (/^(?:[-*•]|\d+\.)\s+/.test(line)) {
         bullets.push(line.replace(/^(?:[-*•]|\d+\.)\s+(?:\[[ xX]\]\s+)?/, '').trim())
       } else {
@@ -250,6 +249,15 @@ export function parseSummaryParts(item) {
       paras.push(line)
     }
   }
+
+  if (explicitTakeaways.length > 0) {
+    const cleanedExplicit = explicitTakeaways.map((t) => (typeof t === 'string' ? t : t?.text || t?.title || '')).filter(Boolean)
+    return {
+      overview: (paras.length > 0 || bullets.length > 0) ? paras.join('\n\n').trim() : stripTakeawaysBlock(rawSummary),
+      takeaways: bullets.length >= cleanedExplicit.length ? bullets : cleanedExplicit,
+    }
+  }
+
   return {
     overview: paras.join('\n\n').trim(),
     takeaways: bullets,
@@ -355,6 +363,83 @@ export function PcFormattedProse({ text, className = '', style = {} }) {
         }
         return <p key={idx}>{renderInlineMarkdown(blk.text)}</p>
       })}
+    </div>
+  )
+}
+
+function parseStructuredPoint(raw) {
+  const cleaned = cleanProseText(String(raw || '')).replace(/^\d+\.\s*/, '').trim()
+  if (!cleaned) return null
+  // Match "**Title (by Author):** description" or "**Title:** description" or "**Title** - description"
+  const boldMatch = cleaned.match(/^\*\*(.+?)\*\*\s*(?:[-–—:]\s*|\s+)([\s\S]+)$/)
+  if (boldMatch) {
+    let rawTitle = boldMatch[1].replace(/[:\-–—\s]+$/, '').trim()
+    let author = ''
+    const byMatch = rawTitle.match(/^(.+?)\s*\(\s*by\s+([^)]+)\s*\)$/i)
+    if (byMatch) {
+      rawTitle = byMatch[1].trim()
+      author = byMatch[2].trim()
+    }
+    return { title: rawTitle, author, body: boldMatch[2].trim() }
+  }
+  // Plain "Title: description" (short title before colon)
+  const colonMatch = cleaned.match(/^([^:\n]{3,64}):\s+([\s\S]+)$/)
+  if (colonMatch) {
+    let rawTitle = colonMatch[1].replace(/\*\*/g, '').trim()
+    let author = ''
+    const byMatch = rawTitle.match(/^(.+?)\s*\(\s*by\s+([^)]+)\s*\)$/i)
+    if (byMatch) {
+      rawTitle = byMatch[1].trim()
+      author = byMatch[2].trim()
+    }
+    return { title: rawTitle, author, body: colonMatch[2].trim() }
+  }
+  return { title: '', author: '', body: cleaned }
+}
+
+export function PcStructuredStepsList({ items = [], dense = false }) {
+  const parsed = useMemo(
+    () => (Array.isArray(items) ? items.map(parseStructuredPoint).filter(Boolean) : []),
+    [items]
+  )
+  if (parsed.length === 0) return null
+
+  const hasStructuredTitles = parsed.filter((p) => Boolean(p.title)).length >= Math.min(2, parsed.length)
+  if (!hasStructuredTitles) {
+    return (
+      <div className="pc-card" style={{ padding: '12px 20px' }}>
+        {parsed.map((pt, idx) => (
+          <div key={idx} className="pc-bullet-row">
+            <span className="pc-bullet-dot" />
+            <PcFormattedProse text={pt.body} style={{ flex: 1 }} />
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  return (
+    <div className={`pc-steps-grid ${dense || parsed.length >= 6 ? 'is-grid' : ''}`}>
+      {parsed.map((pt, idx) => (
+        <article key={idx} className="pc-step-card">
+          <div className="pc-step-head">
+            <span className="pc-step-num pc-mono">
+              {String(idx + 1).padStart(2, '0')}
+            </span>
+            <div className="pc-step-title-wrap">
+              {pt.title ? (
+                <h4 className="pc-step-title">{pt.title}</h4>
+              ) : null}
+              {pt.author ? (
+                <span className="pc-step-author pc-mono">by {pt.author}</span>
+              ) : null}
+            </div>
+          </div>
+          {pt.body ? (
+            <p className="pc-step-body">{renderInlineMarkdown(pt.body)}</p>
+          ) : null}
+        </article>
+      ))}
     </div>
   )
 }
@@ -482,46 +567,66 @@ export function buildMentionedEntities(item) {
     return normKey(t)
   }
   const parentTitleKey = normKey(item?.title || '')
+  const primaryEntity = normalizeEntity(item)
 
   const list = []
   const seen = new Set()
+  const actionableCatalogKinds = new Set(['tool', 'app', 'software', 'product', 'game', 'movie', 'show', 'book', 'place', 'recipe', 'podcast', 'website', 'repo'])
   const addEnt = (raw) => {
     const title = String(raw?.title || raw?.name || '').trim()
     if (!title) return
     const rawKind = String(raw?.kind || raw?.type || 'item').trim()
     const lowKind = rawKind.toLowerCase()
-    if (['person', 'author', 'creator'].includes(lowKind)) return
+    if (['person', 'author', 'creator', 'slide', 'image', 'photo', 'avatar', 'video', 'mp4'].includes(lowKind)) return
     const rawUrl = String(raw?.url || '').trim()
-    const isGoogleStub = /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(rawUrl)
+    const isSearchStub = /^https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|bing\.com\/search|duckduckgo\.com\/\?q=|imdb\.com\/find)\b/i.test(rawUrl)
     const rawSub = String(raw?.subtitle || raw?.meta || raw?.detail || raw?.description || raw?.note || '').trim()
-    if (isGoogleStub && (!rawSub || /^search for\b/i.test(rawSub))) return
+    if (isSearchStub && (!rawSub || /^search for\b/i.test(rawSub))) return
 
+    const cleanUrl = isSearchStub ? '' : rawUrl
     const key = normKey(title)
-    if (parentTitleKey && key === parentTitleKey) return
-    const stem = stemOf(title, isGoogleStub ? '' : rawUrl)
-    if (seen.has(key) || (stem && seen.has(`stem:${stem}`))) return
+    // Skip generic self-referential entries, EXCEPT keep distinct actionable catalog entities
+    // (e.g. "Weather Glass" CurseForge mod card with external link/actions inside a reel)
+    if (parentTitleKey && key === parentTitleKey && !(actionableCatalogKinds.has(lowKind) && (cleanUrl || (Array.isArray(primaryEntity?.actions) && primaryEntity.actions.length > 0)))) {
+      return
+    }
+    const stem = stemOf(title, cleanUrl)
+    if (seen.has(key) || (!actionableCatalogKinds.has(lowKind) && stem && seen.has(`stem:${stem}`))) return
     seen.add(key)
     if (stem) seen.add(`stem:${stem}`)
 
-    const cleanUrl = isGoogleStub ? '' : rawUrl
+    const matchesPrimaryEntity = Boolean(
+      key && primaryEntity?.title && normKey(primaryEntity.title) === key
+    )
+    const mergedEntityData = {
+      ...(matchesPrimaryEntity ? primaryEntity : {}),
+      ...(raw?.entity_data || {}),
+    }
+    if (cleanUrl && (!mergedEntityData.actions || mergedEntityData.actions.length === 0)) {
+      mergedEntityData.actions = [{ label: getDomain(cleanUrl) || 'Open link', url: cleanUrl }]
+    }
+
     const poster =
       raw?.poster ||
       raw?.cover ||
       raw?.thumbnail_url ||
-      raw?.entity_data?.poster ||
-      raw?.entity_data?.cover ||
+      mergedEntityData?.poster ||
+      mergedEntityData?.cover ||
       ''
     const kind = rawKind
-    const cleanSub = (/^search for\b/i.test(rawSub) || /^https?:\/\//i.test(rawSub)) ? '' : rawSub
+    const cleanSub = (/^search for\b/i.test(rawSub) || /^https?:\/\//i.test(rawSub) || /^link from content$/i.test(rawSub)) ? '' : rawSub
     list.push({
       id: raw?.id || key,
       title,
       kind,
-      subtitle: [kind, raw?.studio || raw?.author || cleanSub].filter(Boolean).join(' · '),
-      note: raw?.note || cleanSub || '',
+      subtitle: [
+        matchesPrimaryEntity && primaryEntity?.subtitle ? primaryEntity.subtitle : kind,
+        !matchesPrimaryEntity ? (raw?.studio || raw?.author || cleanSub) : '',
+      ].filter(Boolean).join(' · '),
+      note: raw?.note || (matchesPrimaryEntity && primaryEntity?.synopsis) || cleanSub || '',
       url: cleanUrl,
       poster: isGenericFaviconUrl(poster) ? '' : poster,
-      entity_data: raw?.entity_data || {},
+      entity_data: mergedEntityData,
       saved_item_id: raw?.saved_item_id || null,
       saved: Boolean(raw?.saved || raw?.saved_item_id),
       checked: Boolean(raw?.checked),
@@ -571,6 +676,7 @@ export function PcMediaCarousel({ slides = [], title = '', fallbackThumb = null 
   const [index, setIndex] = useState(0)
   const [direction, setDirection] = useState(1)
   const [failedUrls, setFailedUrls] = useState(() => new Set())
+  const [slideRatio, setSlideRatio] = useState(null)
   const shouldReduce = useReducedMotion()
 
   const normalizedSlides = useMemo(
@@ -608,9 +714,35 @@ export function PcMediaCarousel({ slides = [], title = '', fallbackThumb = null 
     setIndex((prev) => (prev + delta + validSlides.length) % validSlides.length)
   }
 
+  const updateSlideRatio = (img) => {
+    const nw = img?.naturalWidth || 0
+    const nh = img?.naturalHeight || 0
+    if (nw > 0 && nh > 0) {
+      const clamped = Math.max(0.5, Math.min(2.1, nw / nh))
+      setSlideRatio(Number(clamped.toFixed(4)))
+    }
+  }
+
+  const carouselStyle = useMemo(() => {
+    if (!slideRatio) return undefined
+    let maxWidth = '100%'
+    if (slideRatio < 0.72) maxWidth = '420px'
+    else if (slideRatio < 0.94) maxWidth = '540px'
+    else if (slideRatio < 1.18) maxWidth = '620px'
+    return {
+      width: '100%',
+      maxWidth,
+      aspectRatio: String(slideRatio),
+      height: 'auto',
+      maxHeight: '72vh',
+      margin: '0 auto',
+    }
+  }, [slideRatio])
+
   return (
     <div
-      className="pc-carousel"
+      className={`pc-carousel ${slideRatio ? 'is-sized' : ''}`}
+      style={carouselStyle}
       tabIndex={0}
       role="region"
       aria-roledescription="carousel"
@@ -620,20 +752,26 @@ export function PcMediaCarousel({ slides = [], title = '', fallbackThumb = null 
         else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1) }
       }}
     >
-      <img src={current} alt="" aria-hidden="true" className="pc-media-portrait-bg" />
+      {!slideRatio && (
+        <img src={current} alt="" aria-hidden="true" className="pc-media-portrait-bg" />
+      )}
       <div className="pc-carousel-track">
         <AnimatePresence initial={false} mode="popLayout" custom={direction}>
           <motion.img
             key={current}
             src={current}
             alt={title ? `${title} slide ${safeIdx + 1}` : `Slide ${safeIdx + 1}`}
-            className="pc-media-portrait-fg"
+            className={`pc-media-portrait-fg ${slideRatio ? 'is-filled' : ''}`}
             custom={direction}
             initial={shouldReduce ? { opacity: 0 } : { opacity: 0, x: direction > 0 ? 28 : -28 }}
             animate={{ opacity: 1, x: 0 }}
             exit={shouldReduce ? { opacity: 0 } : { opacity: 0, x: direction > 0 ? -28 : 28 }}
             transition={{ duration: shouldReduce ? 0.1 : 0.22, ease: [0.16, 1, 0.3, 1] }}
             draggable={false}
+            ref={(el) => {
+              if (el && el.complete && el.naturalWidth > 0) updateSlideRatio(el)
+            }}
+            onLoad={(e) => updateSlideRatio(e.currentTarget)}
             onError={() => {
               setFailedUrls((prev) => {
                 const next = new Set(prev)
@@ -785,14 +923,15 @@ export function PcItemMedia({
           }
           const portrait = w > 0 && h > w * 1.02
           const nonWide = w > 0 && h > 0 && w < h * 1.45
+          const ratio = w > 0 && h > 0 ? Number((w / h).toFixed(4)) : null
           if (urlIsTinyFavicon || (w > 0 && h > 0 && w <= 128 && h <= 128)) {
             setIsTinyIcon(true)
-            onMediaStatus?.({ hasRealCover: false, isTinyIcon: true, isPortrait: portrait })
+            onMediaStatus?.({ hasRealCover: false, isTinyIcon: true, isPortrait: portrait, ratio })
           } else {
             if ((autoContainPortrait && portrait) || (autoContainNonWide && nonWide)) {
               setIsContained(true)
             }
-            onMediaStatus?.({ hasRealCover: true, isTinyIcon: false, isPortrait: portrait })
+            onMediaStatus?.({ hasRealCover: true, isTinyIcon: false, isPortrait: portrait, ratio })
           }
         }}
         onError={() => {
@@ -1372,32 +1511,244 @@ export function PcSegmentedControl({ options, value, onChange, width }) {
   )
 }
 
+const SPAM_OR_SCRAPER_HOSTS = new Set([
+  'trustpilot.com',
+  'semrush.com',
+  'urlscan.io',
+  'urlebird.com',
+  'socialcounts.org',
+  'similarweb.com',
+  'scamadviser.com',
+  'isitdownrightnow.com',
+])
+
+const BARE_ROOT_PLATFORM_HOSTS = new Set([
+  'github.com',
+  'youtube.com',
+  'youtu.be',
+  'instagram.com',
+  'facebook.com',
+  'x.com',
+  'twitter.com',
+  'reddit.com',
+  'tiktok.com',
+  'threads.com',
+  'threads.net',
+  'imdb.com',
+  'google.com',
+  'patreon.com',
+  'curseforge.com',
+  'modrinth.com',
+  'mcmod.cn',
+  'pinterest.com',
+  'linkedin.com',
+])
+
+const LINK_TRACKING_PARAMS = new Set([
+  'fbclid', 'gclid', 'dclid', 'msclkid', 'igsh', 'igshid', 'si', 't', 's', 'feature', 'context', 'ref', 'ref_src', 'mibextid', 'sender_device',
+])
+
+export function canonicalizeLinkUrl(raw) {
+  const s = String(raw || '').trim()
+  if (!s || !/^https?:\/\//i.test(s)) return s
+  try {
+    const u = new URL(s)
+    u.protocol = 'https:'
+    u.hostname = u.hostname.toLowerCase().replace(/^www\./, '')
+    const kept = []
+    for (const [k, v] of u.searchParams.entries()) {
+      if (!k.toLowerCase().startsWith('utm_') && !LINK_TRACKING_PARAMS.has(k.toLowerCase())) {
+        kept.push([k, v])
+      }
+    }
+    u.search = kept.length > 0 ? `?${new URLSearchParams(kept).toString()}` : ''
+    u.hash = ''
+    u.pathname = u.pathname === '/' ? '/' : u.pathname.replace(/\/+$/, '')
+    return u.toString()
+  } catch {
+    return s
+  }
+}
+
+export function isUsefulExternalLink(url, type = '') {
+  const lowType = String(type || '').toLowerCase().trim()
+  if (['slide', 'image', 'photo', 'avatar', 'video', 'mp4'].includes(lowType)) return false
+  const raw = String(url || '').trim()
+  if (!raw || raw.startsWith('/api/')) return false
+  if (/^https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|bing\.com\/search|duckduckgo\.com\/\?q=|imdb\.com\/find)\b/i.test(raw)) return false
+  try {
+    const u = new URL(raw)
+    if (!['http:', 'https:'].includes(u.protocol)) return false
+    const host = u.hostname.toLowerCase().replace(/^www\./, '')
+    if (!host || host === 'localhost' || host === '127.0.0.1') return false
+    if (/(?:^|\.)(?:fbcdn\.net|scontent[^.]*\.|cdninstagram\.com|igsonar\.com)$/i.test(host)) return false
+    if (SPAM_OR_SCRAPER_HOSTS.has(host) || [...SPAM_OR_SCRAPER_HOSTS].some((sp) => host.endsWith(`.${sp}`))) return false
+    if (host === 'facebook.com' && u.pathname.toLowerCase().includes('/fb-answers')) return false
+    const p = u.pathname.replace(/\/+$/, '')
+    if ((!p || p === '/') && !u.search && BARE_ROOT_PLATFORM_HOSTS.has(host)) return false
+    if (/\.(?:mp4|mov|webm|mkv|jpg|jpeg|png|webp|avif)$/i.test(p) && (p.includes('/v/') || p.includes('/o1/'))) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function buildCuratedLinks(item, harvestedLinks = []) {
+  const entity = normalizeEntity(item)
+  const extra = normalizeExtraData(item)
+  const sourceCanon = item?.url ? canonicalizeLinkUrl(item.url).toLowerCase() : ''
+
+  const rawActions = normalizeArray(entity?.actions).map((a) => ({
+    title: a?.label || a?.title || getDomain(a?.url),
+    url: a?.url,
+    type: entity?.category || item?.category || 'tool',
+    detail: entity?.subtitle || entity?.synopsis || '',
+    _priorityBoost: 55,
+  }))
+  const rawRes = normalizeArray(item?.resources)
+  const rawExtraLinks = normalizeArray(extra?.links)
+  const rawHarvested = Array.isArray(harvestedLinks) ? harvestedLinks : []
+
+  const allCandidates = [...rawActions, ...rawRes, ...rawExtraLinks, ...rawHarvested]
+  const byUrl = new Map()
+
+  for (const r of allCandidates) {
+    if (!r || typeof r !== 'object') continue
+    const rawUrl = r.normalized_url || r.url || r.href || ''
+    const rawType = r.type || r.kind || 'reference'
+    if (!isUsefulExternalLink(rawUrl, rawType)) continue
+
+    const canon = canonicalizeLinkUrl(rawUrl)
+    const canonKey = canon.toLowerCase()
+    if (sourceCanon && canonKey === sourceCanon) continue
+
+    const domain = getDomain(canon)
+    const candidateTitle = String(r.title || r.name || '').trim()
+    const rawDetail = String(r.detail || r.description || '').trim()
+    const cleanDetail = (/^link from content$/i.test(rawDetail) || /^search for\b/i.test(rawDetail) || /^https?:\/\//i.test(rawDetail))
+      ? ''
+      : rawDetail
+    const normType = String(rawType || 'reference').toLowerCase()
+    const hasMeaningfulTitle = Boolean(candidateTitle && candidateTitle.toLowerCase() !== domain && !/^link from content$/i.test(candidateTitle))
+    const deriveReadableTitle = (uStr, dom) => {
+      try {
+        const uObj = new URL(uStr)
+        const segs = uObj.pathname.split('/').filter(Boolean).filter((s) => !/^(en|en-us|mc-mods|mod|mods|class|article|blog|watch|cw)$/i.test(s) && !/^\d{4,}$/.test(s))
+        if (segs.length > 0) {
+          const slug = decodeURIComponent(segs[segs.length - 1] === 'files' && segs.length > 1 ? `${segs[segs.length - 2]} files` : segs[segs.length - 1])
+            .replace(/\.(html|php|aspx)$/i, '')
+            .replace(/[-_]+/g, ' ')
+            .trim()
+          if (slug && slug.length >= 3 && !/^[a-z0-9]{10,}$/i.test(slug)) {
+            const titled = slug.replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+            return dom ? `${titled} · ${dom}` : titled
+          }
+        }
+      } catch {}
+      return dom || uStr
+    }
+
+    const existing = byUrl.get(canonKey)
+    if (!existing) {
+      byUrl.set(canonKey, {
+        title: hasMeaningfulTitle ? candidateTitle : deriveReadableTitle(canon, domain),
+        url: canon,
+        type: normType === 'other' || normType === 'link' ? 'reference' : normType,
+        description: cleanDetail || domain,
+        saved: Boolean(r.saved_item_id || r.saved),
+        domain,
+        _hasMeaningfulTitle: hasMeaningfulTitle,
+        _hasDetail: Boolean(cleanDetail),
+        _priorityBoost: r._priorityBoost || 0,
+      })
+    } else {
+      if (hasMeaningfulTitle && !existing._hasMeaningfulTitle) {
+        existing.title = candidateTitle
+        existing._hasMeaningfulTitle = true
+      }
+      if (cleanDetail && !existing._hasDetail) {
+        existing.description = cleanDetail
+        existing._hasDetail = true
+      }
+      if (existing.type === 'reference' && normType !== 'reference' && normType !== 'link' && normType !== 'other') {
+        existing.type = normType
+      }
+      existing.saved = existing.saved || Boolean(r.saved_item_id || r.saved)
+      existing._priorityBoost = Math.max(existing._priorityBoost, r._priorityBoost || 0)
+    }
+  }
+
+  let items = Array.from(byUrl.values())
+
+  // Drop bare homepages whenever a deeper link exists on the exact same domain
+  const deepHosts = new Set()
+  for (const it of items) {
+    try {
+      const u = new URL(it.url)
+      if ((u.pathname && u.pathname !== '/') || u.search) {
+        deepHosts.add(it.domain)
+      }
+    } catch {}
+  }
+  items = items.filter((it) => {
+    try {
+      const u = new URL(it.url)
+      if ((!u.pathname || u.pathname === '/') && !u.search && deepHosts.has(it.domain)) {
+        return false
+      }
+    } catch {}
+    return true
+  })
+
+  // Collapse CurseForge /files/<id> child entries when parent mod root page exists
+  const allUrlSet = new Set(items.map((it) => it.url.toLowerCase()))
+  items = items.filter((it) => {
+    const fileMatch = it.url.match(/^(https:\/\/curseforge\.com\/[^?#]+?)\/files\/\d+/i)
+    if (fileMatch && allUrlSet.has(fileMatch[1].toLowerCase())) {
+      return false
+    }
+    return true
+  })
+
+  // Keyword relevance matching against title/entity
+  const topicWords = String(item?.title || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !['with', 'your', 'from', 'this', 'that', 'edition', 'world'].includes(w))
+
+  const scoreLink = (it) => {
+    let s = it._priorityBoost || 0
+    const primaryTypes = new Set(['tool', 'app', 'software', 'product', 'game', 'movie', 'book', 'recipe', 'place', 'website'])
+    if (primaryTypes.has(it.type)) s += 100
+    else if (['person', 'author', 'creator'].includes(it.type)) s += 45
+    else s += 25
+
+    if (it._hasMeaningfulTitle) s += 25
+    if (it._hasDetail) s += 15
+
+    const hay = `${it.title} ${it.url} ${it.description}`.toLowerCase()
+    for (const kw of topicWords) {
+      if (hay.includes(kw)) s += 24
+    }
+    if (/curseforge\.com\/minecraft\/mc-mods\/|modrinth\.com\/mod\/|modpackindex\.com\/mod\//i.test(it.url)) s += 38
+    else if (/curseforge\.com|modrinth\.com|github\.com\/[^/]+\/[^/]+/i.test(it.url)) s += 14
+    return s
+  }
+
+  items.sort((a, b) => scoreLink(b) - scoreLink(a))
+  return items
+}
+
 export function PcLinksTab({ item, harvestedLinks = [], onPatchItem, toast }) {
   const [addingLink, setAddingLink] = useState(false)
   const [newUrl, setNewUrl] = useState('')
   const [newTitle, setNewTitle] = useState('')
   const [savingMap, setSavingMap] = useState({})
 
-  const resources = useMemo(() => {
-    const raw = normalizeArray(item?.resources)
-    const seen = new Set()
-    const merged = []
-    for (const r of [...raw, ...harvestedLinks]) {
-      if (!r) continue
-      const url = r.url || r.href || ''
-      const key = url || r.title || r.name
-      if (!key || seen.has(key)) continue
-      seen.add(key)
-      merged.push({
-        title: r.title || r.name || getDomain(url) || url,
-        url,
-        type: r.type || r.kind || 'Other',
-        description: r.description || (url ? getDomain(url) : ''),
-        saved: Boolean(r.saved_item_id || r.saved),
-      })
-    }
-    return merged
-  }, [item?.resources, harvestedLinks])
+  const resources = useMemo(
+    () => buildCuratedLinks(item, harvestedLinks),
+    [item, harvestedLinks]
+  )
 
   const handleSaveResourceToLibrary = async (res, idx) => {
     if (!res.url && !res.title) return

@@ -1275,6 +1275,7 @@ export const api = {
   libraryKeys: () => j('/library/keys'),
   updateLibraryKeys: (body) => j('/library/keys', json('POST', body)),
   deleteLibraryKey: (keyName) => j(`/library/keys/${encodeURIComponent(keyName)}`, json('DELETE')),
+  sweepLibrary: (force = true) => j(`/library/sweep?force=${Boolean(force)}`, json('POST')),
   purgeLibrary: (days = 30) => j('/library/purge', json('POST', { days })),
   purgeLibraryMedia: () => j('/library/purge-media', json('POST', {})),
 

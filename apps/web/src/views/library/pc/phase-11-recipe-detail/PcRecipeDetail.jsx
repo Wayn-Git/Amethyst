@@ -10,6 +10,7 @@ import {
   PcNotesTab,
   PcItemMedia,
   normalizeArray,
+  buildCuratedLinks,
   usePcDetailItem,
 } from '../phase-07-video-detail/PcDetailPrimitives.jsx'
 import { scaleQuantity } from '../../../../mobile/views/recipeParser.js'
@@ -60,7 +61,7 @@ export default function PcRecipeDetail({
   const data = useMemo(() => normalizeRecipeData(item), [item])
   const [servings, setServings] = useState(() => data?.baseServings || 4)
   const resources = useMemo(() => normalizeArray(item?.resources), [item?.resources])
-  const linksCount = (item?.url ? 1 : 0) + Math.max(resources.length, harvestedLinks.length)
+  const linksCount = (item?.url ? 1 : 0) + buildCuratedLinks(item, harvestedLinks).length
   const notesCount = item?.notes && String(item.notes).trim() ? 1 : 0
 
   useEffect(() => {

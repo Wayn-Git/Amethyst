@@ -557,25 +557,26 @@ html.light .pc-detail-root {
 }
 
 .pc-video-hero.is-vertical {
-  aspect-ratio: auto;
-  height: 400px;
+  aspect-ratio: 9 / 16;
+  width: 100%;
+  max-width: 420px;
+  max-height: 76vh;
+  height: auto;
+  margin: 0 auto;
 }
 
 .pc-video-hero.is-vertical.is-playing {
-  height: 470px;
   background: #0b0d12;
 }
 
 .pc-video-hero.is-vertical .lib-player {
   position: relative;
   z-index: 1;
-  width: auto;
-  aspect-ratio: 9 / 16;
-  max-width: 100%;
+  width: 100%;
   height: 100%;
   margin: 0 auto;
-  border-radius: 10px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.48);
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .pc-hero-mode-toggle {
@@ -619,12 +620,22 @@ html.light .pc-detail-root {
 .pc-carousel {
   position: relative;
   width: 100%;
-  height: 430px;
+  aspect-ratio: 4 / 3;
+  max-height: 72vh;
+  height: auto;
   border-radius: 12px;
   background: #0d0f14;
   border: 1px solid var(--pc-line);
   overflow: hidden;
   user-select: none;
+  margin: 0 auto;
+}
+
+.pc-carousel-track .pc-media-portrait-fg.is-filled {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  box-shadow: none;
 }
 
 .pc-carousel-track {
@@ -826,6 +837,81 @@ html.light .pc-detail-root {
   border-radius: 3px;
   background: var(--pc-blue);
   margin-top: 8px;
+}
+
+/* Structured Step / Breakdown Cards */
+.pc-steps-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.pc-steps-grid.is-grid {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+.pc-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 11px;
+  background: var(--pc-surf);
+  border: 1px solid var(--pc-line);
+}
+
+.pc-step-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.pc-step-num {
+  flex: none;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--pc-soft);
+  color: var(--pc-blue-ink);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.pc-step-title-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pc-step-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--pc-ink);
+}
+
+.pc-step-author {
+  font-size: 11px;
+  color: var(--pc-mute);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--pc-surf2);
+  border: 1px solid var(--pc-line2);
+}
+
+.pc-step-body {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--pc-mute);
 }
 
 .pc-link-row {

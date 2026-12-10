@@ -2,7 +2,8 @@
 
 .pc-article-hero {
   position: relative;
-  height: 300px;
+  min-height: 220px;
+  max-height: 72vh;
   border-radius: 12px;
   background: var(--pc-t-other);
   color: var(--pc-mute2);
@@ -11,6 +12,17 @@
   justify-content: center;
   border: 1px solid var(--pc-line);
   overflow: hidden;
+}
+
+.pc-article-hero .pc-media-portrait-fg {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  box-shadow: none;
+}
+
+.pc-article-hero .pc-media-portrait-bg {
+  display: none;
 }
 
 .pc-article-hero.is-tiny {

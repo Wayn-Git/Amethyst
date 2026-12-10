@@ -28,6 +28,7 @@ export default function LibraryVideoPlayer({
   autoPlay = false,
   subtitles = null,
   onTimeUpdate = null,
+  onVideoDimensions = null,
   seekToTime = null,
 }) {
   const containerRef = useRef(null)
@@ -188,6 +189,11 @@ export default function LibraryVideoPlayer({
   const handleLoadedMetadata = () => {
     if (!videoRef.current) return
     setDuration(videoRef.current.duration || 0)
+    const vw = videoRef.current.videoWidth || 0
+    const vh = videoRef.current.videoHeight || 0
+    if (vw > 0 && vh > 0) {
+      onVideoDimensions?.(vw, vh)
+    }
   }
 
   // Scrubber seeking

@@ -1341,6 +1341,7 @@ export default function Library() {
                   onOpenCreateList={() => setShowCreateListModal(true)}
                   onOpenFilter={() => setShowFilterDrawer(true)}
                   onOpenShare={() => setShowShare((prev) => !prev)}
+                  onOpenSettings={() => setShowLibrarySettings(true)}
                   onRetryLoad={load}
                   toast={toast}
                 />

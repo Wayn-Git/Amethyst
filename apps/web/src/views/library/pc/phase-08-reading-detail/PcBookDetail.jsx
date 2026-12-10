@@ -16,6 +16,7 @@ import {
   normalizeEntity,
   normalizeExtraData,
   parseSummaryParts,
+  buildCuratedLinks,
 } from '../phase-07-video-detail/PcDetailPrimitives.jsx'
 import './pc-reading-detail.css'
 
@@ -299,7 +300,7 @@ export default function PcBookDetail({
     return [...directMatches, ...searchLinks]
   }, [entityActions, resources, harvestedLinks, getMode, item?.title, author, isbn])
 
-  const linksCount = (item?.url ? 1 : 0) + Math.max(resources.length, harvestedLinks.length) + entityActions.length
+  const linksCount = (item?.url ? 1 : 0) + buildCuratedLinks(item, harvestedLinks).length
   const notesCount = (item?.notes && String(item.notes).trim() ? 1 : 0) + highlights.length
 
   const detailRows = useMemo(() => [

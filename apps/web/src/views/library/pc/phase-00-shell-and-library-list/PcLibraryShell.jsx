@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, RotateCw, Settings, X } from 'lucide-react'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { api } from '../../../../api.js'
 import '../pc-shared.css'
@@ -58,6 +59,7 @@ export default function PcLibraryShell({
   onOpenCreateList,
   onOpenFilter,
   onOpenShare,
+  onOpenSettings,
   onRetryLoad,
   toast,
 }) {
@@ -71,7 +73,25 @@ export default function PcLibraryShell({
   const [createOpen, setCreateOpen] = useState(false)
   const [addToCollectionItem, setAddToCollectionItem] = useState(null)
   const [topicsOpen, setTopicsOpen] = useState(false)
+  const [quotaStatus, setQuotaStatus] = useState(null)
+  const [dismissedQuotaAt, setDismissedQuotaAt] = useState(null)
+  const [retryingQuota, setRetryingQuota] = useState(false)
   const shouldReduceMotion = useReducedMotion()
+
+  const refreshQuotaStatus = useCallback(async () => {
+    try {
+      const res = await api.libraryKeys?.()
+      if (res?.quota) {
+        setQuotaStatus(res.quota)
+      }
+    } catch {
+      // Non-critical status check
+    }
+  }, [])
+
+  useEffect(() => {
+    refreshQuotaStatus()
+  }, [refreshQuotaStatus, items.length])
 
   // Load Jump Back In from backend
   useEffect(() => {
@@ -249,6 +269,76 @@ export default function PcLibraryShell({
           onOpenMore={onOpenShare}
           onShare={onOpenShare}
         />
+
+        {quotaStatus?.exhausted && dismissedQuotaAt !== quotaStatus.recorded_at ? (
+          <div className="pc-quota-banner" role="alert">
+            <div className="pc-quota-banner__left">
+              <div className="pc-quota-banner__icon" aria-hidden="true">
+                <AlertTriangle size={16} />
+              </div>
+              <div className="pc-quota-banner__copy">
+                <div className="pc-quota-banner__title">
+                  AI Enrichment Paused — API Quota Exceeded
+                  {quotaStatus.model ? (
+                    <span className="pc-lib-mono pc-quota-banner__badge">
+                      {quotaStatus.model}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="pc-quota-banner__desc">
+                  {quotaStatus.message ||
+                    'Daily Gemini free-tier quota limit reached (429 RESOURCE_EXHAUSTED). Switch models or update your API key in Settings.'}
+                  {quotaStatus.retry_after_seconds > 0
+                    ? ` Auto-retry paused for ~${Math.max(1, Math.ceil(quotaStatus.retry_after_seconds / 60))}m.`
+                    : ''}
+                </div>
+              </div>
+            </div>
+            <div className="pc-quota-banner__actions">
+              {onOpenSettings ? (
+                <button
+                  type="button"
+                  className="pc-lib-btn pc-lib-btn--ghost"
+                  onClick={onOpenSettings}
+                >
+                  <Settings size={13} />
+                  <span>Settings</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="pc-lib-btn pc-lib-btn--primary"
+                disabled={retryingQuota}
+                onClick={async () => {
+                  setRetryingQuota(true)
+                  try {
+                    await api.sweepLibrary?.(true)
+                    await refreshQuotaStatus()
+                    onRefresh?.()
+                    toast?.('Enrichment sweep retried', 'info')
+                  } catch (err) {
+                    toast?.(err?.message || 'Retry failed', 'bad')
+                    await refreshQuotaStatus()
+                  } finally {
+                    setRetryingQuota(false)
+                  }
+                }}
+              >
+                <RotateCw size={13} />
+                <span>{retryingQuota ? 'Retrying…' : 'Retry now'}</span>
+              </button>
+              <button
+                type="button"
+                className="pc-lib-icon-btn"
+                title="Dismiss notice"
+                aria-label="Dismiss quota warning"
+                onClick={() => setDismissedQuotaAt(quotaStatus.recorded_at ?? 'dismissed')}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <PcLibraryTabs
           activeTab={activeTab}

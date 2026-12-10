@@ -117,17 +117,25 @@ export function getDesktopDetailScreen(item, resources) {
     category === 'tool' ||
     /tool|software|saas|modeling/i.test(String(combined.Category || combined.category || ''))
   )
+  const isSocialCarouselPost = (
+    kind === 'post' ||
+    /instagram\.com\/p\//i.test(url) ||
+    /threads\.(?:net|com)\//i.test(url)
+  )
+  const isSteamOrGameStore = /store\.steampowered\.com\/app\//i.test(url)
   if (
     !isToolOrSoftware && (
       kind === 'game' ||
-      category === 'game' ||
-      category === 'gaming' ||
-      combined.platforms ||
-      combined.platform ||
-      combined.developer ||
-      /store\.steampowered\.com\/app\//i.test(url) ||
-      /\n-\s*\*\*Platforms:\*\*/i.test(content) ||
-      /\n-\s*\*\*Developer:\*\*/i.test(content)
+      isSteamOrGameStore ||
+      (!isSocialCarouselPost && (
+        category === 'game' ||
+        category === 'gaming' ||
+        combined.platforms ||
+        combined.platform ||
+        combined.developer ||
+        /\n-\s*\*\*Platforms:\*\*/i.test(content) ||
+        /\n-\s*\*\*Developer:\*\*/i.test(content)
+      ))
     )
   ) {
     return 'game'
@@ -181,12 +189,36 @@ export function buildSyntheticEntityItem(parentItem, entry) {
   const url = /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(String(rawUrl || '')) ? '' : rawUrl
 
   const isMovieLike = ['movie', 'film', 'show', 'series', 'tv', 'anime'].includes(kind)
-  const isCatalogLike = isMovieLike || ['book', 'novel', 'game', 'product', 'place', 'recipe', 'podcast'].includes(kind)
+  const isCatalogLike = isMovieLike || ['book', 'novel', 'game', 'product', 'place', 'recipe', 'podcast', 'tool', 'app', 'software', 'website'].includes(kind)
   const noteFallback = synopsis || (url ? `Source: ${url}` : '')
 
   const defaultResources = Array.isArray(ed?.trailers)
     ? ed.trailers.filter((t) => t?.url).map((t) => ({ type: 'video', name: t.title || 'Trailer', url: t.url }))
-    : (url ? [{ type: kind, name: title, url }] : [])
+    : Array.isArray(ed?.resources)
+      ? ed.resources
+      : (() => {
+          const out = []
+          const seenU = new Set()
+          const pushRes = (r) => {
+            if (!r || !r.url || seenU.has(r.url)) return
+            seenU.add(r.url)
+            out.push(r)
+          }
+          if (url) pushRes({ type: kind, name: title, detail: synopsis || undefined, url })
+          if (Array.isArray(ed?.actions)) {
+            for (const a of ed.actions) {
+              if (a?.url) pushRes({ type: kind, name: a.label || title, url: a.url })
+            }
+          }
+          if (['tool', 'app', 'software', 'website', 'repo'].includes(kind) && Array.isArray(parentItem?.resources)) {
+            for (const r of parentItem.resources) {
+              if (r && !['slide', 'image', 'photo', 'avatar', 'video'].includes(String(r.type || '').toLowerCase()) && r.url) {
+                pushRes(r)
+              }
+            }
+          }
+          return out
+        })()
 
   return {
     id: parentItem?.id ?? entry?.id,
@@ -209,11 +241,12 @@ export function buildSyntheticEntityItem(parentItem, entry) {
       title,
       kind,
       category: kind,
+      subtitle: ed?.subtitle || entry?.subtitle || '',
       poster,
       rating,
       synopsis,
       attributes: ed?.attributes || {},
-      actions: ed?.actions || [],
+      actions: ed?.actions || (url ? [{ label: title, url }] : []),
     },
     extra_data: isMovieLike
       ? {

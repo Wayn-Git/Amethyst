@@ -17,6 +17,7 @@ import {
   PcMediaCarousel,
   PcCopyButton,
   PcFormattedProse,
+  PcStructuredStepsList,
   usePcDetailItem,
   normalizeArray,
   normalizeEntity,
@@ -26,6 +27,7 @@ import {
   formatDurationLabel,
   extractMediaSlides,
   buildMentionedEntities,
+  buildCuratedLinks,
   isGenericFaviconUrl,
 } from './PcDetailPrimitives.jsx'
 
@@ -115,7 +117,7 @@ export default function PcVideoDetail({
   // Unified entity resolution matching Mobile VideoDetailScreen
   const mentionedEntities = useMemo(() => buildMentionedEntities(item), [item])
 
-  const linksCount = (item?.url ? 1 : 0) + Math.max(resources.length, harvestedLinks.length)
+  const linksCount = (item?.url ? 1 : 0) + buildCuratedLinks(item, harvestedLinks).length
   const notesCount = item?.notes && String(item.notes).trim() ? 1 : 0
 
   const detailRows = useMemo(() => [
@@ -162,8 +164,10 @@ export default function PcVideoDetail({
   }, [mediaSlides.length, item?.url])
 
   const [heroMode, setHeroMode] = useState(defaultHeroMode)
+  const [heroRatio, setHeroRatio] = useState(null)
   useEffect(() => {
     setHeroMode(defaultHeroMode)
+    setHeroRatio(null)
   }, [item?.id, defaultHeroMode])
 
   const hasVideoSource = Boolean(directMediaUrl || videoEmbed?.url)
@@ -175,6 +179,23 @@ export default function PcVideoDetail({
     () => isVerticalVideoItem(item, extra, heroPortrait),
     [item, extra, heroPortrait]
   )
+
+  const heroBoxStyle = useMemo(() => {
+    const fallbackRatio = isVerticalVideo ? 9 / 16 : 16 / 9
+    const r = heroRatio || fallbackRatio
+    let maxWidth = '100%'
+    if (r < 0.72) maxWidth = '420px'
+    else if (r < 0.94) maxWidth = '520px'
+    else if (r < 1.18) maxWidth = '620px'
+    return {
+      width: '100%',
+      maxWidth,
+      aspectRatio: String(r),
+      height: 'auto',
+      maxHeight: '76vh',
+      margin: r < 1.18 ? '0 auto' : undefined,
+    }
+  }, [heroRatio, isVerticalVideo])
 
   const formatTimestamp = (sec) => {
     const s = Math.max(0, Math.floor(sec || 0))
@@ -281,26 +302,30 @@ export default function PcVideoDetail({
             fallbackThumb={posterUrl}
           />
         ) : (
-          <div className={`pc-video-hero ${isVerticalVideo ? 'is-vertical' : ''} ${playing ? 'is-playing' : ''}`}>
+          <div
+            className={`pc-video-hero ${isVerticalVideo ? 'is-vertical' : ''} ${playing ? 'is-playing' : ''}`}
+            style={heroBoxStyle}
+          >
             {playing && hasVideoSource ? (
-              <>
-                {isVerticalVideo && posterUrl && (
-                  <img src={posterUrl} alt="" aria-hidden="true" className="pc-media-portrait-bg" />
-                )}
-                <div style={{ position: 'relative', zIndex: 1, width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <LibraryVideoPlayer
-                    src={directMediaUrl}
-                    embedUrl={videoEmbed?.url || null}
-                    isYouTube={Boolean(videoEmbed?.isYouTube)}
-                    isVertical={isVerticalVideo}
-                    autoPlay
-                    poster={posterUrl}
-                    title={item?.title}
-                    fallbackUrl={item?.url}
-                    onTimeUpdate={(t) => setCurrentTimeSec(t)}
-                  />
-                </div>
-              </>
+              <div style={{ position: 'relative', zIndex: 1, width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <LibraryVideoPlayer
+                  src={directMediaUrl}
+                  embedUrl={videoEmbed?.url || null}
+                  isYouTube={Boolean(videoEmbed?.isYouTube)}
+                  isVertical={isVerticalVideo}
+                  autoPlay
+                  poster={posterUrl}
+                  title={item?.title}
+                  fallbackUrl={item?.url}
+                  onTimeUpdate={(t) => setCurrentTimeSec(t)}
+                  onVideoDimensions={(vw, vh) => {
+                    if (vw > 0 && vh > 0) {
+                      const clamped = Math.max(0.5, Math.min(2.1, vw / vh))
+                      setHeroRatio(Number(clamped.toFixed(4)))
+                    }
+                  }}
+                />
+              </div>
             ) : (
               <>
                 <PcItemMedia
@@ -308,7 +333,13 @@ export default function PcVideoDetail({
                   fallbackIcon="play"
                   autoContainPortrait
                   enableCarousel={false}
-                  onMediaStatus={({ isPortrait }) => setHeroPortrait(Boolean(isPortrait))}
+                  onMediaStatus={({ isPortrait, ratio }) => {
+                    setHeroPortrait(Boolean(isPortrait))
+                    if (ratio && Number.isFinite(ratio)) {
+                      const clamped = Math.max(0.5, Math.min(2.1, ratio))
+                      setHeroRatio(Number(clamped.toFixed(4)))
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -495,20 +526,15 @@ export default function PcVideoDetail({
                     </button>
                   </div>
                 </div>
-                <div className="pc-card" style={{ padding: '14px 20px' }}>
                   {filteredTakeaways.length > 0 ? (
-                    filteredTakeaways.map((point, idx) => (
-                      <div key={idx} className="pc-bullet-row">
-                        <span className="pc-bullet-dot" />
-                        <PcFormattedProse text={point} style={{ flex: 1 }} />
-                      </div>
-                    ))
+                    <PcStructuredStepsList items={filteredTakeaways} />
                   ) : (
-                    <div style={{ padding: '8px 0', fontSize: 13, color: 'var(--pc-mute)' }}>
-                      No key takeaways extracted yet.
+                    <div className="pc-card" style={{ padding: '14px 20px' }}>
+                      <div style={{ padding: '8px 0', fontSize: 13, color: 'var(--pc-mute)' }}>
+                        No key takeaways extracted yet.
+                      </div>
                     </div>
                   )}
-                </div>
               </div>
             )}
 

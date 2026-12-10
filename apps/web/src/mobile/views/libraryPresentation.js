@@ -147,6 +147,7 @@ export function getLibraryDetailScreen(item, resources = []) {
   // A video host is a container, not the movie or game it talks about. Keep it
   // in the video viewer so its subject renders as a "Found in this post" card
   // instead of replacing the whole item with unrelated catalog metadata.
+  // Checked after recipe/place so culinary videos still open the recipe screen.
   if (isVideoOrReel && !item?.synthetic) {
     return 'video'
   }

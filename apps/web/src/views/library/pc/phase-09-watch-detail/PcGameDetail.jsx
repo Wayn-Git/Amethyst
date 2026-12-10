@@ -10,6 +10,8 @@ import {
   PcLinksTab,
   PcNotesTab,
   PcItemMedia,
+  PcFormattedProse,
+  PcStructuredStepsList,
   usePcDetailItem,
   normalizeArray,
   normalizeEntity,
@@ -17,6 +19,7 @@ import {
   parseSummaryParts,
   extractMarkdownUrl,
   extractMarkdownSection,
+  buildCuratedLinks,
 } from '../phase-07-video-detail/PcDetailPrimitives.jsx'
 import './pc-watch-detail.css'
 
@@ -98,7 +101,12 @@ export default function PcGameDetail({
   const score = attr('score', 'metacritic', 'rating')
   const statusVal = normalizeGameProgress(item?.progress)
   const loadingEnrich = Boolean(enriching || isProcessing)
-  const rawReleaseStatus = attr('release_status', 'game_status', 'status')
+  const _rawStatusCandidate = attr('release_status', 'game_status') || (
+    !/^(ready|processing|received|enriching|failed|error)$/i.test(String(attr('status') || '').trim())
+      ? attr('status')
+      : ''
+  )
+  const rawReleaseStatus = _rawStatusCandidate
   const gameStatus = (() => {
     if (rawReleaseStatus) return rawReleaseStatus
     if (release) {
@@ -118,7 +126,7 @@ export default function PcGameDetail({
   const releaseAlertOn = Boolean(item?.remind_at)
 
   const effectiveUrl = useMemo(() => extractMarkdownUrl(item), [item])
-  const { overview } = useMemo(() => parseSummaryParts(item), [item])
+  const { overview, takeaways } = useMemo(() => parseSummaryParts(item), [item])
   const description = overview || entity?.synopsis || entity?.summary || entity?.description || extractMarkdownSection(item, ['Summary', 'Overview']) || ''
 
   const resources = useMemo(() => normalizeArray(item?.resources), [item?.resources])
@@ -131,7 +139,7 @@ export default function PcGameDetail({
     return raw.filter((g) => g && (g.title || g.name))
   }, [item?.related_games, extra?.related_games, resources])
 
-  const linksCount = (item?.url ? 1 : 0) + Math.max(resources.length, harvestedLinks.length)
+  const linksCount = (item?.url ? 1 : 0) + buildCuratedLinks(item, harvestedLinks).length
   const notesCount = item?.notes && String(item.notes).trim() ? 1 : 0
 
   const handleToggleReleaseAlert = async () => {
@@ -362,10 +370,24 @@ export default function PcGameDetail({
                 <h2 className="pc-section-title">Overview</h2>
               </div>
               <div className="pc-card">
-                <p style={{ margin: 0, fontSize: 14, lineHeight: '22px' }}>{description}</p>
+                <PcFormattedProse text={description} />
               </div>
             </div>
           ) : null}
+
+          {takeaways.length > 0 && (
+            <div className="pc-section">
+              <div className="pc-section-head">
+                <h2 className="pc-section-title">
+                  {takeaways.length > 4 ? 'Breakdown' : 'Highlights'}
+                </h2>
+                <span className="pc-badge pc-mono" style={{ fontSize: 11 }}>
+                  {takeaways.length}
+                </span>
+              </div>
+              <PcStructuredStepsList items={takeaways} />
+            </div>
+          )}
 
           {item?.notes && String(item.notes).trim() && (
             <div className="pc-section">

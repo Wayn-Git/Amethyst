@@ -14,6 +14,7 @@ import {
   PcMediaCarousel,
   PcCopyButton,
   PcFormattedProse,
+  PcStructuredStepsList,
   usePcDetailItem,
   normalizeArray,
   normalizeExtraData,
@@ -21,6 +22,7 @@ import {
   formatSavedDate,
   extractMediaSlides,
   buildMentionedEntities,
+  buildCuratedLinks,
 } from '../phase-07-video-detail/PcDetailPrimitives.jsx'
 import './pc-reading-detail.css'
 
@@ -68,7 +70,7 @@ export default function PcArticleDetail({
   const authorName = item?.author ? String(item.author).trim() : ''
   const readTime = item?.word_count ? `${Math.max(1, Math.round(item.word_count / 200))} min read` : ''
 
-  const linksCount = (item?.url ? 1 : 0) + Math.max(resources.length, harvestedLinks.length)
+  const linksCount = (item?.url ? 1 : 0) + buildCuratedLinks(item, harvestedLinks).length
   const notesCount = item?.notes && String(item.notes).trim() ? 1 : 0
 
   const detailRows = useMemo(() => [
@@ -107,7 +109,28 @@ export default function PcArticleDetail({
           fallbackThumb={item?.id && api.thumbnailUrl ? api.thumbnailUrl(item.id, { full: true }) : null}
         />
       ) : mediaStatus.hasRealCover ? (
-        <div className="pc-article-hero">
+        <div
+          className="pc-article-hero"
+          style={
+            mediaStatus.ratio
+              ? {
+                  width: '100%',
+                  maxWidth:
+                    mediaStatus.ratio < 0.72
+                      ? '420px'
+                      : mediaStatus.ratio < 0.94
+                        ? '540px'
+                        : mediaStatus.ratio < 1.18
+                          ? '620px'
+                          : '100%',
+                  aspectRatio: String(Math.max(0.5, Math.min(2.1, mediaStatus.ratio))),
+                  height: 'auto',
+                  maxHeight: '72vh',
+                  margin: mediaStatus.ratio < 1.18 ? '0 auto' : undefined,
+                }
+              : undefined
+          }
+        >
           <PcItemMedia
             item={item}
             fallbackIcon="file"
@@ -198,14 +221,7 @@ export default function PcArticleDetail({
                     toast={toast}
                   />
                 </div>
-                <div className="pc-card" style={{ padding: '12px 20px' }}>
-                  {takeaways.map((point, idx) => (
-                    <div key={idx} className="pc-bullet-row">
-                      <span className="pc-bullet-dot" />
-                      <PcFormattedProse text={point} style={{ flex: 1 }} />
-                    </div>
-                  ))}
-                </div>
+                <PcStructuredStepsList items={takeaways} />
               </div>
             )}
 

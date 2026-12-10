@@ -6,18 +6,24 @@ import {
   PcLinkFavicon,
   PcDetailShell,
   PcDetailSidebar,
+  PcFormattedProse,
+  PcItemMedia,
   usePcDetailItem,
   normalizeArray,
+  normalizeEntity,
   normalizeExtraData,
+  buildCuratedLinks,
   formatSavedDate,
 } from '../phase-07-video-detail/PcDetailPrimitives.jsx'
 import './pc-reading-detail.css'
 
 export default function PcNoteDetail({
   item: initialItem,
+  backLabel,
   onClose,
   onUpdate,
   onDelete,
+  onSaveSynthetic,
   toast,
 }) {
   const {
@@ -35,10 +41,22 @@ export default function PcNoteDetail({
   } = usePcDetailItem(initialItem, { onUpdate, onDelete, onClose, toast })
 
   const extra = useMemo(() => normalizeExtraData(item), [item])
+  const entity = useMemo(() => normalizeEntity(item), [item])
+  const lowKind = String(item?.kind || item?.category || 'note').toLowerCase()
+  const isToolOrEntityPage = Boolean(
+    item?.synthetic || ['tool', 'app', 'software', 'website', 'repo'].includes(lowKind)
+  )
+  const entityActions = useMemo(() => normalizeArray(entity?.actions), [entity?.actions])
+  const entityAttributes = useMemo(
+    () => (entity?.attributes && typeof entity.attributes === 'object' ? Object.entries(entity.attributes) : []),
+    [entity?.attributes]
+  )
   const resolvedInitialBody = useMemo(() => {
+    const rawSynopsis = String(entity?.synopsis || entity?.summary || entity?.description || '').trim()
     const rawNotes = String(item?.notes || '').trim()
     const rawContent = String(item?.text_content || '').trim()
     const rawSummary = String(item?.summary || '').trim()
+    if (isToolOrEntityPage && (rawSynopsis || rawSummary)) return rawSynopsis || rawSummary
     if (rawNotes && !/^selection from\s+/i.test(rawNotes)) return rawNotes
     if (rawContent) return rawContent
     const contentFile = String(item?.content || '')
@@ -46,8 +64,8 @@ export default function PcNoteDetail({
       .replace(/\n---\n_personal notes are preserved[\s\S]*$/i, '')
       .trim()
     if (contentFile) return contentFile
-    return rawSummary || rawNotes
-  }, [item?.notes, item?.text_content, item?.summary, item?.content])
+    return rawSummary || rawSynopsis || rawNotes
+  }, [entity?.synopsis, entity?.summary, entity?.description, isToolOrEntityPage, item?.notes, item?.text_content, item?.summary, item?.content])
 
   const [editingBody, setEditingBody] = useState(false)
   const [bodyText, setBodyText] = useState(resolvedInitialBody)
@@ -81,8 +99,8 @@ export default function PcNoteDetail({
       ? normalizeArray(item?.linked_saves)
       : normalizeArray(extra?.linked_saves)
     if (raw.length > 0) return raw
-    return [...normalizeArray(item?.resources), ...harvestedLinks].filter((r) => r && (r.title || r.url))
-  }, [item?.linked_saves, extra?.linked_saves, item?.resources, harvestedLinks])
+    return buildCuratedLinks(item, harvestedLinks)
+  }, [item, extra?.linked_saves, harvestedLinks])
 
   const doneCount = checklist.filter((c) => c.done).length
   const editedLabel = formatSavedDate(item)
@@ -234,16 +252,32 @@ export default function PcNoteDetail({
     </div>
   ) : null
 
+  const formattedKindLabel = lowKind && lowKind !== 'note'
+    ? lowKind.charAt(0).toUpperCase() + lowKind.slice(1)
+    : 'Note'
+
+  const detailRows = useMemo(() => [
+    ...(isToolOrEntityPage ? [{ label: 'Type', value: formattedKindLabel }] : []),
+    ...(entity?.subtitle ? [{ label: 'Info', value: entity.subtitle }] : []),
+    ...entityAttributes.map(([k, v]) => ({
+      label: k,
+      value: Array.isArray(v) ? v.join(', ') : String(v ?? ''),
+    })),
+    ...(item?.url ? [{ label: 'Source', value: getDomain(item.url) }] : []),
+  ], [isToolOrEntityPage, formattedKindLabel, entity?.subtitle, entityAttributes, item?.url])
+
   return (
     <PcDetailShell
-      kindLabel="Note"
+      kindLabel={formattedKindLabel}
       item={item}
+      backLabel={backLabel}
       onBack={onClose}
       onShare={handleShare}
       onOpenOriginal={handleOpenOriginal}
       sidebar={
         <PcDetailSidebar
           item={item}
+          detailRows={detailRows}
           lists={lists}
           enriching={enriching}
           showCollections={normalizeArray(item?.lists).length > 0}
@@ -251,22 +285,111 @@ export default function PcNoteDetail({
           onToggleFavorite={handleToggleFavorite}
           onDelete={handleDelete}
           onToggleCollection={handleToggleCollection}
+          onSaveSynthetic={onSaveSynthetic}
           extraCardsBefore={
             <>
-              {reminderCard}
-              {linkedSavesCard}
+              {!isToolOrEntityPage && reminderCard}
+              {!isToolOrEntityPage && linkedSavesCard}
             </>
           }
         />
       }
     >
-      <div className="pc-mono" style={{ fontSize: 11, color: 'var(--pc-mute2)', textTransform: 'uppercase' }}>
-        {editedLabel ? `EDITED ${editedLabel}` : 'NOTE'}
-      </div>
+      {isToolOrEntityPage && (item?.thumbnail_url || entity?.poster) ? (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 18,
+            marginBottom: 18,
+            padding: 16,
+            borderRadius: 14,
+            background: 'var(--pc-surf)',
+            border: '1px solid var(--pc-line)',
+          }}
+        >
+          <div
+            style={{
+              width: 84,
+              height: 84,
+              borderRadius: 12,
+              overflow: 'hidden',
+              background: 'var(--pc-surf2)',
+              border: '1px solid var(--pc-line)',
+              flex: 'none',
+            }}
+          >
+            <PcItemMedia
+              item={item}
+              fallbackIcon="link"
+              enableCarousel={false}
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="pc-mono" style={{ fontSize: 11, color: 'var(--pc-blue-ink)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+              {formattedKindLabel}
+            </div>
+            <h1 style={{ margin: '4px 0 0', fontSize: 26, fontWeight: 800, letterSpacing: '-0.03em' }}>
+              {item?.title || 'Untitled item'}
+            </h1>
+            {entity?.subtitle && (
+              <div style={{ fontSize: 13.5, color: 'var(--pc-mute)', marginTop: 4 }}>
+                {entity.subtitle}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="pc-mono" style={{ fontSize: 11, color: 'var(--pc-mute2)', textTransform: 'uppercase' }}>
+            {editedLabel ? `EDITED ${editedLabel}` : formattedKindLabel.toUpperCase()}
+          </div>
 
-      <h1 style={{ margin: '8px 0 0', fontSize: 30, fontWeight: 800, letterSpacing: '-0.035em' }}>
-        {item?.title || 'Untitled note'}
-      </h1>
+          <h1 style={{ margin: '8px 0 0', fontSize: 30, fontWeight: 800, letterSpacing: '-0.035em' }}>
+            {item?.title || 'Untitled note'}
+          </h1>
+          {entity?.subtitle && (
+            <div style={{ fontSize: 14, color: 'var(--pc-mute)', marginTop: 6 }}>
+              {entity.subtitle}
+            </div>
+          )}
+        </>
+      )}
+
+      {isToolOrEntityPage && (entityActions.length > 0 || item?.url || onSaveSynthetic) && (
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 14 }}>
+          {entityActions.map((act, idx) => (
+            act?.url ? (
+              <button
+                key={`${act.url}-${idx}`}
+                type="button"
+                className={idx === 0 ? 'pc-btn p' : 'pc-btn s'}
+                onClick={() => window.open(act.url, '_blank', 'noopener,noreferrer')}
+              >
+                <PcIcon name="external" size={14} />
+                {act.label || getDomain(act.url) || 'Open'}
+              </button>
+            ) : null
+          ))}
+          {entityActions.length === 0 && item?.url && (
+            <button
+              type="button"
+              className="pc-btn p"
+              onClick={() => window.open(item.url, '_blank', 'noopener,noreferrer')}
+            >
+              <PcIcon name="external" size={14} />
+              Open on {getDomain(item.url) || 'Source'}
+            </button>
+          )}
+          {onSaveSynthetic && !item?.saved_item_id && (
+            <button type="button" className="pc-btn s" onClick={onSaveSynthetic}>
+              <PcIcon name="plus" size={14} />
+              Save to Library
+            </button>
+          )}
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' }}>
         {tags.map((t) => (
@@ -295,7 +418,66 @@ export default function PcNoteDetail({
         )}
       </div>
 
-      {!editingBody ? (
+      {isToolOrEntityPage ? (
+        <>
+          {resolvedInitialBody && (
+            <div className="pc-card" style={{ marginTop: 18 }}>
+              <div className="pc-card-head">
+                <div className="pc-card-title">About</div>
+              </div>
+              <PcFormattedProse text={resolvedInitialBody} />
+            </div>
+          )}
+
+          {linkedSaves.length > 0 && (
+            <div className="pc-section" style={{ marginTop: 22 }}>
+              <div className="pc-section-head">
+                <h2 className="pc-section-title">Links & resources</h2>
+                <span className="pc-mono" style={{ fontSize: 11, color: 'var(--pc-mute)' }}>
+                  {linkedSaves.length}
+                </span>
+              </div>
+              <div className="pc-card" style={{ padding: '4px 18px' }}>
+                {linkedSaves.map((ls, idx) => (
+                  <div
+                    key={`${ls.url || ls.title}-${idx}`}
+                    className="pc-link-row"
+                    style={{ borderBottom: idx < linkedSaves.length - 1 ? '1px solid var(--pc-line2)' : 'none' }}
+                  >
+                    <span className="pc-link-icon">
+                      <PcLinkFavicon url={ls.url} title={ls.title} type={ls.type} size={18} />
+                    </span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="pc-clamp1" style={{ fontSize: 13.5, fontWeight: 600 }}>
+                        {ls.title}
+                      </div>
+                      {ls.description && (
+                        <div className="pc-clamp1" style={{ fontSize: 12, color: 'var(--pc-mute)' }}>
+                          {ls.description}
+                        </div>
+                      )}
+                    </div>
+                    <span className="pc-badge" style={{ textTransform: 'capitalize' }}>
+                      {ls.type || 'link'}
+                    </span>
+                    {ls.url && (
+                      <button
+                        type="button"
+                        className="pc-btn s"
+                        style={{ height: 28, padding: '0 10px' }}
+                        onClick={() => window.open(ls.url, '_blank', 'noopener,noreferrer')}
+                      >
+                        <PcIcon name="external" size={13} />
+                        Open
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      ) : !editingBody ? (
         <div
           style={{ margin: '20px 0 0', fontSize: 15, lineHeight: '24px', cursor: 'pointer' }}
           title="Click to edit note"
@@ -317,6 +499,7 @@ export default function PcNoteDetail({
         </div>
       )}
 
+      {(!isToolOrEntityPage || checklist.length > 0) && (
       <div style={{ marginTop: 26 }}>
         <div className="pc-section-head">
           <h2 className="pc-section-title">Checklist</h2>
@@ -373,6 +556,7 @@ export default function PcNoteDetail({
           </div>
         </div>
       </div>
+      )}
     </PcDetailShell>
   )
 }

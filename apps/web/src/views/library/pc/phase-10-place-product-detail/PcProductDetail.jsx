@@ -10,8 +10,10 @@ import {
   PcLinksTab,
   PcNotesTab,
   PcItemMedia,
+  PcFormattedProse,
   normalizeArray,
   parseSummaryParts,
+  buildCuratedLinks,
   usePcDetailItem,
 } from '../phase-07-video-detail/PcDetailPrimitives.jsx'
 import {
@@ -68,7 +70,7 @@ export default function PcProductDetail({
     : ''
   const progress = PLACE_PROGRESS_ORDER.includes(item?.progress) ? item.progress : 'unstarted'
   const resources = useMemo(() => normalizeArray(item?.resources), [item?.resources])
-  const linksCount = (item?.url ? 1 : 0) + Math.max(resources.length, harvestedLinks.length)
+  const linksCount = (item?.url ? 1 : 0) + buildCuratedLinks(item, harvestedLinks).length
   const notesCount = item?.notes && String(item.notes).trim() ? 1 : 0
 
   if (!item || !data) return null
@@ -189,9 +191,7 @@ export default function PcProductDetail({
               <div className="pc-card-head">
                 <div className="pc-card-title">About</div>
               </div>
-              <p style={{ margin: 0, fontSize: 14, lineHeight: '22px', color: 'var(--pc-ink)' }}>
-                {cleanOverview}
-              </p>
+              <PcFormattedProse text={cleanOverview} />
             </div>
           ) : null}
 
