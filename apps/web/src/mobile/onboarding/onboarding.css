@@ -1,0 +1,219 @@
+/* Amethyst Mobile Onboarding Design System & Components */
+
+.onb-shell {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  height: 100dvh;
+  margin: 0 auto;
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  color: #151517;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #FBFAF8 0%, #F3F3F5 55%, #EAEAEE 100%);
+}
+
+.onb-shell button {
+  font-family: inherit;
+  cursor: pointer;
+  border: 0;
+  outline: none;
+}
+
+.onb-shell a {
+  text-decoration: none;
+}
+
+/* Glassmorphism primitives */
+.onb-glass {
+  background: rgba(255, 255, 255, 0.65);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+              0 0 0 0.5px rgba(0, 0, 0, 0.08),
+              0 6px 20px rgba(0, 0, 0, 0.08);
+}
+
+.onb-glass-dark {
+  background: rgba(28, 28, 30, 0.82);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
+              0 8px 24px rgba(0, 0, 0, 0.25);
+}
+
+/* Surface backgrounds */
+.onb-bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: linear-gradient(180deg, #FBFAF8 0%, #F3F3F5 55%, #EAEAEE 100%);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.onb-bg.dk {
+  background: linear-gradient(180deg, #1A1B1F 0%, #0C0D0F 100%);
+}
+
+.onb-content {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.onb-content::-webkit-scrollbar {
+  display: none;
+}
+
+/* Group cards & rows */
+.onb-lbl {
+  margin: 16px 4px 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #636366;
+}
+
+.onb-grp {
+  padding: 0 16px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
+}
+
+.onb-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 60px;
+  border-bottom: 1px solid #ECECF0;
+  font-size: 16px;
+}
+
+.onb-row:last-child {
+  border-bottom: 0;
+}
+
+/* Modal Bottom Sheets */
+.onb-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  z-index: 40;
+}
+
+.onb-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-radius: 28px 28px 0 0;
+  background: rgba(250, 250, 252, 0.88);
+  -webkit-backdrop-filter: blur(32px) saturate(200%);
+  backdrop-filter: blur(32px) saturate(200%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 -8px 32px rgba(0, 0, 0, 0.18);
+  padding: 8px 16px max(30px, env(safe-area-inset-bottom, 20px));
+  box-sizing: border-box;
+  z-index: 50;
+}
+
+.onb-sheet-handle {
+  width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(60, 60, 67, 0.3);
+  margin: 0 auto 8px;
+}
+
+/* 60 FPS GPU-accelerated native animations */
+@keyframes onb-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes onb-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.88) translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes onb-scan {
+  0% {
+    transform: translate3d(0, 16px, 0);
+  }
+  100% {
+    transform: translate3d(0, 236px, 0);
+  }
+}
+
+.onb-rise {
+  animation: onb-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.onb-pop {
+  animation: onb-pop 0.2s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+button, .onb-tap {
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.12s ease;
+  will-change: transform;
+}
+
+button:active, .onb-tap:active {
+  transform: scale(0.97) translate3d(0, 0, 0);
+  opacity: 0.85;
+}
+
+.onb-scan-backdrop {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 38%, #161a24 0%, #0c0e12 60%, #060709 100%);
+}
+
+.scanline {
+  position: absolute;
+  top: 0;
+  left: 8%;
+  right: 8%;
+  height: 2px;
+  border-radius: 1px;
+  background: #38bdf8;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.8), 0 0 3px #fff;
+  animation: onb-scan 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+

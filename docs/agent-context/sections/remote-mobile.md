@@ -3,7 +3,7 @@
 The phone companion and remote-control surfaces: `/pair`, `/remote`, the
 Capacitor app, and the `/api/remote/*` backend.
 
-**Verified 2026-11-09 · commit `f6303e8d` · remote library permissions and credential sync.**
+**Verified 2026-12-10 · commit `915f2e12` · GitHub-first Android updates.**
 
 ## Entry points
 
@@ -133,7 +133,7 @@ storage, and queues captures when offline.
 - `frontend/src/mobile/companion.css` — Liquid-Glass tokens (`#F2F2F7` surface, `#FFFFFF` rounded-3xl cards, `#111113` dark blocks, `#0071E3` accent, `.glass` blur/saturate, `.pill` dock).
 - `frontend/src/mobile/views/MobileToday.jsx` — live profile, quick telemetry carousel, day schedule, agent activity heatmap, background jobs, unread mail, PR status, and audio playback.
 - `frontend/src/mobile/views/MobileTasks.jsx` — live tasks, week calendar selector, status banner, completion toggle, and quick add.
-- `frontend/src/mobile/views/MobileLibrary.jsx` & `MobileLibraryItem.jsx` — live library feed, collections, real thumbnails, enrichment, tagging, and notes.
+- `apps/web/src/mobile/views/MobileLibrary.jsx` & `MobileLibraryItem.jsx` — Library revamp (12-screen liquid-glass design, `lb-*` styles in `companion.css`): timeline cards (Today/Yesterday/This-week/Earlier months), jump-back-in rail, full search screen (results, recent searches, browse creators/sources), collections 2×2-thumb grid + smart groups (Favorites/Wishlist/Not opened), create bottom sheet (paste-link field, 8 type tiles, manual composer with checklist builder), filter sheet, and FAB. All reads/writes go through `syncCollections` + Library APIs with optimistic inserts; no mock data. Library detail routing uses saved kind/category/entity/resource metadata to show video, article/post, movie, recipe, game, book, place, or note screens. Movie/game/book/place status uses the Library PATCH API; recipes parse saved text/resources for ingredients and steps; note/checklist items render a `ChecklistCard` (toggle/add entries and reminder via `PATCH /library/{id}` `checklist`/`remind_at`).
 - `frontend/src/mobile/views/MobileAgentSessions.jsx` & `MobileAgentChat.jsx` — live agent conversations, turn grouping (`groupMessagesIntoTurns`), structured `Markdown` rendering (`.m-shell`), and integrated `MobileActivity` drawer.
 - `frontend/src/mobile/components/MobileActivity.jsx` — desktop-parity activity drawer with pulsing `BrandMark`, elapsed ticker, collapsible `<thought>` reasoning, and category-badged tool execution rows.
 - `frontend/src/mobile/agent/toolRegistry.js` — in-memory tool cache (5-minute TTL) avoiding repetitive multi-second Composio network roundtrips per prompt.
@@ -146,9 +146,33 @@ storage, and queues captures when offline.
 - `frontend/src/mobile/captures.js` — durable capture queue.
 - `frontend/src/mobile/storage.js` — snapshot and record storage.
 - `frontend/src/mobile/native.js` — native bridges.
-- `frontend/src/mobile/updates.js` — Android APK update flow.
+- `apps/web/src/mobile/updates.js` — Android update metadata resolver and validation.
 - `POST /api/mobile/captures` — 202, durable job, re-checks library permission.
-- `GET /api/mobile/update` and `/apk` — update metadata and download.
+- `GET /api/mobile/update` and `/apk` — paired-desktop fallback metadata and download.
+
+### Android updates
+
+The phone checks GitHub Releases first:
+
+```text
+https://github.com/Wayn-Git/Amethyst/releases/latest/download/latest-android.json
+```
+
+`githubLatestUpdate()` fetches through `CapacitorHttp` with a 15-second timeout
+and validates schema, `version_code`, SHA-256, size (150 MB cap), and the APK
+URL against `/Wayn-Git/Amethyst/releases/`. If that fails, it falls back to the
+paired desktop's `/api/mobile/update`.
+
+`AppUpdatesPlugin.java` downloads the APK inside the app, follows redirects only
+for the canonical GitHub asset hosts, keeps the bearer token on the paired path,
+hashes the file, then verifies package name, a newer `versionCode`, and the
+signing certificate before opening Android's installer. Android always shows its
+own confirmation dialog for a sideloaded APK; that step cannot be removed.
+
+Every `main` release must carry the stable names `Amethyst-Companion.apk` and
+`latest-android.json`. Release signing needs the four Android secrets listed in
+[systems/desktop.md](../systems/desktop.md). Installs signed with a different
+key need one clean reinstall.
 
 In `Companion.jsx`, `refresh()` decouples direct LAN capabilities probing from sync polling: an unreachable host LAN does not block replica synchronization through the Cloudflare Worker relay.
 
@@ -188,10 +212,11 @@ allowlists. The short version:
 | Add a permission | `DEFAULT_PERMISSIONS`, `remote_access`, the remote route, Settings UI |
 | Add a remote action | `backend/remote/`, router, permission check, phone view |
 | Change pairing | `backend/sync/devices.py`, `relay/src/pairing.ts`, `client.js`, `Pair.jsx` |
+| Change mobile onboarding | `apps/web/src/mobile/onboarding/`, `QrScanner.jsx`, `MobileOnboarding.jsx` |
 | Change the phone frame | `RemoteOnly.jsx`, `Companion.jsx` |
 | Change capture queue | `mobile/captures.js`, `backend/remote/captures.py` |
 | Change mobile build | `capacitor.config.json`, `package.json` scripts |
-| Change updates | `mobile/updates.js`, `backend/remote/updates.py` |
+| Change updates | `apps/web/src/mobile/updates.js`, `apps/web/android/.../AppUpdatesPlugin.java`, `backend/remote/updates.py` |
 
 Rules:
 
@@ -210,6 +235,11 @@ Rules:
   but the UI must not offer a dead button.
 - The mobile app is a Capacitor wrapper around the web bundle. A web change can
   break native startup; run the mobile tests.
+- Android still requires the OS install confirmation for sideloaded APKs. The app
+  can download and verify, but it cannot install silently without device-owner
+  provisioning.
+- A signing-key change makes existing installs reject the new APK; they need one
+  manual reinstall before in-app updates resume.
 - `frontend/src/views/Remote.jsx` and `RemoteOnly.jsx` serve different frames.
   Check which one a change targets.
 
@@ -221,4 +251,4 @@ Rules:
 - [FRONTEND.md](../FRONTEND.md)
 - [sections/settings.md](settings.md)
 
-_Last verified: 2026-11-06 · commit `9606fbbf` · phone connectivity improvements._
+_Last verified: 2026-12-10 · commit `915f2e12` · GitHub-first Android updates._

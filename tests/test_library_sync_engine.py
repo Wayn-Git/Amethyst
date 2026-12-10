@@ -1,3 +1,4 @@
+import json
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from backend.library.storage.sync_engine import LibrarySyncEngine
@@ -67,15 +68,25 @@ async def test_gdrive_bridge_pagination():
     from backend.library.storage.gdrive_bridge import GoogleDriveBridge
     bridge = GoogleDriveBridge()
     with patch.object(bridge, "_execute", new_callable=AsyncMock) as mock_exec:
-        # First page has 2 files and nextPageToken, second page has 1 file and no token
+        # Simulate Composio offload on first call (no top-level 'files'), then clean page 1 & page 2
         mock_exec.side_effect = [
+            {"results": [{"response": {"data_preview": {"files": []}}}], "remote_file_info": {"path": "/tmp/offload"}},
             {"files": [{"id": "1", "name": "f1"}, {"id": "2", "name": "f2"}], "nextPageToken": "token123"},
-            {"files": [{"id": "3", "name": "f3"}]},
+            {"files": [{"id": "2", "name": "f2"}, {"id": "3", "name": "f3"}]},
         ]
         files = await bridge.list_files_in_folder("dummy_folder")
         assert len(files) == 3
         assert [f["id"] for f in files] == ["1", "2", "3"]
-        assert mock_exec.call_count == 2
+        assert mock_exec.call_count == 3
+
+        first_call_params = mock_exec.call_args_list[0].args[1]
+        second_call_params = mock_exec.call_args_list[1].args[1]
+        third_call_params = mock_exec.call_args_list[2].args[1]
+        assert first_call_params["pageSize"] == 20
+        assert second_call_params["pageSize"] == 10
+        assert "pageToken" not in second_call_params
+        assert third_call_params["pageToken"] == "token123"
+        assert "nextPageToken" not in third_call_params
 
 @pytest.mark.asyncio
 async def test_inbound_preserves_item_id_and_merges_thumb(tmp_path):
@@ -119,3 +130,266 @@ async def test_inbound_preserves_item_id_and_merges_thumb(tmp_path):
         assert item["url"] == "https://figma.com"
         assert "Figma" in item["resources"]
         assert item["thumbnail_path"] is not None
+
+
+@pytest.mark.asyncio
+async def test_scan_drive_items_ignores_summaries_and_inbox():
+    engine = LibrarySyncEngine()
+
+    async def fake_list(fid):
+        if fid == "root_123":
+            return [
+                {"id": "sub_sum", "name": "summaries", "mimeType": "application/vnd.google-apps.folder"},
+                {"id": "sub_inb", "name": "inbox", "mimeType": "application/vnd.google-apps.folder"},
+                {"id": "sub_notes", "name": "notes", "mimeType": "application/vnd.google-apps.folder"},
+            ]
+        if fid == "sub_sum":
+            return [{"id": "f_sum", "name": "e3b0c44298fc1c14.md", "mimeType": "text/markdown"}]
+        if fid == "sub_inb":
+            return [{"id": "f_inb", "name": "mobile-123.md", "mimeType": "text/plain"}]
+        if fid == "sub_notes":
+            return [{"id": "f_note", "name": "real-note.md", "mimeType": "text/markdown"}]
+        return []
+
+    with patch.object(engine.bridge, "list_files_in_folder", side_effect=fake_list), \
+         patch.object(engine.bridge, "_find_folder", new_callable=AsyncMock, return_value=None):
+        items = await engine.scan_drive_items("root_123")
+        names = [it["name"] for it in items]
+        assert "real-note.md" in names
+        assert "e3b0c44298fc1c14.md" not in names
+        assert "mobile-123.md" not in names
+
+
+@pytest.mark.asyncio
+async def test_ingest_skips_hex_hash_stubs_and_deduplicates_by_source_url():
+    conn = get_connection()
+    store = LibraryStore(conn)
+    engine = LibrarySyncEngine()
+
+    # Stub hex file inside summaries or root should be skipped
+    stub_file = {
+        "id": "drive_stub_1",
+        "name": "829054fdc618b077.md",
+        "mimeType": "text/markdown",
+        "parent_folder": "notes",
+    }
+    with patch.object(engine.bridge, "download_file", new_callable=AsyncMock) as mock_down:
+        mock_down.return_value = b"# 829054fdc618b077\n\n**Date:** 2026-11-23\n"
+        res_stub = await engine.ingest_inbound_item(stub_file)
+        assert res_stub["status"] == "skipped"
+        assert res_stub["reason"] == "stub_hash_file"
+        assert store.get(829054) is None
+
+        # File with **Source:** URL deduplicates against existing local item
+        existing_id = store.create(kind="article", title="Amethyst Rust", url="https://github.com/amethyst/amethyst")
+        conn.commit()
+        dup_file = {
+            "id": "drive_dup_gh",
+            "name": "1T_eWdQJ-361a75b3ae7ab7c5.md",
+            "mimeType": "text/markdown",
+            "parent_folder": "notes",
+        }
+        mock_down.return_value = b"# Different Heading\n\n**Source:** https://github.com/amethyst/amethyst/\n"
+        res_dup = await engine.ingest_inbound_item(dup_file)
+        assert res_dup["status"] == "skipped"
+        assert res_dup["reason"] == "url_match"
+        assert res_dup["item_id"] == existing_id
+
+
+@pytest.mark.asyncio
+async def test_import_catalog_data_skips_job_stubs_deleted_and_duplicate_urls():
+    conn = get_connection()
+    store = LibraryStore(conn)
+    engine = LibrarySyncEngine()
+
+    existing_id = store.create(kind="video", title="Existing Reel", url="https://www.instagram.com/reel/Dfh05eyAbIW/")
+    conn.commit()
+
+    catalog_data = {
+        "items": [
+            {"id": 9001, "kind": "note", "title": "Job a11be7fe8dc21be6", "url": None, "consumed_on": "2026-11-28"},
+            {"id": 9002, "kind": "note", "title": "e3b0c44298fc1c14", "url": None, "consumed_on": "2026-11-28"},
+            {"id": 9003, "kind": "article", "title": "Deleted Item", "url": "https://example.com/del", "deleted_at": "2026-11-20T00:00:00Z"},
+            {"id": 9004, "kind": "video", "title": "Duplicate Reel", "url": "https://www.instagram.com/reel/Dfh05eyAbIW"},
+            {"id": 9005, "kind": "article", "title": "Valid Fresh Article", "url": "https://example.com/fresh-article", "consumed_on": "2026-11-27"},
+        ],
+        "lists": [],
+        "list_members": [],
+    }
+
+    await engine.import_catalog_data(catalog_data)
+
+    assert store.get(9001) is None
+    assert store.get(9002) is None
+    assert store.get(9003) is None
+    assert store.get(9004) is None
+    fresh = store.get(9005)
+    assert fresh is not None
+    assert fresh["title"] == "Valid Fresh Article"
+    assert store.get(existing_id) is not None
+
+
+@pytest.mark.asyncio
+async def test_export_catalog_to_drive_excludes_deleted_and_stub_items():
+    conn = get_connection()
+    store = LibraryStore(conn)
+    engine = LibrarySyncEngine()
+
+    valid_id = store.create(kind="article", title="Clean Article", url="https://example.com/clean")
+    stub_id = store.create(kind="note", title="Job 8a691b009db7da0c", url=None)
+    del_id = store.create(kind="article", title="Deleted Article", url="https://example.com/deleted")
+    store.soft_delete(del_id)
+    conn.commit()
+
+    uploaded_payloads: list[bytes] = []
+
+    async def fake_execute(action, params):
+        if action == "GOOGLEDRIVE_FIND_FILE":
+            return {"files": []}
+        return {"id": "new_cat_id"}
+
+    async def fake_upload(name, content, mime_type="application/octet-stream", parent_id=None):
+        uploaded_payloads.append(content)
+        return {"id": "new_cat_id"}
+
+    with patch.object(engine.bridge, "_execute", side_effect=fake_execute), \
+         patch.object(engine.bridge, "upload_file", side_effect=fake_upload):
+        await engine.export_catalog_to_drive("root_123")
+
+    assert len(uploaded_payloads) == 1
+    exported = json.loads(uploaded_payloads[0].decode("utf-8"))
+    exported_ids = {it["id"] for it in exported["items"]}
+    assert valid_id in exported_ids
+    assert stub_id not in exported_ids
+    assert del_id not in exported_ids
+
+
+@pytest.mark.asyncio
+async def test_ingest_json_payload_and_yaml_frontmatter_markdown():
+    conn = get_connection()
+    store = LibraryStore(conn)
+    engine = LibrarySyncEngine()
+
+    drive_json = {
+        "id": "drive_json_recipe_1",
+        "name": "a1b2c3d4e5f60708.json",
+        "mimeType": "application/json",
+        "parent_folder": "items",
+    }
+    json_payload = {
+        "id": "a1b2c3d4e5f60708",
+        "title": "Crispy Chili Oil Noodles",
+        "media_type": "recipe",
+        "url": "https://example.com/recipes/chili-noodles",
+        "summary": "Fast 15-minute noodles tossed in sizzling garlic chili oil.",
+        "tags": ["noodles", "quick-dinner"],
+        "author": "Chef Lin",
+        "saved_at": "2026-11-30T10:00:00Z",
+        "entity": {
+            "attributes": {
+                "serves": "2",
+                "total_time": "15 min",
+            }
+        },
+        "resources": [
+            {"type": "recipe", "title": "Recipe", "detail": "Ingredients\n- 200g wheat noodles\n- 2 tbsp chili crisp\nSteps\n1. Boil noodles 4 min."},
+        ],
+    }
+
+    drive_md = {
+        "id": "drive_fm_movie_1",
+        "name": "batman-begins.md",
+        "mimeType": "text/markdown",
+        "parent_folder": "articles",
+    }
+    md_payload = (
+        "---\n"
+        "id: deadbeef12345678\n"
+        'title: "Batman Begins"\n'
+        "media_type: movie\n"
+        'url: "https://www.imdb.com/title/tt0372784/"\n'
+        'author: "Christopher Nolan"\n'
+        "tags: [action, crime]\n"
+        "---\n"
+        "# Batman Begins\n\n"
+        "### Summary\n"
+        "Bruce Wayne trains with the League of Shadows to reclaim Gotham.\n"
+    ).encode("utf-8")
+
+    with patch.object(engine.bridge, "download_file", new_callable=AsyncMock) as mock_down:
+        mock_down.return_value = json.dumps(json_payload).encode("utf-8")
+        res_json = await engine.ingest_inbound_item(drive_json)
+        assert res_json["status"] == "imported"
+        recipe_item = store.get(res_json["item_id"])
+        assert recipe_item is not None
+        assert recipe_item["title"] == "Crispy Chili Oil Noodles"
+        assert recipe_item["kind"] == "recipe"
+        assert recipe_item["url"] == "https://example.com/recipes/chili-noodles"
+        assert "garlic chili oil" in (recipe_item["summary"] or "")
+        assert recipe_item["author"] == "Chef Lin"
+        assert "noodles" in (recipe_item["tags"] or "")
+
+        mock_down.return_value = md_payload
+        res_md = await engine.ingest_inbound_item(drive_md)
+        assert res_md["status"] == "imported"
+        movie_item = store.get(res_md["item_id"])
+        assert movie_item is not None
+        assert movie_item["title"] == "Batman Begins"
+        assert movie_item["kind"] == "movie"
+        assert movie_item["url"] == "https://www.imdb.com/title/tt0372784/"
+        assert movie_item["author"] == "Christopher Nolan"
+        assert movie_item["summary"].startswith("Bruce Wayne trains")
+        assert "---" not in movie_item["summary"]
+
+        # Drive markdown with **URL:**/**Author:** headers + ## Details (game inference)
+        game_file = {
+            "id": "drive_md_game_1",
+            "name": "Hades II.md",
+            "mimeType": "text/markdown",
+            "parent_folder": "notes",
+        }
+        mock_down.return_value = (
+            "# Hades II\n\n"
+            "**URL:** https://store.steampowered.com/app/1145350\n\n"
+            "**Author:** Supergiant Games\n\n"
+            "**Date:** 2026-11-15\n\n"
+            "## Summary\n"
+            "Battle beyond the Underworld using dark sorcery as Melinoe, Princess of the Underworld.\n\n"
+            "## Notes\n"
+            "Early Access GOTY contender.\n\n"
+            "## Details\n"
+            "- **Developer:** Supergiant Games\n"
+            "- **Platforms:** ['PC', 'macOS', 'Steam Deck']\n"
+            "- **Release Date:** May 6, 2024\n"
+            "- **Genre:** Action Roguelike\n"
+            "- **Rating:** 9.5\n"
+        ).encode("utf-8")
+        res_game = await engine.ingest_inbound_item(game_file)
+        assert res_game["status"] == "imported"
+        game_item = store.get(res_game["item_id"])
+        assert game_item is not None
+        assert game_item["kind"] == "game"
+        assert game_item["url"] == "https://store.steampowered.com/app/1145350"
+        assert game_item["author"] == "Supergiant Games"
+        assert game_item["summary"].startswith("Battle beyond the Underworld")
+        assert "**URL:**" not in (game_item["summary"] or "")
+        assert game_item["notes"] == "Early Access GOTY contender."
+        ent = json.loads(game_item["entity"])
+        assert ent["platforms"] == ["PC", "macOS", "Steam Deck"]
+        assert ent["release_date"] == "May 6, 2024"
+
+        # Verify stale Drive item with existing external_id and **URL:** summary repairs cleanly on re-ingest
+        stale_id = game_item["id"]
+        store.update(stale_id, kind="note", url=None, summary="**URL:** https://store.steampowered.com/app/1145350 **Author:** Supergiant Games")
+        conn.commit()
+        res_repaired = await engine.ingest_inbound_item(game_file)
+        assert res_repaired["status"] == "imported"
+        assert res_repaired["item_id"] == stale_id
+        repaired = store.get(stale_id)
+        assert repaired["kind"] == "game"
+        assert repaired["url"] == "https://store.steampowered.com/app/1145350"
+        assert repaired["summary"].startswith("Battle beyond the Underworld")
+
+
+
+

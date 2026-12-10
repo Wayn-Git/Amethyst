@@ -34,15 +34,14 @@ Kraken neutrals.
 `frontend/src/store.jsx` owns theme selection.
 
 ```js
-THEMES = ['system', 'graphite', 'ink', 'nocturne', 'nvidia',
-          'paper', 'sand', 'claude', 'cursor']
-DARK_THEMES = ['graphite', 'ink', 'nocturne', 'nvidia']
-LIGHT_THEMES = ['paper', 'sand', 'claude', 'cursor']
+THEMES = ['system', 'dark', 'light']
+DARK_THEMES = ['dark']
+LIGHT_THEMES = ['light']
 ```
 
-`applyTheme()` resolves `system` through `prefers-color-scheme`, then writes:
+`applyTheme()` normalizes legacy theme names and resolves `system` through `prefers-color-scheme`, then writes:
 
-- `data-theme` — the resolved palette name;
+- `data-theme` — `dark` or `light`;
 - `data-theme-mode` — `dark` or `light`;
 - `class="dark dark-mode"` or `class="light"`;
 - `style.color-scheme`;
@@ -51,7 +50,7 @@ LIGHT_THEMES = ['paper', 'sand', 'claude', 'cursor']
 The stylesheet owns the colours. JavaScript only selects the palette. This is
 why a theme change must not rewrite component colours directly.
 
-Shell semantic roles in `index.css`:
+Shell semantic roles in `index.css` and `globals.css`:
 
 | Token | Meaning |
 |---|---|
@@ -65,14 +64,7 @@ Shell semantic roles in `index.css`:
 | `--focus-ring`, `--focus` | Keyboard focus |
 | `--glass`, `--scrim` | Overlays |
 
-Purple is the brand and primary-action colour. Green, amber and coral are
-status colours; purple is never a status. Dark themes lift the accent because
-`#7132f5` is a light-ground colour and reads too dark on near-black.
-
-The default dark palette (`graphite`) uses the neutral-black Tweakcn theme:
-black canvas, `oklch(0.145 0 0)` cards, an
-`oklch(0.46 0.22 266)` violet primary, and 8px shell control/card corners.
-The other selectable palettes retain their own visual identities.
+Both `dark` and `light` modes implement the Tweakcn "Codex" theme (`oklch(0.1776 0 0)` background, `oklch(0.1957 0 0)` sidebar, and `oklch(0.2178 0 0)` cards with `oklch(0.3211 0 0)` borders in dark; `oklch(1 0 0)` background and `oklch(0.9761 0 0)` sidebar/cards with `oklch(0.9067 0 0)` borders in light), `oklch(0.5286 0.1734 254.9750)` blue primary, `Inter` / `Georgia` / `JetBrains Mono` fonts, and `0.375rem` (`6px`) `--radius`.
 
 Bento tones are separate: `light`, `dark` and `accent`, selected per tile with
 `data-tone`. Each tone supplies `--tile-bg`, `--tile-fg` and `--tile-muted`.
@@ -80,11 +72,11 @@ Bento tones are separate: `light`, `dark` and `accent`, selected per tile with
 
 ## Glass Material (Liquid Glass)
 
-`frontend/src/store.jsx` and Settings own the `glassMaterial` preference (`off`, `subtle`, `full`), reflected on `document.documentElement` as `data-glass`.
+`frontend/src/store.jsx` and Settings own the `glassMaterial` preference (`off`, `subtle`, `full`, defaulting to `off`), reflected on `document.documentElement` as `data-glass`.
 
-- `full` (Liquid Glass): Implements Kelvin Zhang's [Glisse](https://github.com/0kzh/glisse) liquid glass refraction engine (`frontend/src/lib/liquid-glass/engine.js`). In Chromium / Electron, it creates an SVG displacement map with chromatic dispersion (scaled R, G, B channels) applied to `backdrop-filter: blur(...) var(--lg-filter)`, paired with dynamic 2D canvas specular rim highlights (`--lg-rim`). `liquidGlassManager.js` automatically attaches the lens to modals, settings, the spotlight palette, and dropdown menus.
-- `subtle`: Standard lightweight frosted glass (`blur(16px)`).
-- `off`: Solid opaque surfaces without backdrop blur.
+- `off` (default): Solid opaque surfaces without backdrop blur.
+- `subtle`: Lightweight frosted glass (`blur(14px)`) on floating overlays, menus, and dialogs.
+- `full`: Applies Glisse refraction (`frontend/src/lib/liquid-glass/engine.js`) to floating overlays, menus, and dialogs via `liquidGlassManager.js` (excluding full-page `.settings-view`).
 
 ## Typography
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#873FFF</color>
+    <color name="colorPrimaryDark">#6C2BD9</color>
+    <color name="colorAccent">#873FFF</color>
+    <!-- Always match Image 1 light pastel launch theme even when phone system is dark -->
+    <color name="splash_background">#FAFBFD</color>
+</resources>
+

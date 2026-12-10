@@ -193,14 +193,15 @@ sketch
 .skills/
 .github/skills/
 .github/hooks/
+.github/agents/
+.aider-desk/
 .playwright-mcp/
 .agent/
 .agents/
 .kiro/
 .opencode/
 .openhands/
-.aider-desk/
-agents/
+/agents/
 skills-lock.json
 frontend/transitions/
 
@@ -250,3 +251,4 @@ resources/bin/
 
 # Codex assistant metadata
 .codex/
+.worktrees/

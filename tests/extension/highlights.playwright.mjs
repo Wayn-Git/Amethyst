@@ -3,16 +3,16 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "../../frontend/node_modules/playwright-core/index.mjs";
+import { chromium } from "../../apps/web/node_modules/playwright-core/index.mjs";
 
 const SHARED_JS_PATH = fileURLToPath(
-  new URL("../../extension/lib/shared.js", import.meta.url)
+  new URL("../../apps/extension/lib/shared.js", import.meta.url)
 );
 const HIGHLIGHTS_JS_PATH = fileURLToPath(
-  new URL("../../extension/content/highlights.js", import.meta.url)
+  new URL("../../apps/extension/content/highlights.js", import.meta.url)
 );
 const CONTENT_CSS_PATH = fileURLToPath(
-  new URL("../../extension/content.css", import.meta.url)
+  new URL("../../apps/extension/content.css", import.meta.url)
 );
 
 function findChromium() {
