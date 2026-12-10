@@ -37,7 +37,8 @@ that signal (ceiling 120s) instead of killing a streaming turn.
 | Path | Component | Notes |
 |---|---|---|
 | `/chat` | `views/Chat.jsx` | Default workbench, always mounted |
-| `/today` | `dashboard/Home.jsx` | Widget dashboard; `/` redirects here |
+| `/today` | `views/PhoneHub.jsx` | Native phone hub; `/` redirects here |
+| `/dashboard` | `dashboard/Home.jsx` | Preserved widget dashboard and saved layouts |
 | `/tasks` | `views/Tasks.jsx` | |
 | `/mail` | `views/Mail.jsx` | Beta; hidden unless beta pages enabled |
 | `/converter` | `views/Converter.jsx` | |

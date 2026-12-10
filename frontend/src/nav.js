@@ -12,7 +12,8 @@ export const NAV = [
   // carries digit 8 rather than 2: renumbering seven digits people already have
   // in their fingers is a worse trade than one entry whose position and digit
   // disagree.
-  { id: 'today', path: '/today', label: 'Today', icon: 'calendar', digit: 8, rail: true, settings: true },
+  { id: 'today', path: '/today', label: 'Phone', icon: 'device-mobile', digit: 8, rail: true, settings: true },
+  { id: 'dashboard', path: '/dashboard', label: 'Dashboard', icon: 'squares-four', rail: true, settings: true },
   { id: 'tasks', path: '/tasks', label: 'Tasks', icon: 'tasks', digit: 2, rail: true, settings: true, group: 'utilities' },
   { id: 'mail', path: '/mail', label: 'Email', icon: 'mail', digit: 3, rail: true, settings: true, beta: true, group: 'utilities' },
   { id: 'converter', path: '/converter', label: 'File Converter', icon: 'convert', rail: true, settings: true, group: 'utilities' },
