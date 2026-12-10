@@ -240,12 +240,17 @@ class LibrarySummarizer:
                     break
             except Exception as exc:
                 last_err_msg = f"{type(exc).__name__}: {exc}".strip(": ")
-                if cand_mod and ("429" in last_err_msg or "RESOURCE_EXHAUSTED" in last_err_msg):
+                from backend.library.enrichment.quota import is_quota_error, record_quota_exhausted
+                if cand_mod and is_quota_error(last_err_msg):
                     import time as _t
                     _SUMMARIZER_QUOTA_COOLDOWN[cand_mod] = _t.monotonic() + 1800.0
+                    record_quota_exhausted(model=cand_mod, message=last_err_msg, provider=cand_prov or "google")
                 log.warning("summarization candidate %s:%s failed: %s", cand_prov, cand_mod, last_err_msg)
 
         if not parsed:
+            from backend.library.enrichment.quota import is_quota_error, pause_sweep
+            if last_err_msg and is_quota_error(last_err_msg):
+                pause_sweep(last_err_msg, model=model, provider=provider or "google")
             fallback = self._build_extractive_fallback(title, source_body, kind, category)
             if last_err_msg:
                 fallback["note"] = f"model fallback: {last_err_msg}"
@@ -397,12 +402,16 @@ class LibrarySummarizer:
                     continue
         except Exception as exc:
             log.debug("could not resolve summarizer candidate clients: %s", exc)
-        if len(resolved_list) > 1:
+        if resolved_list:
             import time as _t
+            from backend.library.enrichment.quota import is_model_quota_exhausted
             now_m = _t.monotonic()
-            active = [(p, m, c) for p, m, c in resolved_list if _SUMMARIZER_QUOTA_COOLDOWN.get(m, 0.0) <= now_m]
-            if active:
-                return active
+            active = [
+                (p, m, c)
+                for p, m, c in resolved_list
+                if _SUMMARIZER_QUOTA_COOLDOWN.get(m, 0.0) <= now_m and not is_model_quota_exhausted(m)
+            ]
+            return active
         return resolved_list
 
     def _resolve_client(self, provider: str | None, model: str | None):

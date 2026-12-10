@@ -1586,6 +1586,13 @@ async def enrich_text(
 
     if target_provider and target_model:
         import time as _time
+        from backend.library.enrichment.quota import (
+            is_model_quota_exhausted,
+            is_quota_error,
+            pause_sweep,
+            record_model_success,
+            record_quota_exhausted,
+        )
         now_m = _time.monotonic()
         candidate_models = [target_model]
         if target_provider in ("google", "gemini") and (
@@ -1594,12 +1601,27 @@ async def enrich_text(
             for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
                 if fb_mod not in candidate_models:
                     candidate_models.append(fb_mod)
-            active_cands = [cm for cm in candidate_models if _GOOGLE_QUOTA_COOLDOWN.get(cm, 0.0) <= now_m]
-            if active_cands:
-                candidate_models = active_cands
+            active_cands = [
+                cm
+                for cm in candidate_models
+                if _GOOGLE_QUOTA_COOLDOWN.get(cm, 0.0) <= now_m and not is_model_quota_exhausted(cm)
+            ]
+            candidate_models = active_cands
 
         last_err_res: Enrichment | None = None
         last_exc: Exception | None = None
+        saw_quota = False
+        last_quota_msg: Any = None
+        last_quota_mod: str | None = None
+
+        if not candidate_models:
+            pause_sweep("All configured Gemini models are currently quota-exhausted", model=target_model, provider=target_provider)
+            return Enrichment(
+                note="Gemini API quota exceeded (429 RESOURCE_EXHAUSTED). Auto-enrichment paused.",
+                provider=target_provider,
+                model=target_model,
+            )
+
         for cand_model in candidate_models:
             try:
                 m = resolve(target_provider, cand_model)
@@ -1613,9 +1635,11 @@ async def enrich_text(
                 )
                 if not res.empty:
                     availability.record_success(target_provider)
+                    record_model_success(cand_model)
                     return res
                 if res.provider and res.note is None:
                     availability.record_success(target_provider)
+                    record_model_success(cand_model)
                     clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
                     return Enrichment(
                         category=res.category,
@@ -1627,14 +1651,25 @@ async def enrich_text(
                         model=res.model,
                         note=None if clean_fallback else "the text was too brief to extract further insights from.",
                     )
-                if res.note and ("429" in res.note or "RESOURCE_EXHAUSTED" in res.note):
+                if res.note and is_quota_error(res.note):
                     _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
+                    record_quota_exhausted(model=cand_model, message=res.note, provider=target_provider)
+                    saw_quota = True
+                    last_quota_msg = res.note
+                    last_quota_mod = cand_model
                 last_err_res = res
             except Exception as exc:
                 last_exc = exc
-                if "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc):
+                if is_quota_error(exc):
                     _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
+                    record_quota_exhausted(model=cand_model, message=exc, provider=target_provider)
+                    saw_quota = True
+                    last_quota_msg = exc
+                    last_quota_mod = cand_model
                 log.warning("enrichment model %s:%s failed: %s", target_provider, cand_model, exc)
+
+        if saw_quota:
+            pause_sweep(last_quota_msg or "Quota exceeded", model=last_quota_mod or target_model, provider=target_provider)
 
         if is_explicit:
             if last_exc is not None and last_err_res is None:

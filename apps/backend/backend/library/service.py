@@ -3098,8 +3098,11 @@ class LibraryService:
                     if e_type in ("movie", "film", "show"):
                         target_kind = "movie"
                         break
-                    elif e_type in ("game", "book", "podcast", "recipe", "place", "product"):
+                    elif e_type in ("book", "podcast", "recipe", "place", "product"):
                         target_kind = e_type
+                        break
+                    elif e_type == "game" and not _is_social_kind:
+                        target_kind = "game"
                         break
                     elif e_type == "app":
                         e_name = (ent.get("name") or "").strip()
@@ -3249,17 +3252,30 @@ class LibraryService:
                                 elif k in ("poster", "cover", "backdrop") and v:
                                     base_entity[k] = v
 
-                        # High-res cover/poster download
+                        # Cover/poster download: NEVER overwrite an existing captured thumbnail
+                        # on social reels/posts/tools with third-party provider search art.
                         cover_url = f_map.get("cover") or f_map.get("poster")
+                        _has_existing_thumb = bool(
+                            row.get("thumbnail_path") and Path(str(row["thumbnail_path"])).is_file()
+                        )
+                        _has_slides = any(
+                            isinstance(r, dict) and str(r.get("type") or "").lower() in ("slide", "image", "video")
+                            for r in merged_resources
+                        )
+                        _allow_cover_replace = (
+                            not _has_existing_thumb
+                            or (not _is_social_src and not _has_slides and target_kind in ("movie", "book", "game"))
+                        )
                         if cover_url and isinstance(cover_url, str) and cover_url.startswith("http"):
-                            base_entity["poster"] = cover_url
-                            try:
-                                await self._save_thumb(item_id, cover_url)
-                                saved_t = self.store.get(item_id)
-                                if saved_t and saved_t["thumbnail_path"]:
-                                    update_fields["thumbnail_path"] = saved_t["thumbnail_path"]
-                            except Exception as th_err:
-                                log.debug("saving high-res provider cover failed: %s", th_err)
+                            if _allow_cover_replace:
+                                base_entity["poster"] = cover_url
+                                try:
+                                    await self._save_thumb(item_id, cover_url)
+                                    saved_t = self.store.get(item_id)
+                                    if saved_t and saved_t["thumbnail_path"]:
+                                        update_fields["thumbnail_path"] = saved_t["thumbnail_path"]
+                                except Exception as th_err:
+                                    log.debug("saving high-res provider cover failed: %s", th_err)
 
                         # Sync trailers into resources
                         if f_map.get("trailers"):
@@ -3721,10 +3737,21 @@ class LibraryService:
         except Exception:
             return 0
 
-        import time
-        now = time.time()
+        from backend.library.enrichment.quota import (
+            clear_quota_state,
+            is_quota_error,
+            is_sweep_paused,
+            pause_sweep,
+        )
+
         if force:
             _SWEEP_ATTEMPTS.clear()
+            clear_quota_state()
+        elif is_sweep_paused():
+            return 0
+
+        import time
+        now = time.time()
 
         # Clean up attempts older than 30 minutes so retryable items can be revisited
         expired = [item_id for item_id, t in _SWEEP_ATTEMPTS.items() if now - t > 1800]
@@ -3738,14 +3765,29 @@ class LibraryService:
 
         processed = 0
         for row in rows:
+            if is_sweep_paused():
+                log.info("halting auto-enrichment sweep: LLM quota exhausted")
+                break
             item_id = row["id"]
             _SWEEP_ATTEMPTS[item_id] = now
             try:
                 log.info("auto-enriching library item %d: %s", item_id, row["title"] or "")
-                await self.enrich(item_id, force=force)
+                res = await self.enrich(item_id, force=force)
                 processed += 1
+                note = res.get("enrichment_note") if isinstance(res, dict) else None
+                if note and is_quota_error(note):
+                    pause_sweep(note)
+                    log.warning("halting auto-enrichment sweep on item %d due to quota error: %s", item_id, note)
+                    break
             except Exception as exc:
                 log.warning("auto-enrichment sweep failed for item %d: %s", item_id, exc)
+                if is_quota_error(exc):
+                    pause_sweep(exc)
+                    log.warning("halting auto-enrichment sweep due to 429 quota error")
+                    break
+            if is_sweep_paused():
+                log.info("halting auto-enrichment sweep: LLM quota exhausted")
+                break
             # Gentle throttle between items to prevent rate limiting
             await asyncio.sleep(0.8)
 

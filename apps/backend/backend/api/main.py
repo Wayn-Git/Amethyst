@@ -9873,8 +9873,10 @@ async def auto_cluster_lists() -> dict[str, Any]:
 @app.get("/api/library/links")
 async def get_extracted_links(item_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
     from backend.library.service import LibraryService
+    from backend.library.links import curate_extracted_links
 
-    return LibraryService().store.get_extracted_links(item_id=item_id, limit=limit)
+    rows = LibraryService().store.get_extracted_links(item_id=item_id, limit=max(limit, 100))
+    return curate_extracted_links(rows)[:limit]
 
 
 @app.post("/api/library/links/backfill")
@@ -10159,8 +10161,10 @@ def get_library_settings() -> dict[str, Any]:
 def update_library_settings(body: dict[str, Any]) -> dict[str, Any]:
     """Update library settings."""
     from backend.config import save_library
+    from backend.library.enrichment.quota import clear_quota_state
     from backend.remote.router import notify_credentials_updated
     res = save_library(body).as_dict()
+    clear_quota_state()
     notify_credentials_updated()
     return res
 
@@ -10366,6 +10370,8 @@ def _get_library_keys_status() -> dict[str, Any]:
         or "gemini-3.5-flash"
     )
 
+    from backend.library.enrichment.quota import get_quota_status
+
     return {
         "composio": {
             "configured": bool(composio_configured),
@@ -10379,6 +10385,7 @@ def _get_library_keys_status() -> dict[str, Any]:
             "provider": "google",
             "model": model_name,
         },
+        "quota": get_quota_status(),
     }
 
 
@@ -10435,6 +10442,8 @@ async def update_library_keys(body: LibraryKeysUpdateRequest) -> dict[str, Any]:
         else:
             secrets.delete_secret("amethyst/google")
             os.environ.pop("GEMINI_API_KEY", None)
+        from backend.library.enrichment.quota import clear_quota_state
+        clear_quota_state()
 
     return _get_library_keys_status()
 

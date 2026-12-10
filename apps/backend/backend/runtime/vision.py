@@ -163,7 +163,22 @@ async def extract_visual_text(
         else [images[int(i * (len(images) - 1) / 19)] for i in range(20)]
     )
 
+    from backend.library.enrichment.quota import (
+        is_model_quota_exhausted,
+        is_quota_error,
+        pause_sweep,
+        record_quota_exhausted,
+    )
+
+    saw_quota_error = False
+    last_quota_exc: Exception | None = None
+    last_quota_model: str | None = None
+
     for provider, model in candidates:
+        if is_model_quota_exhausted(model):
+            saw_quota_error = True
+            last_quota_model = model
+            continue
         try:
             resolved = resolve(provider, model)
         except Exception:
@@ -179,11 +194,19 @@ async def extract_visual_text(
                 if text:
                     return text
             except Exception as exc:
-                log.debug("single image vision failed for %s/%s: %s", provider, model, exc)
+                if is_quota_error(exc):
+                    saw_quota_error = True
+                    last_quota_exc = exc
+                    last_quota_model = model
+                    record_quota_exhausted(model=model, message=exc, provider=provider)
+                    log.warning("vision quota exhausted for %s/%s; skipping model", provider, model)
+                else:
+                    log.debug("single image vision failed for %s/%s: %s", provider, model, exc)
                 continue
 
         # If multiple images: send in small multi-image batches first to conserve RPM,
-        # falling back to paced per-image extraction only if needed.
+        # falling back to paced per-image extraction only if needed (NEVER on 429 quota error).
+        batch_hit_quota = False
         try:
             batch_chunks: list[str] = []
             batch_size = 6
@@ -197,20 +220,44 @@ async def extract_visual_text(
             if batch_chunks:
                 return "\n\n".join(batch_chunks)
         except Exception as exc:
-            log.debug("batched multi-image vision failed for %s/%s: %s", provider, model, exc)
+            if is_quota_error(exc):
+                batch_hit_quota = True
+                saw_quota_error = True
+                last_quota_exc = exc
+                last_quota_model = model
+                record_quota_exhausted(model=model, message=exc, provider=provider)
+                log.warning("batched multi-image vision quota exhausted for %s/%s; skipping per-slide fallback", provider, model)
+            else:
+                log.debug("batched multi-image vision failed for %s/%s: %s", provider, model, exc)
+
+        if batch_hit_quota:
+            continue
 
         try:
             sem = asyncio.Semaphore(2)
+            slide_quota_flag = False
 
             async def sem_extract(img, idx):
+                nonlocal slide_quota_flag, last_quota_exc, last_quota_model, saw_quota_error
+                if slide_quota_flag:
+                    return None
                 async with sem:
+                    if slide_quota_flag:
+                        return None
                     try:
                         return await _extract_single_image(
                             resolved,
                             img,
                             f"Slide/Frame {idx + 1}:\n{prompt}",
                         )
-                    except Exception:
+                    except Exception as exc:
+                        if is_quota_error(exc):
+                            slide_quota_flag = True
+                            saw_quota_error = True
+                            last_quota_exc = exc
+                            last_quota_model = model
+                            record_quota_exhausted(model=model, message=exc, provider=provider)
+                            return None
                         await asyncio.sleep(2.5)
                         return await _extract_single_image(
                             resolved,
@@ -228,7 +275,19 @@ async def extract_visual_text(
             if valid_results:
                 return "\n\n".join(valid_results)
         except Exception as exc:
-            log.debug("multi-image vision failed for %s/%s: %s", provider, model, exc)
+            if is_quota_error(exc):
+                saw_quota_error = True
+                last_quota_exc = exc
+                last_quota_model = model
+                record_quota_exhausted(model=model, message=exc, provider=provider)
+            else:
+                log.debug("multi-image vision failed for %s/%s: %s", provider, model, exc)
             continue
 
+    if saw_quota_error:
+        pause_sweep(
+            last_quota_exc or "Gemini vision quota exhausted",
+            model=last_quota_model,
+            provider="google",
+        )
     return None
