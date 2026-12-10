@@ -810,6 +810,8 @@ async def _lifespan(_: FastAPI):
     # First: these are the only responses that would otherwise still be open when
     # the grace period expires.
     close_control_streams()
+    await nectarlink_service.close()
+    await nectarlink_session.stop()
     _stale_cleanup_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await _stale_cleanup_task
@@ -1052,6 +1054,11 @@ app.include_router(converter_router)
 
 from backend.dashboard.router import router as widget_router
 app.include_router(widget_router)
+
+from backend.nectarlink.router import router as nectarlink_router, service as nectarlink_service
+app.include_router(nectarlink_router)
+from backend.nectarlink.gateway import router as nectarlink_gateway, session as nectarlink_session
+app.include_router(nectarlink_gateway)
 
 from backend.api.today import router as today_router
 app.include_router(today_router)
@@ -9768,6 +9775,15 @@ class AddListMemberBody(BaseModel):
     item_id: int | None = None
     link_id: int | None = None
     position: int = 0
+
+
+@app.get("/api/library/tags")
+def get_library_tags() -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    tags_count = LibraryService().tag_counts()
+    items = [{"name": tag, "count": count} for tag, count in tags_count.items()]
+    return {"tags": items, "total": len(items)}
 
 
 @app.get("/api/library/lists")

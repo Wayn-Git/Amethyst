@@ -946,7 +946,7 @@ function LibraryCardComponent({
               <AsciiSkeleton variant="scan" lines={2} widths={['90%', '65%']} />
             </div>
           </div>
-        ) : deduplicatedSummary ? (
+        ) : (!isNote && deduplicatedSummary) ? (
           <p className={`lib-card-summary ${!item.summary && item.notes ? 'lib-card-summary--notes' : ''}`}>
             {renderFormattedSummary(deduplicatedSummary)}
           </p>

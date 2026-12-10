@@ -16,7 +16,7 @@
     "package:desktop": "electron-builder --config apps/desktop/electron-builder.yml",
     "build:frontend": "npm run build --prefix apps/web",
     "build:backend": "python scripts/build_backend_binary.py",
-    "build:all": "npm run build:frontend && npm run build:backend"
+    "build:all": "npm run build:frontend && npm run build:backend && npm run build:nectarlink"
   },
   "dependencies": {
     "electron-updater": "^6.3.9"

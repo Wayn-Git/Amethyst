@@ -299,6 +299,11 @@ function spawnBackend(port = activePort) {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        ...nectarlinkEnvironment({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          projectRoot: path.join(__dirname, '..'),
+        }),
         PATH: envPath,
         AMETHYST_PORT: port.toString(),
         AMETHYST_HOST: '127.0.0.1',
