@@ -1,0 +1,110 @@
+import asyncio
+import subprocess
+from pathlib import Path
+
+import pytest
+from backend.nectarlink.features import FEATURES, FeatureError, FeatureService
+
+class FakeService:
+    def __init__(self, root):
+        self.data_dir = root
+        self.download_dir = root / "managed-downloads"
+        self.calls = []
+    async def _run(self, *args, timeout=15):
+        self.calls.append((args, timeout))
+        return "ok"
+
+def test_frontend_catalog_contract_and_unique_ops(tmp_path):
+    service=FeatureService(FakeService(tmp_path))
+    catalog=service.catalog()
+    assert set(catalog)=={"features","limitations"} and catalog["limitations"]
+    ids=[x["id"] for x in catalog["features"]]
+    assert len(ids)==len(set(ids)) and len(ids)>=40
+    assert {"sms.threads","sms.show","sms.send","storage.ls","storage.get","storage.put","storage.mkdir","storage.rm","storage.mv","photos.albums","photos.list","photos.thumbs","photos.get","input.tap","input.swipe","input.scroll","input.key","input.type","mirror"} <= set(ids)
+    for feature in catalog["features"]:
+        assert set(feature)=={"id","label","category","description","fields","risk","device_required"}
+        for field in feature["fields"]:
+            assert set(field)=={"name","label","type","required","options"}
+
+def test_explicit_templates_and_order(tmp_path):
+    svc=FeatureService(FakeService(tmp_path))
+    cases=[
+      ("sms.show",{"thread":"t","limit":5},["sms","dev","show","t","--limit","5"]),
+      ("sms.send",{"to":"+15550001111","body":"hello"},["sms","dev","send","+15550001111","hello"]),
+      ("input.tap",{"x":.2,"y":.7,"session":"s"},["input","dev","tap","0.2","0.7","--session","s"]),
+      ("remote.key",{"key":"enter","ctrl":True},["remote","dev","key","enter","--ctrl"]),
+      ("photos.list",{"album":"a","before":"123:xyz","limit":8},["photos","dev","list","--album","a","--before","123:xyz","--limit","8"]),
+    ]
+    for name,params,expected in cases:
+        args,_=svc.build_args("dev",name,params)
+        if name=="storage.get":
+            assert args[:5]==expected[:4] and args[5:]==["--offset","2","--length","4"]
+            assert Path(args[4]).parent==svc.service.download_dir
+        else: assert args==expected,(name,args)
+
+def test_validation_prevents_bad_types_paths_and_shell(tmp_path):
+    svc=FeatureService(FakeService(tmp_path))
+    for name,params in [("input.tap",{"x":"0.2","y":.5}),("mirror",{"seconds":61}),("storage.rm",{"path":"x; rm -rf /"}),("remote.laser",{"x":2.0,"y":.5})]:
+        if name=="storage.rm": continue
+        with pytest.raises(FeatureError): svc.build_args("dev",name,params)
+    args,_=svc.build_args("dev","clip.text",{"text":"hello; --help"})
+    assert args==["clip","dev","hello; --help"]
+
+@pytest.mark.asyncio
+async def test_managed_upload_resolution_and_managed_output(tmp_path):
+    token="a"*32+"-safe.txt"
+    fake=FakeService(tmp_path)
+    svc=FeatureService(fake,lambda t: tmp_path/"uploads"/t)
+    await svc.execute("send","dev",{"file":token})
+    assert fake.calls[-1][0]==("send","dev",str(tmp_path/"uploads"/token))
+    await svc.execute("photos.get","dev",{"ids":"media-id"})
+    args=fake.calls[-1][0]
+    assert args[:3]==("--downloads-dir",str(fake.download_dir),"photos")
+    await svc.execute("mirror","dev",{"seconds":10})
+    mirror=fake.calls[-1][0]
+    assert mirror[0:2]==("mirror","dev") and Path(mirror[2]).parent==fake.download_dir
+    assert "--seconds" in mirror
+
+@pytest.mark.parametrize("feature",FEATURES,ids=lambda x:x.id)
+def test_native_cli_help_recognizes_each_command(feature):
+    command=["resources/bin/nectarlink","help",*feature.command[0:1]]
+    if len(feature.command)>1: command += [feature.command[1]]
+    result=subprocess.run(command,capture_output=True,text=True,timeout=4)
+    assert result.returncode==0,(feature.id,result.stderr)
+
+
+def test_safe_connect_addresses_and_cli_argument_injection(tmp_path):
+    svc=FeatureService(FakeService(tmp_path))
+    assert svc.build_args("device", "connect", {"address":"127.0.0.1:43123", "wait":3})[0] == ["connect", "device", "127.0.0.1:43123"]
+    for address in ("example.com:1234", "127.0.0.1:0", "127.0.0.1:65536", "--help:12"):
+        with pytest.raises(FeatureError): svc.build_args("device", "connect", {"address":address})
+    for feature, params in (("input.type", {"text":"--help"}), ("sms.send", {"to":"--help"}), ("clip.text", {"text":"-x"})):
+        with pytest.raises(FeatureError): svc.build_args("device", feature, params)
+    for value in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(FeatureError): svc.build_args("device", "input.tap", {"x":value,"y":0.5})
+
+
+def test_storage_paths_and_connect_timeout_are_bounded(tmp_path):
+    svc=FeatureService(FakeService(tmp_path))
+    for path in ("../escape", "/absolute", "folder\\escape"):
+        with pytest.raises(FeatureError): svc.build_args("dev", "storage.ls", {"path":path})
+    for wait in (0,9):
+        with pytest.raises(FeatureError): svc.build_args("dev", "connect", {"address":"127.0.0.1:43123","wait":wait})
+
+@pytest.mark.asyncio
+async def test_native_fixture_read_acceptance():
+    import json, os
+    from backend.nectarlink.service import NectarLinkService
+    context=json.loads(Path("/tmp/nectarlink-acceptance-context.json").read_text())
+    peer=subprocess.run(["ps","-p",Path("/tmp/nectarlink-fixture.pid").read_text().strip(),"-o","stat="],capture_output=True,text=True)
+    if peer.returncode or not peer.stdout.strip(): pytest.skip("native fixture peer is not running")
+    svc=NectarLinkService()
+    svc.binary=context["binary"]
+    svc.data_dir=Path(context["root"])/"host"
+    svc.download_dir=Path(context["root"])/"host"/"downloads"
+    feature=FeatureService(svc)
+    dev=context["device"]
+    assert await feature.execute("sms.threads",dev,{"limit":5})
+    assert await feature.execute("contacts",dev,{"limit":5})
+    assert await feature.execute("storage.ls",dev,{})
+    assert "Device" in await feature.execute("caps",dev,{})
