@@ -1,0 +1,41 @@
+.phone-features {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  padding: 1.25rem;
+  border: 1px solid var(--border-subtle, var(--border, rgba(128, 128, 128, .28)));
+  border-radius: var(--radius-lg, 16px);
+  background: var(--surface-secondary, var(--surface, transparent));
+  color: var(--text-primary, inherit);
+}
+.phone-features h2, .phone-features h3, .phone-features p { margin-top: 0; }
+.phone-features__header, .phone-features__session { display: flex; align-items: center; justify-content: space-between; gap: .8rem; }
+.phone-features__header p, .phone-features__description, .phone-features__nearby p { color: var(--text-secondary, inherit); }
+.phone-features__layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+.phone-features__catalog, .phone-features__nearby { display: grid; gap: .65rem; min-width: 0; }
+.phone-features__catalog label, .phone-features__nearby label, .phone-features__field label { font-weight: 600; }
+.phone-features select, .phone-features input:not([type="checkbox"]):not([type="file"]), .phone-features textarea {
+  width: 100%; min-width: 0; box-sizing: border-box; padding: .65rem .75rem;
+  border: 1px solid var(--border-subtle, var(--border, rgba(128,128,128,.35)));
+  border-radius: var(--radius-md, 9px); background: var(--surface-primary, var(--surface, transparent));
+  color: inherit; font: inherit;
+}
+.phone-features input[type="file"] { max-width: 100%; }
+.phone-features__field { display: grid; gap: .4rem; }
+.phone-features__risk, .phone-features__alert, .phone-features__limitations, .phone-features__review, .phone-features__output, .phone-features__events {
+  padding: .85rem; border: 1px solid var(--border-subtle, var(--border, rgba(128,128,128,.28))); border-radius: var(--radius-md, 9px);
+}
+.phone-features__risk { width: fit-content; margin: 0; font-size: .85rem; }
+.phone-features__alert { color: var(--danger, #b42318); }
+.phone-features__limitations { background: var(--surface-primary, transparent); }
+.phone-features__limitations ul, .phone-features__events ol { margin-bottom: 0; padding-left: 1.4rem; }
+.phone-features__review { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.phone-features__review strong, .phone-features__review p { flex-basis: 100%; margin: 0; }
+.phone-features__output pre { max-height: 26rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.5 ui-monospace, monospace; }
+.phone-features__nearby { padding-top: 1rem; border-top: 1px solid var(--border-subtle, var(--border, rgba(128,128,128,.28))); }
+.phone-features__nearby h3 { margin-bottom: 0; }
+@media (max-width: 640px) {
+  .phone-features { padding: 1rem; }
+  .phone-features__header { align-items: flex-start; flex-direction: column; }
+  .phone-features__session { width: 100%; flex-wrap: wrap; }
+}
