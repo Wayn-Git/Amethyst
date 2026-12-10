@@ -5814,13 +5814,18 @@ function DangerRow({ label, note, confirmLabel, onConfirm }) {
    ========================================================================== */
 
 function About() {
-  const { toast, health, openSetupWizard, updateInfo, checkForUpdates, quitAndInstallUpdate } = useApp()
+  const { toast, health, openSetupWizard, updateInfo, checkForUpdates, updateNow, quitAndInstallUpdate } = useApp()
   const [copied, setCopied] = useState(false)
+  const currentVersion = updateInfo?.currentVersion || health?.version || null
+  const versionLabel = currentVersion || 'Development build'
+  const progress = Math.round(updateInfo?.percent || 0)
+  const updateStatus = updateInfo?.status || 'idle'
+  const updateBusy = updateStatus === 'checking' || updateStatus === 'downloading'
 
   const handleCopyBuild = () => {
     const details = {
       app: 'Amethyst',
-      version: '0.1.3-beta',
+      version: versionLabel,
       platform: typeof navigator !== 'undefined'
         ? `${navigator.userAgentData?.platform || navigator.platform || 'linux'} · ${navigator.userAgent.includes('x86_64') || navigator.userAgent.includes('x64') ? 'x64' : 'arm64'}`
         : 'linux · x64',
@@ -5861,7 +5866,7 @@ function About() {
           <BrandMark size={40} />
           <div>
             <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.01em' }}>
-              Amethyst 0.1.3-beta
+              Amethyst {versionLabel}
             </div>
             <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
               {platformStr}
@@ -5920,22 +5925,38 @@ function About() {
             </div>
             <div className="set-row-text">
               <span className="set-row-title">
-                {updateInfo?.downloaded
+                {updateStatus === 'downloaded'
                   ? `Update v${updateInfo.version || ''} ready to install`
-                  : updateInfo?.available
+                  : updateStatus === 'downloading'
+                  ? `Downloading update v${updateInfo.version || ''} · ${progress}%`
+                  : updateStatus === 'available'
                   ? `Update v${updateInfo.version || ''} available`
+                  : updateStatus === 'checking'
+                  ? 'Checking for updates…'
+                  : updateStatus === 'error'
+                  ? 'Update check failed'
+                  : updateStatus === 'dev-mode'
+                  ? 'Update checks run in packaged builds'
                   : 'Amethyst is up to date'}
               </span>
               <span className="set-row-desc">
-                {updateInfo?.downloaded
-                  ? 'Update downloaded in background. Restart Amethyst to complete installation.'
-                  : updateInfo?.available
-                  ? 'A new release is available. Click to download and install.'
-                  : `Version 0.1.3-beta · Built for Linux, macOS & Windows.`}
+                {updateStatus === 'downloaded'
+                  ? 'Downloaded and verified. Restart Amethyst to finish installation.'
+                  : updateStatus === 'downloading'
+                  ? 'Downloading in the background. Amethyst restarts automatically when ready.'
+                  : updateStatus === 'available'
+                  ? 'Starting the download now.'
+                  : updateStatus === 'checking'
+                  ? 'Contacting GitHub Releases for the latest build.'
+                  : updateStatus === 'error'
+                  ? updateInfo.error || 'The update server could not be reached.'
+                  : updateStatus === 'dev-mode'
+                  ? `Version ${versionLabel} · Update install runs in packaged desktop builds.`
+                  : `Version ${versionLabel} · Built for Linux, macOS & Windows.`}
               </span>
             </div>
           </div>
-          {updateInfo?.downloaded ? (
+          {updateStatus === 'downloaded' ? (
             <HouseButton
               type="button"
               className="set-btn-sm is-primary"
@@ -5945,7 +5966,17 @@ function About() {
               <Icon name="refresh" size={12} />
               <span>Restart & Install</span>
             </HouseButton>
-          ) : updateInfo?.available ? (
+          ) : updateStatus === 'downloading' ? (
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-primary"
+              disabled
+              style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Icon name="download" size={12} />
+              <span>{progress}%</span>
+            </HouseButton>
+          ) : updateStatus === 'available' && updateInfo.source === 'web' ? (
             <HouseButton
               type="button"
               className="set-btn-sm is-primary"
@@ -5953,18 +5984,28 @@ function About() {
               style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
               <Icon name="download" size={12} />
-              <span>{updateInfo.releaseUrl ? 'View Release' : 'Install Update'}</span>
+              <span>View Release</span>
+            </HouseButton>
+          ) : updateStatus === 'available' ? (
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-primary"
+              onClick={updateNow}
+              style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Icon name="download" size={12} />
+              <span>Install Update</span>
             </HouseButton>
           ) : (
             <HouseButton
               type="button"
               className="set-btn-sm is-primary"
-              onClick={() => checkForUpdates(true)}
-              disabled={updateInfo?.checking}
+              onClick={() => (updateStatus === 'error' ? updateNow() : checkForUpdates(true))}
+              disabled={updateBusy}
               style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
-              <Icon name="refresh" size={12} className={updateInfo?.checking ? 'spin' : ''} />
-              <span>{updateInfo?.checking ? 'Checking…' : 'Check for Updates'}</span>
+              <Icon name="refresh" size={12} className={updateBusy ? 'spin' : ''} />
+              <span>{updateBusy ? 'Checking…' : updateStatus === 'error' ? 'Retry Update' : 'Check for Updates'}</span>
             </HouseButton>
           )}
         </div>

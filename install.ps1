@@ -5,7 +5,8 @@ Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host "   Amethyst Windows Desktop Installer    " -ForegroundColor Cyan
 Write-Host "=========================================" -ForegroundColor Cyan
 
-$Repo = "wayn-wayn/amethyst"
+$Repo = "Wayn-Git/Amethyst"
+$ReleasesUrl = "https://github.com/$Repo/releases/latest"
 $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
 
 Write-Host "==> Checking latest release..." -ForegroundColor Yellow
@@ -21,7 +22,9 @@ try {
 }
 
 if (-not $DownloadUrl) {
-    $DownloadUrl = "https://github.com/$Repo/releases/latest/download/Amethyst-Setup-0.1.3-beta.exe"
+    Write-Host "Could not resolve the latest Windows installer." -ForegroundColor Red
+    Write-Host "Download it from $ReleasesUrl" -ForegroundColor Yellow
+    exit 1
 }
 
 $TempExe = Join-Path $env:TEMP "Amethyst-Setup.exe"

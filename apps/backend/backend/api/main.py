@@ -77,6 +77,22 @@ from backend.workers import batch as worker_batch
 # visits drive their machine through this API.
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173", "capacitor://localhost", "https://localhost", "http://localhost"]
 
+
+def _runtime_version() -> str:
+    """Report the packaged version, not a literal that goes stale every release."""
+    from importlib import metadata
+
+    packaged = os.environ.get("AMETHYST_VERSION", "").strip()
+    if packaged:
+        return packaged
+    try:
+        return metadata.version("amethyst")
+    except metadata.PackageNotFoundError:
+        return "0.1.7-beta"
+
+
+APP_VERSION = _runtime_version()
+
 log = logging.getLogger(__name__)
 
 # Suppress noisy external HTTP transport loggers and telemetry
@@ -1801,6 +1817,7 @@ async def health() -> dict[str, Any]:
     broken = {k: v for k, v in connector_errors.items() if k not in waiting}
     return {
         "status": "degraded" if broken else "ok",
+        "version": APP_VERSION,
         # Kept separate so an interface can say "sign in to Vercel" rather than
         # colouring it the same red as a server that will not start.
         "connectors_awaiting_sign_in": sorted(waiting),
@@ -8336,7 +8353,7 @@ def get_config_toml() -> dict[str, Any]:
 # Active workspace and runtime policy settings
 
 [workspace]
-version = "0.1.3-beta"
+version = "{APP_VERSION}"
 dependencies = true
 sandbox = "workspace_only"
 

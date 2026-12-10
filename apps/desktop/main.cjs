@@ -34,6 +34,97 @@ let isQuitting = false;
 let pingInterval = null;
 let trayEnabled = true;
 
+let latestUpdateInfo = null;
+let updateDownload = null;
+let pendingAutoInstall = false;
+let updateState = {
+  status: 'idle',
+  currentVersion: app.getVersion(),
+  version: null,
+  percent: 0,
+  error: null,
+};
+
+function updateSnapshot() {
+  return { ...updateState };
+}
+
+function publishUpdate(patch) {
+  updateState = { ...updateState, ...patch };
+  const snapshot = updateSnapshot();
+  for (const window of [mainWindow, spotlightWindow]) {
+    if (window && !window.isDestroyed()) {
+      window.webContents.send('desktop:update-status', snapshot);
+    }
+  }
+  return snapshot;
+}
+
+function startUpdateDownload() {
+  if (!autoUpdater) {
+    return Promise.reject(new Error('Automatic updates are unavailable in this build'));
+  }
+  if (updateDownload) return updateDownload;
+  publishUpdate({ status: 'downloading', percent: 0, error: null });
+  updateDownload = autoUpdater.downloadUpdate()
+    .catch((err) => {
+      publishUpdate({ status: 'error', error: err?.message || String(err) });
+      pendingAutoInstall = false;
+      throw err;
+    })
+    .finally(() => {
+      updateDownload = null;
+    });
+  return updateDownload;
+}
+
+async function checkDesktopUpdates() {
+  if (!app.isPackaged || !autoUpdater) {
+    return publishUpdate({ status: 'dev-mode', error: null });
+  }
+  publishUpdate({ status: 'checking', error: null });
+  try {
+    const result = await autoUpdater.checkForUpdates();
+    const info = result?.updateInfo;
+    if (result?.isUpdateAvailable && info?.version) {
+      latestUpdateInfo = info;
+      if (!['downloading', 'downloaded'].includes(updateState.status)) {
+        publishUpdate({
+          status: 'available',
+          version: info.version,
+          percent: 0,
+          error: null,
+        });
+      }
+      if (updateState.status !== 'downloaded') {
+        startUpdateDownload().catch(() => {});
+      }
+    } else if (updateState.status !== 'downloaded') {
+      latestUpdateInfo = null;
+      publishUpdate({ status: 'current', version: null, percent: 0, error: null });
+    }
+    return updateSnapshot();
+  } catch (err) {
+    return publishUpdate({
+      status: 'error',
+      error: err?.message || String(err),
+    });
+  }
+}
+
+function installDownloadedUpdate() {
+  if (!autoUpdater) return;
+  isQuitting = true;
+  killBackendProcess();
+  setImmediate(() => {
+    try {
+      autoUpdater.quitAndInstall(false, true);
+    } catch (err) {
+      console.warn('[AutoUpdater] Could not install update:', err.message);
+    }
+  });
+}
+
 function getLogsDir() {
   const userData = app.getPath('userData');
   const logsDir = path.join(userData, 'logs');
@@ -214,6 +305,7 @@ function spawnBackend(port = activePort) {
         AMETHYST_BIND_PORT: port.toString(),
         AMETHYST_BIND_HOST: '127.0.0.1',
         AMETHYST_DESKTOP: '1',
+        AMETHYST_VERSION: app.getVersion(),
       },
     });
 
@@ -496,7 +588,7 @@ function initTray() {
       {
         label: 'Check for Updates',
         click: () => {
-          autoUpdater.checkForUpdatesAndNotify();
+          checkDesktopUpdates().catch(() => {});
         },
       },
       { type: 'separator' },
@@ -526,63 +618,106 @@ function initTray() {
 }
 
 function setupAutoUpdater() {
-  if (app.isPackaged && autoUpdater) {
-    autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
-
-    autoUpdater.on('update-available', (info) => {
-      console.log('[AutoUpdater] Update available:', info.version);
-      mainWindow?.webContents.send('desktop:update-available', info);
-
-      if (Notification.isSupported()) {
-        try {
-          const notif = new Notification({
-            title: 'Amethyst Update Downloading',
-            body: `Version ${info.version} is downloading in the background.`,
-            silent: false,
-          });
-          notif.show();
-        } catch (e) {
-          console.warn('[AutoUpdater] Failed to show update-available notification:', e.message);
-        }
-      }
-    });
-
-    autoUpdater.on('update-downloaded', (info) => {
-      console.log('[AutoUpdater] Update downloaded:', info.version);
-      mainWindow?.webContents.send('desktop:update-downloaded', info);
-
-      if (Notification.isSupported()) {
-        try {
-          const notif = new Notification({
-            title: 'Amethyst Update Ready',
-            body: `Version ${info.version} is ready to install. Click to restart.`,
-            silent: false,
-          });
-          notif.on('click', () => {
-            autoUpdater.quitAndInstall();
-          });
-          notif.show();
-        } catch (e) {
-          console.warn('[AutoUpdater] Failed to show update-downloaded notification:', e.message);
-        }
-      }
-    });
-
-    autoUpdater.on('error', (err) => {
-      console.warn('[AutoUpdater] Update error:', err == null ? 'unknown' : (err.stack || err).toString());
-    });
-
-    // Initial check after boot
-    setTimeout(() => {
-      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-    }, 5000);
-
-    // Periodic check every 2 hours
-    setInterval(() => {
-      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-    }, 2 * 60 * 60 * 1000);
+  if (!app.isPackaged || !autoUpdater) {
+    publishUpdate({ status: 'dev-mode', error: null });
+    return;
   }
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    publishUpdate({ status: 'checking', error: null });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    console.log('[AutoUpdater] Update available:', info.version);
+    latestUpdateInfo = info;
+    publishUpdate({
+      status: 'available',
+      version: info.version,
+      percent: 0,
+      error: null,
+    });
+
+    if (Notification.isSupported()) {
+      try {
+        const notif = new Notification({
+          title: 'Amethyst Update Downloading',
+          body: `Version ${info.version} is downloading in the background.`,
+          silent: false,
+        });
+        notif.show();
+      } catch (e) {
+        console.warn('[AutoUpdater] Failed to show update-available notification:', e.message);
+      }
+    }
+
+    startUpdateDownload().catch(() => {});
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    const percent = Math.max(0, Math.min(100, Math.round(progress?.percent || 0)));
+    publishUpdate({ status: 'downloading', percent, error: null });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    console.log('[AutoUpdater] Update downloaded:', info.version);
+    latestUpdateInfo = info;
+    publishUpdate({
+      status: 'downloaded',
+      version: info.version,
+      percent: 100,
+      error: null,
+    });
+
+    if (Notification.isSupported()) {
+      try {
+        const notif = new Notification({
+          title: 'Amethyst Update Ready',
+          body: `Version ${info.version} is ready to install. Click to restart.`,
+          silent: false,
+        });
+        notif.on('click', installDownloadedUpdate);
+        notif.show();
+      } catch (e) {
+        console.warn('[AutoUpdater] Failed to show update-downloaded notification:', e.message);
+      }
+    }
+
+    if (pendingAutoInstall) {
+      pendingAutoInstall = false;
+      setTimeout(installDownloadedUpdate, 800);
+    }
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    publishUpdate({
+      status: 'current',
+      version: null,
+      percent: 0,
+      error: null,
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    const message = err == null ? 'Unknown update error' : (err.message || String(err));
+    console.warn('[AutoUpdater] Update error:', err == null ? 'unknown' : (err.stack || err).toString());
+    if (updateState.status !== 'downloaded') {
+      publishUpdate({ status: 'error', error: message });
+    }
+  });
+
+  // Initial check after boot
+  setTimeout(() => {
+    checkDesktopUpdates().catch(() => {});
+  }, 5000);
+
+  // Periodic check every 2 hours
+  setInterval(() => {
+    checkDesktopUpdates().catch(() => {});
+  }, 2 * 60 * 60 * 1000);
 }
 
 async function bootSupervisor() {
@@ -638,16 +773,36 @@ async function bootSupervisor() {
 
 // IPC Handlers
 ipcMain.handle('desktop:get-version', () => app.getVersion());
-ipcMain.handle('desktop:check-updates', async () => {
-  if (app.isPackaged && autoUpdater) {
-    return await autoUpdater.checkForUpdates();
+ipcMain.handle('desktop:get-update-state', () => updateSnapshot());
+ipcMain.handle('desktop:check-updates', () => checkDesktopUpdates());
+ipcMain.handle('desktop:download-update', async () => {
+  if (!latestUpdateInfo && app.isPackaged) {
+    await checkDesktopUpdates();
   }
-  return { status: 'dev-mode' };
+  if (latestUpdateInfo && updateState.status !== 'downloaded') {
+    await startUpdateDownload().catch(() => {});
+  }
+  return updateSnapshot();
+});
+ipcMain.handle('desktop:update-now', async () => {
+  if (!app.isPackaged || !autoUpdater) return updateSnapshot();
+  if (updateState.status === 'downloaded') {
+    installDownloadedUpdate();
+    return updateSnapshot();
+  }
+  pendingAutoInstall = true;
+  await checkDesktopUpdates();
+  if (!latestUpdateInfo || ['current', 'error', 'dev-mode'].includes(updateState.status)) {
+    pendingAutoInstall = false;
+  }
+  return updateSnapshot();
 });
 ipcMain.handle('desktop:quit-and-install', () => {
-  if (autoUpdater) {
-    autoUpdater.quitAndInstall();
+  if (updateState.status !== 'downloaded') {
+    return { ok: false, status: updateState.status };
   }
+  installDownloadedUpdate();
+  return { ok: true };
 });
 ipcMain.handle('desktop:quit', () => {
   isQuitting = true;

@@ -15,7 +15,7 @@ import { DynamicIslandStatus } from '../components/ui/apple/DynamicIslandStatus.
 import { captures, saveCapture, flushCaptures } from './captures.js'
 import { putRecord, records, getLocalOwner } from './storage.js'
 import { syncCollections, getStoredCollections } from './collectionsSync.js'
-import { newerUpdate } from './updates.js'
+import { GITHUB_APK_URL, githubLatestUpdate, newerUpdate } from './updates.js'
 import MobileToday from './views/MobileToday.jsx'
 import AddWidgetsModal from './views/AddWidgetsModal.jsx'
 import MobileTasks from './views/MobileTasks.jsx'
@@ -217,9 +217,16 @@ export default function Companion({ onUnpair }) {
     try {
       const installed = await App.getInfo().catch(() => null)
       if (!installed?.build) return null
-      const latest = await request('/mobile/update').catch(() => null)
+      let latest = null
+      let source = 'github'
+      try {
+        latest = await githubLatestUpdate()
+      } catch {
+        source = 'desktop'
+        latest = await request('/mobile/update').catch(() => null)
+      }
       if (latest && newerUpdate(latest, installed.build)) {
-        setAvailableUpdate(latest)
+        setAvailableUpdate({ ...latest, source })
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           try {
             new Notification('Amethyst Update Available', {
@@ -266,8 +273,10 @@ export default function Companion({ onUnpair }) {
     setUpdateStatus('Downloading & verifying update…')
     try {
       const result = await AppUpdates.install({
-        url: `${getBase()}/mobile/update/apk`,
-        token: identity()?.token,
+        url: availableUpdate.source === 'github'
+          ? (availableUpdate.apk_url || GITHUB_APK_URL)
+          : `${getBase()}/mobile/update/apk`,
+        token: availableUpdate.source === 'github' ? '' : identity()?.token,
         sha256: availableUpdate.sha256,
       })
       if (result.permissionRequired) {
@@ -720,7 +729,9 @@ export default function Companion({ onUnpair }) {
             <div className="companion-update-info">
               <div className="companion-update-title">Update Ready · v{availableUpdate.version}</div>
               <div className="companion-update-desc">
-                {updateStatus || 'New update available from your desktop'}
+                {updateStatus || (availableUpdate.source === 'github'
+                  ? 'New update available from GitHub Releases'
+                  : 'New update available from your desktop')}
               </div>
             </div>
             <button

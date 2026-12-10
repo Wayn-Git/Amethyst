@@ -15,6 +15,67 @@ function pathToId(pathname) {
   return byId(hit) ? hit : 'chat'
 }
 
+function parseVersion(value) {
+  const clean = String(value || '').trim().replace(/^v/, '')
+  const [core, ...rest] = clean.split('-')
+  const parts = core.split('.').map(Number)
+  if (parts.length !== 3 || parts.some((part) => !Number.isInteger(part))) return null
+  return { parts, prerelease: rest.length ? rest.join('-').split('.') : [] }
+}
+
+// Compare two semver strings, including prerelease identifiers. Returns -1, 0,
+// or 1. A stable release outranks its own prereleases.
+function compareVersions(left, right) {
+  const a = parseVersion(left)
+  const b = parseVersion(right)
+  if (!a || !b) return 0
+  for (let index = 0; index < 3; index += 1) {
+    if (a.parts[index] !== b.parts[index]) return a.parts[index] > b.parts[index] ? 1 : -1
+  }
+  if (!a.prerelease.length && !b.prerelease.length) return 0
+  if (!a.prerelease.length) return 1
+  if (!b.prerelease.length) return -1
+  const length = Math.max(a.prerelease.length, b.prerelease.length)
+  for (let index = 0; index < length; index += 1) {
+    const one = a.prerelease[index]
+    const two = b.prerelease[index]
+    if (one === undefined) return -1
+    if (two === undefined) return 1
+    const oneNumber = /^\d+$/.test(one)
+    const twoNumber = /^\d+$/.test(two)
+    if (oneNumber && twoNumber) {
+      const difference = Number(one) - Number(two)
+      if (difference !== 0) return difference > 0 ? 1 : -1
+    } else if (oneNumber !== twoNumber) {
+      return oneNumber ? -1 : 1
+    } else if (one !== two) {
+      return one > two ? 1 : -1
+    }
+  }
+  return 0
+}
+
+function isNewerVersion(candidate, current) {
+  return compareVersions(candidate, current) > 0
+}
+
+function mergeUpdateState(previous, state) {
+  const status = state?.status || previous?.status || 'idle'
+  return {
+    ...previous,
+    ...state,
+    status,
+    currentVersion: state?.currentVersion || previous?.currentVersion || null,
+    version: state?.version ?? null,
+    percent: Number.isFinite(state?.percent) ? state.percent : 0,
+    checking: status === 'checking',
+    available: ['available', 'downloading', 'downloaded'].includes(status),
+    downloading: status === 'downloading',
+    downloaded: status === 'downloaded',
+    error: state?.error || null,
+  }
+}
+
 /* One store for everything that is not the transcript.
 
    The transcript stays inside Chat because it changes on every streamed token
@@ -1236,87 +1297,110 @@ export function AppProvider({ children }) {
   }, [ready, refreshHealth, refreshCaps])
 
   const [updateInfo, setUpdateInfo] = useState({
+    status: 'idle',
     checking: false,
     available: false,
+    downloading: false,
     downloaded: false,
+    percent: 0,
     version: null,
+    currentVersion: null,
     releaseUrl: null,
     error: null,
+    source: null,
   })
 
-  // Listen for Electron autoUpdater notifications if running in desktop shell
+  // Listen for the Electron updater state machine. The generic status event
+  // carries download percentages; the old available/downloaded events remain in
+  // preload for older bundled shells.
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.amethystDesktop) {
-      const unsubAvail = window.amethystDesktop.onUpdateAvailable?.((info) => {
-        setUpdateInfo((prev) => ({
-          ...prev,
-          available: true,
-          version: info?.version || null,
-        }))
-        toast(`Amethyst update ${info?.version ? `v${info.version}` : ''} is downloading...`, 'ok')
-      })
-      const unsubDown = window.amethystDesktop.onUpdateDownloaded?.((info) => {
-        setUpdateInfo((prev) => ({
-          ...prev,
-          available: true,
-          downloaded: true,
-          version: info?.version || null,
-        }))
-        toast(`Amethyst update ${info?.version ? `v${info.version}` : ''} is ready to install!`, 'ok')
-      })
-      return () => {
-        unsubAvail?.()
-        unsubDown?.()
+    if (typeof window === 'undefined' || !window.amethystDesktop) return undefined
+    const desktop = window.amethystDesktop
+    let disposed = false
+    const apply = (state) => {
+      if (disposed || !state) return
+      setUpdateInfo((prev) => mergeUpdateState(prev, { ...state, source: 'desktop' }))
+      if (state.status === 'downloaded') {
+        toast(`Amethyst update ${state.version ? `v${state.version}` : ''} is ready to install!`, 'ok')
       }
+    }
+    const unsubscribe = desktop.onUpdateStatus?.(apply)
+    desktop.getUpdateState?.().then(apply).catch(() => {})
+    return () => {
+      disposed = true
+      unsubscribe?.()
     }
   }, [toast])
 
   const checkForUpdates = useCallback(async (manual = false) => {
-    setUpdateInfo((prev) => ({ ...prev, checking: true, error: null }))
+    setUpdateInfo((prev) => ({ ...prev, checking: true, status: 'checking', error: null }))
     try {
       if (typeof window !== 'undefined' && window.amethystDesktop?.checkForUpdates) {
-        const res = await window.amethystDesktop.checkForUpdates()
-        if (res?.updateInfo?.version) {
-          setUpdateInfo((prev) => ({
-            ...prev,
-            available: true,
-            version: res.updateInfo.version,
-            checking: false,
-          }))
-          if (manual) toast(`Update found: v${res.updateInfo.version}`, 'ok')
-          return
+        const state = await window.amethystDesktop.checkForUpdates()
+        setUpdateInfo((prev) => mergeUpdateState(prev, { ...state, source: 'desktop' }))
+        if (manual) {
+          if (['current', 'idle'].includes(state?.status)) {
+            toast('You are using the latest version of Amethyst.', 'ok')
+          } else if (state?.status === 'dev-mode') {
+            toast('Update checks run in packaged desktop builds.', 'amber')
+          } else if (state?.status === 'error') {
+            toast(`Could not check for updates: ${state.error}`, 'amber')
+          } else if (state?.version) {
+            toast(`Update found: v${state.version}`, 'ok')
+          }
         }
+        return
       }
 
-      // Web/fallback: check GitHub releases
-      const res = await fetch('https://api.github.com/repos/wayn-wayn/amethyst/releases/latest', {
+      // Web/fallback: check GitHub releases. The runtime version comes from
+      // /api/health, so this branch never compares against a literal.
+      const currentVersion = health?.version
+      const response = await fetch('https://api.github.com/repos/Wayn-Git/Amethyst/releases/latest', {
         headers: { Accept: 'application/vnd.github.v3+json' },
       }).catch(() => null)
 
-      if (res && res.ok) {
-        const data = await res.json()
+      if (response && response.ok) {
+        const data = await response.json()
         const latestTag = data.tag_name ? data.tag_name.replace(/^v/, '') : null
-        const currentVersion = '0.1.3-beta'
-        if (latestTag && latestTag !== currentVersion) {
-          setUpdateInfo((prev) => ({
-            ...prev,
-            available: true,
+        if (latestTag && currentVersion && isNewerVersion(latestTag, currentVersion)) {
+          setUpdateInfo((prev) => mergeUpdateState(prev, {
+            status: 'available',
             version: latestTag,
+            currentVersion,
             releaseUrl: data.html_url,
-            checking: false,
+            source: 'web',
           }))
           if (manual) toast(`Update available: v${latestTag}`, 'ok')
           return
         }
       }
 
-      setUpdateInfo((prev) => ({ ...prev, checking: false, available: false }))
+      setUpdateInfo((prev) => mergeUpdateState(prev, {
+        status: 'current',
+        currentVersion: currentVersion || prev.currentVersion,
+        source: 'web',
+      }))
       if (manual) toast('You are using the latest version of Amethyst.', 'ok')
     } catch (err) {
-      setUpdateInfo((prev) => ({ ...prev, checking: false, error: err.message }))
+      setUpdateInfo((prev) => mergeUpdateState(prev, { status: 'error', error: err.message }))
       if (manual) toast(`Could not check for updates: ${err.message}`, 'amber')
     }
-  }, [toast])
+  }, [toast, health?.version])
+
+  const updateNow = useCallback(async () => {
+    if (typeof window !== 'undefined' && window.amethystDesktop?.updateNow) {
+      setUpdateInfo((prev) => ({ ...prev, checking: true, status: 'checking', error: null }))
+      try {
+        const state = await window.amethystDesktop.updateNow()
+        setUpdateInfo((prev) => mergeUpdateState(prev, { ...state, source: 'desktop' }))
+      } catch (err) {
+        setUpdateInfo((prev) => mergeUpdateState(prev, { status: 'error', error: err.message }))
+        toast(`Could not install the update: ${err.message}`, 'amber')
+      }
+      return
+    }
+    await checkForUpdates(true)
+  }, [checkForUpdates, toast])
 
   const quitAndInstallUpdate = useCallback(() => {
     if (typeof window !== 'undefined' && window.amethystDesktop?.quitAndInstall) {
@@ -1399,7 +1483,7 @@ export function AppProvider({ children }) {
     terminalOpen, setTerminalOpen, toggleTerminal,
     terminalHeight, setTerminalHeight,
     terminalMinimized, setTerminalMinimized,
-    updateInfo, checkForUpdates, quitAndInstallUpdate,
+    updateInfo, checkForUpdates, updateNow, quitAndInstallUpdate,
     chat: chatRef.current,
     registerChat: (actions) => Object.assign(chatRef.current, actions),
   }), [
@@ -1447,7 +1531,7 @@ export function AppProvider({ children }) {
     userProfile, refreshUserProfile, updateUserProfile,
     renaming, renameConversation, deleteConversation, deleteAllConversations,
     terminalOpen, toggleTerminal, terminalHeight, terminalMinimized,
-    updateInfo, checkForUpdates, quitAndInstallUpdate,
+    updateInfo, checkForUpdates, updateNow, quitAndInstallUpdate,
   ])
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>

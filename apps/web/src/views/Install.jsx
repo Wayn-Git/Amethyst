@@ -60,13 +60,13 @@ export default function Install() {
   const [copiedLinux, setCopiedLinux] = useState(false);
   const [releaseTag, setReleaseTag] = useState('v0.1.0');
   const [downloadUrls, setDownloadUrls] = useState({
-    mac: 'https://github.com/wayn-wayn/amethyst/releases',
-    windows: 'https://github.com/wayn-wayn/amethyst/releases',
-    linux: 'https://github.com/wayn-wayn/amethyst/releases',
+    mac: 'https://github.com/Wayn-Git/Amethyst/releases',
+    windows: 'https://github.com/Wayn-Git/Amethyst/releases',
+    linux: 'https://github.com/Wayn-Git/Amethyst/releases',
   });
 
   useEffect(() => {
-    fetch('https://api.github.com/repos/wayn-wayn/amethyst/releases/latest')
+    fetch('https://api.github.com/repos/Wayn-Git/Amethyst/releases/latest')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data) return;
@@ -137,7 +137,7 @@ export default function Install() {
             </div>
             <div
               className="install-code-box"
-              onClick={() => copyToClipboard('irm https://raw.githubusercontent.com/wayn-wayn/amethyst/master/install.ps1 | iex', setCopiedWin)}
+              onClick={() => copyToClipboard('irm https://raw.githubusercontent.com/Wayn-Git/Amethyst/main/install.ps1 | iex', setCopiedWin)}
               title="Click to copy PowerShell command"
             >
               <span className="install-code-text">irm https://raw.github.../install.ps1 | iex</span>
@@ -162,7 +162,7 @@ export default function Install() {
             </div>
             <div
               className="install-code-box"
-              onClick={() => copyToClipboard('curl -fsSL https://raw.githubusercontent.com/wayn-wayn/amethyst/master/install.sh | bash', setCopiedLinux)}
+              onClick={() => copyToClipboard('curl -fsSL https://raw.githubusercontent.com/Wayn-Git/Amethyst/main/install.sh | bash', setCopiedLinux)}
               title="Click to copy curl command"
             >
               <span className="install-code-text">curl -fsSL https://raw.github.../install.sh | bash</span>

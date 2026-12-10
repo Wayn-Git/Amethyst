@@ -727,7 +727,7 @@ CATALOGUE: list[CatalogueEntry] = [
         command="node",
         args=["/home/wayne/.gemini/antigravity/servers/vengeanceui/packages/mcp/dist/index.js"],
         requires="Node.js",
-        homepage="https://github.com/wayn-wayn/amethyst",
+        homepage="https://github.com/Wayn-Git/Amethyst",
     ),
     # ------------------------------------------------------------- obsidianui
     CatalogueEntry(

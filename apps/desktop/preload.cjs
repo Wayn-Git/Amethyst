@@ -4,8 +4,16 @@ contextBridge.exposeInMainWorld('amethystDesktop', {
   version: () => ipcRenderer.invoke('desktop:get-version'),
   platform: process.platform,
   checkForUpdates: () => ipcRenderer.invoke('desktop:check-updates'),
+  getUpdateState: () => ipcRenderer.invoke('desktop:get-update-state'),
+  downloadUpdate: () => ipcRenderer.invoke('desktop:download-update'),
+  updateNow: () => ipcRenderer.invoke('desktop:update-now'),
   quitAndInstall: () => ipcRenderer.invoke('desktop:quit-and-install'),
   quit: () => ipcRenderer.invoke('desktop:quit'),
+  onUpdateStatus: (callback) => {
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('desktop:update-status', handler);
+    return () => ipcRenderer.removeListener('desktop:update-status', handler);
+  },
   onUpdateAvailable: (callback) => {
     const handler = (_event, info) => callback(info);
     ipcRenderer.on('desktop:update-available', handler);

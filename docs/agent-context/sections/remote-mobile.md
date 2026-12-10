@@ -3,7 +3,7 @@
 The phone companion and remote-control surfaces: `/pair`, `/remote`, the
 Capacitor app, and the `/api/remote/*` backend.
 
-**Verified 2026-11-09 · commit `f6303e8d` · remote library permissions and credential sync.**
+**Verified 2026-12-10 · commit `915f2e12` · GitHub-first Android updates.**
 
 ## Entry points
 
@@ -146,9 +146,33 @@ storage, and queues captures when offline.
 - `frontend/src/mobile/captures.js` — durable capture queue.
 - `frontend/src/mobile/storage.js` — snapshot and record storage.
 - `frontend/src/mobile/native.js` — native bridges.
-- `frontend/src/mobile/updates.js` — Android APK update flow.
+- `apps/web/src/mobile/updates.js` — Android update metadata resolver and validation.
 - `POST /api/mobile/captures` — 202, durable job, re-checks library permission.
-- `GET /api/mobile/update` and `/apk` — update metadata and download.
+- `GET /api/mobile/update` and `/apk` — paired-desktop fallback metadata and download.
+
+### Android updates
+
+The phone checks GitHub Releases first:
+
+```text
+https://github.com/Wayn-Git/Amethyst/releases/latest/download/latest-android.json
+```
+
+`githubLatestUpdate()` fetches through `CapacitorHttp` with a 15-second timeout
+and validates schema, `version_code`, SHA-256, size (150 MB cap), and the APK
+URL against `/Wayn-Git/Amethyst/releases/`. If that fails, it falls back to the
+paired desktop's `/api/mobile/update`.
+
+`AppUpdatesPlugin.java` downloads the APK inside the app, follows redirects only
+for the canonical GitHub asset hosts, keeps the bearer token on the paired path,
+hashes the file, then verifies package name, a newer `versionCode`, and the
+signing certificate before opening Android's installer. Android always shows its
+own confirmation dialog for a sideloaded APK; that step cannot be removed.
+
+Every `main` release must carry the stable names `Amethyst-Companion.apk` and
+`latest-android.json`. Release signing needs the four Android secrets listed in
+[systems/desktop.md](../systems/desktop.md). Installs signed with a different
+key need one clean reinstall.
 
 In `Companion.jsx`, `refresh()` decouples direct LAN capabilities probing from sync polling: an unreachable host LAN does not block replica synchronization through the Cloudflare Worker relay.
 
@@ -192,7 +216,7 @@ allowlists. The short version:
 | Change the phone frame | `RemoteOnly.jsx`, `Companion.jsx` |
 | Change capture queue | `mobile/captures.js`, `backend/remote/captures.py` |
 | Change mobile build | `capacitor.config.json`, `package.json` scripts |
-| Change updates | `mobile/updates.js`, `backend/remote/updates.py` |
+| Change updates | `apps/web/src/mobile/updates.js`, `apps/web/android/.../AppUpdatesPlugin.java`, `backend/remote/updates.py` |
 
 Rules:
 
@@ -211,6 +235,11 @@ Rules:
   but the UI must not offer a dead button.
 - The mobile app is a Capacitor wrapper around the web bundle. A web change can
   break native startup; run the mobile tests.
+- Android still requires the OS install confirmation for sideloaded APKs. The app
+  can download and verify, but it cannot install silently without device-owner
+  provisioning.
+- A signing-key change makes existing installs reject the new APK; they need one
+  manual reinstall before in-app updates resume.
 - `frontend/src/views/Remote.jsx` and `RemoteOnly.jsx` serve different frames.
   Check which one a change targets.
 
@@ -222,4 +251,4 @@ Rules:
 - [FRONTEND.md](../FRONTEND.md)
 - [sections/settings.md](settings.md)
 
-_Last verified: 2026-11-06 · commit `9606fbbf` · phone connectivity improvements._
+_Last verified: 2026-12-10 · commit `915f2e12` · GitHub-first Android updates._

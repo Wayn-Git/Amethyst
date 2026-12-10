@@ -1,25 +1,68 @@
-name: Desktop Release
+name: Release
 
 'on':
   push:
     branches:
-      - master
-    tags:
-      - 'v*'
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: amethyst-release-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
 jobs:
-  release:
-    name: Build & Release Desktop (${{ matrix.os }})
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      version_code: ${{ steps.version.outputs.version_code }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Derive version
+        id: version
+        run: |
+          python scripts/release_version.py \
+            --run-number "${GITHUB_RUN_NUMBER}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT:-1}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+      - name: Create draft release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "Amethyst $VERSION" \
+            --notes "Automated build from main.
+
+          - Desktop installers and electron-updater manifests
+          - Signed Android companion APK
+          - latest-android.json metadata for in-app phone updates"
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    needs: prepare
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
-
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -29,10 +72,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install Linux build dependencies
@@ -41,7 +84,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libarchive-tools desktop-file-utils
 
-      - name: Install Python dependencies & PyInstaller
+      - name: Install Python dependencies and PyInstaller
         run: |
           python -m pip install --upgrade pip
           pip install pyinstaller
@@ -50,18 +93,166 @@ jobs:
       - name: Install Node dependencies
         run: |
           npm install
-          npm install --prefix frontend
+          npm install --prefix apps/web
 
       - name: Build frontend bundle
         run: |
-          npm run build --prefix frontend
+          npm run build --prefix apps/web
 
       - name: Compile standalone backend binary
         run: |
           python scripts/build_backend_binary.py
 
-      - name: Build and Publish Electron Distributable
+      - name: Prepare platform signing
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAC_CSC_LINK: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MAC_CSC_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID_VALUE: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD_VALUE: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_VALUE: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WIN_CSC_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          npx electron-builder --publish always
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            if [ -n "$MAC_CSC_LINK" ] && [ -n "$MAC_CSC_PASSWORD" ]; then
+              echo "CSC_LINK=$MAC_CSC_LINK" >> "$GITHUB_ENV"
+              echo "CSC_KEY_PASSWORD=$MAC_CSC_PASSWORD" >> "$GITHUB_ENV"
+            else
+              echo "::warning::macOS signing certificate is not configured; this build cannot self-update through Squirrel."
+            fi
+            if [ -n "$APPLE_ID_VALUE" ] && [ -n "$APPLE_PASSWORD_VALUE" ] && [ -n "$APPLE_TEAM_VALUE" ]; then
+              echo "APPLE_ID=$APPLE_ID_VALUE" >> "$GITHUB_ENV"
+              echo "APPLE_APP_SPECIFIC_PASSWORD=$APPLE_PASSWORD_VALUE" >> "$GITHUB_ENV"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_VALUE" >> "$GITHUB_ENV"
+            fi
+          elif [ "$RUNNER_OS" = "Windows" ] && [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_PASSWORD" ]; then
+            echo "CSC_LINK=$WIN_CSC_LINK" >> "$GITHUB_ENV"
+            echo "CSC_KEY_PASSWORD=$WIN_CSC_PASSWORD" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Electron distributable
+        shell: bash
+        run: |
+          npx electron-builder \
+            --config apps/desktop/electron-builder.yml \
+            --publish never \
+            --config.extraMetadata.version="$VERSION"
+
+      - name: Upload desktop assets to draft release
+        shell: bash
+        run: |
+          find dist-desktop -maxdepth 1 -type f -print0 \
+            | xargs -0 gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber
+
+  android:
+    name: Android companion
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Node dependencies
+        run: |
+          npm install
+          npm install --prefix apps/web
+
+      - name: Build web bundle and sync Capacitor
+        run: |
+          npm run build --prefix apps/web
+          cd apps/web
+          npx cap sync android
+
+      - name: Require the Android release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Android signing secrets are missing. Add all four before publishing."
+            echo "::error::Required: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/amethyst-release.keystore"
+          echo "AMETHYST_ANDROID_KEYSTORE=$RUNNER_TEMP/amethyst-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Assemble signed release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x apps/web/android/gradlew
+          cd apps/web/android
+          ./gradlew --no-daemon assembleRelease \
+            -PamethystVersionCode="$VERSION_CODE" \
+            -PamethystVersionName="$VERSION" \
+            -PamethystKeystore="$AMETHYST_ANDROID_KEYSTORE" \
+            -PamethystKeystorePassword="$ANDROID_KEYSTORE_PASSWORD" \
+            -PamethystKeyAlias="$ANDROID_KEY_ALIAS" \
+            -PamethystKeyPassword="$ANDROID_KEY_PASSWORD"
+
+      - name: Verify APK signature
+        run: |
+          APK="apps/web/android/app/build/outputs/apk/release/app-release.apk"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          test -n "$APKSIGNER"
+          test -f "$APK"
+          "$APKSIGNER" verify --print-certs "$APK"
+
+      - name: Build stable APK and update manifest
+        run: |
+          python scripts/build_android_release.py \
+            --tag "$TAG" \
+            --output dist-android
+
+      - name: Upload Android assets to draft release
+        run: |
+          gh release upload "$TAG" \
+            dist-android/Amethyst-Companion.apk \
+            dist-android/latest-android.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+  publish:
+    name: Publish release
+    needs: [prepare, desktop, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify assets and publish
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' | sort > /tmp/assets.txt
+          grep -Fx 'Amethyst-Companion.apk' /tmp/assets.txt
+          grep -Fx 'latest-android.json' /tmp/assets.txt
+          grep -Eq '^latest(-mac|-linux)?\.yml$' /tmp/assets.txt
+          grep -Eq '\.dmg$' /tmp/assets.txt
+          grep -Eq '\.exe$' /tmp/assets.txt
+          grep -Eq '\.AppImage$' /tmp/assets.txt
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url
