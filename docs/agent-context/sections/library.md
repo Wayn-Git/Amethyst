@@ -33,6 +33,11 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
   switch between "All Items", smart clustered lists and custom lists,
   with "+ Create new list", "Merge lists", and "Auto-Group" actions.
 - Grid and list views with progressive batch rendering and infinite scroll sentinel.
+  The grid is a balanced masonry layout (`LibraryGrid.jsx`): items are distributed
+  into 1–4 responsive columns by estimated card weight, and each card sizes its
+  media from the real image/video aspect ratio (`--pc-card-ratio`, clamped
+  `0.54–2.05`) instead of fixed per-variant heights. Ultra-wide media switches to
+  `object-fit: contain` rather than being cropped.
 - Tag rail, kind filter, category filter, sort order.
 - Detail modal (`detailStack` navigation in `Library.jsx`) with summary, tags, resources, harvested outbound links, source, reading progress, notes, `PcEntityChecklist` for curated media/product/place roundups, inline synthetic sub-page drilldown (`PcMovieDetail`, `PcBookDetail`, `PcGameDetail`, `PcProductDetail`, `PcPlaceDetail`), and full-resolution detail media (`?size=full`).
 - Shelves/collections, playlist export, merge lists.
@@ -52,6 +57,10 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
   shared tags, semantic vector representations, and domain analysis.
 - Detail modals feature a "Referenced Outbound Links" card allowing single-click external navigation
   and list assignment.
+- `GET /api/library/links` passes rows through `curate_extracted_links`
+  (`backend/library/links.py`), which drops CDN media blobs, search stubs,
+  SEO/aggregator spam hosts, and bare platform roots while keeping real external
+  destinations.
 
 ## Capture paths
 
@@ -158,6 +167,8 @@ Rules:
 - **Provider enrichment is independent of summarization**: `LibraryService.enrich` falls back to the stored entity when the summarizer is unavailable, so movies, games, books, and other structured items still receive authoritative provider metadata, artwork, watch providers, cast, and recommendations.
 - **Privacy Controls**: `backend/library/privacy.py` provides `PrivacyManager` and full capability disclosures (`PROVIDER_DISCLOSURES`). Every provider can be toggled via `PATCH /api/library/privacy/{provider}` (`GET /api/library/privacy` returns the audit report). When disabled, outbound network calls are immediately blocked with safe empty fallback states.
 - **Provider Metrics**: `GET /api/library/providers/metrics` returns provider uptime, health state, and cache row statistics.
+- **Captured thumbnails win**: provider enrichment only replaces `thumbnail_path` when the item has no captured thumbnail, or when a catalog item (`movie`/`book`/`game`) has no slides. Social reels, posts, and tools keep their captured frame instead of receiving provider search art.
+- **Enrichment quota guard**: `backend/library/enrichment/quota.py` tracks per-model LLM quota exhaustion (429 `RESOURCE_EXHAUSTED`). `enrich.py`, `summarizer.py`, `vision.py`, and `LibraryService` consult it to skip exhausted models and pause the auto-enrichment sweep for a 30-minute cooldown. `GET /api/library/keys` reports `quota` status, `PcLibraryShell` surfaces it as a banner with retry/settings actions, and updating library keys or settings clears the recorded state.
 
 ## Link unshortening and outbound links resolver
 
