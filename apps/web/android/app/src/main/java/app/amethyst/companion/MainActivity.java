@@ -82,6 +82,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AppUpdatesPlugin.class);
         registerPlugin(PairingPlugin.class);
         registerPlugin(ShareTargetPlugin.class);
+        registerPlugin(NativePhonePlugin.class);
         super.onCreate(savedInstanceState);
         WebView.setWebContentsDebuggingEnabled(true);
 

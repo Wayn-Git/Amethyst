@@ -428,6 +428,16 @@ export const api = {
   nectarlinkConfirmPairing: (confirmed, sasCode) => j('/nectarlink/pairing/confirm', json('POST', { confirmed, sas_code: sasCode })),
   nectarlinkCancelPairing: () => j('/nectarlink/pairing', json('DELETE')),
   nectarlinkRing: (deviceId) => j(`/nectarlink/ring?device=${encodeURIComponent(deviceId)}`, json('POST', { confirmed: true })),
+
+  // The native bridge: the host queues, the paired phone executes on its poll.
+  phoneStatus: () => j('/phone/status'),
+  phoneEnqueue: (deviceId, op, payload = {}) =>
+    j('/phone/commands', json('POST', { device_id: deviceId, op, payload })),
+  phoneCommand: (commandId) => j(`/phone/commands/${encodeURIComponent(commandId)}`),
+  phoneEvents: (deviceId, limit = 100) =>
+    j(`/phone/events?limit=${limit}${deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : ''}`),
+  phoneFiles: () => j('/phone/files'),
+  phoneFileUrl: (filename) => `${getBase()}/phone/files/${encodeURIComponent(filename)}`,
   setupStatus: () => j('/setup/status'),
   detectModels: () => j('/setup/detect-models'),
   connectDetected: (body) => j('/setup/connect-detected', json('POST', body)),

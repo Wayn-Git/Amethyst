@@ -32,3 +32,18 @@ The ASGI gateway was exercised with an isolated native paired peer: capability l
 - Command timeout cleanup keeps output readers alive until the child exits, and ringing pauses/resumes the persistent session just like other commands.
 - Native fixture recovery required matching the running peer identity to the acceptance context, explicitly reconnecting its address, and enabling storage on both peers. Missing permission correctly failed storage listing before it was enabled.
 - The production Phone feature form, disabled execution without a device, Dashboard navigation, and narrow-screen overflow were checked in a browser. Backend contracts, Python lint, frontend build/focused lint, native staging, and Electron resolution were checked separately.
+
+## Native companion path
+
+The core features now have a second, native implementation that does not use the
+NectarLink CLI: device/battery status, notifications (mirror, dismiss, reply),
+clipboard text both ways, file browse/transfer, ring, and the DND/volume/
+brightness/flashlight/Wi-Fi/Bluetooth controls. It runs in Amethyst's Capacitor
+companion over the existing LAN pairing and device token, with a command queue
+and event inbox under `/api/phone/*` plus the `phone` device permission.
+
+See "Native companion bridge" in [phone.md](phone.md) for the transport,
+Android classes, UI entry points, and verification limits. The catalog below
+still documents the NectarLink-backed path and its broader feature set (SMS,
+calls, contacts, photos, input, screen capture), which the native path does not
+replace yet.

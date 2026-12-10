@@ -7,6 +7,7 @@ import { api } from '../../api.js'
 import { resetGeminiHealth } from '../llmClient.js'
 import { BottomSheet } from '../components/libraryUi.jsx'
 import LibrarySettingsScreen from '../components/library/LibrarySettingsScreen.jsx'
+import MobilePhoneBridge from './MobilePhoneBridge.jsx'
 
 const THEMES = [
   { id: 'Dark', label: 'Dark', desc: 'Pure black & violet' },
@@ -477,7 +478,30 @@ export default function MobileSettings({
 
           <div className="hr" />
 
-          {/* Library & Saves Settings */}
+          {/* Phone bridge (native companion features) */}
+        <div
+          className="r"
+          style={{ padding: '12px 0', gap: 12, cursor: 'pointer' }}
+          onClick={() => setActiveModal('phonebridge')}
+        >
+          <span className="it">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="7" y="2" width="10" height="20" rx="2" />
+              <path d="M11 18h2" />
+            </svg>
+          </span>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 500 }}>Phone bridge</div>
+            <div className="m">Notifications, clipboard, files, controls</div>
+          </div>
+          <span style={{ color: '#8E8E93', display: 'flex' }}>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </span>
+        </div>
+
+        {/* Library & Saves Settings */}
           <div
             className="r"
             style={{ padding: '12px 0', gap: 12, cursor: 'pointer' }}
@@ -1199,6 +1223,10 @@ export default function MobileSettings({
       </BottomSheet>
 
       {/* Library Settings Modal */}
+      <BottomSheet open={activeModal === 'phonebridge'} onClose={() => setActiveModal(null)} headTitle="Phone bridge">
+        <MobilePhoneBridge onClose={() => setActiveModal(null)} />
+      </BottomSheet>
+
       {activeModal === 'library' && (
         <LibrarySettingsScreen
           open={true}

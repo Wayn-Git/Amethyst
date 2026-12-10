@@ -37,6 +37,7 @@ import { loadConnections, saveConnections } from './connectionStatus.js'
 import { parseRecipe } from './views/recipeParser.js'
 import { consumePendingTab } from './tabNav.js'
 import { requestNotificationPermissionIfNeeded } from './shareTarget.js'
+import { isNativePhone, startRelay, stopRelay } from '../lib/phone/native.js'
 import { loadSavedItemsFromDb, loadCachedLibraryFromDb } from './storageDb.js'
 import { resolveLibraryItemById } from './libraryMerge.js'
 import './companion.css'
@@ -123,6 +124,14 @@ export default function Companion({ onUnpair }) {
     const timer = setTimeout(() => setLibraryBgHidden(true), 260)
     return () => clearTimeout(timer)
   }, [librarySubView, overlayClosing])
+
+  useEffect(() => {
+    if (!isNativePhone() || !storedIdentity()?.token) return undefined
+    startRelay().then((result) => {
+      if (!result.started) setNotice(`Phone bridge: ${result.reason}`)
+    }).catch(() => {})
+    return () => { stopRelay() }
+  }, [])
 
   useEffect(() => {
     return () => {

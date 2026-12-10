@@ -81,7 +81,7 @@ TOKEN_REF = f"{SERVICE}/sync-device-token"
 DEFAULT_PERMISSIONS: dict[str, bool] = {
     "terminal": False, "root": False, "screen": False, "webcam": False,
     "mic": False, "audio": False, "files": False, "input": False,
-    "power": False, "clipboard": False, "system": False,
+    "power": False, "clipboard": False, "system": False, "phone": False,
     "agent": True, "library": True, "dashboard": True,
 }
 

@@ -1221,3 +1221,35 @@ CREATE TABLE IF NOT EXISTS learning_proposals (
 );
 CREATE INDEX IF NOT EXISTS idx_learning_proposals_status
     ON learning_proposals(status, created_at);
+
+-- The native phone bridge: a command the host queues for one paired phone,
+-- and the events that phone posts back.
+--
+-- Separate from `sync_ops` on purpose. A sync op is merged state every device
+-- converges on; a command is a one-off request with a single consumer and an
+-- expiry, so replaying it on every sync would ring a phone that already rang.
+CREATE TABLE IF NOT EXISTS phone_commands (
+    id          TEXT PRIMARY KEY,
+    device_id   TEXT NOT NULL,
+    op          TEXT NOT NULL,
+    payload     TEXT NOT NULL DEFAULT '{}',
+    state       TEXT NOT NULL DEFAULT 'pending'
+                CHECK(state IN ('pending', 'running', 'done', 'failed', 'expired')),
+    result      TEXT,
+    error       TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    expires_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_phone_commands_pending
+    ON phone_commands(device_id, state, created_at);
+
+CREATE TABLE IF NOT EXISTS phone_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    payload     TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_phone_events_device
+    ON phone_events(device_id, id);

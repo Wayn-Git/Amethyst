@@ -5,6 +5,7 @@ import Button from '../components/ui/AppButton.jsx'
 import Icon from '../components/Icon.jsx'
 import './phone-hub.css'
 import PhoneFeatures from './PhoneFeatures.jsx'
+import NativePhonePanel from './NativePhonePanel.jsx'
 
 function deviceList(payload) {
   const devices = payload?.devices ?? []
@@ -172,29 +173,28 @@ export default function PhoneHub() {
   const sasCode = pairing?.sas_code
   const pairingLink = pairing?.pairing_link
   const pairingQr = qrData?.link === pairingLink ? qrData.data : ''
-  const prerequisite = snapshot?.prerequisite || snapshot?.message
   const pairingActive = ['running', 'confirmation_required'].includes(pairState)
 
   return (
     <main className="phone-hub">
       <header className="phone-hub__header">
-        <div><div className="phone-hub__eyebrow">NECTARLINK</div><h1>Phone</h1><p>Pair and manage your companion phone.</p></div>
+        <div><div className="phone-hub__eyebrow">PHONE</div><h1>Phone</h1><p>Pair and manage your companion phone.</p></div>
         <Button type="button" className="phone-hub__refresh" onClick={refresh} disabled={loading} aria-label="Refresh phone status"><Icon name="refresh" size={16} /> Refresh</Button>
       </header>
 
       <section className="phone-hub__status" aria-live="polite">
         <div className="phone-hub__device-icon" aria-hidden="true"><Icon name="device-mobile" size={26} /></div>
         <div className="phone-hub__status-copy">
-          <span className={`phone-hub__pill ${available ? 'is-ready' : 'is-muted'}`}><i />{loading ? 'Checking status' : available ? 'Engine available' : 'Engine unavailable'}</span>
-          <h2>{loading ? 'Checking your setup…' : available ? 'Ready to connect' : 'Native engine not available'}</h2>
-          <p>{loading ? 'Checking the NectarLink service.' : available ? 'Start pairing to connect your phone.' : prerequisite || 'The native NectarLink engine is not installed or running on this device.'}</p>
+          <span className={`phone-hub__pill ${available ? 'is-ready' : 'is-muted'}`}><i />{loading ? 'Checking status' : available ? 'Engine available' : 'Native bridge ready'}</span>
+          <h2>{loading ? 'Checking your setup…' : available ? 'Ready to connect' : 'Native phone features'}</h2>
+          <p>{loading ? 'Checking the NectarLink service.' : available ? 'Start pairing to connect your phone.' : 'Use the native bridge below with the Amethyst Android app. NectarLink is not required for these features.'}</p>
         </div>
       </section>
 
       {error && <div className="phone-hub__alert" role="alert"><span>{error}</span><Button onClick={refresh}>Try again</Button></div>}
       {notice && <div className="phone-hub__notice" role="status">{notice}</div>}
 
-      {!available && !loading && <section className="phone-hub__setup"><div className="phone-hub__setup-mark"><Icon name="info" size={16} /></div><div><h3>Setup required</h3><p>Use an Amethyst desktop build with the native engine included. For development, run <code>npm run build:nectarlink</code> on this computer.</p></div></section>}
+      {!available && !loading && <section className="phone-hub__setup"><div className="phone-hub__setup-mark"><Icon name="info" size={16} /></div><div><h3>Extra features need NectarLink</h3><p>SMS, calls, contacts, photos, input and screen capture still use the optional NectarLink CLI. Build it with <code>npm run build:nectarlink</code> if you need those; core features above do not.</p></div></section>}
 
       <section className="phone-hub__section">
         <div className="phone-hub__section-title"><div><h2>Your phones</h2><p>Paired devices managed by the local NectarLink engine.</p></div><Button onClick={loadDevices} disabled={!available || working || pairingActive}>{working ? 'Working…' : 'Load paired phones'}</Button></div>
@@ -216,7 +216,9 @@ export default function PhoneHub() {
         })}
       </section>
 
-      <PhoneFeatures devices={pairedDevices} disabled={!available || working || pairingActive} onNearbyPaired={refresh} />
+      <NativePhonePanel onRefreshDevices={refresh} />
+
+      {available && <PhoneFeatures devices={pairedDevices} disabled={!available || working || pairingActive} onNearbyPaired={refresh} />}
 
       {available && <section className="phone-hub__pair-cta"><div><h2>Pair a phone</h2><p>Install the <a href="https://github.com/thtbee/nectarlink/releases/latest" target="_blank" rel="noreferrer">NectarLink Android companion</a>, then scan the private QR code. Compare safety codes if prompted.</p></div><Button onClick={startPairing} disabled={working || pairingActive}>＋ Pair a phone</Button></section>}
     </main>

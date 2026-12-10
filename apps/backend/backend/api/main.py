@@ -1055,6 +1055,9 @@ app.include_router(converter_router)
 from backend.dashboard.router import router as widget_router
 app.include_router(widget_router)
 
+from backend.phone.router import router as phone_router
+app.include_router(phone_router)
+
 from backend.nectarlink.router import router as nectarlink_router, service as nectarlink_service
 app.include_router(nectarlink_router)
 from backend.nectarlink.gateway import router as nectarlink_gateway, session as nectarlink_session
