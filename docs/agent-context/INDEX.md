@@ -44,7 +44,8 @@ reading the implementation. The deeper architectural record remains in
 | Document | Route / surface |
 |---|---|
 | [sections/chat.md](sections/chat.md) | `/chat` — agent conversation workbench |
-| [sections/today.md](sections/today.md) | `/today` — widget dashboard |
+| [sections/phone.md](sections/phone.md) | `/today` — native phone hub |
+| [sections/today.md](sections/today.md) | `/dashboard` — preserved widget dashboard |
 | [sections/tasks.md](sections/tasks.md) | `/tasks` — task board, buckets, Microsoft To Do sync |
 | [sections/mail.md](sections/mail.md) | `/mail` — Gmail and AgentMail reading/reply |
 | [sections/library.md](sections/library.md) | `/library` — capture, reading queue, retrieval |
@@ -155,7 +156,7 @@ large; start from a route string, a service import, or a table name.
 
 These are verified observations, not plans.
 
-- `/today` renders `frontend/src/dashboard/Home.jsx`, not `frontend/src/views/Today.jsx`. The latter and `frontend/src/views/today/` are not referenced by the router and appear legacy.
+- `/today` renders `frontend/src/views/PhoneHub.jsx`; the widget dashboard is preserved at `/dashboard` using `frontend/src/dashboard/Home.jsx`. `frontend/src/views/Today.jsx` and `frontend/src/views/today/` remain legacy.
 - `/code` is an “In Development” placeholder. It has no backend API.
 - `frontend/src/views/Memory.jsx` shows `SAMPLE_FACTS` when the API returns no facts or fails. This is demo data, not persisted memory.
 - The root `README.md` says the lifespan starts five runners. The code starts eight runners plus two job lanes and a connector boot task. Trust `backend/api/main.py`.
