@@ -71,7 +71,7 @@ crash limit.
 appId: ai.amethyst.desktop
 productName: Amethyst
 output: dist-desktop
-files: electron/**, frontend/dist/**, package.json
+files: apps/desktop/**, apps/web/dist/**, package.json
 extraResources: resources/bin -> bin
 publish: github (Wayn-Git/Amethyst)
 ```
@@ -97,8 +97,10 @@ shows the live version, percentage, and restart action.
 manual dispatch. It derives `version`, `tag`, and Android `versionCode` from
 `scripts/release_version.py`; creates a draft GitHub release; builds the desktop
 matrix and the signed Android APK in parallel; uploads assets; verifies names;
-then publishes once. The version is injected with build arguments and is never
-written back to `package.json`.
+then publishes once. macOS has separate ARM64 and Intel (`macos-15-intel`) legs
+so each app contains a native backend. The publish job merges their update
+manifests into one `latest-mac.yml`. The version is injected with build
+arguments and is never written back to `package.json`.
 
 Required repository secrets for Android publishing:
 

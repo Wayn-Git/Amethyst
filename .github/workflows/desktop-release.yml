@@ -52,17 +52,26 @@ jobs:
           - latest-android.json metadata for in-app phone updates"
 
   desktop:
-    name: Desktop (${{ matrix.os }})
+    name: Desktop (${{ matrix.os }} ${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: macos-15-intel
+            arch: x64
+          - os: windows-latest
+            arch: x64
+          - os: ubuntu-latest
+            arch: x64
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -137,11 +146,15 @@ jobs:
           npx electron-builder \
             --config apps/desktop/electron-builder.yml \
             --publish never \
+            --"$ARCH" \
             --config.extraMetadata.version="$VERSION"
 
       - name: Upload desktop assets to draft release
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            mv dist-desktop/latest-mac.yml "dist-desktop/latest-mac-${ARCH}.yml"
+          fi
           find dist-desktop -maxdepth 1 -type f -print0 \
             | xargs -0 gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber
 
@@ -165,13 +178,18 @@ jobs:
           cache: 'npm'
 
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > apps/web/android/local.properties
 
       - name: Install Node dependencies
         run: |
@@ -242,6 +260,47 @@ jobs:
     needs: [prepare, desktop, android]
     runs-on: ubuntu-latest
     steps:
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Merge macOS update manifests
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          python -m pip install --quiet pyyaml
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'latest-mac-*.yml' \
+            --dir /tmp/mac-manifests \
+            --clobber
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          folder = Path('/tmp/mac-manifests')
+          documents = {
+              name: yaml.safe_load((folder / name).read_text())
+              for name in ('latest-mac-arm64.yml', 'latest-mac-x64.yml')
+          }
+          base = documents['latest-mac-x64.yml']
+          files = {}
+          for document in documents.values():
+              for item in document.get('files', []):
+                  files[item['url']] = item
+          zip_urls = [url for url in files if url.endswith('.zip')]
+          if not any('arm64' in url for url in zip_urls) or not any('arm64' not in url for url in zip_urls):
+              raise SystemExit('Expected ARM64 and x64 macOS ZIP update files')
+          base['files'] = list(files.values())
+          Path('/tmp/latest-mac.yml').write_text(yaml.safe_dump(base, sort_keys=False))
+          PY
+          gh release upload "$TAG" /tmp/latest-mac.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+          gh release delete-asset "$TAG" latest-mac-arm64.yml --repo "$GITHUB_REPOSITORY" --yes
+          gh release delete-asset "$TAG" latest-mac-x64.yml --repo "$GITHUB_REPOSITORY" --yes
+
       - name: Verify assets and publish
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -250,8 +309,13 @@ jobs:
             --jq '.assets[].name' | sort > /tmp/assets.txt
           grep -Fx 'Amethyst-Companion.apk' /tmp/assets.txt
           grep -Fx 'latest-android.json' /tmp/assets.txt
-          grep -Eq '^latest(-mac|-linux)?\.yml$' /tmp/assets.txt
-          grep -Eq '\.dmg$' /tmp/assets.txt
+          grep -Fx 'latest.yml' /tmp/assets.txt
+          grep -Fx 'latest-mac.yml' /tmp/assets.txt
+          grep -Fx 'latest-linux.yml' /tmp/assets.txt
+          grep -E '\.dmg$' /tmp/assets.txt | grep -q 'arm64'
+          grep -E '\.dmg$' /tmp/assets.txt | grep -qv 'arm64'
+          grep -E 'mac\.zip$' /tmp/assets.txt | grep -q 'arm64'
+          grep -E 'mac\.zip$' /tmp/assets.txt | grep -qv 'arm64'
           grep -Eq '\.exe$' /tmp/assets.txt
           grep -Eq '\.AppImage$' /tmp/assets.txt
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

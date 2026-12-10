@@ -7,8 +7,8 @@ directories:
   buildResources: electron/assets
 
 files:
-  - "electron/**/*"
-  - "frontend/dist/**/*"
+  - "apps/desktop/**/*"
+  - "apps/web/dist/**/*"
   - "package.json"
 
 extraResources:
