@@ -165,3 +165,51 @@
   .day-overview { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 16px 0; margin-bottom: 24px; font-size: var(--text-xs); }
   .day-overview > div:last-child { grid-column: 1 / -1; }
 }
+
+/* Today is paused while its sources are rebuilt. The screen states that
+   plainly instead of showing half-joined cards. */
+.day-maintenance {
+  min-height: calc(100vh - 120px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 24px;
+  text-align: center;
+}
+.day-maintenance__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 86px;
+  height: 86px;
+  margin-bottom: 8px;
+  border-radius: 26px;
+  background: var(--surface-raised, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  box-shadow: 0 18px 50px rgba(120, 70, 230, 0.16);
+}
+.day-maintenance__eyebrow {
+  margin: 0;
+  font-size: var(--text-xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.day-maintenance h1 {
+  margin: 0;
+  font-size: clamp(26px, 4vw, 40px);
+  letter-spacing: -0.02em;
+}
+.day-maintenance__body {
+  max-width: 46ch;
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+.day-maintenance__meta {
+  margin: 8px 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-faint);
+}
