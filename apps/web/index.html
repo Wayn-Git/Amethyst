@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="apple-touch-icon" href="/logo.svg" />
+  <link rel="mask-icon" href="/logo.svg" color="#873FFF" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' blob: data:; script-src * 'unsafe-inline' 'unsafe-eval' blob:; worker-src * blob: data:; child-src * blob: data:; img-src * 'self' data: blob: https: http:; media-src * blob: data:; font-src * data:; connect-src * blob: data: https: http:; style-src * 'unsafe-inline';" />
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" />
+  <meta name="description"
+    content="AMETHYST — your personal operating system. One agent over your files, shell, tasks, calendar and connected services." />
+  <meta property="og:title" content="AMETHYST · Personal Operating System" />
+  <meta property="og:description"
+    content="One agent over your files, shell, tasks, calendar, and connected services." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="/logo.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="AMETHYST · Personal Operating System" />
+  <meta name="twitter:description"
+    content="One agent over your files, shell, tasks, calendar, and connected services." />
+  <meta name="twitter:image" content="/logo.png" />
+  <title>AMETHYST · personal operating system</title>
+  <!-- Fonts: Geist, Noto Serif Georgian, Inter, JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..700&family=Noto+Serif+Georgian:wght@400..700&display=swap" rel="stylesheet" />
+  <!-- The API's own preconnect is added from api.js rather than written here.
+         An env placeholder that no build defined stays in the markup verbatim
+         as a broken href, and the same-origin build has no second host to
+         connect to at all. -->
+
+  <style>
+    :root {
+      --startup-bg: #F4F6FB;
+      --startup-text: #1D1D1F;
+      --startup-sub: #3A3A3C;
+      --startup-accent: #0071E3;
+    }
+    body {
+      margin: 0;
+      background: var(--startup-bg);
+      color: var(--startup-text);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      overflow-x: hidden;
+    }
+    @media (max-width: 768px), (pointer: coarse) {
+      * {
+        scrollbar-width: none !important;
+        -ms-overflow-style: none !important;
+      }
+      *::-webkit-scrollbar {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+      }
+    }
+    [data-startup="loading"] {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100dvh;
+      box-sizing: border-box;
+      padding: 24px;
+      position: relative;
+      background: radial-gradient(90% 55% at 10% 100%, #FFDAC1 0%, rgba(255,218,193,0) 70%),
+                  radial-gradient(90% 60% at 100% 85%, #C2DCFF 0%, rgba(194,220,255,0) 70%),
+                  radial-gradient(80% 50% at 50% 0%, #E8E5FF 0%, rgba(232,229,255,0) 75%),
+                  #F7F8FC;
+      color: #0F0F12;
+      user-select: none;
+      -webkit-user-select: none;
+      overflow: hidden;
+      transition: opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1), transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes startupBadgeIn {
+      0% { transform: scale(0.88); opacity: 0; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    @keyframes startupTextIn {
+      0% { transform: translateY(8px); opacity: 0; }
+      100% { transform: translateY(0); opacity: 1; }
+    }
+    .startup-glass-badge {
+      width: 104px;
+      height: 104px;
+      border-radius: 30px;
+      background: #FFFFFF;
+      box-shadow: 0 20px 48px rgba(70, 50, 160, 0.12), 0 4px 16px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 22px;
+    }
+    .startup-crystal {
+      width: 56px;
+      height: 56px;
+      flex-shrink: 0;
+      display: block;
+    }
+    .startup-wordmark {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font-size: 34px;
+      font-weight: 750;
+      letter-spacing: -0.045em;
+      line-height: 1.1;
+      color: #0F0F12;
+    }
+    .startup-sub {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: max(56px, calc(env(safe-area-inset-bottom, 24px) + 32px));
+      text-align: center;
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font-size: 15px;
+      font-weight: 500;
+      color: #555761;
+      letter-spacing: -0.015em;
+    }
+    [data-startup="error"] {
+      padding: 32px;
+      font-family: 'Inter', -apple-system, sans-serif;
+      min-height: 100dvh;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+    }
+    [data-startup="error"] h1 {
+      font-family: 'Inter', sans-serif;
+      font-size: 26px;
+      font-weight: 700;
+      margin: 0 0 8px;
+    }
+    [data-startup="error"] p {
+      color: #6E6E73;
+      font-size: 14px;
+      margin: 0 0 20px;
+      max-width: 340px;
+    }
+    [data-startup="error"] button {
+      font: inherit;
+      padding: 12px 24px;
+      border-radius: 9999px;
+      border: none;
+      background: #111113;
+      color: #fff;
+      cursor: pointer;
+      font-weight: 600;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/bootstrap.js"></script>
+</body>
+
+</html>

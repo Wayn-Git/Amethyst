@@ -1,0 +1,3 @@
+$ npx shadcn add https://www.beautifului.dev/r/selection-actions.json
+
+npm i iconoir-react

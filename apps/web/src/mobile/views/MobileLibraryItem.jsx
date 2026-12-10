@@ -1,0 +1,740 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
+import { api, openUrl } from '../../api.js'
+import { safeStorage } from '../../lib/storage.js'
+import { deleteLibraryItemEverywhere } from '../deleteLibraryItem.js'
+import { getBundle } from '../bundle.js'
+import { getSecureKey } from '../secureStorage.js'
+import { syncItemsBatchToDrive, getTargetDriveFolder } from '../driveSync.js'
+import { summarizeInstagramItem } from '../shareQueue.js'
+import { loadSavedItems, persistSavedItems } from '../capturePipeline.js'
+import { isInstagramUrl } from '../shareJob.js'
+import { extractInstagramTier1 } from '../instagramExtractor.js'
+import { GlassIconButton } from '../components/libraryUi.jsx'
+import { getLibraryDetailScreen } from './libraryPresentation.js'
+import LibraryTypeDetails from './LibraryTypeDetails.jsx'
+import ItemActionSheet from '../components/library/ItemActionSheet.jsx'
+import ConfirmDeleteModal from '../components/library/ConfirmDeleteModal.jsx'
+import SavingToast from '../components/library/SavingToast.jsx'
+import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
+import { AddToCollectionSheet } from '../components/libraryUi.jsx'
+import { INK, MUTED } from '../components/library/tokens.js'
+import { buildSyntheticEntityItem, applyNestedEntityPatch } from '../components/library/entityDedup.js'
+
+import './libraryItem.css'
+
+export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem }) {
+  const mainScrollRef = useRef(null)
+  const [item, setItem] = useState(initialItem)
+  const [resources, setResources] = useState(initialItem?.resources || [])
+  const [activeEntityScreen, setActiveEntityScreen] = useState(null)
+  const [actionMenuOpen, setActionMenuOpen] = useState(false)
+  const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false)
+  const [reminderOpen, setReminderOpen] = useState(false)
+  const [isEnriching, setIsEnriching] = useState(false)
+  const [toast, setToast] = useState({ visible: false, status: 'success', message: '' })
+
+  const showToast = (message, status = 'success') => {
+    setToast({ visible: true, status, message })
+    setTimeout(() => setToast((prev) => ({ ...prev, visible: false })), 3000)
+  }
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0
+    }
+  }, [initialItem?.id])
+
+  // Load latest enriched item details & links if id exists
+  useEffect(() => {
+    if (!initialItem || initialItem.is_optimistic) return
+    let cancelled = false
+
+    const loadRemoteItem = async () => {
+      let fullItem = null
+      const isLocal = typeof initialItem.id === 'string' && !/^\d+$/.test(initialItem.id)
+      const targetId = !isLocal ? initialItem.id : (initialItem.backend_id || initialItem.realId)
+
+      if (targetId && /^\d+$/.test(String(targetId))) {
+        try {
+          fullItem = await api.libraryItem(targetId)
+        } catch {}
+      }
+
+      // If still not resolved and we have a url, search remote library by url
+      if (!fullItem && initialItem.url) {
+        try {
+          const searchRes = await api.library({ q: initialItem.url, limit: 10 })
+          const normUrl = (u) => String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase()
+          const targetNorm = normUrl(initialItem.canonicalUrl || initialItem.url)
+          const match = searchRes?.items?.find((i) =>
+            i.url === initialItem.url ||
+            (initialItem.canonicalUrl && i.url === initialItem.canonicalUrl) ||
+            (targetNorm && normUrl(i.url) === targetNorm)
+          )
+          if (match?.id) {
+            fullItem = await api.libraryItem(match.id)
+            if (fullItem?.id && isLocal) {
+              // Store backend_id on local storage item
+              try {
+                const saved = loadSavedItems()
+                const idx = saved.findIndex((s) => s.id === initialItem.id || s.url === initialItem.url)
+                if (idx >= 0) {
+                  saved[idx] = {
+                    ...saved[idx],
+                    backend_id: fullItem.id,
+                    local_only: false,
+                    entity: fullItem.entity || saved[idx].entity,
+                    category: fullItem.category || saved[idx].category,
+                  }
+                  persistSavedItems(saved)
+                }
+              } catch {}
+            }
+          }
+        } catch {}
+      }
+
+      if (cancelled || !fullItem) return
+
+      setItem((prev) => {
+        const resolvedKeyPoints = (Array.isArray(fullItem.key_points) && fullItem.key_points.length > 0)
+          ? fullItem.key_points
+          : (prev.key_points?.length ? prev.key_points : (prev.extra_data?.key_points?.length ? prev.extra_data.key_points : prev.takeaways))
+        const resolvedTakeaways = (Array.isArray(fullItem.takeaways) && fullItem.takeaways.length > 0)
+          ? fullItem.takeaways
+          : (prev.takeaways?.length ? prev.takeaways : (prev.extra_data?.takeaways?.length ? prev.extra_data.takeaways : resolvedKeyPoints))
+        const resolvedItems = (Array.isArray(fullItem.items) && fullItem.items.length > 0)
+          ? fullItem.items
+          : (prev.items?.length ? prev.items : (prev.extra_data?.items?.length ? prev.extra_data.items : []))
+        const resolvedSummary = (fullItem.summary && fullItem.summary.length > (prev.summary?.length || 0))
+          ? fullItem.summary
+          : (prev.summary || fullItem.summary || '')
+
+        return {
+          ...prev,
+          ...fullItem,
+          summary: resolvedSummary,
+          key_points: resolvedKeyPoints,
+          takeaways: resolvedTakeaways,
+          items: resolvedItems,
+          layout_type: fullItem.layout_type || prev.layout_type || (resolvedItems?.length ? 'principles' : 'takeaways'),
+          extra_data: {
+            ...(prev.extra_data || {}),
+            ...(fullItem.extra_data || {}),
+            key_points: resolvedKeyPoints,
+            takeaways: resolvedTakeaways,
+            items: resolvedItems,
+          },
+        }
+      })
+      if (Array.isArray(fullItem.resources)) {
+        setResources(fullItem.resources)
+      }
+    }
+
+    loadRemoteItem()
+
+    return () => {
+      cancelled = true
+    }
+  }, [initialItem?.id, initialItem?.backend_id, initialItem?.url, initialItem?.is_optimistic])
+
+  // Screen kind router
+  const screen = useMemo(() => {
+    return getLibraryDetailScreen(item, resources)
+  }, [item, resources])
+
+  useLayoutEffect(() => {
+    const el = mainScrollRef.current
+    if (!el || el.scrollTop === 0) return
+    el.scrollTop = 0
+    const raf = requestAnimationFrame(() => {
+      if (mainScrollRef.current && mainScrollRef.current.scrollTop !== 0) {
+        mainScrollRef.current.scrollTop = 0
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [activeEntityScreen, item?.id])
+
+  const handleNavigateToEntity = (found) => {
+    if (!found) return
+    const built = buildSyntheticEntityItem(item, found)
+    if (!built) return
+    setActiveEntityScreen({
+      ...built,
+      item: {
+        ...built.item,
+        savedFrom: item,
+      },
+      parentItem: item,
+    })
+  }
+
+  const isFavorite = item.is_favorite || item.favorite
+
+  const handleUpdate = async (idOrPatch, maybePatch) => {
+    if (activeEntityScreen && maybePatch === undefined) {
+      const patch = idOrPatch && typeof idOrPatch === 'object' ? idOrPatch : {}
+      const targetId = activeEntityScreen.parentItem?.id || item.id
+      const { nextActiveEntityScreen, parentPatch, remotePatch } = applyNestedEntityPatch(
+        item,
+        activeEntityScreen,
+        patch,
+      )
+      setActiveEntityScreen(nextActiveEntityScreen)
+      if (parentPatch) {
+        setItem((prev) => ({ ...prev, ...parentPatch }))
+        try {
+          const saved = loadSavedItems()
+          const idx = saved.findIndex((i) => i.id === targetId || (item.url && i.url === item.url))
+          if (idx >= 0) {
+            saved[idx] = { ...saved[idx], ...parentPatch }
+            persistSavedItems(saved)
+          }
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...parentPatch } }),
+        )
+        const remotePatchId = /^\d+$/.test(String(item.backend_id || ''))
+          ? Number(item.backend_id)
+          : (/^\d+$/.test(String(targetId || '')) ? Number(targetId) : null)
+        if (remotePatchId && !item.is_optimistic && remotePatch) {
+          try {
+            await api.updateLibraryItem(remotePatchId, remotePatch)
+          } catch (err) {
+            console.warn('[MobileLibraryItem] PC nested update deferred/offline:', err.message)
+          }
+        }
+      }
+      return
+    }
+
+    const patch = maybePatch !== undefined ? maybePatch : idOrPatch
+    const targetId = (maybePatch !== undefined && typeof idOrPatch === 'number')
+      ? idOrPatch
+      : (activeEntityScreen?.parentItem?.id || item.id)
+
+    setItem((prev) => ({ ...prev, ...patch }))
+    if (activeEntityScreen) {
+      setActiveEntityScreen((cur) => cur ? { ...cur, parentItem: { ...(cur.parentItem || item), ...patch } } : cur)
+    }
+
+    // Always update local device storage immediately
+    try {
+      const saved = loadSavedItems()
+      const idx = saved.findIndex((i) => i.id === targetId || (item.url && i.url === item.url))
+      if (idx >= 0) {
+        saved[idx] = { ...saved[idx], ...patch }
+        persistSavedItems(saved)
+      }
+    } catch {}
+
+    window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: { id: targetId, ...patch } }))
+
+    // Best-effort remote PC backend sync (non-blocking if offline)
+    const remotePatchId = /^\d+$/.test(String(item.backend_id || ''))
+      ? Number(item.backend_id)
+      : (/^\d+$/.test(String(targetId || '')) ? Number(targetId) : null)
+    if (remotePatchId && !item.is_optimistic) {
+      try {
+        await api.updateLibraryItem(remotePatchId, patch)
+      } catch (err) {
+        console.warn('[MobileLibraryItem] PC update deferred/offline:', err.message)
+      }
+    }
+  }
+
+  const handleToggleFavorite = async () => {
+    const nextFav = !isFavorite
+    handleUpdate(item.id, { is_favorite: nextFav, favorite: nextFav })
+    showToast(nextFav ? 'Added to favorites' : 'Removed from favorites')
+  }
+
+  const handleDelete = async () => {
+    setDeleteModalOpen(false)
+    onDeleteItem?.(item.id)
+    onBack?.()
+    showToast('Deleted from library')
+    try {
+      await deleteLibraryItemEverywhere(item)
+    } catch {
+      showToast('Could not delete item', 'error')
+    }
+  }
+
+  const handleOpenLink = (url) => {
+    if (!url) return
+    openUrl(url)
+  }
+
+  const handleShare = () => {
+    if (navigator.share) {
+      navigator.share({ title: item.title, url: item.url }).catch(() => {})
+    } else {
+      showToast('Link copied to clipboard')
+    }
+  }
+
+  const handleReEnrich = async () => {
+    if (isEnriching || !item?.id) return
+    setIsEnriching(true)
+    const enrichingState = { ...item, is_enriching: true, status: 'ready' }
+    setItem(enrichingState)
+    window.dispatchEvent(
+      new CustomEvent('amethyst:library:item-updated', { detail: enrichingState })
+    )
+    showToast('Writing summary and tags…')
+
+    let working = { ...item }
+
+    // 1. If missing thumbnail, caption, or has generic title, extract Tier 1 metadata first
+    const isReel = isInstagramUrl(working.url)
+    const isGenericTitle = !working.title || working.title === 'Plain link' || working.title.startsWith('Instagram Reel')
+    if (isReel && (!working.thumbnail_url || !working.caption || isGenericTitle)) {
+      try {
+        const tier1 = await extractInstagramTier1(working.url)
+        if (tier1 && tier1.status !== 'unavailable' && tier1.status !== 'error') {
+          const thumb = tier1.thumbnailUrl || tier1.displayUrl
+          const rawTitle = tier1.caption ? tier1.caption.trim().split('\n')[0] : ''
+          const displayTitle = rawTitle
+            ? (rawTitle.length > 70 ? rawTitle.slice(0, 70) + '…' : rawTitle)
+            : working.title
+
+          working = {
+            ...working,
+            kind: 'video',
+            mediaType: 'video',
+            media_type: 'video',
+            thumbnail_url: thumb || working.thumbnail_url,
+            thumbnailUrl: thumb || working.thumbnail_url,
+            video_url: tier1.videoUrl || working.video_url || working.videoUrl || null,
+            videoUrl: tier1.videoUrl || working.videoUrl || working.video_url || null,
+            caption: tier1.caption || working.caption,
+            notes: working.notes,
+            title: displayTitle || working.title,
+            author: (typeof tier1.owner === 'object' ? tier1.owner?.username : tier1.owner) || working.author,
+            embedUrl: tier1.embedUrl || working.embedUrl,
+          }
+          setItem(working)
+          window.dispatchEvent(
+            new CustomEvent('amethyst:library:item-updated', { detail: working })
+          )
+        }
+      } catch (t1Err) {
+        console.warn('[ReEnrich] Tier 1 fetch notice:', t1Err)
+      }
+    }
+
+    let finalItem = null
+
+    // 2. Try PC backend enrichment first when configured/reachable (resolves numeric ID or URL)
+    try {
+      let remoteId = /^\d+$/.test(String(working.backend_id || ''))
+        ? Number(working.backend_id)
+        : (/^\d+$/.test(String(working.id || '')) ? Number(working.id) : null)
+
+      if (!remoteId && working.url) {
+        const normUrl = (u) => String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase()
+        const targetNorm = normUrl(working.canonicalUrl || working.url)
+        const searchRes = await api.library({ q: working.url, limit: 10 }).catch(() => null)
+        const match = searchRes?.items?.find((i) =>
+          i.url === working.url ||
+          (working.canonicalUrl && i.url === working.canonicalUrl) ||
+          (targetNorm && normUrl(i.url) === targetNorm)
+        )
+        if (match?.id) remoteId = match.id
+      }
+
+      if (!remoteId && working.url) {
+        const created = await api.createLibraryItem({
+          url: working.url,
+          title: working.title,
+          kind: working.kind,
+          notes: working.notes || undefined,
+          collection: working.collection,
+          tags: working.tags,
+        }).catch(() => null)
+        if (created?.id) remoteId = created.id
+      }
+
+      if (remoteId) {
+        const pcPromise = api.enrichLibraryItem?.(remoteId, { force: true })
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('PC timeout')), 45000)
+        )
+        const updated = await Promise.race([pcPromise, timeoutPromise])
+        if (updated && updated.id) {
+          finalItem = { ...updated, backend_id: updated.id, local_only: false }
+        }
+      }
+    } catch (pcErr) {
+      // Fall back to on-device LLM
+    }
+
+    // 3. Fall back to on-device LLM summarization
+    if (!finalItem) {
+      try {
+        const bundle = await getBundle().catch(() => null)
+        if (bundle?.llm) {
+          const enriched = await summarizeInstagramItem(working, bundle)
+          finalItem = { ...working, ...enriched, status: 'ready', is_enriching: false }
+
+          // Sync updated summary to Google Drive
+          const composioKey =
+            (await getSecureKey('COMPOSIO_API_KEY')) || bundle?.composio?.api_key
+          const folderConfig = getTargetDriveFolder(bundle)
+          if (composioKey) {
+            syncItemsBatchToDrive({
+              items: [finalItem],
+              folderId: folderConfig.folderId,
+              folderName: folderConfig.fallbackFolderName,
+              apiKey: composioKey,
+            }).catch(() => {})
+          }
+        } else {
+          throw new Error('Configure mobile AI engine in Settings to summarize offline.')
+        }
+      } catch (err) {
+        showToast(err.message || 'Enrichment failed', 'error')
+        const reverted = { ...working, is_enriching: false, status: 'ready' }
+        setItem(reverted)
+        window.dispatchEvent(
+          new CustomEvent('amethyst:library:item-updated', { detail: reverted })
+        )
+        setIsEnriching(false)
+        return
+      }
+    }
+
+    if (finalItem) {
+      finalItem.is_enriching = false
+      finalItem.status = 'ready'
+      setActiveEntityScreen(null)
+      setItem(finalItem)
+      if (Array.isArray(finalItem.resources)) {
+        setResources(finalItem.resources)
+      }
+      try {
+        const saved = loadSavedItems()
+        const idx = saved.findIndex((i) =>
+          i.id === finalItem.id ||
+          (finalItem.backend_id && i.backend_id === finalItem.backend_id) ||
+          (finalItem.url && i.url === finalItem.url)
+        )
+        if (idx >= 0) {
+          saved[idx] = { ...saved[idx], ...finalItem, id: saved[idx].id, backend_id: finalItem.backend_id || finalItem.id, local_only: false }
+        } else {
+          saved.unshift(finalItem)
+        }
+        persistSavedItems(saved)
+      } catch {}
+      try {
+        const cached = JSON.parse(safeStorage.getItem('amethyst.cached_library') || '[]')
+        if (Array.isArray(cached)) {
+          const idx = cached.findIndex((i) =>
+            i.id === finalItem.id ||
+            (finalItem.backend_id && i.backend_id === finalItem.backend_id) ||
+            (finalItem.url && i.url === finalItem.url)
+          )
+          if (idx >= 0) {
+            cached[idx] = { ...cached[idx], ...finalItem }
+          } else {
+            cached.unshift(finalItem)
+          }
+          safeStorage.setItem('amethyst.cached_library', JSON.stringify(cached.slice(0, 200)))
+        }
+      } catch {}
+      window.dispatchEvent(
+        new CustomEvent('amethyst:library:item-updated', { detail: finalItem })
+      )
+      showToast('Enriched successfully')
+    }
+    setIsEnriching(false)
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', background: '#F2F2F7', color: INK, position: 'relative', overflow: 'hidden' }}>
+      {/* Pinned Top Bar */}
+      <div
+        style={{
+          flexShrink: 0,
+          background: '#F2F2F7',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: 'calc(env(safe-area-inset-top, 0px) + 12px) 16px 8px',
+          zIndex: 50,
+        }}
+      >
+        <button
+          type="button"
+          aria-label="Back"
+          className="libi-glass"
+          onClick={activeEntityScreen ? () => setActiveEntityScreen(null) : onBack}
+          style={{
+            width: 46,
+            height: 46,
+            borderRadius: 23,
+            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#151517',
+            cursor: 'pointer',
+          }}
+        >
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 5l-7 7 7 7" />
+          </svg>
+        </button>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {(item.drive_web_url || item.drive_file_id) && (
+            <button
+              type="button"
+              aria-label="Open in Google Drive"
+              title="Open in Google Drive"
+              className="libi-glass"
+              onClick={() => {
+                const driveUrl =
+                  item.drive_web_url ||
+                  `https://drive.google.com/file/d/${item.drive_file_id}/view`
+                handleOpenLink(driveUrl)
+              }}
+              style={{
+                width: 46,
+                height: 46,
+                borderRadius: 23,
+                border: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#151517',
+                cursor: 'pointer',
+              }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z" />
+              </svg>
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-label="Share"
+            className="libi-glass"
+            onClick={handleShare}
+            style={{
+              width: 46,
+              height: 46,
+              borderRadius: 23,
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#151517',
+              cursor: 'pointer',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3v12M8 7l4-4 4 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            aria-label="More actions"
+            className="libi-glass"
+            onClick={() => setActionMenuOpen(true)}
+            style={{
+              width: 46,
+              height: 46,
+              borderRadius: 23,
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#151517',
+              cursor: 'pointer',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="5.5" cy="12" r="1.8" />
+              <circle cx="12" cy="12" r="1.8" />
+              <circle cx="18.5" cy="12" r="1.8" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Content Area */}
+      <main
+        ref={mainScrollRef}
+        className="libi-scroll"
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          WebkitOverflowScrolling: 'touch',
+          scrollbarWidth: 'none',
+          msOverflowStyle: 'none',
+          padding: '4px 16px 130px',
+          boxSizing: 'border-box',
+          width: '100%',
+        }}
+      >
+        <LibraryTypeDetails
+          item={activeEntityScreen ? activeEntityScreen.item : item}
+          screen={activeEntityScreen ? activeEntityScreen.screen : screen}
+          resources={activeEntityScreen ? (activeEntityScreen.item?.resources || []) : resources}
+          sourceText={item.text_content || item.notes || ''}
+          isEnriching={isEnriching}
+          onUpdate={handleUpdate}
+          onOpenLink={handleOpenLink}
+          onReEnrich={handleReEnrich}
+          showToast={showToast}
+          onNavigateToEntity={handleNavigateToEntity}
+          onBackToParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+        />
+      </main>
+
+      {/* Floating Bottom Bar */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          bottom: 0,
+          paddingLeft: 16,
+          paddingRight: 16,
+          paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 16px), 24px)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
+          zIndex: 40,
+          pointerEvents: 'none',
+        }}
+      >
+        <button
+          type="button"
+          aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+          className="libi-glass"
+          onClick={handleToggleFavorite}
+          style={{
+            flex: 'none',
+            width: 58,
+            height: 58,
+            borderRadius: 29,
+            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            pointerEvents: 'auto',
+            color: '#151517',
+          }}
+        >
+          <svg width="24" height="24" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke={isFavorite ? '#F5A524' : 'currentColor'} strokeWidth="2" strokeLinejoin="round">
+            <path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          className="libi-glass-dark"
+          onClick={() => {
+            if (onAskAgent) {
+              onAskAgent(item)
+            } else if (item.url) {
+              handleOpenLink(item.url)
+            } else {
+              showToast('Ready for agent analysis')
+            }
+          }}
+          style={{
+            flex: 1,
+            height: 58,
+            borderRadius: 29,
+            border: 0,
+            color: '#fff',
+            fontSize: 17,
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            cursor: 'pointer',
+            pointerEvents: 'auto',
+          }}
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" />
+            <path d="M18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z" />
+          </svg>
+          Discuss with Agent
+        </button>
+      </div>
+
+      {/* Sheets & Dialogs (mount only when open to keep post-click mount fast) */}
+      {actionMenuOpen && (
+        <ItemActionSheet
+          isOpen={actionMenuOpen}
+          item={item}
+          onClose={() => setActionMenuOpen(false)}
+          onShare={handleShare}
+          onAddToCollection={() => setCollectionSheetOpen(true)}
+          onToggleFavorite={handleToggleFavorite}
+          onRemind={() => setReminderOpen(true)}
+          onReEnrich={handleReEnrich}
+          onOpenOriginal={() => handleOpenLink(item.url)}
+          onOpenDrive={() => {
+            const driveUrl =
+              item.drive_web_url ||
+              (item.drive_file_id ? `https://drive.google.com/file/d/${item.drive_file_id}/view` : null)
+            if (driveUrl) handleOpenLink(driveUrl)
+          }}
+          onDelete={() => setDeleteModalOpen(true)}
+        />
+      )}
+
+      {deleteModalOpen && (
+        <ConfirmDeleteModal
+          isOpen={deleteModalOpen}
+          title="Delete this save?"
+          itemName={item.title}
+          onConfirm={handleDelete}
+          onCancel={() => setDeleteModalOpen(false)}
+        />
+      )}
+
+      {collectionSheetOpen && (
+        <AddToCollectionSheet
+          open={collectionSheetOpen}
+          item={item}
+          onClose={() => setCollectionSheetOpen(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {reminderOpen && (
+        <RecipeReminderSheet
+          open={reminderOpen}
+          item={item}
+          onClose={() => setReminderOpen(false)}
+          onSaved={handleUpdate}
+          showToast={showToast}
+        />
+      )}
+
+      {toast.visible && (
+        <SavingToast
+          visible={toast.visible}
+          status={toast.status}
+          message={toast.message}
+        />
+      )}
+    </div>
+  )
+}

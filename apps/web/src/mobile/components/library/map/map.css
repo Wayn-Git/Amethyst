@@ -1,0 +1,327 @@
+/* Amethyst MapLibre GL JS Stylesheet */
+
+.amethyst-map-wrapper {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #E8E7E1;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.amethyst-map-container {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+/* Ensure maplibre canvas covers entire container without distortion */
+.amethyst-map-container .maplibregl-canvas {
+  width: 100% !important;
+  height: 100% !important;
+  outline: none;
+}
+
+/* Common 40px Circular Map Button (Recenter, Layers toggle) */
+.amethyst-map-btn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  box-sizing: border-box;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.70);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.08);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #151517;
+  cursor: pointer;
+  outline: none;
+  padding: 0;
+  transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.42, 1), background-color 0.2s;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.amethyst-map-btn:active {
+  transform: scale(0.92);
+}
+
+.amethyst-map-btn.active {
+  background: #0B5FD9;
+  color: #ffffff;
+  border-color: #0B5FD9;
+}
+
+/* Matching 40px Pill Button (e.g. Open in Maps) */
+.amethyst-map-pill-btn {
+  height: 40px;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.70);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.08);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #151517;
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+  transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.42, 1), background-color 0.2s;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+}
+
+.amethyst-map-pill-btn:active {
+  transform: scale(0.94);
+}
+
+/* Expand Control (Top Left) */
+.amethyst-map-expand-btn {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 35;
+}
+
+/* Style Switcher Control Wrapper (Top Right) */
+.amethyst-map-style-control {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 35;
+}
+
+/* Bottom Left Action Group: Recenter Button + External Link */
+.amethyst-map-bottom-left {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 35;
+  pointer-events: none;
+}
+
+.amethyst-map-bottom-left > * {
+  pointer-events: auto;
+}
+
+/* Style Switcher Dropdown (Opens downward from top-right button) */
+.amethyst-style-menu {
+  position: absolute;
+  top: 48px;
+  right: 0;
+  width: 166px;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border-radius: 16px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  z-index: 50;
+}
+
+.amethyst-style-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, transform 0.12s ease;
+  width: 100%;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.amethyst-style-option:active {
+  transform: scale(0.97);
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.amethyst-style-option.selected {
+  background: rgba(11, 95, 217, 0.09);
+}
+
+.amethyst-style-icon-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.amethyst-style-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.amethyst-style-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #151517;
+  line-height: 1.2;
+}
+
+.amethyst-style-option.selected .amethyst-style-name {
+  color: #0B5FD9;
+}
+
+.amethyst-style-tag {
+  font-size: 10px;
+  font-weight: 500;
+  color: #8E8E93;
+  line-height: 1.1;
+}
+
+.amethyst-style-check {
+  color: #0B5FD9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Markers */
+.amethyst-map-marker {
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  will-change: transform;
+}
+
+.amethyst-map-marker.selected {
+  z-index: 20 !important;
+  transform: scale(1.15);
+}
+
+.amethyst-marker-pin {
+  width: 36px;
+  height: 36px;
+  background: #0B5FD9;
+  border: 2.5px solid #FFFFFF;
+  border-radius: 18px 18px 18px 4px;
+  transform: rotate(-45deg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 16px rgba(11, 95, 217, 0.45);
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.amethyst-map-marker.selected .amethyst-marker-pin {
+  background: #084BB3;
+  box-shadow: 0 8px 22px rgba(8, 75, 179, 0.6), 0 0 0 4px rgba(11, 95, 217, 0.3);
+}
+
+.amethyst-marker-icon {
+  transform: rotate(45deg);
+  width: 18px;
+  height: 18px;
+  color: #ffffff;
+}
+
+/* Bottom Location Preview Card for Collections */
+.amethyst-map-preview-sheet {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border-radius: 20px;
+  padding: 12px 14px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.amethyst-map-preview-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.amethyst-map-preview-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #111113;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 2px;
+}
+
+.amethyst-map-preview-address {
+  font-size: 12px;
+  color: #636366;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.amethyst-map-preview-action {
+  padding: 7px 14px;
+  border-radius: 12px;
+  background: #0B5FD9;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.15s ease;
+}
+
+.amethyst-map-preview-action:active {
+  opacity: 0.85;
+}
+
+/* Compass North Indicator (Top Left) */
+.amethyst-map-compass {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 25;
+}
+
+.amethyst-map-compass.with-expand {
+  left: 60px;
+}

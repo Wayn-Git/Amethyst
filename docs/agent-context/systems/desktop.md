@@ -4,7 +4,7 @@ How AMETHYST is launched as an application rather than a terminal server: the
 Electron supervisor, the Python tray/webview shell, packaging, autostart, the
 global hotkey and updates.
 
-**Verified 2026-10-31 · commit `3c363b7` · dirty working tree.**
+**Verified 2026-12-10 · commit `915f2e12` · unified on-device updates.**
 
 Related: [FRONTEND.md](../FRONTEND.md), [sections/install.md](../sections/install.md),
 [DEVELOPMENT-GUIDE.md](../DEVELOPMENT-GUIDE.md).
@@ -16,7 +16,7 @@ not documented in the repository; treat them as alternatives, not layers.
 
 | Shell | Entry | Technology | Backend |
 |---|---|---|---|
-| Electron | `electron/main.cjs` via `package.json` | Electron 35, electron-builder, electron-updater | Spawns a Python backend child |
+| Electron | `apps/desktop/main.cjs` via `package.json` | Electron 35, electron-builder, electron-updater | Spawns a Python backend child |
 | Python tray | `amethyst desktop` → `backend/desktop.py` | pywebview + pystray + pynput | Runs uvicorn in-process on a thread |
 
 Both serve the same FastAPI application and the same built frontend. The
@@ -52,10 +52,12 @@ Backend resolution:
 | Packaged | `resources/bin/amethyst-backend[.exe]` | `serve --port … --host 127.0.0.1` |
 
 The child environment sets `AMETHYST_PORT`, `AMETHYST_HOST`,
-`AMETHYST_BIND_PORT`, `AMETHYST_BIND_HOST` and `AMETHYST_DESKTOP=1`.
+`AMETHYST_BIND_PORT`, `AMETHYST_BIND_HOST`, `AMETHYST_DESKTOP=1` and
+`AMETHYST_VERSION` (the packaged app version).
 
-IPC handlers: version, check updates, quit-and-install, quit, retry boot, open
-external URL, set tray enabled, open logs.
+IPC handlers: version, get update state, check updates, download update,
+update now, quit-and-install, quit, retry boot, open external URL, set tray
+enabled, open logs. `desktop:update-status` broadcasts serializable state.
 
 GPU switches: ozone platform hint, ignore blocklist, rasterization, zero-copy,
 accelerated 2D canvas and video decode. Linux disables the GPU sandbox and the
@@ -69,20 +71,53 @@ crash limit.
 appId: ai.amethyst.desktop
 productName: Amethyst
 output: dist-desktop
-files: electron/**, frontend/dist/**, package.json
+files: apps/desktop/**, apps/web/dist/**, package.json
 extraResources: resources/bin -> bin
-publish: github (wayn-wayn/amethyst)
+publish: github (Wayn-Git/Amethyst)
 ```
 
 Targets:
 
 - macOS: dmg and zip, arm64 + x64, hardened runtime.
 - Windows: NSIS x64, non-one-click, choose install directory.
-- Linux: AppImage and deb x64.
+- Linux: AppImage x64.
 
-`electron-updater` checks GitHub releases after a delay, downloads in the
-background and installs on quit. `desktop:check-updates` and
-`desktop:quit-and-install` expose it to the renderer.
+`electron-updater` checks GitHub releases after a delay and every two hours.
+It runs an explicit state machine (`idle`, `checking`, `available`,
+`downloading`, `downloaded`, `current`, `error`, `dev-mode`) instead of
+downloading implicitly. `autoDownload` is off; `allowPrerelease` is on because
+CI versions carry a `-beta.<run>.<attempt>` suffix. The renderer calls
+`desktop:update-now`, which checks, downloads, verifies, then calls
+`quitAndInstall(false, true)` so the updated app relaunches. `Settings → About`
+shows the live version, percentage, and restart action.
+
+### Release pipeline
+
+`.github/workflows/desktop-release.yml` runs on every push to `main` and on
+manual dispatch. It derives `version`, `tag`, and Android `versionCode` from
+`scripts/release_version.py`; creates a draft GitHub release; builds the desktop
+matrix and the signed Android APK in parallel; uploads assets; verifies names;
+then publishes once. macOS has separate ARM64 and Intel (`macos-15-intel`) legs
+so each app contains a native backend. The publish job merges their update
+manifests into one `latest-mac.yml`. The version is injected with build
+arguments and is never written back to `package.json`.
+
+Required repository secrets for Android publishing:
+
+```text
+ANDROID_KEYSTORE_BASE64
+ANDROID_KEYSTORE_PASSWORD
+ANDROID_KEY_ALIAS
+ANDROID_KEY_PASSWORD
+```
+
+Optional but production-recommended platform signing inputs are
+`MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`,
+`APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`, `WINDOWS_CERTIFICATE_BASE64`,
+and `WINDOWS_CERTIFICATE_PASSWORD`. The workflow maps them to electron-builder
+only on the matching OS.
+
+macOS in-place update additionally requires Apple signing and notarization.
 
 ## Python tray shell
 
@@ -150,10 +185,11 @@ themselves.
 
 | Change | Touch |
 |---|---|
-| Change Electron window/tray behavior | `electron/main.cjs` |
-| Change packaged files or targets | `electron-builder.yml` |
+| Change Electron window/tray behavior | `apps/desktop/main.cjs` |
+| Change packaged files or targets | `apps/desktop/electron-builder.yml` |
 | Change backend spawn | `spawnBackend`, `resolveBackendExecutable` |
-| Change update flow | `electron/main.cjs`, `electron-builder.yml` publish block |
+| Change update flow | `apps/desktop/main.cjs`, `preload.cjs`, `electron-builder.yml` publish block |
+| Change release versioning | `scripts/release_version.py`, `.github/workflows/desktop-release.yml` |
 | Change tray/hotkey/autostart | `backend/desktop.py`, `backend/cli.py` |
 | Change native window bridge | `backend/desktop.py` JS API, `AppTitleBar.jsx`, `CommandPalette.jsx` |
 | Change desktop detection | `AMETHYST_DESKTOP`, `document.documentElement.dataset.native` |
@@ -180,7 +216,21 @@ Rules:
 - Autostart and global shortcuts are platform-specific and best-effort. Wayland
   may refuse a global grab; the GNOME shortcut path is the fallback.
 - `electron-updater` publishes to GitHub; a fork must change `publish.owner` and
-  `repo`.
+  `repo` in `apps/desktop/electron-builder.yml`.
+- macOS auto-update requires a signed and notarized app; otherwise the check can
+  succeed but Squirrel cannot replace the bundle.
+- Linux `deb` installs cannot self-update; the AppImage path is the supported
+  in-place updater.
 - The Electron splash error screen shows only the last 20 backend log lines.
 
-_Last verified: 2026-10-31 · commit `3c363b7` · dirty working tree._
+## Native phone engine
+
+The Electron supervisor resolves the separately built NectarLink CLI through
+`apps/desktop/nectarlink.cjs` and passes its path as `AMETHYST_NECTARLINK_BIN`.
+An explicit environment setting takes precedence. `npm run build:nectarlink`
+builds the pinned upstream CLI; `npm run build:all` includes this step.
+`npm run package:desktop` checks that the native engine and its redistribution
+materials are staged before packaging. No executable is downloaded at app startup.
+See [phone hub](../sections/phone.md) and `apps/desktop/resources/nectarlink/README.md`.
+
+_Last verified: 2026-12-10 · commit `915f2e12` · unified on-device updates._

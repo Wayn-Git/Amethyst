@@ -1,0 +1,144 @@
+/* Phase 01 — Search overlay, empty search, and empty library */
+
+.pc-lib-search-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  background: var(--panel);
+  overflow-y: auto;
+}
+
+.pc-lib-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--surf2);
+  box-shadow: 0 0 0 1.5px var(--blue);
+}
+
+.pc-lib-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  outline: none;
+}
+
+.pc-lib-search-input::placeholder {
+  color: var(--mute2);
+  font-weight: 500;
+}
+
+.pc-lib-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 8px;
+}
+
+.pc-lib-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--surf2);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.pc-lib-chip:hover {
+  background: var(--surf3);
+}
+
+.pc-lib-chip.is-active {
+  background: var(--ink);
+  color: var(--win);
+  border-color: transparent;
+}
+
+.pc-lib-empty-hero {
+  max-width: 520px;
+  margin: 50px auto 0;
+  text-align: center;
+}
+
+.pc-lib-empty-icon {
+  display: inline-flex;
+  width: 72px;
+  height: 72px;
+  border-radius: 18px;
+  background: var(--surf2);
+  border: 1px solid var(--line);
+  color: var(--blue-ink);
+  align-items: center;
+  justify-content: center;
+}
+
+.pc-lib-empty-title {
+  margin: 22px 0 0;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.pc-lib-empty-desc {
+  margin: 10px 0 0;
+  font-size: 14.5px;
+  line-height: 22px;
+  color: var(--mute);
+}
+
+.pc-lib-ways-grid {
+  margin-top: 40px;
+  text-align: left;
+  max-width: 700px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.pc-lib-ways-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 680px) {
+  .pc-lib-ways-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pc-lib-way-card {
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  text-align: left;
+}
+
+.pc-lib-way-icon {
+  display: flex;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--blue-ink);
+  align-items: center;
+  justify-content: center;
+}
+
