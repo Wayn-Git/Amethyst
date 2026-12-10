@@ -40,6 +40,7 @@ win:
       arch: ["x64"]
 
 nsis:
+  artifactName: "${productName}-Setup-${version}.${ext}"
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true

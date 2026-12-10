@@ -318,5 +318,24 @@ jobs:
           grep -E 'mac\.zip$' /tmp/assets.txt | grep -qv 'arm64'
           grep -Eq '\.exe$' /tmp/assets.txt
           grep -Eq '\.AppImage$' /tmp/assets.txt
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'latest*.yml' \
+            --dir /tmp/update-manifests \
+            --clobber
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          assets = set(Path('/tmp/assets.txt').read_text().splitlines())
+          for manifest in Path('/tmp/update-manifests').glob('latest*.yml'):
+              data = yaml.safe_load(manifest.read_text())
+              references = {item['url'] for item in data.get('files', [])}
+              if data.get('path'):
+                  references.add(data['path'])
+              missing = sorted(reference for reference in references if reference not in assets)
+              if missing:
+                  raise SystemExit(f'{manifest.name} references missing assets: {missing}')
+          PY
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url
