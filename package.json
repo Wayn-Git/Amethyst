@@ -9,10 +9,11 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev:desktop": "cross-env ELECTRON_DEV=1 electron .",
-    "package:desktop": "electron-builder",
+    "package:desktop": "python scripts/build_nectarlink.py --check && electron-builder",
+    "build:nectarlink": "python scripts/build_nectarlink.py",
     "build:frontend": "npm run build --prefix frontend",
     "build:backend": "python scripts/build_backend_binary.py",
-    "build:all": "npm run build:frontend && npm run build:backend"
+    "build:all": "npm run build:frontend && npm run build:backend && npm run build:nectarlink"
   },
   "dependencies": {
     "electron-updater": "^6.3.9"
