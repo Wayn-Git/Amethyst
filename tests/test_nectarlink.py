@@ -1,0 +1,242 @@
+import asyncio
+import time
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from backend.nectarlink import router as route_module
+from backend.nectarlink.service import NectarLinkError, NectarLinkService
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    item = NectarLinkService()
+    item.home = tmp_path
+    item.data_dir = tmp_path / "nectarlink"
+    item.binary = "/test/nectarlink"
+    monkeypatch.setattr(item, "availability", lambda: True)
+    return item
+
+
+@pytest.mark.asyncio
+async def test_devices_parses_upstream_table(service, monkeypatch):
+    async def run(*args, **kwargs):
+        assert args == ("devices",)
+        return f"{'A Phone Name':<24} {'Phone':<10} offline  device-abc123  [wake]\n"
+
+    monkeypatch.setattr(service, "_run", run)
+    assert await service.devices() == [{"name": "A Phone Name", "id": "device-abc123"}]
+
+
+@pytest.mark.asyncio
+async def test_unavailable_binary_fails_closed(service, monkeypatch):
+    monkeypatch.setattr(service, "availability", lambda: False)
+    with pytest.raises(NectarLinkError) as error:
+        await service.devices()
+    assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_timeout_kills_subprocess(service, monkeypatch):
+    class Process:
+        returncode = None
+        killed = False
+
+        async def communicate(self):
+            await asyncio.sleep(5)
+
+        def kill(self):
+            self.killed = True
+
+        async def wait(self):
+            self.returncode = -9
+
+    proc = Process()
+
+    async def spawn(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
+    with pytest.raises(NectarLinkError) as error:
+        await service._run("devices", timeout=0.001)
+    assert error.value.status_code == 504
+    assert proc.killed
+
+
+@pytest.mark.asyncio
+async def test_nonzero_exit_does_not_disclose_cli_output(service, monkeypatch):
+    class Process:
+        returncode = 1
+
+        async def communicate(self):
+            return b"pairing-secret", b"private details"
+
+    async def spawn(*args, **kwargs):
+        return Process()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
+    with pytest.raises(NectarLinkError) as error:
+        await service._run("devices")
+    assert "pairing-secret" not in str(error.value)
+    assert "private details" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_ring_uses_cli_positional_device_and_off(service, monkeypatch):
+    calls = []
+
+    async def run(*args, **kwargs):
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(service, "_run", run)
+    assert await service.ring("device-id", off=True) == {"state": "stopped"}
+    assert calls == [("ring", "device-id", "--off")]
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_start_node_or_discover_devices(service, monkeypatch):
+    monkeypatch.setattr(service, "_run", lambda *a, **k: pytest.fail("status spawned CLI"))
+    assert await service.status() == {"available": True}
+
+
+@pytest.mark.asyncio
+async def test_ring_rejects_option_injection(service, monkeypatch):
+    monkeypatch.setattr(service, "_run", lambda *a, **k: pytest.fail("invalid ID reached CLI"))
+    with pytest.raises(NectarLinkError, match="Invalid"):
+        await service.ring("--help")
+
+
+class FakeInput:
+    def __init__(self):
+        self.writes = []
+
+    def write(self, value):
+        self.writes.append(value)
+
+    async def drain(self):
+        pass
+
+
+class FakeProcess:
+    returncode = None
+
+    def __init__(self):
+        self.stdin = FakeInput()
+        self.killed = False
+        self.terminated = False
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = -15
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+    async def wait(self):
+        self.returncode = -15
+        return self.returncode
+
+
+@pytest.mark.asyncio
+async def test_pair_reader_exposes_secret_link_and_sas_then_confirmation(service, monkeypatch):
+    proc = FakeProcess()
+    proc.stdout = asyncio.StreamReader()
+    service._pair_process = proc
+    service._pair_expires_at = time.monotonic() + 300
+    monkeypatch.setattr(service, "_pair_state", {"state": "running"})
+    reader = asyncio.create_task(service._read_pair_output(proc))
+    proc.stdout.feed_data(b'nectarlink join "nectarlink://pair/private-token"\n')
+    await asyncio.sleep(0)
+    status = await service.pair_status()
+    assert status["pairing_link"] == "nectarlink://pair/private-token"
+    proc.stdout.feed_data(b"Does the other device show 123 456? [y/N] ")
+    await asyncio.sleep(0)
+    status = await service.pair_status()
+    assert status["state"] == "confirmation_required"
+    assert status["sas_code"] == "123456"
+    assert status["pairing_link"] == "nectarlink://pair/private-token"
+    assert await service.pair_confirm(True) == {"state": "running"}
+    assert proc.stdin.writes == [b"y\n"]
+    reader.cancel()
+    await asyncio.gather(reader, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_pair_expiry_cancels_and_clears_pairing_secret(service):
+    proc = FakeProcess()
+    service._pair_process = proc
+    service._pair_expires_at = time.monotonic() - 1
+    service._pair_state = {"state": "running", "pairing_link": "secret"}
+    await service._lock.acquire()
+    service._pair_lock_owned = True
+    assert await service.pair_status() == {"state": "expired"}
+    assert proc.terminated
+    assert "pairing_link" not in service._pair_state
+    assert not service._lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_pair_confirmation_expires_without_accepting_sas(service):
+    proc = FakeProcess()
+    service._pair_process = proc
+    service._pair_expires_at = time.monotonic() - 1
+    service._pair_state = {"state": "confirmation_required", "sas_code": "123456"}
+    await service._lock.acquire()
+    service._pair_lock_owned = True
+    with pytest.raises(NectarLinkError) as error:
+        await service.pair_confirm(True)
+    assert error.value.status_code == 410
+    assert proc.terminated
+    assert "sas_code" not in service._pair_state
+
+
+@pytest.mark.asyncio
+async def test_cancel_race_releases_native_lock_once(service):
+    proc = FakeProcess()
+    service._pair_process = proc
+    service._pair_state = {"state": "running"}
+    service._pair_expires_at = time.monotonic() + 300
+    await service._lock.acquire()
+    service._pair_lock_owned = True
+    assert await asyncio.gather(service.pair_cancel(), service.pair_cancel()) == [
+        {"state": "cancelled"}, {"state": "cancelled"}
+    ]
+    assert not service._lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_pairing_denied_and_remote_host_rejected(monkeypatch):
+    app = FastAPI()
+    app.include_router(route_module.router)
+    calls = []
+
+    async def start():
+        calls.append("started")
+        return {"state": "running"}
+
+    monkeypatch.setattr(route_module.service, "pair_start", start)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 321))
+    monkeypatch.setattr(route_module.ConfirmationService, "tool_rule", lambda *args: "allow")
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+        denied = await client.post("/api/nectarlink/pairing", json={"confirmed": False})
+        assert denied.status_code == 403
+        non_boolean = await client.post("/api/nectarlink/pairing", json={"confirmed": "true"})
+        assert non_boolean.status_code == 422
+        status = await client.get("/api/nectarlink/status")
+        assert "no-store" in status.headers["cache-control"]
+        cross_origin = await client.get(
+            "/api/nectarlink/status", headers={"origin": "http://evil.example"}
+        )
+        assert cross_origin.status_code == 403
+        cross_site = await client.get(
+            "/api/nectarlink/status", headers={"sec-fetch-site": "cross-site"}
+        )
+        assert cross_site.status_code == 403
+    remote = httpx.ASGITransport(app=app, client=("192.0.2.1", 321))
+    async with httpx.AsyncClient(transport=remote, base_url="http://127.0.0.1") as client:
+        rejected = await client.post("/api/nectarlink/pairing", json={"confirmed": True})
+    assert rejected.status_code == 403
+    assert calls == []
