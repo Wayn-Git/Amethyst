@@ -294,6 +294,35 @@ async def lookup_library_metadata(args: dict[str, Any], _: ToolContext) -> ToolR
                 if isinstance(tr, dict):
                     lines.append(f"- {tr.get('title', 'Trailer')}: {tr.get('url')}")
 
+        # Watch providers for movies and shows
+        where = val("where_to_watch")
+        if isinstance(where, dict):
+            watch_lines = []
+            for mode, label in (("stream", "Stream"), ("rent", "Rent"), ("buy", "Buy")):
+                for entry in (where.get(mode) or []):
+                    if isinstance(entry, dict) and entry.get("name"):
+                        url = f" ({entry['url']})" if entry.get("url") else ""
+                        watch_lines.append(f"- {label} on {entry['name']}{url}")
+                    elif isinstance(entry, str) and entry.strip():
+                        watch_lines.append(f"- {label} on {entry.strip()}")
+            if watch_lines:
+                lines.append("\n**Where to Watch:**")
+                lines.extend(watch_lines)
+
+        # Recommendations / similar titles
+        similar = val("similar") or []
+        if similar:
+            lines.append("\n**Similar Titles:**")
+            for sim in similar[:6]:
+                if not isinstance(sim, dict) or not sim.get("title"):
+                    continue
+                bits = [str(sim.get("title"))]
+                if sim.get("year"):
+                    bits.append(f"({sim['year']})")
+                if sim.get("score"):
+                    bits.append(f"rating {sim['score']}")
+                lines.append(f"- {' '.join(bits)}")
+
         if synopsis:
             lines.append(f"\n{synopsis}")
         if cover:

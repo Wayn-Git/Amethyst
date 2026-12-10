@@ -16,6 +16,29 @@ from backend.library.providers.health import health_tracker
 log = logging.getLogger(__name__)
 
 
+def _has_payload(fields: dict[str, Any] | None) -> bool:
+    """True when a lookup result carries at least one real value.
+
+    A provider that cannot reach its API can still return a field map whose
+    keys exist but whose values are all empty. Caching that shape for the full
+    provider TTL is what makes a later, correctly configured lookup keep
+    returning a blank entity.
+    """
+    if not fields:
+        return False
+    for entry in fields.values():
+        if isinstance(entry, dict):
+            value = entry.get("value")
+        else:
+            value = getattr(entry, "value", entry)
+        if value is None or value == "":
+            continue
+        if isinstance(value, (list, dict)) and not value:
+            continue
+        return True
+    return False
+
+
 class ProviderRegistry:
     """Registry managing external providers and coordinated cached lookup."""
 
@@ -136,8 +159,13 @@ class ProviderRegistry:
         if cached_data is None and not include_extras:
             cached_data = self.cache.get("lookup", fast_key)
         if cached_data is not None:
-            cached_data["cached"] = True
-            return cached_data
+            # Drop legacy empty entries that were cached before empty results
+            # were excluded. They would otherwise block a fresh lookup.
+            if _has_payload(cached_data.get("fields")):
+                cached_data["cached"] = True
+                return cached_data
+            self.cache.delete("lookup", full_key)
+            self.cache.delete("lookup", fast_key)
 
         # 2. Resolve provider
         provider = self.get_provider(clean_type)
@@ -161,8 +189,11 @@ class ProviderRegistry:
             health_tracker.record_success(provider.name)
             data = res.to_dict()
             data["cached"] = False
-            cache_key = full_key if include_extras else fast_key
-            self.cache.set("lookup", cache_key, data, ttl_seconds=provider.cache_ttl_seconds)
+            # Never cache an empty lookup: a missing API key or transient upstream
+            # failure must not pin an empty entity for the provider TTL.
+            if _has_payload(res.fields):
+                cache_key = full_key if include_extras else fast_key
+                self.cache.set("lookup", cache_key, data, ttl_seconds=provider.cache_ttl_seconds)
             return data
         except Exception as e:
             is_429 = "429" in str(e) or "rate limit" in str(e).lower()
@@ -183,7 +214,9 @@ class ProviderRegistry:
         cache_key = f"{clean_type}:search:{clean_q.lower()}:{limit}"
         cached_data = self.cache.get("search", cache_key)
         if cached_data is not None and isinstance(cached_data, list):
-            return cached_data
+            if cached_data:
+                return cached_data
+            self.cache.delete("search", cache_key)
 
         # 2. Resolve provider
         provider = self.get_provider(clean_type)
@@ -201,8 +234,9 @@ class ProviderRegistry:
             results = await provider.search(clean_q, limit=limit)
             health_tracker.record_success(provider.name)
             data = [r.to_dict() for r in results[:limit]]
-            # Store in cache (search cached for 24 hours)
-            self.cache.set("search", cache_key, data, ttl_seconds=86400)
+            # Never cache an empty search result set.
+            if data:
+                self.cache.set("search", cache_key, data, ttl_seconds=86400)
             return data
         except Exception as e:
             is_429 = "429" in str(e) or "rate limit" in str(e).lower()

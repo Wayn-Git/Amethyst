@@ -181,6 +181,72 @@ async def test_registry_caching_and_error_isolation(clean_db_env):
     assert fail_search == []
 
 
+@pytest.mark.asyncio
+async def test_registry_does_not_cache_empty_lookups(clean_db_env):
+    """An empty provider result (missing key, upstream miss) must not be cached."""
+    conn = get_connection()
+    cache = ProviderCache(conn)
+    registry = ProviderRegistry(cache=cache)
+
+    fake = FakeProvider(name="emptymovie", type="emptymovie")
+
+    calls = {"n": 0}
+
+    async def empty_fetch(identifier):
+        calls["n"] += 1
+        return ProviderResult(id=identifier, type="emptymovie", provider=fake.name, fields={})
+
+    fake.fetch = empty_fetch
+    registry.register(fake)
+
+    first = await registry.lookup("emptymovie", "missing-id")
+    assert first["fields"] == {}
+    second = await registry.lookup("emptymovie", "missing-id")
+    assert second["fields"] == {}
+    assert calls["n"] == 2  # not served from a cached empty payload
+
+    # Legacy empty cache rows are evicted instead of blocking a fresh lookup.
+    cache.set("lookup", "emptymovie:stale-id", {"id": "stale-id", "fields": {}, "cached": False}, ttl_seconds=86400)
+    third = await registry.lookup("emptymovie", "stale-id")
+    assert third["fields"] == {}
+    assert calls["n"] == 3
+    assert cache.get("lookup", "emptymovie:stale-id") is None
+
+    # A field map whose keys exist but whose values are all blank is still an
+    # empty lookup and must not be cached or served.
+    blank = FakeProvider(name="blankmovie", type="blankmovie")
+    blank_calls = {"n": 0}
+
+    async def blank_fetch(identifier):
+        blank_calls["n"] += 1
+        return ProviderResult(
+            id=identifier,
+            type="blankmovie",
+            provider=blank.name,
+            fields={"title": FieldResult(name="title", value="", source=blank.name)},
+        )
+
+    blank.fetch = blank_fetch
+    registry.register(blank)
+
+    first_blank = await registry.lookup("blankmovie", "blank-id")
+    assert first_blank["fields"]["title"]["value"] == ""
+    second_blank = await registry.lookup("blankmovie", "blank-id")
+    assert second_blank["fields"]["title"]["value"] == ""
+    assert blank_calls["n"] == 2
+
+    cache.set(
+        "lookup",
+        "blankmovie:stale-blank",
+        {"id": "stale-blank", "fields": {"title": {"name": "title", "value": ""}}, "cached": False},
+        ttl_seconds=86400,
+    )
+    third_blank = await registry.lookup("blankmovie", "stale-blank")
+    assert third_blank["fields"]["title"]["value"] == ""
+    assert blank_calls["n"] == 3
+    assert cache.get("lookup", "blankmovie:stale-blank") is None
+
+
 def test_lookup_and_health_api_endpoints(clean_db_env):
     """6. Test GET /api/library/lookup/{type}, /lookup/search, and /providers/health."""
     from backend.library.providers.registry import registry

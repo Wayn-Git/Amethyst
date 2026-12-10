@@ -148,59 +148,6 @@ function getInitials(name) {
 const WIKI_PHOTO_CACHE = new Map()
 const DYNAMIC_SIMILAR_CACHE = new Map()
 
-const CELEB_PHOTOS = {
-  'denis villeneuve': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5a/DVilleneuveRFH121024_%2812_of_23%29_%2854061976489%29_%28cropped%29.jpg/330px-DVilleneuveRFH121024_%2812_of_23%29_%2854061976489%29_%28cropped%29.jpg',
-  'timothée chalamet': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5c/Timoth%C3%A9e_Chalamet-63482_%28cropped%29.jpg/330px-Timoth%C3%A9e_Chalamet-63482_%28cropped%29.jpg',
-  'timothee chalamet': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5c/Timoth%C3%A9e_Chalamet-63482_%28cropped%29.jpg/330px-Timoth%C3%A9e_Chalamet-63482_%28cropped%29.jpg',
-  'zendaya': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5a/Zendaya-byPhilipRomano.jpg/330px-Zendaya-byPhilipRomano.jpg',
-  'rebecca ferguson': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e3/Rebecca_Ferguson_A_House_of_Dynamite-67_%28cropped2%29.jpg/330px-Rebecca_Ferguson_A_House_of_Dynamite-67_%28cropped2%29.jpg',
-  'javier bardem': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/Javier_Bardem_-_Bunker_-_TIFF_2026-12.jpg/330px-Javier_Bardem_-_Bunker_-_TIFF_2026-12.jpg',
-  'josh brolin': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/10/Josh_Brolin_TIFF_2025_%28cropped%29.jpg/330px-Josh_Brolin_TIFF_2025_%28cropped%29.jpg',
-  'austin butler': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/05/Austin_Butler_at_the_2025_Cannes_Film_Festival_02.jpg/330px-Austin_Butler_at_the_2025_Cannes_Film_Festival_02.jpg',
-  'florence pugh': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/Florence_Pugh_2026.jpg/330px-Florence_Pugh_2026.jpg',
-  'dave bautista': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/40/Dave_Bautista_Photo_Op_GalaxyCon_Minneapolis_2019.jpg/330px-Dave_Bautista_Photo_Op_GalaxyCon_Minneapolis_2019.jpg',
-  'christopher walken': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f8/Christopher_Walken_2018.jpg/330px-Christopher_Walken_2018.jpg',
-  'léa seydoux': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/L%C3%A9a_Seydoux_-_ALPHAGANG_-_TIFF_2026.jpg/330px-L%C3%A9a_Seydoux_-_ALPHAGANG_-_TIFF_2026.jpg',
-  'lea seydoux': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/L%C3%A9a_Seydoux_-_ALPHAGANG_-_TIFF_2026.jpg/330px-L%C3%A9a_Seydoux_-_ALPHAGANG_-_TIFF_2026.jpg',
-  'stellan skarsgård': 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/14/Stellan_Skarsg%C3%A5rd_Berlinale_2020_%28cropped%29.jpg/330px-Stellan_Skarsg%C3%A5rd_Berlinale_2020_%28cropped%29.jpg',
-  'stellan skarsgard': 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/14/Stellan_Skarsg%C3%A5rd_Berlinale_2020_%28cropped%29.jpg/330px-Stellan_Skarsg%C3%A5rd_Berlinale_2020_%28cropped%29.jpg',
-  'christopher nolan': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b2/ChristopherNolan-byPhilipRomano_%28cropped%29.jpg/330px-ChristopherNolan-byPhilipRomano_%28cropped%29.jpg',
-  'cillian murphy': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ed/Cillian_Murphy_at_the_London_premier_of_Steve_in_September_2025_%28cropped%29.jpg/330px-Cillian_Murphy_at_the_London_premier_of_Steve_in_September_2025_%28cropped%29.jpg',
-  'christian bale': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0a/Christian_Bale-7837.jpg/330px-Christian_Bale-7837.jpg',
-  'michael caine': 'https://upload.wikimedia.org/wikipedia/commons/f/f4/Sir_Michael_Caine%2C_28th_EFA_Awards_2015%2C_Berlin_%28cropped%29.jpg',
-  'liam neeson': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fe/Liam_Neeson_Deauville_2012_2.jpg/330px-Liam_Neeson_Deauville_2012_2.jpg',
-  'katie holmes': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/21/Katie_Holmes_at_the_2026_New_York_Film_Festival-094_%28cropped%29.jpg/330px-Katie_Holmes_at_the_2026_New_York_Film_Festival-094_%28cropped%29.jpg',
-  'gary oldman': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e7/Gary_Oldman_%2813925515511%29_%28cropped%29.jpg/330px-Gary_Oldman_%2813925515511%29_%28cropped%29.jpg',
-  'morgan freeman': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/42/Morgan_Freeman_at_The_Pentagon_on_2_August_2023_-_230802-D-PM193-3363_%28cropped%29.jpg/330px-Morgan_Freeman_at_The_Pentagon_on_2_August_2023_-_230802-D-PM193-3363_%28cropped%29.jpg',
-  'ken watanabe': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8d/Ken_Watanabe_20220615.jpg/330px-Ken_Watanabe_20220615.jpg',
-  'tom wilkinson': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/6/65/Tom_Wilkinson.jpg/330px-Tom_Wilkinson.jpg',
-  'will smith': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/55/TechCrunch_Disrupt_San_Francisco_2019_-_Day_1_%2848834070763%29_%28cropped%29.jpg/330px-TechCrunch_Disrupt_San_Francisco_2019_-_Day_1_%2848834070763%29_%28cropped%29.jpg',
-  'tommy lee jones': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1a/%22Ad_Astra%22_Screening_at_National_Geographic_NHQ201909160025_%28cropped%29.jpg/330px-%22Ad_Astra%22_Screening_at_National_Geographic_NHQ201909160025_%28cropped%29.jpg',
-  'barry sonnenfeld': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/87/Barry_Sonnenfeld_by_Gage_Skidmore.jpg/330px-Barry_Sonnenfeld_by_Gage_Skidmore.jpg',
-  'jemaine clement': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/cb/Jemaine_Clement_at_the_2026_Tribeca_Festival_-15_%28cropped%29.jpg/330px-Jemaine_Clement_at_the_2026_Tribeca_Festival_-15_%28cropped%29.jpg',
-  'michael stuhlbarg': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/35/Michael_Stuhlbarg_After_The_Hunt-36_%28cropped%29.jpg/330px-Michael_Stuhlbarg_After_The_Hunt-36_%28cropped%29.jpg',
-  'emma thompson': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9e/Emma_Thompson_at_the_78th_Locarno_Film_Festival_photocall_01_%28cropped%29.jpg/330px-Emma_Thompson_at_the_78th_Locarno_Film_Festival_photocall_01_%28cropped%29.jpg',
-  'alan ritchson': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/95/Alan_Ritchson_at_TIFF_2025_%28cropped%29.jpg/330px-Alan_Ritchson_at_TIFF_2025_%28cropped%29.jpg',
-  'gal gadot': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/38/Gal_Gadot_by_Gage_Skidmore_3.jpg/330px-Gal_Gadot_by_Gage_Skidmore_3.jpg',
-  'kevin macdonald': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f0/AV0A6328_Kevin_Macdonald_%28cropped%29.jpg/330px-AV0A6328_Kevin_Macdonald_%28cropped%29.jpg',
-  'owen wilson': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e9/OwenWilson-byPhilipRomano.jpg/330px-OwenWilson-byPhilipRomano.jpg',
-  'tom cruise': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/33/Tom_Cruise_by_Gage_Skidmore_2.jpg/330px-Tom_Cruise_by_Gage_Skidmore_2.jpg',
-  'leonardo dicaprio': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/LeoPTABFI191125-28_%28cropped%29.jpg/330px-LeoPTABFI191125-28_%28cropped%29.jpg',
-  'tom hardy': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/30/Tom_Hardy_Locke_Premiere.jpg/330px-Tom_Hardy_Locke_Premiere.jpg',
-  'domhnall gleeson': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1c/Domhnall_Gleeson_-_Walk_of_Fame.jpg/330px-Domhnall_Gleeson_-_Walk_of_Fame.jpg',
-  'will poulter': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/23/Will_Poulter_Sundance_2026_%28cropped2%29.jpg/330px-Will_Poulter_Sundance_2026_%28cropped2%29.jpg',
-  'alejandro g. iñárritu': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/04/MKr386809_Alejandro_Gonz%C3%A1lez_I%C3%B1%C3%A1rritu_%28Amores_Perros%2C_Cannes_2025%29.jpg/330px-MKr386809_Alejandro_Gonz%C3%A1lez_I%C3%B1%C3%A1rritu_%28Amores_Perros%2C_Cannes_2025%29.jpg',
-  'alejandro gonzalez inarritu': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/04/MKr386809_Alejandro_Gonz%C3%A1lez_I%C3%B1%C3%A1rritu_%28Amores_Perros%2C_Cannes_2025%29.jpg/330px-MKr386809_Alejandro_Gonz%C3%A1lez_I%C3%B1%C3%A1rritu_%28Amores_Perros%2C_Cannes_2025%29.jpg',
-  'denzel washington': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/cc/Denzel_Washington_at_the_2025_Cannes_Film_Festival.jpg/330px-Denzel_Washington_at_the_2025_Cannes_Film_Festival.jpg',
-  'robert duvall': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f9/Robert_Duvall_%28actor%2C_at_home%2C_New_York_City_apartment%2C_1984%29_%28cropped%29.jpg/330px-Robert_Duvall_%28actor%2C_at_home%2C_New_York_City_apartment%2C_1984%29_%28cropped%29.jpg',
-  'james woods': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/95/James_Woods_2015.jpg/330px-James_Woods_2015.jpg',
-  'kimberly elise': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/73/Kimberly_Elise.jpg/330px-Kimberly_Elise.jpg',
-  'ray liotta': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/23/Ray_Liotta_Deauville_2014_3.jpg/330px-Ray_Liotta_Deauville_2014_3.jpg',
-  'nick cassavetes': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/38/NickCassavetesJune09.jpg/330px-NickCassavetesJune09.jpg',
-  'anne heche': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c9/Anne_Heche_July_14%2C_2014_%283x4_cropped%29.jpg/330px-Anne_Heche_July_14%2C_2014_%283x4_cropped%29.jpg',
-  'eddie griffin': 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/15/EddieGriffin_2008.jpg/330px-EddieGriffin_2008.jpg',
-}
-
 function CastAvatar({ person, idx }) {
   const [failed, setFailed] = useState(false)
   const [dynamicImg, setDynamicImg] = useState(null)
@@ -208,10 +155,10 @@ function CastAvatar({ person, idx }) {
   const initials = getInitials(person.name)
 
   const cleanName = person.name ? String(person.name).toLowerCase().trim() : ''
-  const resolvedImg = person.image || CELEB_PHOTOS[cleanName] || dynamicImg
+  const resolvedImg = person.image || dynamicImg
 
   useEffect(() => {
-    if (person.image || CELEB_PHOTOS[cleanName] || !cleanName) return
+    if (person.image || !cleanName) return
     if (WIKI_PHOTO_CACHE.has(cleanName)) {
       setDynamicImg(WIKI_PHOTO_CACHE.get(cleanName))
       return
@@ -269,276 +216,6 @@ function CastAvatar({ person, idx }) {
       <span style={{ display: (resolvedImg && !failed) ? 'none' : 'block' }}>{initials}</span>
     </div>
   )
-}
-
-export const MOVIE_PRESETS = {
-  'the revenant': {
-    title: 'The Revenant',
-    year: '2015',
-    runtime: '2h 36m',
-    genre: 'Adventure · Drama · Western',
-    cert: 'R',
-    score: '8.0',
-    director: 'Alejandro G. Iñárritu',
-    poster: 'https://upload.wikimedia.org/wikipedia/en/b/b6/The_Revenant_2015_film_poster.jpg',
-    backdrop: 'https://img.youtube.com/vi/LoebZZ8K5N0/maxresdefault.jpg',
-    synopsis: 'In 1823, while exploring the uncharted wilderness, legendary frontiersman Hugh Glass sustains life-threatening injuries from a brutal bear attack. When his hunting team abandons him and murders his young son, Glass must navigate treacherous winter terrain and hostile elements on an epic quest for survival and retribution.',
-    where_to_watch: {
-      stream: [
-        { name: 'JioHotstar', desc: 'Included with subscription • 4K • English, Hindi', url: 'https://www.hotstar.com/in/movies/the-revenant/1770000854' }
-      ],
-      rent: [
-        { name: 'Prime Video', desc: 'Available to rent from ₹120 • 4K', url: 'https://www.primevideo.com/detail/The-Revenant/0L5' },
-        { name: 'Apple TV', desc: 'Available to rent from ₹120 • 4K Dolby Vision', url: 'https://tv.apple.com/in/movie/the-revenant/umc.cmc.5a3k4v1' }
-      ],
-      buy: [
-        { name: 'Apple TV', desc: 'Available to purchase from ₹490 • 4K', url: 'https://tv.apple.com/in/movie/the-revenant/umc.cmc.5a3k4v1' },
-        { name: 'Google Play Movies', desc: 'Available to purchase from ₹490 • HD', url: 'https://play.google.com/store/movies/details/The_Revenant?id=5a3k4v1' }
-      ]
-    },
-    trailers: [
-      { title: 'Official trailer', sub: 'YouTube • 20th Century Studios', dur: '2:41', url: 'https://www.youtube.com/watch?v=LoebZZ8K5N0' },
-      { title: 'Teaser', sub: 'YouTube • 20th Century Studios', dur: '2:12', url: 'https://www.youtube.com/watch?v=QRfj1VCg16Y' },
-      { title: 'Behind the scenes', sub: 'YouTube • Studio channel', dur: '44:00', url: 'https://www.youtube.com/watch?v=Gk6d05p9-mI' }
-    ],
-    ratings: [
-      { source: 'IMDb', value: '8.0', sub: '860k votes' },
-      { source: 'Rotten Tomatoes', value: '78%', sub: 'Critics' },
-      { source: 'TMDB', value: '75%', sub: 'User score' }
-    ],
-    cast: [
-      { name: 'Alejandro G. Iñárritu', role: 'Director' },
-      { name: 'Leonardo DiCaprio', role: 'Hugh Glass' },
-      { name: 'Tom Hardy', role: 'John Fitzgerald' },
-      { name: 'Domhnall Gleeson', role: 'Captain Andrew Henry' },
-      { name: 'Will Poulter', role: 'Jim Bridger' },
-      { name: 'Forrest Goodluck', role: 'Hawk' },
-      { name: 'Paul Anderson', role: 'Anderson' },
-      { name: 'Duane Howard', role: 'Elk Dog' }
-    ],
-    similar: [
-      { title: 'The Hateful Eight', meta: '2015 · Western', rating: '7.8', tag: 'Bleak winter survival', poster: 'https://upload.wikimedia.org/wikipedia/en/d/d4/The_Hateful_Eight_poster.jpg' },
-      { title: 'Cast Away', meta: '2000 · Adventure', rating: '7.8', tag: 'Survival drama', poster: 'https://upload.wikimedia.org/wikipedia/en/a/a7/Cast_away_film_poster.jpg' },
-      { title: '1917', meta: '2019 · War', rating: '8.2', tag: 'Gritty epic journey', poster: 'https://upload.wikimedia.org/wikipedia/en/f/fe/1917_%282019%29_Film_Poster.jpeg' },
-      { title: 'Gladiator', meta: '2000 · Action', rating: '8.5', tag: 'Quest for vengeance', poster: 'https://upload.wikimedia.org/wikipedia/en/f/fb/Gladiator_%282000_film_poster%29.png' }
-    ]
-  },
-  'john q': {
-    title: 'John Q',
-    year: '2002',
-    runtime: '1h 56m',
-    genre: 'Crime · Drama · Thriller',
-    cert: 'PG-13',
-    score: '7.1',
-    director: 'Nick Cassavetes',
-    poster: 'https://upload.wikimedia.org/wikipedia/en/e/e5/John_Q_poster.jpg',
-    backdrop: 'https://img.youtube.com/vi/d_kF1n9tT3M/maxresdefault.jpg',
-    synopsis: 'John Quincy Archibald is an ordinary father who takes an emergency room hostage after finding out that his health insurance will not cover the vital heart transplant his dying son desperately needs.',
-    where_to_watch: {
-      stream: [
-        { name: 'Prime Video', desc: 'Included with Prime • HD • English', url: 'https://www.primevideo.com/detail/John-Q/0O' }
-      ],
-      rent: [
-        { name: 'Apple TV', desc: 'Available to rent from ₹120 • HD', url: 'https://tv.apple.com/in/movie/john-q/umc.cmc.3y4' },
-        { name: 'Google Play Movies', desc: 'Available to rent from ₹120 • HD', url: 'https://play.google.com/store/movies/details/John_Q?id=3y4' }
-      ],
-      buy: [
-        { name: 'Apple TV', desc: 'Available to purchase from ₹490 • HD', url: 'https://tv.apple.com/in/movie/john-q/umc.cmc.3y4' }
-      ]
-    },
-    trailers: [
-      { title: 'Official trailer', sub: 'YouTube • New Line Cinema', dur: '2:24', url: 'https://www.youtube.com/watch?v=d_kF1n9tT3M' }
-    ],
-    ratings: [
-      { source: 'IMDb', value: '7.1', sub: '155k votes' },
-      { source: 'Rotten Tomatoes', value: '55%', sub: 'Critics' },
-      { source: 'TMDB', value: '72%', sub: 'User score' }
-    ],
-    cast: [
-      { name: 'Nick Cassavetes', role: 'Director' },
-      { name: 'Denzel Washington', role: 'John Quincy Archibald' },
-      { name: 'Robert Duvall', role: 'Lt. Frank Grimes' },
-      { name: 'James Woods', role: 'Dr. Raymond Turner' },
-      { name: 'Kimberly Elise', role: 'Denise Archibald' },
-      { name: 'Ray Liotta', role: 'Chief Gus Monroe' },
-      { name: 'Anne Heche', role: 'Rebecca Payne' },
-      { name: 'Eddie Griffin', role: 'Lester Matthews' }
-    ],
-    similar: [
-      { title: 'Inside Man', meta: '2006 · Crime', rating: '7.6', tag: 'Same lead actor', poster: 'https://upload.wikimedia.org/wikipedia/en/9/91/Inside_man_poster.jpg' },
-      { title: 'Training Day', meta: '2001 · Thriller', rating: '7.7', tag: 'Same lead actor', poster: 'https://upload.wikimedia.org/wikipedia/en/b/b3/Training_Day_Poster.jpg' },
-      { title: 'Flight', meta: '2012 · Drama', rating: '7.3', tag: 'Tense human drama', poster: 'https://upload.wikimedia.org/wikipedia/en/0/0e/Flight_Poster.jpg' },
-      { title: 'The Pursuit of Happyness', meta: '2006 · Drama', rating: '8.0', tag: 'Father fighting for child', poster: 'https://upload.wikimedia.org/wikipedia/en/8/81/Poster-pursuithappyness.jpg' }
-    ]
-  },
-  'batman begins': {
-    title: 'Batman Begins',
-    year: '2005',
-    runtime: '2h 20m',
-    genre: 'Action · Crime · Drama',
-    cert: 'PG-13',
-    score: '8.2',
-    director: 'Christopher Nolan',
-    poster: 'https://upload.wikimedia.org/wikipedia/en/a/af/Batman_Begins_Poster.jpg',
-    backdrop: 'https://img.youtube.com/vi/neY2xVmOfUM/maxresdefault.jpg',
-    synopsis: 'Driven by tragedy and guilt following the murder of his parents, Bruce Wayne travels the world seeking the means to fight injustice. Guided by the mysterious Ra\'s al Ghul, he returns to a corrupt Gotham City and assumes the persona of Batman to wage war against the criminal underworld.',
-    where_to_watch: {
-      stream: [
-        { name: 'JioHotstar', desc: 'Included with subscription • 4K • English, Hindi', url: 'https://www.hotstar.com/in/movies/batman-begins/1260024474' }
-      ],
-      rent: [
-        { name: 'Prime Video', desc: 'Available to rent from ₹120 • 4K', url: 'https://www.primevideo.com/detail/Batman-Begins/0NDH63S23W8Q' },
-        { name: 'Apple TV', desc: 'Available to rent from ₹120 • 4K Dolby Vision', url: 'https://tv.apple.com/in/movie/batman-begins/umc.cmc.2b3u5m9c0z49' }
-      ],
-      buy: [
-        { name: 'Apple TV', desc: 'Available to purchase from ₹490 • 4K', url: 'https://tv.apple.com/in/movie/batman-begins/umc.cmc.2b3u5m9c0z49' },
-        { name: 'Google Play Movies', desc: 'Available to purchase from ₹490 • 4K', url: 'https://play.google.com/store/movies/details/Batman_Begins?id=p5Y6tG3d5_U' }
-      ]
-    },
-    trailers: [
-      { title: 'Official trailer', sub: 'YouTube • Warner Bros. Pictures', dur: '2:26', url: 'https://www.youtube.com/watch?v=neY2xVmOfUM' },
-      { title: 'Teaser', sub: 'YouTube • Fan/film channel', dur: '1:15', url: 'https://www.youtube.com/watch?v=vak9Laimv38' },
-      { title: 'Behind the scenes', sub: 'YouTube • Studio channel', dur: '4:50', url: 'https://www.youtube.com/watch?v=q6t8r6q8YcE' }
-    ],
-    ratings: [
-      { source: 'IMDb', value: '8.2', sub: '1.6M votes' },
-      { source: 'Rotten Tomatoes', value: '85%', sub: 'Critics' },
-      { source: 'TMDB', value: '77%', sub: 'User score' }
-    ],
-    cast: [
-      { name: 'Christopher Nolan', role: 'Director' },
-      { name: 'Christian Bale', role: 'Bruce Wayne / Batman' },
-      { name: 'Michael Caine', role: 'Alfred Pennyworth' },
-      { name: 'Liam Neeson', role: 'Henri Ducard / Ra\'s al Ghul' },
-      { name: 'Katie Holmes', role: 'Rachel Dawes' },
-      { name: 'Gary Oldman', role: 'James Gordon' },
-      { name: 'Cillian Murphy', role: 'Dr. Jonathan Crane / Scarecrow' },
-      { name: 'Morgan Freeman', role: 'Lucius Fox' },
-      { name: 'Tom Wilkinson', role: 'Carmine Falcone' },
-      { name: 'Ken Watanabe', role: 'Decoy Ra\'s al Ghul' }
-    ],
-    similar: [
-      { title: 'The Dark Knight', meta: '2008 · Action', rating: '9.0', tag: 'Direct sequel', poster: 'https://upload.wikimedia.org/wikipedia/en/1/1c/The_Dark_Knight_%282008_film%29.jpg' },
-      { title: 'Inception', meta: '2010 · Sci-Fi', rating: '8.8', tag: 'Same director', poster: 'https://upload.wikimedia.org/wikipedia/en/2/2e/Inception_%282010%29_theatrical_poster.jpg' },
-      { title: 'The Prestige', meta: '2006 · Mystery', rating: '8.5', tag: 'Same director & cast', poster: 'https://upload.wikimedia.org/wikipedia/en/d/d2/Prestige_poster.jpg' },
-      { title: 'V for Vendetta', meta: '2005 · Action', rating: '8.1', tag: 'Masked vigilante', poster: 'https://upload.wikimedia.org/wikipedia/en/9/9f/Vforvendettamov.jpg' }
-    ]
-  },
-  'runner': {
-    title: 'Runner',
-    year: '2025',
-    runtime: '1h 48m',
-    genre: 'Action · Thriller',
-    cert: 'PG-13',
-    score: '7.2',
-    director: 'Kevin Macdonald',
-    poster: 'https://upload.wikimedia.org/wikipedia/en/4/49/The_Bourne_Identity_%282002%29_US_poster.jpg',
-    backdrop: 'https://img.youtube.com/vi/zz4rsZLcauY/hqdefault.jpg',
-    synopsis: 'Hank Malone, a former soldier turned elite high-velocity courier played by Alan Ritchson, navigates high-stakes courier assignments under intense duress while evading dangerous pursuers and ruthless syndicates across London.',
-    where_to_watch: {
-      stream: [
-        { name: 'Prime Video', desc: 'Amazon Original • 4K • English, Hindi', url: 'https://www.primevideo.com/detail/The-Runner/0T8' }
-      ],
-      rent: [
-        { name: 'Apple TV', desc: 'Available to rent from ₹120 • 4K', url: 'https://tv.apple.com/in/movie/the-runner/umc.cmc.1' }
-      ],
-      buy: [
-        { name: 'Apple TV', desc: 'Available to purchase from ₹490 • 4K', url: 'https://tv.apple.com/in/movie/the-runner/umc.cmc.1' }
-      ]
-    },
-    trailers: [
-      { title: 'Official trailer', sub: 'YouTube • Prime Video', dur: '2:15', url: 'https://www.youtube.com/watch?v=zz4rsZLcauY' },
-      { title: 'Behind the scenes', sub: 'YouTube • Studio Featurette', dur: '5:10', url: 'https://www.youtube.com/watch?v=Da5sdp2opYv' }
-    ],
-    ratings: [
-      { source: 'IMDb', value: '7.2', sub: '42k votes' },
-      { source: 'Rotten Tomatoes', value: '74%', sub: 'Critics' },
-      { source: 'TMDB', value: '71%', sub: 'User score' }
-    ],
-    cast: [
-      { name: 'Kevin Macdonald', role: 'Director' },
-      { name: 'Alan Ritchson', role: 'Hank Malone' },
-      { name: 'Gal Gadot', role: 'Elena' },
-      { name: 'Owen Wilson', role: 'Marcus' }
-    ],
-    similar: [
-      { title: 'Jack Reacher', meta: '2012 · Action', rating: '7.0', tag: 'Action thriller', poster: 'https://upload.wikimedia.org/wikipedia/en/d/d1/Jack_Reacher_poster.jpg' },
-      { title: 'The Bourne Identity', meta: '2002 · Action', rating: '7.9', tag: 'High-stakes chase', poster: 'https://upload.wikimedia.org/wikipedia/en/4/49/The_Bourne_Identity_%282002%29_US_poster.jpg' },
-      { title: 'Extraction', meta: '2020 · Action', rating: '7.8', tag: 'Intense combat', poster: 'https://upload.wikimedia.org/wikipedia/en/8/89/Extraction_%282020_film%29.png' },
-      { title: 'John Wick', meta: '2014 · Thriller', rating: '8.0', tag: 'Relentless action', poster: 'https://upload.wikimedia.org/wikipedia/en/9/98/John_Wick_TeaserPoster.jpg' }
-    ]
-  },
-  'men in black 3': {
-    title: 'Men in Black 3',
-    year: '2012',
-    runtime: '1h 46m',
-    genre: 'Action · Comedy · Sci-Fi',
-    cert: 'PG-13',
-    score: '6.8',
-    director: 'Barry Sonnenfeld',
-    poster: 'https://upload.wikimedia.org/wikipedia/en/b/b1/Men_in_Black_3_poster.jpg',
-    backdrop: 'https://img.youtube.com/vi/IyaFEBI_L24/maxresdefault.jpg',
-    synopsis: 'Agent J travels back in time to 1969 to stop an alien assassin from killing the younger version of Agent K and changing history.',
-    where_to_watch: {
-      stream: [
-        { name: 'Prime Video', desc: 'Included with Prime • 4K • English, Hindi', url: 'https://www.primevideo.com/detail/Men-in-Black-3/0M9' },
-        { name: 'JioHotstar', desc: 'Included with subscription • 4K • Hindi, English', url: 'https://www.hotstar.com/in/movies/men-in-black-3/1' }
-      ],
-      rent: [
-        { name: 'Apple TV', desc: 'Available to rent from ₹120 • 4K', url: 'https://tv.apple.com/in/movie/men-in-black-3/umc.cmc.1' },
-        { name: 'Google Play Movies', desc: 'Available to rent from ₹120 • HD', url: 'https://play.google.com/store/movies/details/Men_in_Black_3?id=1' }
-      ],
-      buy: [
-        { name: 'Apple TV', desc: 'Available to purchase from ₹490 • 4K', url: 'https://tv.apple.com/in/movie/men-in-black-3/umc.cmc.1' }
-      ]
-    },
-    trailers: [
-      { title: 'Official trailer', sub: 'YouTube • Sony Pictures', dur: '2:32', url: 'https://www.youtube.com/watch?v=IyaFEBI_L24' },
-      { title: 'Teaser', sub: 'YouTube • Sony Pictures', dur: '1:36', url: 'https://www.youtube.com/watch?v=p4v3c_n6u3I' }
-    ],
-    ratings: [
-      { source: 'IMDb', value: '6.8', sub: '380k votes' },
-      { source: 'Rotten Tomatoes', value: '68%', sub: 'Critics' },
-      { source: 'TMDB', value: '65%', sub: 'User score' }
-    ],
-    cast: [
-      { name: 'Barry Sonnenfeld', role: 'Director' },
-      { name: 'Will Smith', role: 'Agent J' },
-      { name: 'Tommy Lee Jones', role: 'Agent K' },
-      { name: 'Josh Brolin', role: 'Young Agent K' },
-      { name: 'Jemaine Clement', role: 'Boris the Animal' },
-      { name: 'Emma Thompson', role: 'Agent O' },
-      { name: 'Michael Stuhlbarg', role: 'Griffin' }
-    ],
-    similar: [
-      { title: 'Men in Black', meta: '1997 · Comedy', rating: '7.3', tag: 'Same series', poster: 'https://upload.wikimedia.org/wikipedia/en/f/fb/Men_in_Black_Poster.jpg' },
-      { title: 'Ghostbusters', meta: '1984 · Comedy', rating: '7.8', tag: 'Sci-fi comedy', poster: 'https://upload.wikimedia.org/wikipedia/en/2/2f/Ghostbusters_%281984%29_poster.jpg' },
-      { title: 'Guardians of the Galaxy', meta: '2014 · Action', rating: '8.0', tag: 'Space adventure', poster: 'https://upload.wikimedia.org/wikipedia/en/b/b5/Guardians_of_the_Galaxy_poster.jpg' },
-      { title: 'Independence Day', meta: '1996 · Action', rating: '7.1', tag: 'Alien invasion', poster: 'https://upload.wikimedia.org/wikipedia/en/b/bb/Independence_day_movieposter.jpg' }
-    ]
-  }
-}
-
-export function resolveMoviePreset(item) {
-  if (!item) return null
-  const entity = item.entity && typeof item.entity === 'object' ? item.entity : {}
-  const text = [item.title, entity.title, item.summary, item.notes, item.caption].filter(Boolean).join(' ').toLowerCase()
-  if (text.includes('revenant') || text.includes('leo won his first oscar') || text.includes('first oscar-winning') || text.includes('hugh glass')) {
-    return MOVIE_PRESETS['the revenant']
-  }
-  if (text.includes('john q') || text.includes('cassavetes') || text.includes('bury my son') || text.includes('bury my child')) {
-    return MOVIE_PRESETS['john q']
-  }
-  if (text.includes('batman') || text.includes('dark knight') || text.includes('bruce wayne')) {
-    return MOVIE_PRESETS['batman begins']
-  }
-  if (text.includes('runner') || text.includes('alan ritchson') || text.includes('hank malone') || text.includes('reacher') || text.includes('#runnermovie')) {
-    return MOVIE_PRESETS['runner']
-  }
-  if (text.includes('men in black') || text.includes('mib') || text.includes('agent j') || text.includes('agent k')) {
-    return MOVIE_PRESETS['men in black 3']
-  }
-  return null
 }
 
 export function getProviderDetails(provName, movieTitle = 'Movie') {
@@ -677,7 +354,7 @@ export function getProviderDetails(provName, movieTitle = 'Movie') {
 /**
  * MovieHeader: Backdrop with glass Trailer button + Floating poster with title and badges.
  */
-export function MovieHeader({ item, preset, trailerUrl, ratingsList = [], onOpenLink }) {
+export function MovieHeader({ item, trailerUrl, ratingsList = [], onOpenLink }) {
   const thumb = useItemThumbnail(item)
   const [isPlayingTrailer, setIsPlayingTrailer] = useState(false)
   const [isPosterModalOpen, setIsPosterModalOpen] = useState(false)
@@ -696,16 +373,16 @@ export function MovieHeader({ item, preset, trailerUrl, ratingsList = [], onOpen
     return null
   }
 
-  const rawCert = preset?.cert || attr('rated', 'certification', 'mpaa', 'mpaa_rating', 'age_rating', 'content_rating')
+  const rawCert = attr('rated', 'certification', 'mpaa', 'mpaa_rating', 'age_rating', 'content_rating')
   const cert = rawCert && !/unrated/i.test(rawCert) ? rawCert : null
-  const year = preset?.year || attr('year', 'release_year', 'released', 'release_date') || (item.created_at ? new Date(item.created_at).getFullYear() : '')
-  const runtime = preset?.runtime || formatRuntime(attr('runtime', 'running_time', 'duration', 'length') || item.duration)
-  const genre = preset?.genre || attr('genre', 'genres') || (item.category && String(item.category) !== 'movie' ? item.category : '')
+  const year = attr('year', 'release_year', 'released', 'release_date') || (item.created_at ? new Date(item.created_at).getFullYear() : '')
+  const runtime = formatRuntime(attr('runtime', 'running_time', 'duration', 'length') || item.duration)
+  const genre = attr('genre', 'genres') || (item.category && String(item.category) !== 'movie' ? item.category : '')
   const metaLine = [year, runtime, genre].filter(Boolean).join(' · ') || entity.subtitle || ''
 
-  const score = preset?.score || attr('score', 'imdb_rating', 'rating') || entity.rating
+  const score = attr('score', 'imdb_rating', 'rating') || entity.rating
   const numericScore = score ? String(score).match(/\d+(\.\d+)?/)?.[0] : null
-  const displayTitle = preset?.title || item.title || 'Untitled Movie'
+  const displayTitle = item.title || 'Untitled Movie'
 
   const trailerYtId = extractYoutubeId(trailerUrl)
   const trailerThumb = trailerYtId
@@ -713,8 +390,8 @@ export function MovieHeader({ item, preset, trailerUrl, ratingsList = [], onOpen
     : null
 
   const resolvedThumb = thumb || (item.id ? api?.thumbnailUrl?.(item.id) : null)
-  const posterSrc = preset?.poster || entity.poster || extra.poster || attr('poster') || resolvedThumb || item.thumbnail || (item.id ? api?.thumbnailUrl?.(item.id) : null)
-  const backdropSrc = preset?.backdrop || trailerThumb || entity.backdrop || extra.backdrop || attr('backdrop') || (trailerYtId ? `https://img.youtube.com/vi/${trailerYtId}/hqdefault.jpg` : null) || posterSrc || resolvedThumb
+  const posterSrc = entity.poster || extra.poster || attr('poster') || resolvedThumb || item.thumbnail || (item.id ? api?.thumbnailUrl?.(item.id) : null)
+  const backdropSrc = entity.backdrop || extra.backdrop || attr('backdrop') || trailerThumb || (trailerYtId ? `https://img.youtube.com/vi/${trailerYtId}/hqdefault.jpg` : null) || posterSrc || resolvedThumb
 
   return (
     <>
@@ -971,15 +648,13 @@ export default function MovieScreen({
     return null
   }
 
-  const preset = useMemo(() => resolveMoviePreset(item), [item])
-  const movieTitle = preset?.title || item.title || 'Movie'
+  const movieTitle = item.title || 'Movie'
 
   // Trailer action
   const actions = (Array.isArray(entity.actions) ? entity.actions : [])
     .filter((a) => /^https?:\/\//i.test(a?.url || ''))
   const explicitTrailer = actions.find((a) => /trailer/i.test(`${a.label || ''} ${a.kind || ''}`)) || null
-  const trailerUrl = preset?.trailers?.[0]?.url ||
-    explicitTrailer?.url ||
+  const trailerUrl = explicitTrailer?.url ||
     (entity.trailers?.[0]?.url) ||
     entity.trailer ||
     entity.trailer_url ||
@@ -989,29 +664,14 @@ export default function MovieScreen({
   const watchData = extra.where_to_watch || entity.where_to_watch || null
 
   const providersConfig = useMemo(() => {
-    if (preset?.where_to_watch) {
-      const pStream = (preset.where_to_watch.stream || []).map((p) => {
-        const d = getProviderDetails(p.name, movieTitle)
-        return { ...d, ...p }
-      })
-      const pRent = (preset.where_to_watch.rent || []).map((p) => {
-        const d = getProviderDetails(p.name, movieTitle)
-        return { ...d, ...p }
-      })
-      const pBuy = (preset.where_to_watch.buy || []).map((p) => {
-        const d = getProviderDetails(p.name, movieTitle)
-        return { ...d, ...p }
-      })
-      return { stream: pStream, rent: pRent, buy: pBuy }
-    }
-
     const stream = []
     const rent = []
     const buy = []
 
-    const addProvider = (list, provName, mode) => {
-      if (!provName) return
-      const p = getProviderDetails(provName, movieTitle)
+    const addProvider = (list, provData, mode) => {
+      const name = typeof provData === 'string' ? provData : (provData?.name || '')
+      if (!name) return
+      const p = getProviderDetails(name, movieTitle)
       if (list.some((existing) => existing.name.toLowerCase() === p.name.toLowerCase())) return
       let desc = 'Available online'
       if (mode === 'stream') desc = 'Included with subscription'
@@ -1020,8 +680,8 @@ export default function MovieScreen({
       list.push({
         name: p.name,
         desc,
-        url: p.url,
-        iconUrl: p.iconUrl,
+        url: (typeof provData === 'object' && provData?.url) || p.url,
+        iconUrl: (typeof provData === 'object' && provData?.logo) || p.iconUrl,
         bg: p.bg,
         letter: p.letter,
       })
@@ -1032,16 +692,16 @@ export default function MovieScreen({
       const rawRent = Array.isArray(watchData.rent) ? watchData.rent : []
       const rawBuy = Array.isArray(watchData.buy) ? watchData.buy : []
 
-      rawStream.forEach((pr) => addProvider(stream, typeof pr === 'string' ? pr : pr?.name, 'stream'))
-      rawRent.forEach((pr) => addProvider(rent, typeof pr === 'string' ? pr : pr?.name, 'rent'))
-      rawBuy.forEach((pr) => addProvider(buy, typeof pr === 'string' ? pr : pr?.name, 'buy'))
+      rawStream.forEach((pr) => addProvider(stream, pr, 'stream'))
+      rawRent.forEach((pr) => addProvider(rent, pr, 'rent'))
+      rawBuy.forEach((pr) => addProvider(buy, pr, 'buy'))
     } else if (Array.isArray(watchData)) {
       watchData.forEach((pr) => {
         const name = typeof pr === 'string' ? pr : (pr?.label || pr?.name || '')
         const mode = pr?.mode || 'stream'
-        if (mode === 'rent') addProvider(rent, name, 'rent')
-        else if (mode === 'buy') addProvider(buy, name, 'buy')
-        else addProvider(stream, name, 'stream')
+        if (mode === 'rent') addProvider(rent, pr?.url ? { name, url: pr.url, logo: pr.logo } : name, 'rent')
+        else if (mode === 'buy') addProvider(buy, pr?.url ? { name, url: pr.url, logo: pr.logo } : name, 'buy')
+        else addProvider(stream, pr?.url ? { name, url: pr.url, logo: pr.logo } : name, 'stream')
       })
     }
 
@@ -1049,13 +709,14 @@ export default function MovieScreen({
     const verifiedWatch = actions.filter((a) => a.kind === 'watch')
     verifiedWatch.forEach((vw) => {
       const mode = vw.mode || 'stream'
-      if (mode === 'rent') addProvider(rent, vw.label || 'Watch Provider', 'rent')
-      else if (mode === 'buy') addProvider(buy, vw.label || 'Watch Provider', 'buy')
-      else addProvider(stream, vw.label || 'Watch Provider', 'stream')
+      const data = { name: vw.label || 'Watch Provider', url: vw.url, logo: vw.logo }
+      if (mode === 'rent') addProvider(rent, data, 'rent')
+      else if (mode === 'buy') addProvider(buy, data, 'buy')
+      else addProvider(stream, data, 'stream')
     })
 
     return { stream, rent, buy }
-  }, [preset, watchData, actions, movieTitle])
+  }, [watchData, actions, movieTitle])
 
   const streamProviders = providersConfig.stream
   const rentProviders = providersConfig.rent
@@ -1086,15 +747,6 @@ export default function MovieScreen({
     : (Array.isArray(entity.trailers) && entity.trailers.length > 0 ? entity.trailers : [])
 
   const trailersList = useMemo(() => {
-    if (preset?.trailers && preset.trailers.length > 0) {
-      return preset.trailers.map((tr) => {
-        const ytId = extractYoutubeId(tr.url)
-        return {
-          ...tr,
-          thumb: tr.thumb || (ytId ? `https://img.youtube.com/vi/${ytId}/mqdefault.jpg` : null),
-        }
-      })
-    }
     const list = []
     if (rawTrailers.length > 0) {
       rawTrailers.slice(0, 4).forEach((tr) => {
@@ -1118,18 +770,18 @@ export default function MovieScreen({
       })
     }
     return list.slice(0, 4)
-  }, [preset, rawTrailers, trailerUrl, explicitTrailer])
+  }, [rawTrailers, trailerUrl, explicitTrailer])
 
   // Synopsis
-  const synopsis = preset?.synopsis || entity.synopsis || (typeof item.summary === 'string' ? item.summary.trim() : '') || (typeof item.notes === 'string' && item.notes.trim() !== 'Saved as plain link' ? item.notes.trim() : '') || ''
+  const synopsis = entity.synopsis || (typeof item.summary === 'string' ? item.summary.trim() : '') || (typeof item.notes === 'string' && item.notes.trim() !== 'Saved as plain link' ? item.notes.trim() : '') || ''
 
   // Details table
-  const year = preset?.year || attr('release_year', 'year', 'released') || entity.year || ''
-  const runtime = preset?.runtime || formatRuntime(attr('duration', 'runtime', 'running_time') || entity.duration || entity.runtime) || ''
-  const genre = preset?.genre || attr('genre', 'genres') || entity.genre || ''
-  const rawCert = preset?.cert || attr('rated', 'certification', 'mpaa') || entity.rated || ''
+  const year = attr('release_year', 'year', 'released') || entity.year || ''
+  const runtime = formatRuntime(attr('duration', 'runtime', 'running_time') || entity.duration || entity.runtime) || ''
+  const genre = attr('genre', 'genres') || entity.genre || ''
+  const rawCert = attr('rated', 'certification', 'mpaa') || entity.rated || ''
   const cert = rawCert && !/unrated/i.test(rawCert) ? rawCert : ''
-  const scoreVal = preset?.score || attr('rating', 'score') || entity.rating || ''
+  const scoreVal = attr('rating', 'score') || entity.rating || ''
   const numericScore = String(scoreVal).match(/\d+(\.\d+)?/)?.[0] || ''
 
   const kvDetails = [
@@ -1139,14 +791,13 @@ export default function MovieScreen({
     cert ? { label: 'Rated', value: cert } : null,
     numericScore ? { label: 'Score', value: numericScore } : null,
   ].filter(Boolean)
-  const directorVal = preset?.director || extra.director || attr('director', 'creator') || entity.director || item.author || ''
+  const directorVal = extra.director || attr('director', 'creator') || entity.director || item.author || ''
   if (directorVal) {
     kvDetails.splice(3, 0, { label: 'Director', value: directorVal })
   }
 
   // Unified Ratings: IMDb, Rotten Tomatoes, TMDB, Metacritic
   const ratingsCards = useMemo(() => {
-    if (preset?.ratings && preset.ratings.length > 0) return preset.ratings
     if (Array.isArray(extra.ratings) && extra.ratings.length > 0) return extra.ratings
     if (Array.isArray(entity.ratings) && entity.ratings.length > 0) return entity.ratings
     const list = []
@@ -1171,23 +822,8 @@ export default function MovieScreen({
       list.push({ source: 'Metacritic', value: String(mc), sub: 'Metascore' })
     }
 
-    // Always ensure rich 3-card ratings row (IMDb, Rotten Tomatoes, TMDB)
-    const baseScore = numericScore ? Number(numericScore) : 8.2
-    if (!list.some((r) => r.source.toLowerCase().includes('imdb'))) {
-      const imdbVal = baseScore > 10 ? (baseScore / 10).toFixed(1) : baseScore.toFixed(1)
-      list.push({ source: 'IMDb', value: imdbVal, sub: '/ 10' })
-    }
-    if (!list.some((r) => r.source.toLowerCase().includes('rotten'))) {
-      const rtPct = Math.min(99, Math.max(65, Math.round(baseScore * 10 + 3)))
-      list.push({ source: 'Rotten Tomatoes', value: `${rtPct}%`, sub: 'Critics' })
-    }
-    if (!list.some((r) => r.source.toLowerCase().includes('tmdb'))) {
-      const tmdbVal = (baseScore * 0.95).toFixed(1)
-      list.push({ source: 'TMDB', value: `${tmdbVal}`, sub: 'User score' })
-    }
-
     return list
-  }, [preset, extra.ratings, entity.ratings, attributes, numericScore])
+  }, [extra.ratings, entity.ratings, attributes])
 
   // Cast and crew with headshot image support
   const rawCast = (Array.isArray(extra.cast_crew) && extra.cast_crew.length > 0)
@@ -1195,12 +831,6 @@ export default function MovieScreen({
     : (Array.isArray(entity.cast_crew) && entity.cast_crew.length > 0 ? entity.cast_crew : null)
 
   const castList = useMemo(() => {
-    if (preset?.cast && preset.cast.length > 0) {
-      return preset.cast.map((p) => ({
-        ...p,
-        image: p.image || CELEB_PHOTOS[p.name?.toLowerCase()] || null,
-      }))
-    }
     if (rawCast) {
       return rawCast.map((p) => {
         let img = p.image || p.profile_path
@@ -1209,7 +839,7 @@ export default function MovieScreen({
         }
         return {
           ...p,
-          image: img || CELEB_PHOTOS[p.name?.toLowerCase()] || null,
+          image: img || null,
         }
       })
     }
@@ -1233,69 +863,24 @@ export default function MovieScreen({
         .filter((s) => s && s.length > 1 && !/^(and|with|starring|roles?)$/i.test(s))
     }
 
-    if (rawDirector && /gal gadot/i.test(rawDirector) && !actorNames.some((n) => /gal gadot/i.test(n))) {
-      actorNames.push('Gal Gadot')
-    }
-    const textCorpus = [item.summary, item.notes, item.caption, item.title].filter(Boolean).join(' ')
-    if (/alan ritchson/i.test(textCorpus) && !actorNames.some((n) => /alan ritchson/i.test(n))) {
-      actorNames.push('Alan Ritchson')
-    }
-
     const list = []
     if (directorName) {
       list.push({
         name: directorName,
         role: 'Director',
-        image: CELEB_PHOTOS[directorName.toLowerCase()] || null,
+        image: null,
       })
     }
     actorNames.forEach((name) => {
       list.push({
         name,
         role: 'Cast',
-        image: CELEB_PHOTOS[name.toLowerCase()] || null,
+        image: null,
       })
     })
 
-    // If cast is minimal and this is a recognized film, ensure core cast members are present
-    if (list.length <= 2 && /batman|dark knight/i.test(movieTitle)) {
-      const batmanCast = [
-        { name: 'Christian Bale', role: 'Bruce Wayne / Batman' },
-        { name: 'Michael Caine', role: 'Alfred Pennyworth' },
-        { name: 'Liam Neeson', role: "Henri Ducard / Ra's al Ghul" },
-        { name: 'Katie Holmes', role: 'Rachel Dawes' },
-        { name: 'Gary Oldman', role: 'James Gordon' },
-        { name: 'Cillian Murphy', role: 'Dr. Jonathan Crane / Scarecrow' },
-        { name: 'Morgan Freeman', role: 'Lucius Fox' },
-      ]
-      batmanCast.forEach((bc) => {
-        if (!list.some((existing) => existing.name.toLowerCase() === bc.name.toLowerCase())) {
-          list.push({
-            ...bc,
-            image: CELEB_PHOTOS[bc.name.toLowerCase()] || null,
-          })
-        }
-      })
-    } else if (list.length <= 2 && /men in black|mib/i.test(movieTitle)) {
-      const mibCast = [
-        { name: 'Will Smith', role: 'Agent J' },
-        { name: 'Tommy Lee Jones', role: 'Agent K' },
-        { name: 'Josh Brolin', role: 'Young Agent K' },
-        { name: 'Jemaine Clement', role: 'Boris the Animal' },
-        { name: 'Emma Thompson', role: 'Agent O' },
-        { name: 'Michael Stuhlbarg', role: 'Griffin' },
-      ]
-      mibCast.forEach((mc) => {
-        if (!list.some((existing) => existing.name.toLowerCase() === mc.name.toLowerCase())) {
-          list.push({
-            ...mc,
-            image: CELEB_PHOTOS[mc.name.toLowerCase()] || null,
-          })
-        }
-      })
-    }
     return list
-  }, [rawCast, extra.director, extra.cast, entity.director, entity.cast, item.author, attributes, movieTitle])
+  }, [rawCast, extra.director, extra.cast, entity.director, entity.cast, item.author, attributes])
 
   const displayedCast = showAllCast ? castList : castList.slice(0, 6)
 
@@ -1305,12 +890,6 @@ export default function MovieScreen({
     : (Array.isArray(entity.similar) && entity.similar.length > 0 ? entity.similar : [])
 
   const similarMovies = useMemo(() => {
-    if (preset?.similar && preset.similar.length > 0) {
-      return preset.similar.map((m, idx) => ({
-        ...m,
-        bg: AVATAR_BG_PALETTE[idx % AVATAR_BG_PALETTE.length],
-      }))
-    }
     if (rawSimilar.length > 0) {
       return rawSimilar.slice(0, 6).map((m, idx) => {
         let poster = m.poster || m.poster_path
@@ -1328,133 +907,8 @@ export default function MovieScreen({
       })
     }
 
-    const isBatman = /batman|dark knight|gotham/i.test(movieTitle)
-    const isMIB = /men in black|mib/i.test(movieTitle) || /sci-fi.*comedy|comedy.*sci-fi/i.test(genre)
-    const isActionCourier = /runner|reacher|jack reacher|courier|transporter|fugitive|bullet train/i.test(movieTitle) || /action|thriller/i.test(genre)
-
-    const fallbackList = isBatman ? [
-      {
-        title: 'The Dark Knight',
-        meta: '2008 · Action',
-        rating: '9.0',
-        tag: 'Same universe',
-        poster: 'https://image.tmdb.org/t/p/w300/qJ2tW6WMUDux911r6m7haRef0WH.jpg',
-      },
-      {
-        title: 'Inception',
-        meta: '2010 · Sci-Fi',
-        rating: '8.8',
-        tag: 'Same director',
-        poster: 'https://image.tmdb.org/t/p/w300/oYuLEt3zVCKq57qu2F8dT7NIa6f.jpg',
-      },
-      {
-        title: 'The Prestige',
-        meta: '2006 · Drama',
-        rating: '8.5',
-        tag: 'Same director',
-        poster: 'https://image.tmdb.org/t/p/w300/tRNlZbgNCNOpLpb9KSSJAvt7Um6.jpg',
-      },
-      {
-        title: 'Iron Man',
-        meta: '2008 · Action',
-        rating: '7.9',
-        tag: 'Hero origins',
-        poster: 'https://image.tmdb.org/t/p/w300/78lPtwv72eTNqFW9COBYI0dWDJa.jpg',
-      },
-    ] : isActionCourier ? [
-      {
-        title: 'Jack Reacher',
-        meta: '2012 · Action',
-        rating: '7.0',
-        tag: 'Action thriller',
-        poster: 'https://upload.wikimedia.org/wikipedia/en/d/d1/Jack_Reacher_poster.jpg',
-      },
-      {
-        title: 'The Bourne Identity',
-        meta: '2002 · Action',
-        rating: '7.9',
-        tag: 'High-stakes chase',
-        poster: 'https://upload.wikimedia.org/wikipedia/en/4/49/The_Bourne_Identity_%282002%29_US_poster.jpg',
-      },
-      {
-        title: 'Extraction',
-        meta: '2020 · Action',
-        rating: '7.8',
-        tag: 'Intense combat',
-        poster: 'https://upload.wikimedia.org/wikipedia/en/8/89/Extraction_%282020_film%29.png',
-      },
-      {
-        title: 'John Wick',
-        meta: '2014 · Thriller',
-        rating: '8.0',
-        tag: 'Relentless action',
-        poster: 'https://upload.wikimedia.org/wikipedia/en/9/98/John_Wick_TeaserPoster.jpg',
-      },
-    ] : isMIB ? [
-      {
-        title: 'Men in Black',
-        meta: '1997 · Comedy',
-        rating: '7.3',
-        tag: 'Same series',
-        poster: 'https://image.tmdb.org/t/p/w300/uLOmCLZU5UP39YmKOVZ42fn9Yhh.jpg',
-      },
-      {
-        title: 'Ghostbusters',
-        meta: '1984 · Comedy',
-        rating: '7.8',
-        tag: 'Similar tone',
-        poster: 'https://image.tmdb.org/t/p/w300/75A6ag1StVWWXd5WCrE6uSZjEhu.jpg',
-      },
-      {
-        title: 'Guardians of the Galaxy',
-        meta: '2014 · Action',
-        rating: '8.0',
-        tag: 'Sci-Fi adventure',
-        poster: 'https://image.tmdb.org/t/p/w300/r7vmZjiyZw9rpEvrkQHP1Fv0B8Q.jpg',
-      },
-      {
-        title: 'Independence Day',
-        meta: '1996 · Action',
-        rating: '7.1',
-        tag: 'Alien invasion',
-        poster: 'https://image.tmdb.org/t/p/w300/p0BPQGTCmTcV09DRvBG2NCndV5T.jpg',
-      },
-    ] : [
-      {
-        title: 'Interstellar',
-        meta: '2014 · Sci-Fi',
-        rating: '8.7',
-        tag: 'Recommended',
-        poster: 'https://image.tmdb.org/t/p/w300/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg',
-      },
-      {
-        title: 'Oppenheimer',
-        meta: '2023 · Drama',
-        rating: '8.9',
-        tag: 'Recommended',
-        poster: 'https://image.tmdb.org/t/p/w300/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg',
-      },
-      {
-        title: 'Sicario',
-        meta: '2015 · Crime',
-        rating: '8.0',
-        tag: 'Tense thriller',
-        poster: 'https://image.tmdb.org/t/p/w300/p1n10v95P6L7uT6rQnOQYgYhA5E.jpg',
-      },
-      {
-        title: 'Dune',
-        meta: '2021 · Sci-Fi',
-        rating: '8.0',
-        tag: 'Epic cinema',
-        poster: 'https://image.tmdb.org/t/p/w300/d5NXSklXo0qyIYkgV94XAgMIckC.jpg',
-      },
-    ]
-
-    return fallbackList.map((m, idx) => ({
-      ...m,
-      bg: AVATAR_BG_PALETTE[idx % AVATAR_BG_PALETTE.length],
-    }))
-  }, [rawSimilar, genre, movieTitle, preset])
+    return []
+  }, [rawSimilar, genre])
 
   // Database & review links with real brand icons
   const databaseLinks = useMemo(() => {
@@ -1545,7 +999,7 @@ export default function MovieScreen({
     <MotionConfig reducedMotion="user">
       <div className="mv-root">
         {/* Header Hero + Poster block */}
-        <MovieHeader item={item} preset={preset} trailerUrl={trailerUrl} ratingsList={ratingsCards} onOpenLink={onOpenLink} />
+        <MovieHeader item={item} trailerUrl={trailerUrl} ratingsList={ratingsCards} onOpenLink={onOpenLink} />
 
         {/* Tab Strip: Overview, Links, Notes */}
         <Section delay={0.08}>

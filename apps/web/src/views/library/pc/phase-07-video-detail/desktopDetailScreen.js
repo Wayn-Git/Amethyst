@@ -95,6 +95,23 @@ export function getDesktopDetailScreen(item, resources) {
   if (isRecipeBySignals) {
     return 'recipe'
   }
+  // A video host is a container, not the catalog item it covers. Without this
+  // guard a game/movie attribute on the subject preempts the video viewer and
+  // the YouTube/reel opens as an unrelated movie or game.
+  const isVideoHost = Boolean(
+    kind === 'video' ||
+    kind === 'reel' ||
+    item?.is_reel ||
+    /youtube\.com|youtu\.be|tiktok\.com|instagram\.com\/(?:p|reel|reels|tv)\//i.test(item?.url || '')
+  )
+  if (
+    isVideoHost &&
+    !isPlaceEntityKind &&
+    !combined.address &&
+    !combined.coordinates
+  ) {
+    return 'video'
+  }
   const isToolOrSoftware = (
     kind === 'tool' ||
     category === 'tool' ||

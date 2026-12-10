@@ -2963,6 +2963,30 @@ class LibraryService:
             else:
                 resolved_category = result.category
 
+            # A video, reel, or post is a container, not the movie or game its
+            # subject happens to be. If the summarizer labels the container as a
+            # catalog item, provider enrichment would replace the real video with
+            # metadata for an unrelated match (a game unboxing became the 1987
+            # film "Savage Hunt"). Keep the container neutral; its child entities
+            # carry the catalog category and render under "Found in this post".
+            _is_video_host = (row.get("kind") or "").strip().lower() in ("video", "reel", "post")
+            _is_curated_roundup = (
+                active_ob_early.get("type") == "entity_checklist"
+                and len(active_ob_early.get("items") or []) >= 2
+            )
+            if (
+                _is_video_host
+                and not _is_curated_roundup
+                and resolved_category in ("movie", "game", "book", "podcast", "product", "app")
+            ):
+                log.info(
+                    "clamping category %s to general for %s host %s",
+                    resolved_category,
+                    row.get("kind"),
+                    item_id,
+                )
+                resolved_category = "general"
+
             desc_line, sum_fields = build_card_description({
                 **row,
                 "kind": row["kind"],
@@ -3067,7 +3091,8 @@ class LibraryService:
                 target_kind = cat
             elif kind in ("movie", "game", "book", "podcast", "recipe", "place", "product", "app"):
                 target_kind = kind
-            elif grounded_entities:
+            elif grounded_entities and cat != "tool" and not _is_video_host:
+                _is_social_kind = kind in ("video", "post", "reel")
                 for ent in grounded_entities:
                     e_type = (ent.get("type") if isinstance(ent, dict) else "").lower()
                     if e_type in ("movie", "film", "show"):
@@ -3083,6 +3108,13 @@ class LibraryService:
                             break
 
             base_entity = {} if is_roundup else (dict(result.entity) if (result and getattr(result, "entity", None)) else {})
+            if not base_entity and not is_roundup:
+                # A failed or unavailable summarizer must not block authoritative
+                # provider enrichment. Reuse the stored entity so movies, games,
+                # books, and other structured items still get live metadata.
+                prev_entity = _json_dict(row.get("entity")) or {}
+                if isinstance(prev_entity, dict) and prev_entity:
+                    base_entity = dict(prev_entity)
             if base_entity:
                 if not base_entity.get("category") and resolved_category:
                     base_entity["category"] = resolved_category
@@ -3205,6 +3237,13 @@ class LibraryService:
                                             new_actions.append(act)
                                             existing_urls.add(act.get("url"))
                                     base_entity["actions"] = new_actions
+                                elif k == "where_to_watch" and isinstance(v, dict):
+                                    # Provider payload is authoritative for the region and
+                                    # includes every bucket, so replace instead of merging
+                                    # stale availability from an older enrichment.
+                                    base_entity["where_to_watch"] = v
+                                    extra_dict["where_to_watch"] = v
+                                    update_fields["extra_data"] = json.dumps(extra_dict)
                                 elif k not in base_entity or not base_entity[k]:
                                     base_entity[k] = v
                                 elif k in ("poster", "cover", "backdrop") and v:

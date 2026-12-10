@@ -82,9 +82,9 @@ async def test_tmdb_and_omdb_movie_composite():
             "results": {
                 "IN": {
                     "link": "https://www.themoviedb.org/movie/693134/watch?locale=IN",
-                    "flatrate": [{"provider_name": "JioCinema"}],
-                    "rent": [{"provider_name": "Apple TV"}, {"provider_name": "Amazon Video"}],
-                    "buy": [{"provider_name": "Apple TV"}],
+                    "flatrate": [{"provider_name": "JioCinema", "logo_path": "/jio.jpg"}],
+                    "rent": [{"provider_name": "Apple TV", "logo_path": "/apple.jpg"}, {"provider_name": "Amazon Video", "logo_path": "/prime.jpg"}],
+                    "buy": [{"provider_name": "Apple TV", "logo_path": "/apple.jpg"}],
                 }
             }
         },
@@ -163,6 +163,18 @@ async def test_tmdb_and_omdb_movie_composite():
         watch_actions = [a for a in actions if a.get("kind") == "watch"]
         assert len(watch_actions) >= 1
         assert any("JioCinema" in a["label"] for a in watch_actions)
+        assert all(a["url"].startswith("https://www.themoviedb.org/") for a in watch_actions)
+        assert any(a.get("logo") == "https://image.tmdb.org/t/p/w92/jio.jpg" for a in watch_actions)
+
+        # Real artwork and structured where-to-watch data survive the composite mapping
+        assert fields["poster"].value == "https://image.tmdb.org/t/p/w500/8b8R8l88Qje9dn9OE8PY05Nxl1X.jpg"
+        assert fields["backdrop"].value == "https://image.tmdb.org/t/p/w1280/xOMo8BRK7PfcJv9JCnx7s520b22.jpg"
+        where = fields["where_to_watch"].value
+        assert where["stream"][0]["name"] == "JioCinema"
+        assert where["stream"][0]["url"].startswith("https://www.themoviedb.org/")
+        assert where["stream"][0]["logo"].endswith("/jio.jpg")
+        assert fields["cast_crew"].value[0]["name"] == "Denis Villeneuve"
+        assert fields["cast_crew"].value[0]["role"] == "Director"
 
         # Check 4 similar titles
         similar = fields["similar"].value

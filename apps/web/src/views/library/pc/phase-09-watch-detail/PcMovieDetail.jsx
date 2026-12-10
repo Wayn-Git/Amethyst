@@ -277,7 +277,7 @@ export default function PcMovieDetail({
         name: meta.name || name,
         letter: meta.letter,
         bg: meta.bg,
-        iconUrl: (typeof rawEntry === 'object' ? rawEntry.iconUrl || rawEntry.logo_url : null) || meta.iconUrl,
+        iconUrl: (typeof rawEntry === 'object' ? rawEntry.iconUrl || rawEntry.logo_url || rawEntry.logo : null) || meta.iconUrl,
         quality: typeof rawEntry === 'object' ? (rawEntry.quality || rawEntry.desc || defaultDesc) : defaultDesc,
         url: (typeof rawEntry === 'object' ? rawEntry.url : null) || meta.url,
       })

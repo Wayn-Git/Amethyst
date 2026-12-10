@@ -9,11 +9,11 @@ test('Movie Routing: Identifies movie screens accurately', () => {
   assert.equal(getLibraryDetailScreen({ kind: 'film' }), 'movie')
   assert.equal(getLibraryDetailScreen({ kind: 'show' }), 'movie')
   assert.equal(getLibraryDetailScreen({ kind: 'series' }), 'movie')
-  assert.equal(getLibraryDetailScreen({ kind: 'video', category: 'movie' }), 'movie')
-  assert.equal(getLibraryDetailScreen({ kind: 'reel', category: 'movie' }), 'movie')
+  assert.equal(getLibraryDetailScreen({ kind: 'video', category: 'movie' }), 'video')
+  assert.equal(getLibraryDetailScreen({ kind: 'reel', category: 'movie' }), 'video')
   assert.equal(
     getLibraryDetailScreen({ kind: 'video' }, [{ type: 'movie', name: 'The Long Way Home' }]),
-    'movie'
+    'video'
   )
 })
 
@@ -80,7 +80,7 @@ test('Instagram Reel: Parses Spider-Man IMAX reel URL and routes correctly', () 
   }
 
   const screen = getLibraryDetailScreen(item, item.resources)
-  assert.equal(screen, 'movie')
+  assert.equal(screen, 'video')
   assert.equal(item.entity.title, 'Spider-Man: Brand New Day')
   assert.equal(item.entity.attributes.Director, 'Destin Daniel Cretton')
   assert.equal(item.entity.similar.length, 2)

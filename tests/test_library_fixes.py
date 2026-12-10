@@ -664,6 +664,87 @@ async def test_enrich_game_strips_stale_movie_keys_and_overwrites_case_attrs(db,
 
 
 @pytest.mark.asyncio
+async def test_enrich_video_host_stays_video_and_keeps_child_entity(db, amethyst_home):
+    """A video container mislabelled as a movie must not receive movie metadata.
+
+    Regression: a YouTube unboxing about Black Myth: Wukong was tagged as a
+    movie, then provider enrichment replaced its game entity with metadata for
+    the unrelated 1987 film "Savage Hunt".
+    """
+    import json
+    from unittest.mock import AsyncMock, patch
+    from backend.library.enrich import Enrichment
+    from backend.library.service import LibraryService
+    from backend.library.store import LibraryStore
+    from backend.retrieval.indexer import Indexer
+
+    class FakeEmbedder:
+        provider, model = "ollama", "nomic-embed-text"
+        async def embed(self, texts): return [[0.1, 0.2] for _ in texts]
+        async def embed_one(self, text): return [0.1, 0.2]
+
+    store = LibraryStore(db)
+    svc = LibraryService(store=store, indexer=Indexer(embedder=FakeEmbedder()))
+    game_entity = {
+        "title": "Black Myth: Wukong",
+        "type": "game",
+        "category": "game",
+        "attributes": {"Developer": "Game Science", "Publisher": "Game Science"},
+    }
+    item_id = store.create(
+        kind="video",
+        title="RECEIVED A PACKAGE OF BLACK MYTH (Goodies and Figurine Unboxing)",
+        url="https://youtu.be/VBeQ86hkTqc",
+        consumed_on="2026-12-09",
+    )
+    store.update(item_id, text_source="transcript", entity=json.dumps(game_entity))
+    md = amethyst_home / "library" / f"{item_id:06d}-black-myth.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("Unboxing Black Myth: Wukong goodies and a Destined One figurine.", encoding="utf-8")
+    store.update(item_id, text_path=str(md))
+
+    mock_enrichment = Enrichment(
+        category="movie",
+        summary="The creator unboxes Black Myth: Wukong merchandise and a figurine.",
+        tags=("gaming", "unboxing"),
+        entity=dict(game_entity),
+    )
+    movie_fields = {
+        "title": {"value": "Savage Hunt"},
+        "cast_crew": {"value": [{"name": "Tonino Valerii", "role": "Director"}]},
+        "where_to_watch": {"value": {"stream": [], "rent": [], "buy": []}},
+    }
+    lookup = AsyncMock(return_value={"id": "movie:1", "type": "movie", "provider": "movie", "fields": movie_fields})
+
+    with (
+        patch("backend.library.enrich.enrich_text", new=AsyncMock(return_value=mock_enrichment)),
+        patch(
+            "backend.library.enrichment.summarizer.LibrarySummarizer.summarize_item",
+            new=AsyncMock(return_value={
+                "summary": "The creator unboxes Black Myth: Wukong merchandise and a figurine.",
+                "entities": [],
+                "tags": ["gaming"],
+                "category": "movie",
+                "overview_block": {"type": "paragraph"},
+            }),
+        ),
+        patch("backend.library.providers.registry.ProviderRegistry.search", new=AsyncMock(return_value=[])),
+        patch("backend.library.providers.registry.ProviderRegistry.lookup", new=lookup),
+    ):
+        await svc.enrich(item_id, force=True)
+
+    saved = store.get(item_id)
+    assert saved["kind"] == "video"
+    assert saved["category"] == "general"
+    ent = json.loads(saved["entity"])
+    assert ent["type"] == "game"
+    assert ent["attributes"]["Developer"] == "Game Science"
+    assert "Tonino Valerii" not in json.dumps(ent)
+    assert "cast_crew" not in ent
+    lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_cheapshark_and_game_search_reject_sequel_mismatch(monkeypatch):
     from unittest.mock import AsyncMock
     from backend.library.providers.base import SearchResult

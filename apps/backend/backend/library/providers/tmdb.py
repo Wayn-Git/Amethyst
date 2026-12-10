@@ -62,12 +62,18 @@ class TMDBProvider(BaseProvider):
             log.info("TMDB API key not configured; returning empty provider result")
             return result
 
-        # Check if identifier is an IMDb ID (tt\d+)
+        # Check if identifier is a TMDB URL, typed ID, or IMDb ID (tt\d+)
         tmdb_id: int | None = None
         media_type = "movie"
 
+        tmdb_match = re.search(r"themoviedb\.org/(movie|tv)/(\d+)", clean_id, re.I)
+        typed_id_match = re.fullmatch(r"(movie|tv):(\d+)", clean_id, re.I)
         imdb_match = re.search(r"tt\d+", clean_id)
-        if imdb_match:
+        if tmdb_match or typed_id_match:
+            matched = tmdb_match or typed_id_match
+            media_type = matched.group(1).lower()
+            tmdb_id = int(matched.group(2))
+        elif imdb_match:
             imdb_id = imdb_match.group(0)
             find_url = f"{TMDB_BASE_URL}/find/{imdb_id}"
             resp = await http_client.get(
@@ -97,8 +103,9 @@ class TMDBProvider(BaseProvider):
             # Query by title to resolve TMDB ID
             search_items = await self.search(clean_id, limit=1)
             if search_items:
-                tmdb_id = int(search_items[0].id)
-                media_type = search_items[0].extra.get("media_type", "movie")
+                selected = search_items[0]
+                tmdb_id = int(selected.id.rsplit(":", 1)[-1])
+                media_type = selected.extra.get("media_type", "movie")
 
         if not tmdb_id:
             return result
@@ -112,7 +119,7 @@ class TMDBProvider(BaseProvider):
             headers=self._headers(key),
             params=self._params(
                 key,
-                {"append_to_response": "credits,videos,recommendations,watch/providers"},
+                {"append_to_response": "credits,videos,recommendations,similar,watch/providers"},
             ),
         )
 
@@ -142,7 +149,8 @@ class TMDBProvider(BaseProvider):
         # Credits: Director and Cast
         credits = data.get("credits") or {}
         crew = credits.get("crew") or []
-        directors = [m.get("name") for m in crew if m.get("job") == "Director" and m.get("name")]
+        director_crew = [m for m in crew if m.get("job") == "Director" and m.get("name")]
+        directors = [m.get("name") for m in director_crew]
         director_str = ", ".join(directors) if directors else ""
 
         cast_list = credits.get("cast") or []
@@ -150,11 +158,12 @@ class TMDBProvider(BaseProvider):
         cast_str = ", ".join(cast_names) if cast_names else ""
 
         cast_crew = []
-        for d in directors:
+        for d in director_crew:
+            profile_path = d.get("profile_path")
             cast_crew.append({
-                "name": d,
+                "name": d.get("name"),
                 "role": "Director",
-                "image": None,
+                "image": f"https://image.tmdb.org/t/p/w185{profile_path}" if profile_path else None,
             })
         for c in cast_list[:16]:
             c_name = c.get("name")
@@ -232,9 +241,10 @@ class TMDBProvider(BaseProvider):
                         trailer_url = t_url
                         trailer_title = vid.get("name") or "Trailer"
 
-        # Watch Providers (Region: IN by default, fallback to US)
+        # Watch Providers (Region: IN by default, fallback to US, then first available)
         watch_data = (data.get("watch/providers") or {}).get("results") or {}
-        region_watch = watch_data.get("IN") or watch_data.get("US") or {}
+        watch_region = "IN" if "IN" in watch_data else ("US" if "US" in watch_data else (next(iter(watch_data), "")))
+        region_watch = watch_data.get(watch_region) or {}
         watch_actions = []
         where_to_watch = {"stream": [], "rent": [], "buy": []}
 
@@ -246,23 +256,36 @@ class TMDBProvider(BaseProvider):
             providers = region_watch.get(mode_key) or []
             for p in providers:
                 name = p.get("provider_name")
+                if not name:
+                    continue
                 link = region_watch.get("link") or f"https://www.themoviedb.org/{media_type}/{tmdb_id}/watch"
-                if name:
-                    watch_actions.append({
-                        "mode": mode_label,
-                        "label": f"{mode_label} on {name}",
-                        "url": link,
-                        "provider_name": name,
-                    })
-                    where_to_watch[target_bucket].append({
-                        "name": name,
-                        "url": link,
-                    })
+                logo_path = p.get("logo_path")
+                logo_url = f"https://image.tmdb.org/t/p/w92{logo_path}" if logo_path else None
+                watch_actions.append({
+                    "mode": mode_label,
+                    "label": name,
+                    "url": link,
+                    "provider_name": name,
+                    "logo": logo_url,
+                })
+                where_to_watch[target_bucket].append({
+                    "name": name,
+                    "url": link,
+                    "logo": logo_url,
+                })
 
         # Recommendations / Similar
-        recs_data = (data.get("recommendations") or {}).get("results") or (data.get("similar") or {}).get("results") or []
+        combined_recs = []
+        seen_rec_ids = set()
+        for rec in ((data.get("recommendations") or {}).get("results") or []) + ((data.get("similar") or {}).get("results") or []):
+            rec_id = rec.get("id")
+            if not rec_id or rec_id in seen_rec_ids:
+                continue
+            seen_rec_ids.add(rec_id)
+            combined_recs.append(rec)
+
         similar_items = []
-        for rec in recs_data[:6]:
+        for rec in combined_recs[:6]:
             rec_title = rec.get("title") or rec.get("name")
             if not rec_title:
                 continue
@@ -274,7 +297,8 @@ class TMDBProvider(BaseProvider):
                 "year": rec_date[:4] if rec_date else "",
                 "poster": rec_poster,
                 "score": f"{float(rec_score):.1f}" if rec_score else "",
-                "reason": "Recommended · Similar story" if len(similar_items) % 2 == 0 else "Recommended · Same director",
+                "reason": "Recommended",
+                "media_type": rec.get("media_type") or media_type,
                 "tmdb_id": rec.get("id"),
             })
 

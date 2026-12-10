@@ -7,9 +7,9 @@ import {
   dedupeEntityEntries,
 } from '../src/mobile/components/library/entityDedup.js'
 
-assert.equal(getLibraryDetailScreen({ kind: 'video', category: 'movie' }), 'movie')
+assert.equal(getLibraryDetailScreen({ kind: 'video', category: 'movie' }), 'video')
 assert.equal(getLibraryDetailScreen({ kind: 'article' }, [{ type: 'recipe', name: 'Soup' }]), 'recipe')
-assert.equal(getLibraryDetailScreen({ kind: 'video' }, [{ type: 'book' }]), 'book')
+assert.equal(getLibraryDetailScreen({ kind: 'video' }, [{ type: 'book' }]), 'video')
 assert.equal(getLibraryDetailScreen({ kind: 'note' }), 'note')
 assert.equal(getLibraryDetailScreen({ kind: 'reel', is_reel: true }), 'video')
 assert.equal(getLibraryDetailScreen({ kind: 'reel', is_reel: true, title: '5 Mins Butter Garlic Pasta Recipe' }), 'recipe')

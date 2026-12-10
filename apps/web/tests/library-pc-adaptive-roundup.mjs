@@ -76,6 +76,35 @@ test('getDesktopDetailScreen routes recipes with Cuisine/Best For to recipe view
   )
 })
 
+test('getDesktopDetailScreen keeps a video host in the video viewer even when its subject looks like a game or movie', () => {
+  assert.equal(
+    getDesktopDetailScreen({
+      id: 832227,
+      kind: 'video',
+      category: 'movie',
+      title: 'Black Myth: Wukong',
+      url: 'https://youtu.be/VBeQ86hkTqc',
+      entity: {
+        title: 'Black Myth: Wukong',
+        type: 'game',
+        attributes: { Developer: 'Game Science', Publisher: 'Game Science' },
+      },
+    }, []),
+    'video'
+  )
+  assert.equal(
+    getDesktopDetailScreen({
+      id: 832238,
+      kind: 'video',
+      category: 'movie',
+      title: 'Dune: Part Two review',
+      url: 'https://www.youtube.com/watch?v=example',
+      entity: { title: 'Dune: Part Two', attributes: { Director: 'Denis Villeneuve' } },
+    }, []),
+    'video'
+  )
+})
+
 test('buildSyntheticEntityItem maps checklist entry metadata without mutating parent', () => {
   const parent = { id: 10, title: 'Top 2 Sci-Fi Movies', url: 'https://instagram.com/reel/ABC/' }
   const entry = {

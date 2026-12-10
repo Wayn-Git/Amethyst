@@ -7,6 +7,8 @@ Provides zero-key open fallback (Wikipedia REST API + YouTube official trailer) 
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import re
 from typing import Any
@@ -202,6 +204,7 @@ class MovieProvider(BaseProvider):
                     "label": wp.get("label"),
                     "url": wp.get("url"),
                     "mode": wp.get("mode"),
+                    "logo": wp.get("logo"),
                     "kind": "watch",
                 })
 
@@ -244,7 +247,7 @@ class MovieProvider(BaseProvider):
             attributes["cast_crew"] = cast_crew
         if trailers_list:
             attributes["trailers"] = trailers_list
-        if where_to_watch:
+        if where_to_watch and any(where_to_watch.values()):
             attributes["where_to_watch"] = where_to_watch
         if similar_items:
             attributes["similar"] = similar_items
@@ -261,7 +264,8 @@ class MovieProvider(BaseProvider):
             f["rating"] = FieldResult(name="rating", value=score_val or rating_chip, source=self.name)
             f["ratings"] = FieldResult(name="ratings", value=ratings_list, source=self.name)
             f["cast_crew"] = FieldResult(name="cast_crew", value=cast_crew, source=self.name)
-            f["where_to_watch"] = FieldResult(name="where_to_watch", value=where_to_watch, source=self.name)
+            if any(where_to_watch.values()):
+                f["where_to_watch"] = FieldResult(name="where_to_watch", value=where_to_watch, source=self.name)
             f["similar"] = FieldResult(name="similar", value=similar_items, source=self.name)
             if trailers_list:
                 f["trailers"] = FieldResult(name="trailers", value=trailers_list, source=self.name)
