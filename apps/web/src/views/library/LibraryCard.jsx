@@ -275,9 +275,11 @@ function LibraryCardComponent({
 
   const [imgLoaded, setImgLoaded] = useState(false)
   const [imgContain, setImgContain] = useState(false)
+  const [naturalRatio, setNaturalRatio] = useState(null)
   useEffect(() => {
     setImgLoaded(false)
     setImgContain(false)
+    setNaturalRatio(null)
   }, [currentImageUrl])
 
   const handleImageError = useCallback((e) => {
@@ -339,6 +341,18 @@ function LibraryCardComponent({
   const isNote = item.kind === 'note'
   const isPoster = item.kind === 'movie' || item.kind === 'book'
 
+  const applyNaturalAspect = useCallback((w, h) => {
+    if (!w || !h || w <= 0 || h <= 0) return
+    const raw = w / h
+    const clamped = Math.max(0.54, Math.min(2.05, raw))
+    setNaturalRatio(Number(clamped.toFixed(4)))
+    if (raw > 2.2) {
+      setImgContain(true)
+    } else if (raw >= 1.85 && (isNote || isCarousel)) {
+      setImgContain(true)
+    }
+  }, [isNote, isCarousel])
+
   const cardVariant = variant || (
     isFeatured ? 'wide' :
     isNote ? 'note' :
@@ -365,10 +379,16 @@ function LibraryCardComponent({
     ) || null
   }, [parsedResources])
 
-  // Extract external discovered links
+  // Extract external discovered links (skip internal media/slides/search stubs/clutter)
   const linkResources = useMemo(() => {
-    return parsedResources
-      .filter((r) => r && typeof r === 'object' && Boolean(r.url) && r.type !== 'music')
+    return parsedResources.filter((r) => {
+      if (!r || typeof r !== 'object' || !r.url) return false
+      const t = String(r.type || '').toLowerCase().trim()
+      if (['music', 'slide', 'image', 'photo', 'avatar', 'video', 'mp4'].includes(t)) return false
+      const u = String(r.url).trim()
+      if (u.startsWith('/api/') || /^https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|imdb\.com\/find)\b/i.test(u)) return false
+      return true
+    })
   }, [parsedResources])
 
   // Deduplicate and filter tags (max 3 displayed to prevent cutoff, with +N counter)
@@ -466,6 +486,7 @@ function LibraryCardComponent({
       onDrop={onDrop}
       onDragEnd={onDragEnd}
       className={`lib-card lib-card--${cardVariant} ${isPost ? 'lib-card--post' : ''} ${isLiveProcessing ? 'lib-card--processing' : ''} ${item.rating === 5 ? 'lib-card--essential' : ''} ${isDragOver ? 'lib-card--drag-over' : ''} ${isDragged ? 'lib-card--dragged' : ''}`}
+      style={naturalRatio ? { '--pc-card-ratio': String(naturalRatio) } : undefined}
       onClick={handleCardClick}
       aria-label={item.title || 'Knowledge resource'}
     >
@@ -491,6 +512,11 @@ function LibraryCardComponent({
                     autoPlay
                     playsInline
                     preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const vw = e.currentTarget?.videoWidth || 0
+                      const vh = e.currentTarget?.videoHeight || 0
+                      applyNaturalAspect(vw, vh)
+                    }}
                     onEnded={() => setIsPlayingVideo(false)}
                   />
                 )}
@@ -516,14 +542,15 @@ function LibraryCardComponent({
                   loading="lazy"
                   decoding="async"
                   ref={(img) => {
-                    if (img && img.complete && !imgLoaded) setImgLoaded(true)
+                    if (img && img.complete && !imgLoaded) {
+                      applyNaturalAspect(img.naturalWidth, img.naturalHeight)
+                      setImgLoaded(true)
+                    }
                   }}
                   onLoad={(e) => {
                     const nw = e.currentTarget?.naturalWidth || 0
                     const nh = e.currentTarget?.naturalHeight || 0
-                    if (nw > 0 && nh > 0 && (nw / nh >= 1.85 || (isNote && nw > nh * 1.4) || (isCarousel && nw > nh * 1.6))) {
-                      setImgContain(true)
-                    }
+                    applyNaturalAspect(nw, nh)
                     setImgLoaded(true)
                   }}
                   onError={handleImageError}
@@ -946,7 +973,7 @@ function LibraryCardComponent({
               <AsciiSkeleton variant="scan" lines={2} widths={['90%', '65%']} />
             </div>
           </div>
-        ) : (!isNote && deduplicatedSummary) ? (
+        ) : deduplicatedSummary ? (
           <p className={`lib-card-summary ${!item.summary && item.notes ? 'lib-card-summary--notes' : ''}`}>
             {renderFormattedSummary(deduplicatedSummary)}
           </p>

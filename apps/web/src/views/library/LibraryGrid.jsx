@@ -1,7 +1,44 @@
-import React, { memo, useMemo, useState } from 'react'
+import React, { memo, useEffect, useMemo, useState } from 'react'
 import LibraryCard from './LibraryCard.jsx'
 import { groupItemsByDate } from './dateUtils.js'
 import LoadMoreSentinel from '../../components/damon/LoadMoreSentinel.jsx'
+
+function getResponsiveColumnCount() {
+  if (typeof window === 'undefined') return 4
+  const w = window.innerWidth
+  if (w >= 1340) return 4
+  if (w >= 920) return 3
+  if (w >= 580) return 2
+  return 1
+}
+
+function estimateCardWeight(item, variant) {
+  let mediaWeight = 1.9
+  if (variant === 'portrait') mediaWeight = 3.2
+  else if (variant === 'square') mediaWeight = 2.4
+  else if (variant === 'landscape') mediaWeight = 1.65
+  else if (variant === 'note') mediaWeight = 1.0
+  const hasSummary = Boolean((item?.summary || '').trim())
+  const summaryWeight = hasSummary ? Math.min(1.25, Math.max(0.5, String(item.summary).length / 180)) : 0.35
+  return mediaWeight + summaryWeight
+}
+
+function distributeToColumns(items, colCount) {
+  const count = Math.max(1, colCount || 1)
+  const buckets = Array.from({ length: count }, () => ({ weight: 0, entries: [] }))
+  items.forEach((item, index) => {
+    const config = getBentoItemConfig(item, index, items.length)
+    let bestIdx = 0
+    for (let c = 1; c < count; c++) {
+      if (buckets[c].weight < buckets[bestIdx].weight - 0.15) {
+        bestIdx = c
+      }
+    }
+    buckets[bestIdx].entries.push({ item, index, config })
+    buckets[bestIdx].weight += estimateCardWeight(item, config.variant)
+  })
+  return buckets.map((b) => b.entries)
+}
 
 export function getBentoItemConfig(item, index, totalInGroup) {
   const url = (item.url || '').toLowerCase()
@@ -94,6 +131,16 @@ function LibraryGridComponent({
 }) {
   const [draggedId, setDraggedId] = useState(null)
   const [dragOverId, setDragOverId] = useState(null)
+  const [respCols, setRespCols] = useState(getResponsiveColumnCount)
+
+  useEffect(() => {
+    if (columns) return undefined
+    const onResize = () => setRespCols(getResponsiveColumnCount())
+    window.addEventListener('resize', onResize, { passive: true })
+    return () => window.removeEventListener('resize', onResize)
+  }, [columns])
+
+  const effectiveCols = columns || respCols
 
   const handleDragStart = (e, item) => {
     if (!onReorder) return
@@ -164,42 +211,42 @@ function LibraryGridComponent({
             </header>
 
             <div
-              style={columns ? { columnCount: columns } : undefined}
-              className="lib-bento-grid w-full"
+              className="lib-bento-grid lib-bento-grid--masonry w-full"
             >
-              {group.items.map((item, index) => {
-                const { spanClass, variant } = getBentoItemConfig(item, index, group.items.length)
-                return (
-                  <div
-                    key={item.id || index}
-                    className={`lib-bento-grid-item ${spanClass}`}
-                  >
-                    <LibraryCard
-                      item={item}
-                      variant={variant}
-                      isFeatured={variant === 'wide'}
-                      busy={busyId === item.id}
-                      onSelect={onSelect}
-                      onReindex={onReindex}
-                      onEnrich={onEnrich}
-                      onDelete={onDelete}
-                      onTagClick={onTagClick}
-                      onTogglePin={onTogglePin}
-                      onProgressChange={onProgressChange}
-                      onSaveReminder={onSaveReminder}
-                      onClearReminder={onClearReminder}
-                      isDraggable={Boolean(onReorder)}
-                      onDragStart={(e) => handleDragStart(e, item)}
-                      onDragOver={(e) => handleDragOver(e, item)}
-                      onDragLeave={handleDragLeave}
-                      onDrop={(e) => handleDrop(e, item)}
-                      onDragEnd={handleDragEnd}
-                      isDragOver={dragOverId === item.id}
-                      isDragged={draggedId === item.id}
-                    />
-                  </div>
-                )
-              })}
+              {distributeToColumns(group.items, effectiveCols).map((colEntries, colIdx) => (
+                <div key={`col-${colIdx}`} className="lib-bento-column">
+                  {colEntries.map(({ item, index, config }) => (
+                    <div
+                      key={item.id || index}
+                      className={`lib-bento-grid-item ${config.spanClass}`}
+                    >
+                      <LibraryCard
+                        item={item}
+                        variant={config.variant}
+                        isFeatured={config.variant === 'wide'}
+                        busy={busyId === item.id}
+                        onSelect={onSelect}
+                        onReindex={onReindex}
+                        onEnrich={onEnrich}
+                        onDelete={onDelete}
+                        onTagClick={onTagClick}
+                        onTogglePin={onTogglePin}
+                        onProgressChange={onProgressChange}
+                        onSaveReminder={onSaveReminder}
+                        onClearReminder={onClearReminder}
+                        isDraggable={Boolean(onReorder)}
+                        onDragStart={(e) => handleDragStart(e, item)}
+                        onDragOver={(e) => handleDragOver(e, item)}
+                        onDragLeave={handleDragLeave}
+                        onDrop={(e) => handleDrop(e, item)}
+                        onDragEnd={handleDragEnd}
+                        isDragOver={dragOverId === item.id}
+                        isDragged={draggedId === item.id}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ))}
             </div>
           </section>
         )
