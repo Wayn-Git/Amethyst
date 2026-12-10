@@ -1,205 +1,336 @@
+/* ------------------------------------------------------------- boot window
+
+   The scene the app opens on while the engine starts. A floating rounded frame
+   over a transparent window: grid paper, a tide that rises with the boot step,
+   the current step in display type, and the engine state in words at the foot.
+   Colours follow the OS light/dark choice because the app's own theme is not
+   reachable before the backend answers. */
+
 :root {
-  --canvas: #121316;
-  --card-bg: #18191e;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-glow: rgba(139, 92, 246, 0.25);
-  --text: #f3f4f6;
-  --text-dim: #9ca3af;
-  --text-faint: #6b7280;
-  --accent: #8b5cf6;
-  --accent-glow: rgba(139, 92, 246, 0.4);
-  --gem-glow: 0 10px 25px -5px rgba(139, 92, 246, 0.35);
+  color-scheme: light dark;
+  --paper: #fbfaff;
+  --grid: rgba(52, 20, 120, 0.065);
+  --ink: #170c2e;
+  --frame-shadow: 0 32px 80px rgba(12, 4, 40, 0.34);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0f0920;
+    --grid: rgba(196, 170, 255, 0.08);
+    --ink: #f5f1ff;
+    --frame-shadow: 0 32px 90px rgba(0, 0, 0, 0.6);
+  }
 }
 
 * {
   box-sizing: border-box;
+}
+
+html,
+body {
   margin: 0;
-  padding: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  background: transparent;
-  color: var(--text);
-  height: 100vh;
-  width: 100vw;
-  overflow: hidden;
+  padding: 10px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0;
-  -webkit-app-region: drag;
 }
 
-.splash-card {
-  width: 380px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 36px 28px 32px;
-  box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.65), 0 0 1px 1px rgba(255, 255, 255, 0.05);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.scene {
   position: relative;
-  transition: opacity 0.2s ease;
+  flex: 1;
+  overflow: hidden;
+  border-radius: 26px;
+  font-family: 'Geist', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: var(--ink);
+  background-color: var(--paper);
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 64px 64px;
+  box-shadow: var(--frame-shadow), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  -webkit-app-region: drag;
+  opacity: 1;
+  transition: opacity 0.4s ease;
 }
 
-.splash-close {
+.scene.is-leaving {
+  opacity: 0;
+}
+
+.scene-close {
   position: absolute;
-  top: 14px;
-  right: 16px;
-  background: transparent;
-  border: none;
-  color: var(--text-faint);
+  top: 18px;
+  right: 20px;
+  z-index: 5;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(23, 12, 46, 0.08);
+  color: inherit;
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  transition: all 0.15s ease;
+  opacity: 0.55;
+  transition: opacity 0.15s ease, background 0.15s ease;
   -webkit-app-region: no-drag;
 }
 
-.splash-close:hover {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.08);
+.scene-close:hover {
+  opacity: 1;
+  background: rgba(23, 12, 46, 0.16);
 }
 
-.splash-icon-wrap {
-  margin-bottom: 20px;
-  filter: drop-shadow(var(--gem-glow));
-  animation: floatGem 3s ease-in-out infinite;
+/* ---- tide ---------------------------------------------------------------- */
+
+.tide {
+  position: absolute;
+  left: -20%;
+  bottom: 0;
+  width: 140%;
+  height: var(--tide-h, 54%);
+  transition: height 1.3s cubic-bezier(0.7, 0, 0.2, 1);
+  transform-origin: 50% 100%;
+  will-change: height;
 }
 
-@keyframes floatGem {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-3px); }
+.tide::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to top, rgba(52, 10, 150, 0.9) 0, rgba(52, 10, 150, 0) 210px),
+    radial-gradient(ellipse 70% 100% at 50% 100%,
+      #3a0ca3 0%, #4c16c9 36%, #7330f0 57%, #a978ff 71%,
+      rgba(205, 178, 255, 0.5) 84%, rgba(205, 178, 255, 0) 100%);
 }
 
-.splash-icon {
-  width: 72px;
-  height: 72px;
-  display: block;
-  object-fit: contain;
+.tide.tide--rose::before {
+  background:
+    linear-gradient(to top, rgba(112, 6, 40, 0.92) 0, rgba(112, 6, 40, 0) 220px),
+    radial-gradient(ellipse 70% 100% at 50% 100%,
+      #7f0a2e 0%, #a80f3d 38%, #e22f59 59%, #ff7f8f 72%,
+      rgba(255, 190, 196, 0.55) 85%, rgba(255, 190, 196, 0) 100%);
 }
 
-.splash-title {
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: #ffffff;
-  margin-bottom: 22px;
-  text-align: center;
-}
-
-.splash-status-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-
-.splash-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid rgba(139, 92, 246, 0.2);
-  border-top-color: var(--accent);
+.blob {
+  position: absolute;
   border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  filter: blur(50px);
+  opacity: 0.55;
+  will-change: transform;
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.blob--a {
+  left: 24%;
+  bottom: 8%;
+  width: 30%;
+  height: 42%;
+  background: #e063ff;
+  animation: drift 9s ease-in-out infinite alternate;
 }
 
-.splash-status {
-  font-size: 13.5px;
-  color: var(--text-dim);
-  font-weight: 400;
-  letter-spacing: -0.01em;
+.blob--b {
+  left: 48%;
+  bottom: 14%;
+  width: 26%;
+  height: 38%;
+  background: #3f74ff;
+  opacity: 0.5;
+  animation: drift 12s ease-in-out -4s infinite alternate-reverse;
 }
 
-.splash-error-box {
-  display: none;
-  flex-direction: column;
+/* ---- word rail ----------------------------------------------------------- */
+
+.words {
+  position: absolute;
+  left: clamp(24px, 6.25vw, 80px);
+  right: 24px;
+  top: 9%;
+  height: 3.6em;
+  overflow: hidden;
+  font-size: clamp(44px, 8.6vw, 112px);
+  font-weight: 600;
+  letter-spacing: -0.05em;
+  line-height: 1.2em;
+}
+
+.words-track {
+  transition: transform 0.9s cubic-bezier(0.7, 0, 0.2, 1);
+}
+
+.word {
+  height: 1.2em;
+  white-space: nowrap;
+  transition: opacity 0.6s ease, color 0.6s ease;
+}
+
+.scene.is-ready .word {
+  color: #ffffff;
+}
+
+/* ---- footer -------------------------------------------------------------- */
+
+.foot {
+  position: absolute;
+  left: clamp(24px, 6.25vw, 80px);
+  right: clamp(24px, 6.25vw, 80px);
+  bottom: 40px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  color: #ffffff;
+}
+
+.identity {
+  display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 8px;
-  -webkit-app-region: no-drag;
+  gap: 18px;
+  min-width: 0;
 }
 
-.splash-error-msg {
-  font-size: 12px;
-  color: #f87171;
-  text-align: center;
-  max-width: 280px;
+.brand {
+  width: 80px;
+  height: 80px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 24px;
+  background: #ffffff;
+  box-shadow: 0 18px 40px rgba(20, 4, 60, 0.32);
 }
 
-.splash-retry-btn {
-  background: rgba(139, 92, 246, 0.15);
-  border: 1px solid rgba(139, 92, 246, 0.4);
-  color: #ddd6fe;
-  padding: 6px 14px;
-  font-size: 12px;
-  font-weight: 500;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.15s ease;
+.copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 460px;
+  min-width: 0;
 }
 
-.splash-retry-btn:hover {
-  background: rgba(139, 92, 246, 0.28);
-  border-color: rgba(139, 92, 246, 0.7);
+.name {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
 }
 
-.splash-log-snippet {
-  display: none;
-  width: 320px;
-  max-height: 80px;
-  overflow-y: auto;
-  background: rgba(0, 0, 0, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 6px;
-  padding: 6px 8px;
-  font-family: ui-monospace, 'Geist Mono', SFMono-Regular, monospace;
-  font-size: 10px;
-  line-height: 1.35;
-  color: #e2e8f0;
-  text-align: left;
-  white-space: pre-wrap;
-  word-break: break-all;
-  user-select: text;
-  -webkit-user-select: text;
+.message {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.45;
 }
 
-.splash-actions-row {
+.steps {
   display: flex;
   gap: 8px;
-  align-items: center;
+  padding-bottom: 10px;
 }
 
-.splash-secondary-btn {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  color: #cbd5e1;
-  padding: 6px 14px;
-  font-size: 12px;
-  font-weight: 500;
-  border-radius: 8px;
+.steps[hidden] {
+  display: none;
+}
+
+.step {
+  position: relative;
+  width: 56px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.step.is-filled {
+  background: #ffffff;
+}
+
+.step-sweep {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, #ffffff, transparent);
+  animation: sweep 1.4s ease-in-out infinite;
+}
+
+.actions {
+  display: flex;
+  gap: 12px;
+}
+
+.actions[hidden] {
+  display: none;
+}
+
+.btn {
+  height: 52px;
+  padding: 0 28px;
+  border: 0;
+  border-radius: 26px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  font: 600 17px 'Geist', 'Inter', system-ui, sans-serif;
+  transition: filter 0.15s ease;
+  -webkit-app-region: no-drag;
 }
 
-.splash-secondary-btn:hover {
-  background: rgba(255, 255, 255, 0.15);
+.btn:hover {
+  filter: brightness(0.93);
+}
+
+.btn:focus-visible {
+  outline: 3px solid #ffffff;
+  outline-offset: 3px;
+}
+
+.btn--primary {
+  background: #ffffff;
+  color: #8a0d33;
+}
+
+.btn--ghost {
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
 }
 
+@keyframes drift {
+  from { transform: translateX(-14%); }
+  to { transform: translateX(18%); }
+}
+
+@keyframes sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blob,
+  .step-sweep {
+    animation: none;
+  }
+  .step-sweep {
+    opacity: 0.5;
+  }
+  .words-track,
+  .tide {
+    transition: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .brand { width: 64px; height: 64px; border-radius: 20px; }
+  .brand svg { width: 36px; height: 41px; }
+  .name { font-size: 22px; }
+  .message { font-size: 15px; }
+  .foot { bottom: 24px; }
+  .step { width: 40px; }
+}

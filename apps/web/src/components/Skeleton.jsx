@@ -1,8 +1,4 @@
-import { Button as HouseButton } from './ui/bento/index.jsx'
-import { useEffect, useState } from 'react'
 import { AsciiSkeleton } from 'ascii-reveal'
-import Icon from './Icon.jsx'
-import BrandMark from './BrandMark.jsx'
 
 /* The frame the interface draws while it is waiting for its first answer.
    Rendered with ASCII skeletons that paint immediately and sweep a fine dither band. */
@@ -342,89 +338,6 @@ export function SkeletonView({ rows = 6, aside = false, variant = 'dither' }) {
               <Skeleton w={14} h={14} r={4} variant={variant} />
             </div>
           ))}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/* How long the wait has been going, in whole seconds.
-
-   Shown only once it is long enough to be worth mentioning. A counter that
-   starts at zero on a backend that answers in 80ms is a flash of noise; one
-   that appears at four seconds is the page telling you it knows it is slow. */
-function useElapsed(since) {
-  const [now, setNow] = useState(() => Date.now())
-  // Keyed on `since`, so pressing "Try again" restarts the count rather than
-  // continuing to report how long ago the *first* attempt began.
-  useEffect(() => {
-    setNow(Date.now())
-    const tick = setInterval(() => setNow(Date.now()), 500)
-    return () => clearInterval(tick)
-  }, [since])
-  // Derived, never read from a ref: render itself does not touch the clock.
-  return since ? Math.max(0, Math.round((now - since) / 1000)) : 0
-}
-
-export function BootScreen({ server = {}, onRetry, onRemote } = {}) {
-  // `server.since ?? Date.now()` read the clock during render, which makes the
-  // component impure and the elapsed count restart on every re-render. The
-  // hook holds the fallback instead, where it is read once.
-  const seconds = useElapsed(server?.since)
-  const down = server?.phase === 'down'
-  const slow = seconds >= 4
-
-  return (
-    <div className="boot" role="status" aria-live="polite">
-      <div className="boot-inner">
-        <div className={`boot-mark${down ? ' is-down' : ''}`}>
-          {down ? <Icon name="alert" size={22} /> : <BrandMark size={46} />}
-        </div>
-        <h1 className="boot-title">{down ? 'The backend did not answer' : 'Waking the backend'}</h1>
-        <p className="boot-note">
-          {down
-            ? server?.error
-            : slow
-              ? 'A container that has been idle is starting up. This is the slow path and it'
-                + ' only happens on the first request after a quiet spell.'
-              : 'One moment.'}
-        </p>
-
-        {!down && (
-          <>
-            <div className="boot-bar"><span /></div>
-            {slow && <div className="boot-count">{seconds}s</div>}
-          </>
-        )}
-
-        {down && (
-          <HouseButton type="button" className="btn btn--primary btn--small" onClick={onRetry}>
-            <Icon name="refresh" size={13} /> Try again
-          </HouseButton>
-        )}
-
-        {/* The way out for a device that is not the machine.
-            Offered while it is still waking, not only once the wake has given
-            up: a phone is never going to reach a laptop behind a router, and
-            making it sit out ninety seconds of a wake that cannot succeed
-            before it is even told pairing exists is the bug this fixes. */}
-        {onRemote && (
-          <HouseButton type="button" className="btn btn--small boot-remote" onClick={onRemote}>
-            <Icon name="link" size={13} /> This is not the machine — pair it instead
-          </HouseButton>
-        )}
-
-        {/* The page underneath, in outline, so the wait is spent looking at
-            where things will be rather than at a spinner in the void. */}
-        <div className="boot-ghost" aria-hidden="true">
-          <div className="boot-ghost-rail">
-            {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} w="100%" h={26} r={8} />)}
-          </div>
-          <div className="boot-ghost-main">
-            <Skeleton w="46%" h={16} r={7} />
-            <SkeletonText lines={3} />
-            <Skeleton w="100%" h={44} r={12} />
-          </div>
         </div>
       </div>
     </div>

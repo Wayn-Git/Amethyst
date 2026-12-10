@@ -7,90 +7,163 @@
   <link rel="stylesheet" href="splash.css">
 </head>
 <body>
-  <div class="splash-card">
-    <button id="splash-close" class="splash-close" title="Close" aria-label="Close">&times;</button>
-    
-    <div class="splash-icon-wrap">
-      <img src="assets/logo.png" alt="Amethyst" class="splash-icon">
+  <main class="scene" id="scene" role="status" aria-live="polite">
+    <button id="splash-close" class="scene-close" title="Close" aria-label="Close">&times;</button>
+
+    <div class="tide" id="tide" aria-hidden="true">
+      <span class="blob blob--a"></span>
+      <span class="blob blob--b"></span>
     </div>
 
-    <h1 class="splash-title">Amethyst</h1>
-
-    <div id="splash-loader-section" class="splash-status-wrap">
-      <div class="splash-spinner"></div>
-      <span id="splash-status" class="splash-status">Opening your workspace...</span>
+    <div class="words" aria-hidden="true">
+      <div class="words-track" id="words-track"></div>
     </div>
 
-    <div id="splash-error-box" class="splash-error-box">
-      <span id="splash-error-text" class="splash-error-msg"></span>
-      <pre id="splash-log-snippet" class="splash-log-snippet"></pre>
-      <div class="splash-actions-row">
-        <button id="splash-open-logs" class="splash-secondary-btn">Open Logs</button>
-        <button id="splash-retry" class="splash-retry-btn">Retry</button>
+    <footer class="foot">
+      <div class="identity">
+        <div class="brand" aria-hidden="true">
+          <svg width="46" height="52" viewBox="119 124 608 688">
+            <g fill="#8540ff">
+              <path d="M420 127 L578 270 L444 724 L450 733 L636 573 L712 573 L708 586 L420 808 L132 586 L128 575 L212 574 L392 737 L398 729 L262 270 Z"></path>
+              <path d="M150 336 L258 354 L384 704 L220 548 L122 524 Z"></path>
+              <path d="M692 334 L580 358 L460 704 L626 546 L718 523 Z"></path>
+            </g>
+          </svg>
+        </div>
+        <div class="copy">
+          <p class="name">Amethyst</p>
+          <p class="message" id="message">Starting the engine.</p>
+        </div>
       </div>
-    </div>
-  </div>
+
+      <div class="steps" id="steps" role="img" aria-label="Step 1 of 3">
+        <span class="step"></span>
+        <span class="step"></span>
+        <span class="step"></span>
+      </div>
+
+      <div class="actions" id="actions" hidden>
+        <button type="button" class="btn btn--primary" id="retry">Try again</button>
+        <button type="button" class="btn btn--ghost" id="open-logs">View logs</button>
+      </div>
+    </footer>
+  </main>
 
   <script>
-    const statusEl = document.getElementById('splash-status');
-    const loaderSec = document.getElementById('splash-loader-section');
-    const errorBox = document.getElementById('splash-error-box');
-    const errorText = document.getElementById('splash-error-text');
-    const logSnippet = document.getElementById('splash-log-snippet');
-    const closeBtn = document.getElementById('splash-close');
-    const retryBtn = document.getElementById('splash-retry');
-    const openLogsBtn = document.getElementById('splash-open-logs');
-
-    window.updateStatus = function(text) {
-      if (statusEl) {
-        statusEl.textContent = text;
-      }
-      if (loaderSec) loaderSec.style.display = 'flex';
-      if (errorBox) errorBox.style.display = 'none';
+    const BOOT_WORDS = ['Waking up', 'Connecting', 'Restoring chats', 'Ready'];
+    const RECOVERY_WORDS = ['Engine dropped', 'Reconnecting', 'Engine offline'];
+    const HEIGHTS = { starting: '40%', connecting: '54%', restoring: '72%', ready: '190%', offline: '42%' };
+    const WORD_AT = { starting: 0, connecting: 1, restoring: 2, ready: 3, offline: 2 };
+    const FILLED = { starting: 0, connecting: 1, restoring: 2, ready: 3 };
+    const MESSAGES = {
+      starting: 'Starting the engine.',
+      connecting: 'Linking the app to the engine.',
+      restoring: 'Bringing back your chats and settings. This is the slow path.',
+      ready: 'Opening your workspace.',
+      offline: 'No reply from the engine. Restart it, or check the logs.'
     };
 
-    window.showError = function(msg, snippet) {
-      if (loaderSec) loaderSec.style.display = 'none';
-      if (errorBox) {
-        errorBox.style.display = 'flex';
-        errorText.textContent = msg || 'Trouble connecting to backend engine.';
-        if (logSnippet) {
-          if (snippet) {
-            logSnippet.textContent = snippet;
-            logSnippet.style.display = 'block';
-          } else {
-            logSnippet.style.display = 'none';
-          }
+    const scene = document.getElementById('scene');
+    const tide = document.getElementById('tide');
+    const track = document.getElementById('words-track');
+    const message = document.getElementById('message');
+    const stepsEl = document.getElementById('steps');
+    const actions = document.getElementById('actions');
+
+    let phase = 'starting';
+    let retryNote = '';
+    let fallbackTimers = [];
+
+    function renderSteps(done, live) {
+      stepsEl.innerHTML = '';
+      for (let i = 0; i < 3; i += 1) {
+        const step = document.createElement('span');
+        step.className = 'step' + (i < done ? ' is-filled' : '') + (i === done && live ? ' is-live' : '');
+        if (i === done && live) {
+          const sweep = document.createElement('span');
+          sweep.className = 'step-sweep';
+          step.appendChild(sweep);
         }
+        stepsEl.appendChild(step);
       }
+      stepsEl.setAttribute('aria-label', 'Step ' + Math.min(done + 1, 3) + ' of 3');
+    }
+
+    function render() {
+      const offline = phase === 'offline';
+      const words = offline ? RECOVERY_WORDS : BOOT_WORDS;
+      const at = WORD_AT[phase] ?? 1;
+
+      scene.className = 'scene is-' + phase;
+      tide.style.setProperty('--tide-h', HEIGHTS[phase] || '54%');
+      tide.classList.toggle('tide--rose', offline);
+
+      track.innerHTML = '';
+      words.forEach((text, i) => {
+        const line = document.createElement('div');
+        line.className = 'word';
+        line.textContent = text;
+        line.style.opacity = i === at ? '1' : (Math.abs(i - at) === 1 ? '0.13' : '0');
+        track.appendChild(line);
+      });
+      track.style.transform = 'translateY(' + ((1 - at) * 1.2) + 'em)';
+
+      const base = MESSAGES[phase] || MESSAGES.connecting;
+      message.textContent = (phase === 'connecting' && retryNote && !offline)
+        ? base + ' ' + retryNote
+        : base;
+
+      stepsEl.hidden = offline;
+      actions.hidden = !offline;
+      if (!offline) renderSteps(FILLED[phase] ?? 0, phase !== 'ready');
+    }
+
+    function setBootPhase(next, detail) {
+      if (!HEIGHTS[next]) return;
+      phase = next;
+      if (detail && detail.attempt) retryNote = 'Attempt ' + detail.attempt + '.';
+      render();
+    }
+
+    function showError(msg, snippet) {
+      fallbackTimers.forEach(clearTimeout);
+      fallbackTimers = [];
+      phase = 'offline';
+      retryNote = '';
+      render();
+      if (msg) message.textContent = msg;
+      if (snippet) console.warn(snippet);
+    }
+
+    window.setBootPhase = setBootPhase;
+    window.showError = showError;
+    window.updateStatus = function (text) {
+      if (text) message.textContent = text;
     };
 
-    if (closeBtn) {
-      closeBtn.addEventListener('click', () => {
-        if (window.electronSplash?.close) {
-          window.electronSplash.close();
-        } else {
-          window.close();
-        }
-      });
-    }
+    render();
+    fallbackTimers.push(setTimeout(() => { if (phase === 'starting') setBootPhase('connecting'); }, 2000));
+    fallbackTimers.push(setTimeout(() => { if (phase !== 'offline' && phase !== 'ready') setBootPhase('restoring'); }, 9000));
 
-    if (openLogsBtn) {
-      openLogsBtn.addEventListener('click', () => {
-        if (window.electronSplash?.openLogs) {
-          window.electronSplash.openLogs();
-        }
-      });
-    }
+    document.getElementById('splash-close').addEventListener('click', () => {
+      if (window.electronSplash?.close) window.electronSplash.close();
+      else window.close();
+    });
 
-    if (retryBtn) {
-      retryBtn.addEventListener('click', () => {
-        window.updateStatus('Reconnecting to engine...');
-        if (window.electronSplash?.retry) {
-          window.electronSplash.retry();
-        }
-      });
-    }
+    document.getElementById('retry').addEventListener('click', () => {
+      fallbackTimers.forEach(clearTimeout);
+      fallbackTimers = [];
+      phase = 'starting';
+      retryNote = '';
+      render();
+      fallbackTimers.push(setTimeout(() => { if (phase === 'starting') setBootPhase('connecting'); }, 2000));
+      fallbackTimers.push(setTimeout(() => { if (phase !== 'offline' && phase !== 'ready') setBootPhase('restoring'); }, 9000));
+      if (window.electronSplash?.retry) window.electronSplash.retry();
+    });
+
+    document.getElementById('open-logs').addEventListener('click', () => {
+      if (window.electronSplash?.openLogs) window.electronSplash.openLogs();
+    });
   </script>
 </body>
 </html>

@@ -2,6 +2,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, shell, Notification, globalShor
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
+const { nectarlinkEnvironment } = require('./nectarlink.cjs');
 let autoUpdater = null;
 try {
   autoUpdater = require('electron-updater').autoUpdater;
@@ -381,14 +382,15 @@ function killBackendProcess() {
 
 function createSplashWindow() {
   splashWindow = new BrowserWindow({
-    width: 440,
-    height: 380,
+    width: 1000,
+    height: 640,
     frame: false,
     transparent: true,
     resizable: false,
     show: false,
     alwaysOnTop: true,
     skipTaskbar: false,
+    backgroundColor: '#00000000',
     icon: getAppIconPath(),
     webPreferences: {
       nodeIntegration: false,
@@ -400,16 +402,33 @@ function createSplashWindow() {
   splashWindow.loadFile(path.join(__dirname, 'splash.html'));
   splashWindow.once('ready-to-show', () => {
     splashWindow.show();
+    setSplashState('starting');
   });
 
   splashWindow.on('closed', () => {
     splashWindow = null;
-    if (!mainWindow && !isQuitting) {
+    if (!mainWindow && !isQuitting && !restartingSplash) {
       isQuitting = true;
       killBackendProcess();
       app.quit();
     }
   });
+}
+
+/* The splash scene follows the supervisor's real progress. Only transitions are
+   pushed: re-running the same phase on every 500ms ping would restart nothing,
+   but it would cross the renderer boundary every half second for no reason. */
+let splashPhase = null;
+let restartingSplash = false;
+
+function setSplashState(phase, detail) {
+  if (!splashWindow || splashWindow.isDestroyed()) return;
+  if (splashPhase === phase && !detail) return;
+  splashPhase = phase;
+  const payload = JSON.stringify(detail || {});
+  splashWindow.webContents
+    .executeJavaScript(`window.setBootPhase && window.setBootPhase(${JSON.stringify(phase)}, ${payload});`)
+    .catch(() => {});
 }
 
 async function createMainWindow() {
@@ -725,8 +744,14 @@ function setupAutoUpdater() {
   }, 2 * 60 * 60 * 1000);
 }
 
-async function bootSupervisor() {
-  createSplashWindow();
+async function bootSupervisor({ keepSplash = false } = {}) {
+  if (!keepSplash || !splashWindow || splashWindow.isDestroyed()) {
+    restartingSplash = Boolean(keepSplash);
+    createSplashWindow();
+    restartingSplash = false;
+  }
+  splashPhase = null;
+  setSplashState('starting');
 
   let attempts = 0;
   const maxAttempts = 60; // 30 seconds
@@ -749,10 +774,16 @@ async function bootSupervisor() {
     }
   }
 
-  // 2. If no backend is running, pick an available port and spawn
-  if (!backendRunning) {
+  // 2. If no backend is running, pick an available port and spawn. A retry
+  // must not spawn a second copy next to a process that is simply slow.
+  if (!backendRunning && !backendProcess) {
     activePort = await findAvailablePort(parseInt(process.env.AMETHYST_PORT || '8000', 10));
     spawnBackend(activePort);
+  }
+
+  if (pingInterval) {
+    clearInterval(pingInterval);
+    pingInterval = null;
   }
 
   pingInterval = setInterval(async () => {
@@ -761,6 +792,7 @@ async function bootSupervisor() {
     if (isUp) {
       clearInterval(pingInterval);
       pingInterval = null;
+      setSplashState('ready');
       createMainWindow();
       createSpotlightWindow().catch(() => {});
       listenToControlStream(activePort);
@@ -769,9 +801,16 @@ async function bootSupervisor() {
       clearInterval(pingInterval);
       pingInterval = null;
       const snippet = recentLogs.slice(-20).join('\n');
+      setSplashState('offline');
       splashWindow?.webContents.executeJavaScript(
         `window.showError && window.showError("Unable to connect to Amethyst backend engine.", ${JSON.stringify(snippet)});`
       );
+    } else if (attempts === 4) {
+      setSplashState('connecting', { attempt: attempts });
+    } else if (attempts === 12) {
+      setSplashState('connecting', { attempt: attempts });
+    } else if (attempts === 20) {
+      setSplashState('restoring');
     }
   }, 500);
 }
@@ -815,7 +854,9 @@ ipcMain.handle('desktop:quit', () => {
   app.quit();
 });
 ipcMain.handle('desktop:retry-boot', () => {
-  bootSupervisor();
+  // Keep the window the user is already looking at; the splash resets itself
+  // to "Waking up" and the supervisor picks the same backend back up.
+  bootSupervisor({ keepSplash: true });
 });
 ipcMain.handle('desktop:open-external', (_e, url) => {
   return shell.openExternal(url);

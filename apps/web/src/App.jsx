@@ -14,7 +14,8 @@ import UserMenu from './components/UserMenu.jsx'
 import { AppleErrorBanner } from './components/ui/apple/AppleErrorBanner.jsx'
 import ConfirmDialogHost from './components/ui/ConfirmDialog.jsx'
 import PairingApprovalModal from './components/PairingApprovalModal.jsx'
-import { BootScreen, SkeletonView } from './components/Skeleton.jsx'
+import { SkeletonView } from './components/Skeleton.jsx'
+import BootScreen from './components/boot/BootScreen.jsx'
 import { useApp } from './store.jsx'
 import { API_ORIGIN, getApiOrigin, api } from './api.js'
 import { chord, isTyping, MOD_LABEL } from './keys.js'
@@ -699,6 +700,21 @@ export default function App() {
 
   const [authError, setAuthError] = useState(null)
 
+  /* The boot scene lifts out on its own once the backend answers: the tide
+     floods the frame, the word rail lands on "Ready", and only then does the
+     workbench replace it. Without this hold the scene vanished on the same
+     frame the phase flipped, which cut the last step off mid-rise. */
+  const [bootSettled, setBootSettled] = useState(() => server.phase === 'ready')
+  useEffect(() => {
+    if (server.phase !== 'ready') {
+      setBootSettled(false)
+      return undefined
+    }
+    if (bootSettled) return undefined
+    const timer = setTimeout(() => setBootSettled(true), 1600)
+    return () => clearTimeout(timer)
+  }, [server.phase, bootSettled])
+
   useEffect(() => {
     const handleAuthExpired = (e) => {
       setAuthError(e.detail || { service: 'google_drive' })
@@ -961,13 +977,15 @@ export default function App() {
     )
   }
 
-  if (server.phase !== 'ready') {
-    if (paired) return <><RemoteOnly />{approvalModal}</>
-    // Offered immediately rather than after the wake gives up: a paired phone
-    // knows what it is, and an unpaired one asking to be paired is not a
-    // failure state worth making somebody wait out.
-    if (server.phase === 'down' || remoteFirst) {
-      return <><Pair onPaired={() => setPaired(true)} />{approvalModal}</>
+  if (!bootSettled) {
+    if (server.phase !== 'ready') {
+      if (paired) return <><RemoteOnly />{approvalModal}</>
+      // Offered immediately rather than after the wake gives up: a paired phone
+      // knows what it is, and an unpaired one asking to be paired is not a
+      // failure state worth making somebody wait out.
+      if (server.phase === 'down' || remoteFirst) {
+        return <><Pair onPaired={() => setPaired(true)} />{approvalModal}</>
+      }
     }
     return (
       <>
