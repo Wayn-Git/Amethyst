@@ -334,6 +334,13 @@ export const api = {
   // container, so it must not do any work of its own.
   ping: () => j('/ping'),
   health: () => j('/health'),
+  nectarlinkStatus: () => j('/nectarlink/status'),
+  nectarlinkDevices: () => j('/nectarlink/devices', json('POST', { confirmed: true })),
+  nectarlinkPair: () => j('/nectarlink/pairing', json('POST', { confirmed: true })),
+  nectarlinkPairingStatus: () => j('/nectarlink/pairing'),
+  nectarlinkConfirmPairing: (confirmed, sasCode) => j('/nectarlink/pairing/confirm', json('POST', { confirmed, sas_code: sasCode })),
+  nectarlinkCancelPairing: () => j('/nectarlink/pairing', json('DELETE')),
+  nectarlinkRing: (deviceId) => j(`/nectarlink/ring?device=${encodeURIComponent(deviceId)}`, json('POST', { confirmed: true })),
   setupStatus: () => j('/setup/status'),
   detectModels: () => j('/setup/detect-models'),
   connectDetected: (body) => j('/setup/connect-detected', json('POST', body)),
