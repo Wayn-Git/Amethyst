@@ -1,3 +1,7 @@
+# 2026-12-10 — Preserve widgets alongside native phone hub
+
+- Moved the existing widget dashboard to `/dashboard`, preserving its renderers, APIs and saved layouts. `/today` now hosts the native phone integration; see `docs/agent-context/sections/phone.md`.
+
 # Dashboard changelog
 
 - 2026-11-04 · Today shell redesign: replaced the dashboard header, utility row, workspace, drawers, settings navigation, catalog surfaces, and slot controls with a responsive token-based interface guided by the WidgetKit report. Kept widget renderers and live payload contracts intact, preserved fixed grid coordinates, exposed Add widget and refresh from the page header, restored all saved enabled widgets to the canvas, and added a visible remove action in edit mode. Production build passes; browser visual review could not run because no browser surface is available in this session.
