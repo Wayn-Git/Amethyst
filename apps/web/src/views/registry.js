@@ -20,7 +20,6 @@ const LOADERS = {
   mail: () => import('./Mail.jsx'),
   converter: () => import('./Converter.jsx'),
   capabilities: () => import('./Capabilities.jsx'),
-  automations: () => import('./Automations.jsx'),
   memory: () => import('./Memory.jsx'),
   library: () => import('./Library.jsx'),
   code: () => import('./Code.jsx'),

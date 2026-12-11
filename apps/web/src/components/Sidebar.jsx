@@ -621,17 +621,6 @@ export default function Sidebar() {
 
                     <HouseButton
                       type="button"
-                      className={`sb-fennel-nav-item${view === 'automations' ? ' is-active' : ''}`}
-                      onClick={leave(() => setView('automations'))}
-                    >
-                      <div className="sb-fennel-nav-item-left">
-                        <Icon name="automations" size={16} filled={view === 'automations'} />
-                        <span>Automations</span>
-                      </div>
-                    </HouseButton>
-
-                    <HouseButton
-                      type="button"
                       className={`sb-fennel-nav-item${view === 'converter' ? ' is-active' : ''}`}
                       onClick={leave(() => setView('converter'))}
                     >

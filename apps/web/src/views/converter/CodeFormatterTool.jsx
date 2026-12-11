@@ -1,7 +1,8 @@
 import { Button as HouseButton, Select as HouseSelect, Textarea as HouseTextarea } from '../../components/ui/bento/index.jsx'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { useApp } from '../../store.jsx'
+import { consumeHandoff } from './handoff.js'
 
 const SAMPLES = {
   json: `{\n  "name": "Amethyst",\n  "version": "1.0.0",\n  "modules": ["Converter", "Tasks", "Mail", "Notes"],\n  "local_only": true\n}`,
@@ -13,13 +14,40 @@ const SAMPLES = {
   markdown: `# Amethyst Tools\n\n- Fast file conversion\n- PDF tools\n- Audio and video processing\n- OCR & QR generation`,
 }
 
-export default function CodeFormatterTool() {
+export default function CodeFormatterTool({ handoffSlug = '', initialLang = '' }) {
   const { toast } = useApp()
-  const [lang, setLang] = useState('json')
-  const [code, setCode] = useState(SAMPLES.json)
+  const [lang, setLang] = useState(initialLang || 'json')
+  const [code, setCode] = useState(SAMPLES[initialLang || 'json'] || SAMPLES.json)
   const [error, setError] = useState(null)
   const [indent, setIndent] = useState('2')
   const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (initialLang && SAMPLES[initialLang] !== undefined) {
+      setLang(initialLang)
+    }
+  }, [initialLang])
+
+  useEffect(() => {
+    if (!handoffSlug) return
+    let cancelled = false
+    consumeHandoff(handoffSlug).then(async (file) => {
+      if (cancelled || !file) return
+      try {
+        const text = await file.text()
+        if (!cancelled) {
+          setCode(text)
+          setError(null)
+          toast(`Loaded staged file: ${file.name}`, 'good')
+        }
+      } catch {
+        // Ignore unreadable file
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [handoffSlug, toast])
 
   const handleLangChange = (newLang) => {
     setLang(newLang)

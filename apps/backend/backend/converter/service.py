@@ -177,7 +177,7 @@ class ConverterService:
                     "targets": ["images_zip", "images_png", "txt", "docx", "pdf_compressed"],
                     "operations": [
                         "pdf_to_images", "pdf_merge", "pdf_extract_pages",
-                        "pdf_extract_text", "pdf_compress", "convert",
+                        "pdf_extract_text", "pdf_compress", "pdf_inspector", "convert",
                     ],
                 },
                 "document": {
@@ -202,11 +202,35 @@ class ConverterService:
                     "label": "Archives & Compressed",
                     "formats": sorted(list(ARCHIVE_EXTENSIONS)),
                     "targets": ["zip", "tar.gz", "tar"],
-                    "operations": ["convert"],
+                    "operations": ["convert", "zip_extract", "zip_create"],
                 },
             },
+            "utility_operations": ["file_hash", "file_inspector", "pdf_inspector", "zip_extract", "zip_create"],
             "max_file_size_bytes": MAX_CONVERTER_UPLOAD_BYTES,
         }
+
+    def get_tool_catalog(self) -> list[dict[str, str]]:
+        """Return the client-router tool catalog for handoff resolution."""
+        return [
+            {"slug": "pdf-merge", "name": "PDF Merge", "path": "/tools/pdf-merge", "category": "pdf", "operation": "pdf_merge"},
+            {"slug": "pdf-split", "name": "PDF Split", "path": "/tools/pdf-split", "category": "pdf", "operation": "pdf_extract_pages"},
+            {"slug": "pdf-inspector", "name": "PDF Inspector", "path": "/tools/pdf-inspector", "category": "pdf", "operation": "pdf_inspector"},
+            {"slug": "photo-editor", "name": "Photo Editor", "path": "/tools/photo-editor", "category": "image", "operation": "resize"},
+            {"slug": "image-compress", "name": "Image Compress", "path": "/tools/image-compress", "category": "image", "operation": "compress"},
+            {"slug": "image-convert", "name": "Image Convert", "path": "/tools/image-convert", "category": "image", "operation": "convert"},
+            {"slug": "images-to-pdf", "name": "Images to PDF", "path": "/tools/images-to-pdf", "category": "image", "operation": "images_to_pdf"},
+            {"slug": "json-studio", "name": "JSON Studio", "path": "/tools/json-studio", "category": "developer", "operation": "file_inspector"},
+            {"slug": "json-diff", "name": "JSON Diff", "path": "/tools/json-diff", "category": "developer", "operation": "file_inspector"},
+            {"slug": "csv-studio", "name": "CSV Studio", "path": "/tools/csv-studio", "category": "developer", "operation": "file_inspector"},
+            {"slug": "word-counter", "name": "Word Counter", "path": "/tools/word-counter", "category": "developer", "operation": "file_inspector"},
+            {"slug": "diff-checker", "name": "Diff Checker", "path": "/tools/diff-checker", "category": "developer", "operation": "file_inspector"},
+            {"slug": "text-cleaner", "name": "Text Cleaner", "path": "/tools/text-cleaner", "category": "developer", "operation": "file_inspector"},
+            {"slug": "base64", "name": "Base64 Encoder", "path": "/tools/base64", "category": "developer", "operation": "file_inspector"},
+            {"slug": "zip-tool", "name": "ZIP Extractor", "path": "/tools/zip-tool", "category": "archive", "operation": "zip_extract"},
+            {"slug": "zip-create", "name": "ZIP Creator", "path": "/tools/zip-create", "category": "archive", "operation": "zip_create"},
+            {"slug": "file-inspector", "name": "File Inspector", "path": "/tools/file-inspector", "category": "utilities", "operation": "file_inspector"},
+            {"slug": "file-hash", "name": "File Hash", "path": "/tools/file-hash", "category": "utilities", "operation": "file_hash"},
+        ]
 
     def generate_thumbnail(self, source: Path, thumb_path: Path) -> bool:
         """Extract a single representative video frame to JPEG using FFmpeg."""
@@ -350,6 +374,11 @@ class ConverterService:
             if not file_ids or len(file_ids) < 1:
                 raise ValueError("Images to PDF requires at least 1 image.")
             result_file = await self._images_to_pdf(file_ids, job_dir, options)
+        elif operation == "zip_create":
+            ids = file_ids if file_ids else ([file_id] if file_id else [])
+            if not ids:
+                raise ValueError("ZIP creation requires at least 1 file.")
+            result_file = await self._zip_create(ids, job_dir, options)
         else:
             # Single file operations
             if not file_id:
@@ -396,6 +425,14 @@ class ConverterService:
                 result_file = await self._video_to_gif(source_path, job_dir, options)
             elif operation == "video_compress":
                 result_file = await self._video_compress(source_path, job_dir, options)
+            elif operation == "file_hash":
+                result_file = await self._file_hash(source_path, job_dir)
+            elif operation == "file_inspector":
+                result_file = await self._file_inspector(source_path, job_dir)
+            elif operation == "pdf_inspector":
+                result_file = await self._pdf_inspector(source_path, job_dir)
+            elif operation == "zip_extract":
+                result_file = await self._zip_extract(source_path, job_dir)
             else:
                 raise ValueError(f"Unknown operation: {operation}")
 
@@ -1130,3 +1167,192 @@ class ConverterService:
             return dest
 
         raise RuntimeError(f"LibreOffice conversion failed: {err.decode(errors='replace')[-500:]}")
+
+    async def _file_hash(self, source: Path, job_dir: Path) -> Path:
+        """Compute SHA-256, SHA-1, and MD5 digests for an uploaded file."""
+        import hashlib
+        import json
+
+        def _compute() -> dict[str, Any]:
+            sha256 = hashlib.sha256()
+            sha1 = hashlib.sha1()
+            md5 = hashlib.md5()
+            size = 0
+            with source.open("rb") as fh:
+                while chunk := fh.read(65536):
+                    sha256.update(chunk)
+                    sha1.update(chunk)
+                    md5.update(chunk)
+                    size += len(chunk)
+            return {
+                "filename": source.name,
+                "size": size,
+                "sha256": sha256.hexdigest(),
+                "sha1": sha1.hexdigest(),
+                "md5": md5.hexdigest(),
+            }
+
+        report = await asyncio.to_thread(_compute)
+        dest = job_dir / f"{source.stem}_hashes.json"
+        dest.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return dest
+
+    async def _file_inspector(self, source: Path, job_dir: Path) -> Path:
+        """Inspect file metadata, magic bytes, and format-specific attributes."""
+        import hashlib
+        import json
+
+        def _inspect() -> dict[str, Any]:
+            stat = source.stat()
+            ext = source.suffix.lstrip(".").lower()
+            mime = mimetypes.guess_type(str(source))[0] or "application/octet-stream"
+            with source.open("rb") as fh:
+                head = fh.read(16)
+            sha256 = hashlib.sha256(source.read_bytes() if stat.st_size <= 20 * 1024 * 1024 else b"").hexdigest() if stat.st_size <= 20 * 1024 * 1024 else None
+            info: dict[str, Any] = {
+                "filename": source.name,
+                "extension": ext,
+                "mime_type": mime,
+                "size": stat.st_size,
+                "magic_hex": head.hex(" "),
+                "sha256": sha256,
+                "category": _get_category(ext),
+            }
+            if ext in IMAGE_EXTENSIONS:
+                try:
+                    from PIL import Image
+                    with Image.open(source) as img:
+                        info["image"] = {
+                            "width": img.width,
+                            "height": img.height,
+                            "mode": img.mode,
+                            "format": img.format,
+                        }
+                except Exception:
+                    pass
+            elif ext == "pdf":
+                try:
+                    import fitz
+                    with fitz.open(str(source)) as doc:
+                        info["pdf"] = {
+                            "page_count": len(doc),
+                            "encrypted": bool(doc.is_encrypted),
+                            "metadata": doc.metadata,
+                        }
+                except Exception:
+                    pass
+            elif ext in VIDEO_EXTENSIONS or ext in AUDIO_EXTENSIONS:
+                info["media"] = _probe_media(source)
+            elif ext in {"txt", "md", "json", "csv", "tsv", "xml", "yaml", "yml", "log", "js", "ts", "css", "html"} and stat.st_size <= 5 * 1024 * 1024:
+                try:
+                    text = source.read_text(encoding="utf-8", errors="replace")
+                    info["text"] = {
+                        "lines": len(text.splitlines()),
+                        "characters": len(text),
+                        "words": len(text.split()),
+                    }
+                except Exception:
+                    pass
+            return info
+
+        report = await asyncio.to_thread(_inspect)
+        dest = job_dir / f"{source.stem}_inspect.json"
+        dest.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return dest
+
+    async def _pdf_inspector(self, source: Path, job_dir: Path) -> Path:
+        """Inspect PDF structure, metadata, and page dimensions."""
+        import json
+
+        def _inspect_pdf() -> dict[str, Any]:
+            import fitz
+            with fitz.open(str(source)) as doc:
+                pages = []
+                for idx in range(min(len(doc), 100)):
+                    rect = doc[idx].rect
+                    pages.append({
+                        "page": idx + 1,
+                        "width": round(rect.width, 2),
+                        "height": round(rect.height, 2),
+                    })
+                return {
+                    "filename": source.name,
+                    "size": source.stat().st_size,
+                    "page_count": len(doc),
+                    "encrypted": bool(doc.is_encrypted),
+                    "metadata": doc.metadata,
+                    "pages": pages,
+                }
+
+        report = await asyncio.to_thread(_inspect_pdf)
+        dest = job_dir / f"{source.stem}_pdf_info.json"
+        dest.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return dest
+
+    async def _zip_extract(self, source: Path, job_dir: Path) -> Path:
+        """Safely inspect and extract a ZIP archive, returning a JSON manifest."""
+        import json
+        import zipfile
+
+        extract_root = job_dir / "extracted"
+        extract_root.mkdir(parents=True, exist_ok=True)
+
+        def _extract() -> dict[str, Any]:
+            entries = []
+            total_uncompressed = 0
+            with zipfile.ZipFile(source, "r") as zf:
+                for info in zf.infolist():
+                    member_path = (extract_root / info.filename).resolve()
+                    if not str(member_path).startswith(str(extract_root.resolve())):
+                        raise ValueError(f"Unsafe archive entry path: {info.filename}")
+                    total_uncompressed += info.file_size
+                    entries.append({
+                        "name": info.filename,
+                        "size": info.file_size,
+                        "compressed_size": info.compress_size,
+                        "is_dir": info.is_dir(),
+                    })
+                zf.extractall(extract_root)
+            return {
+                "archive": source.name,
+                "entry_count": len(entries),
+                "total_uncompressed_bytes": total_uncompressed,
+                "entries": entries,
+            }
+
+        manifest = await asyncio.to_thread(_extract)
+        dest = job_dir / f"{source.stem}_zip_contents.json"
+        dest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        return dest
+
+    async def _zip_create(self, file_ids: list[str], job_dir: Path, options: dict[str, Any]) -> Path:
+        """Create a ZIP archive from one or more uploaded files."""
+        import zipfile
+
+        raw_name = str(options.get("output_name") or "archive.zip").strip()
+        safe_name = Path(raw_name).name or "archive.zip"
+        if not safe_name.lower().endswith(".zip"):
+            safe_name = f"{safe_name}.zip"
+        dest = job_dir / safe_name
+
+        sources: list[Path] = []
+        for fid in file_ids:
+            path = self.get_upload_path(fid)
+            if not path or not path.is_file():
+                raise FileNotFoundError(f"Uploaded file '{fid}' not found.")
+            sources.append(path)
+
+        def _create() -> None:
+            seen: dict[str, int] = {}
+            with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for src in sources:
+                    arcname = src.name
+                    if arcname in seen:
+                        seen[arcname] += 1
+                        arcname = f"{src.stem}_{seen[arcname]}{src.suffix}"
+                    else:
+                        seen[arcname] = 0
+                    zf.write(src, arcname=arcname)
+
+        await asyncio.to_thread(_create)
+        return dest

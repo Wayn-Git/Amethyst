@@ -1,9 +1,10 @@
 import { Button as HouseButton, Input as HouseInput, Select as HouseSelect } from '../../components/ui/bento/index.jsx'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
 import { AnimatePresence, motion } from 'framer-motion'
+import { consumeHandoff } from './handoff.js'
 
 function formatBytes(bytes) {
   if (!bytes || bytes === 0) return '0 B'
@@ -13,9 +14,9 @@ function formatBytes(bytes) {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
 }
 
-export default function PdfToolsTool() {
+export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
   const { toast } = useApp()
-  const [activeTab, setActiveTab] = useState('merge') // 'merge' | 'split' | 'compress' | 'to-images' | 'from-images' | 'to-word'
+  const [activeTab, setActiveTab] = useState(initialTab || 'merge') // 'merge' | 'split' | 'compress' | 'to-images' | 'from-images' | 'to-word'
 
   // Multi-file merge queue
   const [mergeFiles, setMergeFiles] = useState([])
@@ -34,6 +35,30 @@ export default function PdfToolsTool() {
   // Progress & results
   const [processing, setProcessing] = useState(false)
   const [result, setResult] = useState(null)
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab)
+  }, [initialTab])
+
+  useEffect(() => {
+    if (!handoffSlug) return
+    let cancelled = false
+    consumeHandoff(handoffSlug).then((file) => {
+      if (cancelled || !file) return
+      if (handoffSlug === 'pdf-merge') {
+        setMergeFiles([file])
+      } else if (handoffSlug === 'images-to-pdf') {
+        setImageFiles([file])
+      } else {
+        setSingleFile(file)
+      }
+      setResult(null)
+      toast(`Loaded staged file: ${file.name}`, 'good')
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [handoffSlug, toast])
 
   // 1. Handlers for Merge
   const handleAddMergeFiles = (files) => {
