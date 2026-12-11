@@ -1,14 +1,35 @@
 import { Button as HouseButton, Input as HouseInput, Textarea as HouseTextarea } from '../../components/ui/bento/index.jsx'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { useApp } from '../../store.jsx'
+import { consumeHandoff } from './handoff.js'
 
-export default function TextToolsTool() {
+export default function TextToolsTool({ handoffSlug = '' }) {
   const { toast } = useApp()
   const [text, setText] = useState('Amethyst is a private, local-first personal operating system.')
   const [findText, setFindText] = useState('')
   const [replaceText, setReplaceText] = useState('')
   const [matchCase, setMatchCase] = useState(false)
+
+  useEffect(() => {
+    if (!handoffSlug) return
+    let cancelled = false
+    consumeHandoff(handoffSlug).then(async (file) => {
+      if (cancelled || !file) return
+      try {
+        const content = await file.text()
+        if (!cancelled) {
+          setText(content)
+          toast(`Loaded staged file: ${file.name}`, 'good')
+        }
+      } catch {
+        // Ignore unreadable file
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [handoffSlug, toast])
 
   // Real-time Text Statistics
   const stats = useMemo(() => {

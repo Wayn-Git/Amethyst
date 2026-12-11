@@ -1,9 +1,10 @@
 import { Input as HouseInput, Button as HouseButton, Select as HouseSelect } from '../../components/ui/bento/index.jsx'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
 import { AnimatePresence, motion } from 'framer-motion'
+import { consumeHandoff } from './handoff.js'
 
 function formatBytes(bytes) {
   if (!bytes || bytes === 0) return '0 B'
@@ -22,7 +23,7 @@ const PRESETS = [
   { label: 'HD 1080p (1920×1080)', width: 1920, height: 1080 },
 ]
 
-export default function ImageResizerTool() {
+export default function ImageResizerTool({ handoffSlug = '' }) {
   const { toast } = useApp()
   const fileInputRef = useRef(null)
 
@@ -45,6 +46,19 @@ export default function ImageResizerTool() {
   // Status
   const [processing, setProcessing] = useState(false)
   const [result, setResult] = useState(null)
+
+  useEffect(() => {
+    if (!handoffSlug) return
+    let cancelled = false
+    consumeHandoff(handoffSlug).then((stagedFile) => {
+      if (cancelled || !stagedFile) return
+      handleFileSelect(stagedFile)
+      toast(`Loaded staged image: ${stagedFile.name}`, 'good')
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [handoffSlug])
 
   const handleFileSelect = (selectedFile) => {
     if (!selectedFile || !selectedFile.type.startsWith('image/')) {

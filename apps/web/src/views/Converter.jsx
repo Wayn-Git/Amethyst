@@ -17,6 +17,18 @@ import TimeZoneTool from './converter/TimeZoneTool.jsx'
 import ColorConverterTool from './converter/ColorConverterTool.jsx'
 import CodeFormatterTool from './converter/CodeFormatterTool.jsx'
 import TextToolsTool from './converter/TextToolsTool.jsx'
+import {
+  CATALOG_CACHE_KEY,
+  computeFileHashes,
+  consumeHandoff,
+  eraseAllHandoffStorage,
+  findTool,
+  getCachedCatalogTools,
+  purgeExpiredHandoff,
+  saveHandoffFile,
+  STUDIO_ROUTE_MAP,
+  suggestForFile,
+} from './converter/handoff.js'
 
 function formatBytes(bytes) {
   if (!bytes || bytes === 0) return '0 B'
@@ -260,6 +272,26 @@ export default function Converter() {
   const [previewItem, setPreviewItem] = useState(null)
   const [batchMerging, setBatchMerging] = useState(false)
 
+  // Client-side "Drop anything" router & IndexedDB handoff state
+  const [handoffMatch, setHandoffMatch] = useState(null)
+  const [activeHandoffSlug, setActiveHandoffSlug] = useState('')
+  const [activeHandoffTab, setActiveHandoffTab] = useState('')
+  const [clientUtilityResult, setClientUtilityResult] = useState(null)
+
+  // Purge expired handoff records & warm catalog cache on mount
+  useEffect(() => {
+    purgeExpiredHandoff()
+    api.converterCatalogTools?.()
+      .then((res) => {
+        if (Array.isArray(res?.tools)) {
+          try {
+            window.sessionStorage?.setItem(CATALOG_CACHE_KEY, JSON.stringify(res.tools))
+          } catch {}
+        }
+      })
+      .catch(() => {})
+  }, [])
+
   // Load capabilities on mount
   useEffect(() => {
     api.converterCapabilities()
@@ -360,18 +392,59 @@ export default function Converter() {
     }
   }, [activeView])
 
-  // Clipboard Paste Listener (Ctrl+V anywhere to drop file)
+  const handleUniversalFile = useCallback(async (file) => {
+    if (!file) return
+    const info = suggestForFile(file)
+    const catalogTools = getCachedCatalogTools()
+    let staged = false
+
+    try {
+      await saveHandoffFile(file, info.tools)
+      staged = true
+      toast('File staged locally — pick a tool to open it', 'good')
+    } catch {
+      staged = false
+      toast('Browser storage unavailable — please choose the file inside the tool', 'bad')
+    }
+
+    const tools = info.tools.map((slug) => findTool(slug, catalogTools, staged))
+    setHandoffMatch({
+      label: info.label,
+      name: file.name,
+      size: file.size,
+      staged,
+      tools,
+      file,
+    })
+    setClientUtilityResult(null)
+  }, [toast])
+
+  // Clipboard Paste Listener (Cmd+V / Ctrl+V anywhere to drop file)
   useEffect(() => {
     const handlePaste = (e) => {
-      if (['TEXTAREA', 'INPUT'].includes(e.target?.tagName)) return
-      if (e.clipboardData?.files?.length) {
-        addFilesToQueue(e.clipboardData.files)
-        toast(`Pasted ${e.clipboardData.files.length} file(s) into converter`, 'good')
+      const activeTag = document.activeElement?.tagName
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return
+      const items = e.clipboardData?.items
+      let pastedFile = null
+      if (items?.length) {
+        for (const item of items) {
+          if (item.kind === 'file') {
+            pastedFile = item.getAsFile()
+            if (pastedFile) break
+          }
+        }
+      }
+      if (!pastedFile && e.clipboardData?.files?.length) {
+        pastedFile = e.clipboardData.files[0]
+      }
+      if (pastedFile) {
+        handleUniversalFile(pastedFile)
+        addFilesToQueue([pastedFile])
       }
     }
-    window.addEventListener('paste', handlePaste)
-    return () => window.removeEventListener('paste', handlePaste)
-  }, [addFilesToQueue, toast])
+    document.addEventListener('paste', handlePaste)
+    return () => document.removeEventListener('paste', handlePaste)
+  }, [addFilesToQueue, handleUniversalFile])
 
   const removeItem = useCallback((id) => {
     setQueue((prev) => prev.filter((item) => item.id !== id))
@@ -388,6 +461,12 @@ export default function Converter() {
   }, [])
 
   // Drag & drop handlers
+  const handleDragEnter = useCallback((e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDragging(true)
+  }, [])
+
   const handleDragOver = useCallback((e) => {
     e.preventDefault()
     e.stopPropagation()
@@ -405,9 +484,10 @@ export default function Converter() {
     e.stopPropagation()
     setIsDragging(false)
     if (e.dataTransfer.files?.length) {
+      handleUniversalFile(e.dataTransfer.files[0])
       addFilesToQueue(e.dataTransfer.files)
     }
-  }, [addFilesToQueue])
+  }, [addFilesToQueue, handleUniversalFile])
 
   // Conversion process single item
   const processItem = useCallback(async (id) => {
@@ -578,6 +658,83 @@ export default function Converter() {
     }
   }
 
+  const handleOpenHandoffTool = useCallback(async (tool) => {
+    const route = STUDIO_ROUTE_MAP[tool.slug] || { view: 'files' }
+    if (handoffMatch?.staged) {
+      const url = new URL(window.location.href)
+      url.searchParams.set('handoff', '1')
+      window.history.replaceState({}, '', url.toString())
+    }
+
+    if (
+      route.view === 'client-hash' ||
+      route.view === 'client-inspector' ||
+      route.view === 'client-zip-extract' ||
+      route.view === 'client-zip-create'
+    ) {
+      const consumed = handoffMatch?.staged ? await consumeHandoff(tool.slug) : null
+      const targetFile = consumed || handoffMatch?.file
+      if (!targetFile) {
+        toast('Staged file expired or unavailable — select the file again', 'bad')
+        return
+      }
+      if (route.view === 'client-hash') {
+        try {
+          const hashes = await computeFileHashes(targetFile)
+          setClientUtilityResult({
+            type: 'hash',
+            title: `File Hash · ${targetFile.name}`,
+            size: targetFile.size,
+            sha256: hashes.sha256,
+            sha1: hashes.sha1,
+          })
+          toast('Computed SHA-256 & SHA-1 locally', 'good')
+        } catch (err) {
+          toast(`Hash failed: ${err.message}`, 'bad')
+        }
+      } else if (route.view === 'client-inspector') {
+        setClientUtilityResult({
+          type: 'inspector',
+          title: `File Inspector · ${targetFile.name}`,
+          name: targetFile.name,
+          size: targetFile.size,
+          mime: targetFile.type || 'application/octet-stream',
+          lastModified: targetFile.lastModified
+            ? new Date(targetFile.lastModified).toLocaleString()
+            : 'Unknown',
+        })
+      } else {
+        const op = route.view === 'client-zip-extract' ? 'zip_extract' : 'zip_create'
+        try {
+          const uploadRes = await api.converterUpload([targetFile])
+          const fid = uploadRes?.uploaded?.[0]?.file_id
+          if (!fid) throw new Error('Upload failed')
+          const res = await api.converterProcess({ file_id: fid, operation: op })
+          setPreviewItem(res)
+          toast(op === 'zip_extract' ? 'ZIP archive inspected & extracted' : 'ZIP archive created', 'good')
+        } catch (err) {
+          toast(`${op} failed: ${err.message}`, 'bad')
+        }
+      }
+      return
+    }
+
+    setActiveHandoffSlug(tool.slug)
+    setActiveHandoffTab(route.tab || route.lang || '')
+    setActiveView(route.view)
+  }, [handoffMatch, toast])
+
+  const handleEraseAllHandoff = useCallback(async () => {
+    await eraseAllHandoffStorage()
+    setHandoffMatch(null)
+    setClientUtilityResult(null)
+    setActiveHandoffSlug('')
+    const url = new URL(window.location.href)
+    url.searchParams.delete('handoff')
+    window.history.replaceState({}, '', url.toString())
+    toast('Cleared local handoff storage', 'info')
+  }, [toast])
+
   const pdfItems = queue.filter((i) => i.category === 'pdf')
   const canMergePdfs = pdfItems.length >= 2
   const totalQueueBytes = queue.reduce((acc, i) => acc + (i.size || 0), 0)
@@ -703,16 +860,16 @@ export default function Converter() {
         )}
 
         {/* 4. Dedicated Tool Workspaces */}
-        {activeView === 'image-resizer' && <ImageResizerTool />}
-        {activeView === 'pdf-tools' && <PdfToolsTool />}
+        {activeView === 'image-resizer' && <ImageResizerTool handoffSlug={activeHandoffSlug} />}
+        {activeView === 'pdf-tools' && <PdfToolsTool handoffSlug={activeHandoffSlug} initialTab={activeHandoffTab} />}
         {activeView === 'video-tools' && <VideoToolsTool />}
         {activeView === 'ocr' && <OcrTool />}
         {activeView === 'qr-code' && <QrGeneratorTool />}
         {activeView === 'unit-converter' && <UnitConverterTool />}
         {activeView === 'timezone' && <TimeZoneTool />}
         {activeView === 'color-converter' && <ColorConverterTool />}
-        {activeView === 'code-formatter' && <CodeFormatterTool />}
-        {activeView === 'text-tools' && <TextToolsTool />}
+        {activeView === 'code-formatter' && <CodeFormatterTool handoffSlug={activeHandoffSlug} initialLang={activeHandoffTab} />}
+        {activeView === 'text-tools' && <TextToolsTool handoffSlug={activeHandoffSlug} />}
 
         {/* 5. Universal File Converter & Dropzone (when 'all' or 'files') */}
         {(activeView === 'all' || activeView === 'files') && (
@@ -721,6 +878,10 @@ export default function Converter() {
             <div className="fc-upload-section">
               <div
                 className={`fc-dropzone-shell${isDragging ? ' is-dragging' : ''}`}
+                data-jk-universal-drop=""
+                data-cat="text"
+                data-over={isDragging ? '1' : undefined}
+                onDragEnter={handleDragEnter}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
@@ -731,10 +892,12 @@ export default function Converter() {
                     ref={fileInputRef}
                     type="file"
                     multiple
+                    data-jk-universal-input=""
                     className="sr-only"
                     style={{ display: 'none' }}
                     onChange={(e) => {
                       if (e.target.files?.length) {
+                        handleUniversalFile(e.target.files[0])
                         addFilesToQueue(e.target.files)
                         e.target.value = ''
                       }
@@ -775,11 +938,68 @@ export default function Converter() {
                         <Icon name="arrow-right" size={13} />
                       </div>
                     </HouseButton>
-                    <span className="fc-drop-paste-hint">or press <kbd>Ctrl+V</kbd> to paste</span>
+                      <span className="fc-drop-paste-hint">or press <kbd>Ctrl+V</kbd> to paste · 0 bytes uploaded · runs on this device</span>
+                    </div>
                   </div>
                 </div>
+
+                {handoffMatch && (
+                  <div
+                    className="fc-workbench-toolbar"
+                    data-jk-universal-match=""
+                    style={{ marginTop: 12, flexWrap: 'wrap', gap: 10 }}
+                  >
+                    <div className="fc-workbench-meta" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <span className="fc-meta-pill is-done">
+                        {handoffMatch.staged
+                          ? `Detected ${handoffMatch.label}: ${handoffMatch.name} (${formatBytes(handoffMatch.size)}) — staged for 2 min`
+                          : `Detected ${handoffMatch.label}: ${handoffMatch.name} — local storage unavailable; select file manually on tool page`}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                      {handoffMatch.tools.map((tool) => (
+                        <HouseButton
+                          key={tool.slug}
+                          type="button"
+                          className="fc-btn fc-btn-secondary"
+                          data-handoff-path={tool.path}
+                          onClick={() => handleOpenHandoffTool(tool)}
+                        >
+                          <span>{tool.name} →</span>
+                        </HouseButton>
+                      ))}
+                      <HouseButton
+                        type="button"
+                        className="fc-btn fc-btn-ghost"
+                        data-jk-erase-all=""
+                        onClick={handleEraseAllHandoff}
+                      >
+                        <span>Clear staged</span>
+                      </HouseButton>
+                    </div>
+                  </div>
+                )}
+
+                {clientUtilityResult && (
+                  <div className="fc-workbench-toolbar" style={{ marginTop: 10, flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+                    <div className="fc-workbench-meta">
+                      <strong>{clientUtilityResult.title}</strong>
+                    </div>
+                    {clientUtilityResult.type === 'hash' ? (
+                      <div style={{ fontSize: 12, fontFamily: 'monospace', wordBreak: 'break-all', display: 'grid', gap: 4 }}>
+                        <div>SHA-256: {clientUtilityResult.sha256}</div>
+                        <div>SHA-1: {clientUtilityResult.sha1}</div>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                        <span>Size: {formatBytes(clientUtilityResult.size)}</span>
+                        <span>MIME: {clientUtilityResult.mime}</span>
+                        <span>Modified: {clientUtilityResult.lastModified}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
 
             {/* Active Queue Workbench */}
             {queue.length > 0 && (
