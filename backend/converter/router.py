@@ -28,6 +28,12 @@ async def get_capabilities() -> dict[str, Any]:
     return service.get_capabilities()
 
 
+@router.get("/catalog/tools")
+async def get_tool_catalog() -> dict[str, Any]:
+    """Get the client-router tool catalog for handoff link resolution."""
+    return {"tools": service.get_tool_catalog()}
+
+
 @router.post("/upload")
 async def upload_files(files: list[UploadFile] = File(...)) -> dict[str, Any]:  # noqa: B008
     """Upload one or more files for conversion/processing."""

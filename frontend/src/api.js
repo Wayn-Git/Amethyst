@@ -877,6 +877,7 @@ export const api = {
 
   // File Converter & Processing
   converterCapabilities: () => j('/converter/capabilities'),
+  converterCatalogTools: () => j('/converter/catalog/tools'),
   converterUpload: async (files, onProgress) => {
     const form = new FormData()
     const fileList = Array.isArray(files) ? files : [files]
