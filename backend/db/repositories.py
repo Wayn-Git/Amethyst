@@ -6,10 +6,15 @@ the one thing Khoj's otherwise-good adapters layer got wrong.
 
 from __future__ import annotations
 
+import asyncio
+import atexit
 import json
 import logging
+import queue
 import sqlite3
+import threading
 import uuid
+import uuid as _uuidlib
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -74,7 +79,14 @@ def _fold_list_name(name: str | None) -> str:
 #: Matched by name, folded the same way every other list name is, so "🌞 My Day"
 #: answers to it. "Today" is accepted because it is the other name people give
 #: the same list.
-MY_DAY_LIST_NAMES = ("my day", "today")
+MY_DAY_LIST_NAMES = (
+    "my day",
+    "today",
+    "amethyst · my day",
+    "amethyst - my day",
+    "amethyst: my day",
+    "amethyst my day",
+)
 
 
 def is_my_day_list(name: str | None) -> bool:
@@ -737,6 +749,141 @@ class McpTrustRepository:
         self.conn.commit()
 
 
+@dataclass
+class _RunWriteTask:
+    phase: str
+    state_version: int
+    state_json: str
+    link: str | None
+    error: str | None
+    checkpoint: int
+    updated_at: str
+    run_id: str
+    is_terminal: bool
+
+
+class _FlushSentinel:
+    def __init__(self) -> None:
+        self.event = threading.Event()
+
+
+class AgentRunWriter:
+    """Dedicated background worker thread for AgentRunRepository updates.
+
+    Offloads SQLite UPDATE and commit calls off the asyncio event loop
+    so checkpoints do not cause >50ms loop stalls.
+    """
+
+    def __init__(self) -> None:
+        self._queue: queue.Queue[_RunWriteTask | _FlushSentinel] = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._started = False
+
+    def _ensure_started(self) -> None:
+        with self._lock:
+            if not self._started:
+                self._started = True
+                self._thread = threading.Thread(
+                    target=self._worker,
+                    name="amethyst-agent-run-writer",
+                    daemon=True,
+                )
+                self._thread.start()
+
+    def submit_update(
+        self,
+        phase: str,
+        state_version: int,
+        state_json: str,
+        link: str | None,
+        error: str | None,
+        checkpoint: int,
+        updated_at: str,
+        run_id: str,
+        is_terminal: bool,
+    ) -> None:
+        self._ensure_started()
+        task = _RunWriteTask(
+            phase=phase,
+            state_version=state_version,
+            state_json=state_json,
+            link=link,
+            error=error,
+            checkpoint=checkpoint,
+            updated_at=updated_at,
+            run_id=run_id,
+            is_terminal=is_terminal,
+        )
+        self._queue.put(task)
+
+    def flush(self, timeout: float = 2.0) -> None:
+        if not self._started:
+            return
+        sentinel = _FlushSentinel()
+        self._queue.put(sentinel)
+        sentinel.event.wait(timeout=timeout)
+
+    def _worker(self) -> None:
+        from backend.db.connection import get_connection
+
+        while True:
+            try:
+                item = self._queue.get()
+                if isinstance(item, _FlushSentinel):
+                    item.event.set()
+                    self._queue.task_done()
+                    continue
+
+                try:
+                    conn = get_connection()
+                    conn.execute(
+                        "UPDATE agent_runs SET phase = ?, state_version = ?, state = ?, link = ?,"
+                        " error = ?, checkpoint = ?, updated_at = ? WHERE id = ?",
+                        (
+                            item.phase,
+                            item.state_version,
+                            item.state_json,
+                            item.link,
+                            item.error,
+                            item.checkpoint,
+                            item.updated_at,
+                            item.run_id,
+                        ),
+                    )
+                    conn.commit()
+                    if item.is_terminal:
+                        conn.execute(
+                            "DELETE FROM agent_runs WHERE rowid <"
+                            " (SELECT COALESCE(MIN(rowid), 0) FROM"
+                            "  (SELECT rowid FROM agent_runs ORDER BY rowid DESC LIMIT ?))",
+                            (AgentRunRepository.KEEP,),
+                        )
+                        conn.commit()
+                except Exception as exc:
+                    log.warning("AgentRunWriter failed to update run %s: %s", item.run_id, exc)
+                finally:
+                    self._queue.task_done()
+            except Exception as exc:
+                log.debug("AgentRunWriter worker error: %s", exc)
+
+
+_run_writer: AgentRunWriter | None = None
+_run_writer_lock = threading.Lock()
+
+
+def _get_run_writer() -> AgentRunWriter:
+    global _run_writer
+    if _run_writer is None:
+        with _run_writer_lock:
+            if _run_writer is None:
+                _run_writer = AgentRunWriter()
+    return _run_writer
+
+
+atexit.register(lambda: _run_writer.flush() if _run_writer else None)
+
+
 class AgentRunRepository:
     """One row per turn, so a turn is not lost with the process running it.
 
@@ -757,6 +904,7 @@ class AgentRunRepository:
         self.conn = _conn(conn)
 
     def open(self, state: AgentState) -> None:
+        self.flush()
         self.conn.execute(
             "INSERT INTO agent_runs (id, conversation_id, phase, state_version, state, link,"
             " error, checkpoint, created_at, updated_at)"
@@ -776,6 +924,30 @@ class AgentRunRepository:
         )
         self.conn.commit()
 
+    def save_background(self, state: AgentState) -> None:
+        """Write the state as it now stands via background writer without blocking the event loop."""
+        state.checkpoint += 1
+        state.updated_at = _now()
+        _get_run_writer().submit_update(
+            phase=state.phase,
+            state_version=STATE_VERSION,
+            state_json=json.dumps(state.to_json()),
+            link=state.link,
+            error=state.error,
+            checkpoint=state.checkpoint,
+            updated_at=state.updated_at,
+            run_id=state.id,
+            is_terminal=state.terminal,
+        )
+
+    def flush(self, timeout: float = 2.0) -> None:
+        """Wait for pending background run writes to finish."""
+        _get_run_writer().flush(timeout=timeout)
+
+    async def flush_async(self, timeout: float = 2.0) -> None:
+        """Asynchronously wait for pending background run writes to finish."""
+        await asyncio.to_thread(self.flush, timeout)
+
     def save(self, state: AgentState) -> None:
         """Write the state as it now stands, and count the write.
 
@@ -783,6 +955,7 @@ class AgentRunRepository:
         durable version of a state is numbered, including the ones written by a
         code path that forgot it was checkpointing.
         """
+        self.flush()
         state.checkpoint += 1
         state.updated_at = _now()
         self.conn.execute(
@@ -803,11 +976,37 @@ class AgentRunRepository:
         if state.terminal:
             self.prune()
 
+    def record_usage(self, state: AgentState) -> None:
+        """Write the turn's token bill onto its row.
+
+        Separate from the state write because `state` is the loop's private
+        scratch and this is the one part of it an aggregate query reads. Called
+        once, at the terminal checkpoint, after the state itself has landed.
+        """
+        self.flush()
+        self.conn.execute(
+            "UPDATE agent_runs SET input_tokens = ?, output_tokens = ?,"
+            " cache_read_tokens = ?, cache_write_tokens = ?, tool_call_count = ?,"
+            " duration_ms = ? WHERE id = ?",
+            (
+                state.input_tokens,
+                state.output_tokens,
+                state.cache_read_tokens,
+                state.cache_write_tokens,
+                state.tool_calls_made,
+                state.duration_ms,
+                state.id,
+            ),
+        )
+        self.conn.commit()
+
     def get(self, run_id: str) -> AgentState | None:
+        self.flush()
         row = self.conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
         return self._load(row) if row else None
 
     def latest(self, conversation_id: str) -> AgentState | None:
+        self.flush()
         row = self.conn.execute(
             "SELECT * FROM agent_runs WHERE conversation_id = ?"
             " ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -816,6 +1015,7 @@ class AgentRunRepository:
         return self._load(row) if row else None
 
     def live(self) -> list[AgentState]:
+        self.flush()
         rows = self.conn.execute(
             f"SELECT * FROM agent_runs WHERE phase NOT IN ({_TERMINAL_SQL})"
             " ORDER BY created_at"
@@ -835,6 +1035,7 @@ class AgentRunRepository:
         also be holding a tool call nothing answered -- the `finally` that
         repairs that is skipped by a kill.
         """
+        self.flush()
         conversations: list[str] = []
         for row in self.conn.execute(
             f"SELECT * FROM agent_runs WHERE phase NOT IN ({_TERMINAL_SQL})"
@@ -910,15 +1111,19 @@ class TaskRepository:
         completed_at: str | None = None,
         status: str | None = None,
         dirty_at: str | None = None,
+        my_day_date: str | None = None,
+        checklist_items: str | None = None,
+        uuid: str | None = None,
     ) -> int:
+        task_uuid = uuid or str(_uuidlib.uuid4()) if uuid is not False else None
         try:
             cur = self.conn.execute(
                 "INSERT INTO tasks (title, notes, due_at, scheduled_at, duration_estimate_minutes,"
                 " priority, source, reminder_at, external_source, external_id, external_etag,"
                 " list_id, important, external_categories, completed_at, dirty_at,"
-                " status, last_synced_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'todo'),"
-                " CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END)",
+                " my_day_date, checklist_items, status, last_synced_at, uuid)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'todo'),"
+                " CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END, ?)",
                 (
                     title,
                     notes,
@@ -936,18 +1141,14 @@ class TaskRepository:
                     external_categories,
                     completed_at,
                     dirty_at,
+                    my_day_date,
+                    checklist_items,
                     status,
                     external_id,
+                    task_uuid,
                 ),
             )
         except sqlite3.IntegrityError:
-            # Graph has no idempotency key, so a caller that already created this
-            # task upstream (e.g. two calls racing on the same title, or a retry
-            # after an apparently-failed request that actually landed) hands back
-            # an external_id already sitting on a local row. Adopting it is the
-            # same at-least-once story as the sync push's adopt-by-title -- a
-            # second insert would only fail again, and the task is not lost, it
-            # is just already here.
             if external_source and external_id:
                 existing = self.by_external(external_source, external_id)
                 if existing is not None:
@@ -958,6 +1159,11 @@ class TaskRepository:
 
     def get(self, task_id: int) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+
+    def delete(self, task_id: int) -> bool:
+        cur = self.conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
 
     def update(self, task_id: int, **fields: Any) -> None:
         allowed = {
@@ -978,6 +1184,8 @@ class TaskRepository:
             "external_categories",
             "completed_at",
             "dirty_at",
+            "my_day_date",
+            "checklist_items",
         }
         sets = {k: v for k, v in fields.items() if k in allowed}
         if not sets:
@@ -1075,7 +1283,10 @@ class TaskRepository:
     #: One list is the only version both ends can see. Cancelled rows are the
     #: tasks a pull no longer found upstream, so they are not in the list any
     #: more either.
-    _MY_DAY = "list_id = :my_day_list AND status != 'cancelled'"
+    _MY_DAY_IN = (
+        "((list_id = :my_day_list AND :my_day_list IS NOT NULL) OR my_day_date = :today)"
+    )
+    _MY_DAY = f"{_MY_DAY_IN} AND status != 'cancelled'"
     _MISSED = "due_at IS NOT NULL AND due_at < :today"
     _IMPORTANT = "important = 1"
     #: Everything nobody has scheduled or claimed for today. `:my_day_list` is
@@ -1084,6 +1295,7 @@ class TaskRepository:
     _GENERAL = (
         "due_at IS NULL AND scheduled_at IS NULL"
         " AND (:my_day_list IS NULL OR list_id IS NOT :my_day_list)"
+        " AND (my_day_date IS NULL OR my_day_date != :today)"
     )
 
     def my_day_list_id(self) -> int | None:
@@ -1101,7 +1313,12 @@ class TaskRepository:
         return None
 
     def _bucket_where(
-        self, bucket: str, list_id: int | None = None, *, my_day_list: int | None = None
+        self,
+        bucket: str,
+        list_id: int | None = None,
+        *,
+        my_day_list: int | None = None,
+        include_done: bool = True,
     ) -> tuple[str, dict]:
         """`my_day_list` is read once per `counts()` pass and passed through:
         computing it per bucket re-ran the task_lists scan six times for one
@@ -1125,7 +1342,8 @@ class TaskRepository:
             # including things you gave up on".
             return "status = 'done'", params
         if bucket == "list":
-            return f"{self.OPEN} AND list_id IS :list_id", params
+            status_clause = "status != 'cancelled'" if include_done else self.OPEN
+            return f"{status_clause} AND list_id IS :list_id", params
         if bucket == "all":
             return self.OPEN, params
         raise ValueError(f"unknown task bucket '{bucket}'")
@@ -1140,17 +1358,27 @@ class TaskRepository:
     #: them together buried a task still to do underneath three that were
     #: already crossed off. Done sinks; the rest keeps the usual order.
     _MY_DAY_ORDER = (
-        "ORDER BY (status = 'done'), important DESC, (due_at IS NULL), due_at, id"
+        "ORDER BY (status = 'done'), important DESC, (due_at IS NULL), due_at, (completed_at IS NULL), completed_at DESC, id DESC"
     )
 
     def bucket(
-        self, name: str, *, list_id: int | None = None, limit: int = 200
+        self,
+        name: str,
+        *,
+        list_id: int | None = None,
+        limit: int = 200,
+        include_done: bool = True,
     ) -> list[sqlite3.Row]:
-        where, params = self._bucket_where(name, list_id)
+        where, params = self._bucket_where(name, list_id, include_done=include_done)
         if name == "completed":
-            order = "ORDER BY completed_at DESC, id DESC"
+            order = "ORDER BY (completed_at IS NULL), completed_at DESC, id DESC"
         elif name == "my_day":
             order = self._MY_DAY_ORDER
+        elif name == "list":
+            order = (
+                "ORDER BY (status = 'done'), important DESC, (due_at IS NULL), due_at, "
+                "(completed_at IS NULL), completed_at DESC, id DESC"
+            )
         else:
             order = self._ORDER
         return self.conn.execute(
@@ -1262,11 +1490,13 @@ class TaskListRepository:
         external_id: str | None = None,
         is_default: bool = False,
         position: int | None = None,
+        uuid: str | None = None,
     ) -> int:
+        list_uuid = uuid or str(_uuidlib.uuid4()) if uuid is not False else None
         cur = self.conn.execute(
-            "INSERT INTO task_lists (name, external_source, external_id, is_default, position)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (name, external_source, external_id, 1 if is_default else 0, position),
+            "INSERT INTO task_lists (name, external_source, external_id, is_default, position, uuid)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (name, external_source, external_id, 1 if is_default else 0, position, list_uuid),
         )
         self.conn.commit()
         return cur.lastrowid
@@ -1538,3 +1768,58 @@ class SubagentSessionRepository:
             " AND julianday('now') - julianday(last_heartbeat) > ?",
             (idle_seconds / 86400.0,),
         ).fetchall()
+
+
+class ConversationSummaryRepository:
+    """Recent-conversation summaries: ChatGPT layer-3 continuity, precomputed.
+
+    One row per conversation, refreshed post-turn from user messages only.
+    Read pre-turn as a cheap block — no embedding, no model call.
+    """
+
+    def __init__(self, conn: sqlite3.Connection | None = None):
+        self.conn = _conn(conn)
+
+    def get(self, conversation_id: str) -> sqlite3.Row | None:
+        try:
+            return self.conn.execute(
+                "SELECT * FROM conversation_summaries WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None  # table predates migration on very old DBs
+
+    def upsert(self, conversation_id: str, summary: str, source_max_id: int) -> None:
+        self.conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, summary, source_max_id, updated_at)"
+            " VALUES (?, ?, ?, datetime('now'))"
+            " ON CONFLICT(conversation_id) DO UPDATE SET"
+            " summary = excluded.summary, source_max_id = excluded.source_max_id,"
+            " updated_at = datetime('now')",
+            (conversation_id, summary, source_max_id),
+        )
+        self.conn.commit()
+
+    def recent(self, *, exclude_id: str | None = None, limit: int = 15) -> list[sqlite3.Row]:
+        """Newest summaries first, with conversation titles joined when present."""
+        try:
+            base_filter = "(c.id IS NULL OR c.automation_id IS NULL)"
+            if exclude_id:
+                return self.conn.execute(
+                    "SELECT s.*, c.title, c.updated_at AS convo_updated"
+                    " FROM conversation_summaries s"
+                    " LEFT JOIN conversations c ON c.id = s.conversation_id"
+                    f" WHERE s.conversation_id != ? AND {base_filter}"
+                    " ORDER BY s.updated_at DESC LIMIT ?",
+                    (exclude_id, limit),
+                ).fetchall()
+            return self.conn.execute(
+                "SELECT s.*, c.title, c.updated_at AS convo_updated"
+                " FROM conversation_summaries s"
+                " LEFT JOIN conversations c ON c.id = s.conversation_id"
+                f" WHERE {base_filter}"
+                " ORDER BY s.updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []

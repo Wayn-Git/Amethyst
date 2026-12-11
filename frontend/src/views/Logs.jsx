@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button as HouseButton, Input as HouseInput, Select as HouseSelect } from '../components/ui/bento/index.jsx'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
 import { useApp } from '../store.jsx'
 import { useViewEntrance } from '../motion.js'
 import { api, copyText, fmtTime, prettyJSON } from '../api.js'
-import { SkeletonRows } from '../components/Skeleton.jsx'
+import Skeleton from '../components/Skeleton.jsx'
+import { AsciiSkeleton } from 'ascii-reveal'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import ErrorState from '../components/ui/ErrorState.jsx'
 import Table from '../components/ui/Table.jsx'
+import { JsonViewer } from '../components/arc/json-viewer/json-viewer'
+import { CodeBlock } from '../components/arc/code-block/code-block'
 
 /* Every tool call, with the decision that allowed it.
 
@@ -22,20 +26,42 @@ const LIMITS = [50, 100, 200, 500]
 
 /* Which decisions are worth being able to isolate. Taken from what the server
    actually writes rather than invented here: `confirmation_decision` is one of
-   these or null, and `error` is a column, not a decision. */
+   these or null, and `error` is a column, not a decision.
+
+   `blocked_by_mode` and `gate_error` are refusals too, and they are the two
+   that most need isolating: one means the conversation is in a permission mode
+   that will not allow the work, the other means the permission check itself
+   broke. Neither is a person saying no. */
+const REFUSAL_PREFIX = 'denied'
+const REFUSAL_DECISIONS = ['blocked_by_mode', 'gate_error']
+
+const isRefusal = (value) =>
+  String(value || '').startsWith(REFUSAL_PREFIX) || REFUSAL_DECISIONS.includes(String(value || ''))
+
 const LENSES = [
   { id: 'all', label: 'Everything' },
   { id: 'asked', label: 'Asked first', match: (l) => l.confirmation_decision === 'approved' },
-  { id: 'denied', label: 'Refused', match: (l) => String(l.confirmation_decision || '').startsWith('denied') },
+  { id: 'denied', label: 'Refused', match: (l) => isRefusal(l.confirmation_decision) },
   { id: 'failed', label: 'Failed', match: (l) => Boolean(l.error) },
   { id: 'risky', label: 'Medium and high risk', match: (l) => l.risk_level !== 'low' },
 ]
+
+/* Raw decision names read as code on a page a person scans. The ones with a
+   natural-language form get one; the rest are already words. */
+const DECISION_LABELS = {
+  blocked_by_mode: 'Blocked by mode',
+  gate_error: 'Permission check failed',
+  full_access: 'Full access',
+  auto_edit: 'Auto-approved edit',
+  skipped_by_pref: 'Standing approval',
+  denied_by_pref: 'Standing refusal',
+}
 
 const riskTone = (level) => (level === 'high' ? 'bad' : level === 'medium' ? 'amber' : 'info')
 
 function decisionText(value) {
   if (!value) return '—'
-  return value
+  return DECISION_LABELS[value] || value
 }
 
 /** One call, as a block. The phone form. */
@@ -44,7 +70,7 @@ function LogCard({ row, onCopy }) {
   const failed = Boolean(row.error)
   return (
     <div className={`log-card${failed ? ' log-card--failed' : ''}`} data-open={open}>
-      <button
+      <HouseButton
         type="button"
         className="log-card-head"
         onClick={() => setOpen((o) => !o)}
@@ -53,11 +79,11 @@ function LogCard({ row, onCopy }) {
         <span className="log-card-tool">{row.tool_name}</span>
         <span className={`badge badge--${riskTone(row.risk_level)}`}>{row.risk_level}</span>
         <Icon name="chevron" size={12} className="log-card-caret" />
-      </button>
+      </HouseButton>
       <div className="log-card-meta">
         <span>{fmtTime(row.created_at)}</span>
         <span>{row.tool_source}</span>
-        <span className={String(row.confirmation_decision || '').startsWith('denied') ? 'log-denied' : undefined}>
+        <span className={isRefusal(row.confirmation_decision) ? 'log-denied' : undefined}>
           {decisionText(row.confirmation_decision)}
         </span>
         {row.duration_ms != null && <span>{row.duration_ms}ms</span>}
@@ -68,12 +94,34 @@ function LogCard({ row, onCopy }) {
       {open && (
         <div className="log-card-args">
           <span className="tool-block-label">arguments</span>
-          <pre className="tool-json">{prettyJSON(row.arguments)}</pre>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => onCopy(row)}>
+          <JsonViewer data={row.arguments || {}} rootName="arguments" maxHeight={240} />
+          <HouseButton type="button" className="btn btn--ghost btn--small" style={{ marginTop: 8 }} onClick={() => onCopy(row)}>
             <Icon name="copy" size={12} /> Copy this row
-          </button>
+          </HouseButton>
         </div>
       )}
+    </div>
+  )
+}
+
+function LogCardSkeleton({ index = 0 }) {
+  const toolW = [115, 145, 95, 130, 105, 160][index % 6]
+  const argW = ['82%', '65%', '90%', '74%'][index % 4]
+  return (
+    <div className="log-card is-skeleton" aria-hidden="true" style={{ pointerEvents: 'none', userSelect: 'none' }}>
+      <div className="log-card-head" style={{ pointerEvents: 'none' }}>
+        <Skeleton w={toolW} h={14} r={4} />
+        <Skeleton w={45} h={16} r={99} />
+        <Icon name="chevron" size={12} className="log-card-caret" style={{ opacity: 0.3 }} />
+      </div>
+      <div className="log-card-meta">
+        <Skeleton w={52} h={11} r={3} />
+        <Skeleton w={70} h={11} r={3} />
+        <Skeleton w={48} h={11} r={3} />
+      </div>
+      <div style={{ marginTop: 6 }}>
+        <AsciiSkeleton variant="scan" lines={1} widths={[argW]} />
+      </div>
     </div>
   )
 }
@@ -86,6 +134,7 @@ export default function Logs() {
   const [filter, setFilter] = useState('')
   const [lens, setLens] = useState('all')
   const [limit, setLimit] = useState(100)
+  const [inspectedId, setInspectedId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [live, setLive] = useState(false)
   // The first response, distinct from `busy`: a reload keeps the rows on screen,
@@ -168,7 +217,7 @@ export default function Logs() {
             </div>
           </div>
           <div className="vheader-actions">
-            <button
+            <HouseButton
               type="button"
               className={`btn btn--small${live ? ' btn--primary' : ' btn--ghost'}`}
               onClick={() => setLive((l) => !l)}
@@ -176,10 +225,10 @@ export default function Logs() {
               title="Reload every few seconds while a turn runs"
             >
               {live ? 'Following' : 'Follow'}
-            </button>
-            <button type="button" className="btn btn--ghost" onClick={() => load()} disabled={busy}>
+            </HouseButton>
+            <HouseButton type="button" className="btn btn--ghost" onClick={() => load()} disabled={busy}>
               <Icon name="refresh" size={15} /> {busy ? 'Loading…' : 'Reload'}
-            </button>
+            </HouseButton>
           </div>
         </header>
 
@@ -188,7 +237,7 @@ export default function Logs() {
             `denied` to get it is a trick you have to already know. */}
         <div className="log-lenses" role="group" aria-label="Filter by decision" data-enter>
           {LENSES.map((l) => (
-            <button
+            <HouseButton
               key={l.id}
               type="button"
               className={`chip${lens === l.id ? ' is-on' : ''}`}
@@ -197,41 +246,78 @@ export default function Logs() {
             >
               {l.label}
               <span className="chip-count">{loaded ? lensCounts[l.id] : '—'}</span>
-            </button>
+            </HouseButton>
           ))}
         </div>
 
         <div className="log-controls" data-enter>
           <div className="inline-search">
             <Icon name="search" size={13} />
-            <input
+            <HouseInput
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter by tool, source or result"
               aria-label="Filter the log"
             />
             {filter && (
-              <button type="button" className="icon-btn" onClick={() => setFilter('')} aria-label="Clear filter">
+              <HouseButton type="button" className="icon-btn" onClick={() => setFilter('')} aria-label="Clear filter">
                 <Icon name="x" size={13} />
-              </button>
+              </HouseButton>
             )}
           </div>
           <label className="inline-select">
             <span>Show</span>
-            <select
+            <HouseSelect
               value={limit}
               aria-label="How many rows to load"
               onChange={(e) => { setLimit(Number(e.target.value)); load(Number(e.target.value)) }}
             >
               {LIMITS.map((n) => <option key={n} value={n}>last {n}</option>)}
-            </select>
+            </HouseSelect>
           </label>
           <span className="log-count">
             {loaded ? `${filtered.length} row${filtered.length === 1 ? '' : 's'}` : 'loading…'}
           </span>
         </div>
 
-        {!loaded && <div className="card card-pad" data-enter><SkeletonRows rows={8} controls={1} /></div>}
+        {!loaded && (
+          compact ? (
+            <div className="log-cards is-skeleton" data-enter aria-hidden="true">
+              {Array.from({ length: 6 }, (_, i) => (
+                <LogCardSkeleton key={i} index={i} />
+              ))}
+            </div>
+          ) : (
+            <div className="card log-table-wrap" data-enter aria-hidden="true">
+              <Table>
+                <Table.Head>
+                  <th scope="col">time</th>
+                  <th scope="col">tool</th>
+                  <th scope="col">source</th>
+                  <th scope="col">risk</th>
+                  <th scope="col">decision</th>
+                  <th scope="col">ms</th>
+                  <th scope="col">arguments</th>
+                  <th scope="col">result / error</th>
+                </Table.Head>
+                <Table.Body>
+                  {Array.from({ length: 6 }, (_, i) => (
+                    <tr key={i}>
+                      <td><Skeleton w={50} h={11} r={3} /></td>
+                      <td><Skeleton w={75} h={11} r={3} /></td>
+                      <td><Skeleton w={60} h={11} r={3} /></td>
+                      <td><Skeleton w={35} h={16} r={99} /></td>
+                      <td><Skeleton w={45} h={16} r={99} /></td>
+                      <td><Skeleton w={30} h={11} r={3} /></td>
+                      <td><Skeleton w={120} h={11} r={3} /></td>
+                      <td><Skeleton w={160} h={11} r={3} /></td>
+                    </tr>
+                  ))}
+                </Table.Body>
+              </Table>
+            </div>
+          )
+        )}
 
         {loaded && error && <ErrorState message={error} onRetry={() => load()} />}
 
@@ -262,30 +348,63 @@ export default function Logs() {
                   <th scope="col">result / error</th>
                 </Table.Head>
                 <Table.Body>
-                  {filtered.map((l) => (
-                    <Table.Row key={l.id}>
-                      <Table.Cell className="log-when">{fmtTime(l.created_at)}</Table.Cell>
-                      <Table.Cell className="log-tool" title={l.tool_name}>{l.tool_name}</Table.Cell>
-                      <Table.Cell className="log-dim">{l.tool_source}</Table.Cell>
-                      <Table.Cell>
-                        <span className={`badge badge--${riskTone(l.risk_level)}`}>{l.risk_level}</span>
-                      </Table.Cell>
-                      <Table.Cell className="log-decision">
-                        {String(l.confirmation_decision || '').startsWith('denied')
-                          ? <span className="log-denied">{l.confirmation_decision}</span>
-                          : decisionText(l.confirmation_decision)}
-                      </Table.Cell>
-                      <Table.Cell className="log-dim">{l.duration_ms ?? '—'}</Table.Cell>
-                      <Table.Cell className="log-args" title={prettyJSON(l.arguments)}>{prettyJSON(l.arguments)}</Table.Cell>
-                      <Table.Cell>
-                        {l.error ? (
-                          <span className="log-result log-result--error" title={l.error}>{l.error}</span>
-                        ) : (
-                          <span className="log-result" title={l.result_summary}>{l.result_summary ?? '—'}</span>
+                  {filtered.map((l) => {
+                    const isInspected = inspectedId === l.id
+                    return (
+                      <Fragment key={l.id}>
+                        <Table.Row
+                          onClick={() => setInspectedId((curr) => (curr === l.id ? null : l.id))}
+                          style={{ cursor: 'pointer' }}
+                          className={isInspected ? 'is-selected' : undefined}
+                        >
+                          <Table.Cell className="log-when">{fmtTime(l.created_at)}</Table.Cell>
+                          <Table.Cell className="log-tool" title={l.tool_name}>{l.tool_name}</Table.Cell>
+                          <Table.Cell className="log-dim">{l.tool_source}</Table.Cell>
+                          <Table.Cell>
+                            <span className={`badge badge--${riskTone(l.risk_level)}`}>{l.risk_level}</span>
+                          </Table.Cell>
+                          <Table.Cell className="log-decision">
+                            {isRefusal(l.confirmation_decision)
+                              ? <span className="log-denied">{decisionText(l.confirmation_decision)}</span>
+                              : decisionText(l.confirmation_decision)}
+                          </Table.Cell>
+                          <Table.Cell className="log-dim">{l.duration_ms ?? '—'}</Table.Cell>
+                          <Table.Cell className="log-args" title={prettyJSON(l.arguments)}>{prettyJSON(l.arguments)}</Table.Cell>
+                          <Table.Cell>
+                            {l.error ? (
+                              <span className="log-result log-result--error" title={l.error}>{l.error}</span>
+                            ) : (
+                              <span className="log-result" title={l.result_summary}>{l.result_summary ?? '—'}</span>
+                            )}
+                          </Table.Cell>
+                        </Table.Row>
+                        {isInspected && (
+                          <tr>
+                            <td colSpan={8} style={{ padding: '12px 16px', background: 'rgba(255, 255, 255, 0.02)' }}>
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                                <div>
+                                  <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>PAYLOAD ARGUMENTS</span>
+                                  <JsonViewer data={l.arguments || {}} rootName="arguments" maxHeight={240} />
+                                </div>
+                                <div>
+                                  <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>RESULT / OUTPUT</span>
+                                  {l.error ? (
+                                    <div style={{ color: 'var(--danger)', fontSize: 12, padding: 8 }}>{l.error}</div>
+                                  ) : typeof l.result_summary === 'string' && l.result_summary.length > 80 ? (
+                                    <CodeBlock code={l.result_summary} language="text" maxLines={10} />
+                                  ) : (
+                                    <div style={{ color: 'var(--text-secondary)', fontSize: 12, padding: 8 }}>
+                                      {l.result_summary || 'No detailed output'}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                      </Table.Cell>
-                    </Table.Row>
-                  ))}
+                      </Fragment>
+                    )
+                  })}
                 </Table.Body>
               </Table>
             </div>

@@ -174,16 +174,6 @@ def cmd_doctor(_: argparse.Namespace) -> int:
                " -- reels will be saved with a title only")
         )
         print(f"           ffmpeg: {'yes' if ffmpeg_missing() is None else 'MISSING'}")
-        # The difference between "capture works" and "capture works while this
-        # machine is closed" is one line, and it is worth one line here.
-        from backend.instagram import relay as ig_relay
-
-        if settings.relay_enabled and ig_relay.configured():
-            print(f"           relay: {settings.relay_url} -- deliveries survive this")
-            print("           machine being off, and are taken on the next poll.")
-        else:
-            print("           relay: none. Meta delivers straight here, so a closed")
-            print("           lid is a failed delivery. See docs/deployment.md.")
         print("           This endpoint is reachable from the internet by design.")
         print("           Its only authentication is Meta's signature on each delivery.")
     elif any(creds.values()):
@@ -894,6 +884,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print(f"! could not prepare {paths().home}: {exc}")
         return 1
 
+    # Before uvicorn, so a failure in the steps below is in the file as well as
+    # on the terminal. The lifespan attaches its own copy for the process that
+    # `--reload` actually runs the application in; this one covers the parent.
+    from backend.logging_setup import configure_logging
+
+    configure_logging(args.log_level)
+
     # Already running? Say which kind of "already", and never start a second
     # server against the same database.
     #
@@ -956,13 +953,32 @@ def cmd_serve(args: argparse.Namespace) -> int:
         import webbrowser
 
         webbrowser.open(url)
-    uvicorn.run(
-        "backend.api.main:app",
-        host=args.host,
-        port=args.port,
-        reload=args.reload,
-        log_level=args.log_level,
-    )
+    uvicorn_kwargs = {
+        "host": args.host,
+        "port": args.port,
+        "reload": args.reload,
+        "log_level": args.log_level,
+    }
+    if args.reload:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        uvicorn_kwargs["reload_dirs"] = [str(root / "backend"), str(root / "notifier")]
+        uvicorn_kwargs["reload_excludes"] = [
+            ".venv", "frontend", "storage", "*.db", "*.sqlite", "logs", "*.log", "tests", "*.tmp"
+        ]
+    if getattr(sys, "frozen", False):
+        from backend.api.main import app as fastapi_app
+
+        uvicorn.run(
+            fastapi_app,
+            **uvicorn_kwargs,
+        )
+    else:
+        uvicorn.run(
+            "backend.api.main:app",
+            **uvicorn_kwargs,
+        )
     return 0
 
 
@@ -977,6 +993,9 @@ def _ensure_frontend(args: argparse.Namespace) -> bool:
     missing build with no npm is a warning, not a stop: the API is still worth
     running, and `--no-build` is how somebody says they meant it.
     """
+    if getattr(sys, "frozen", False):
+        return True
+
     import subprocess
 
     # Deliberately not `from backend.api.main import _DIST`: importing that
@@ -1026,19 +1045,6 @@ def _print_services(args: argparse.Namespace) -> None:
     Never raises. A summary that cannot be printed must not stop the server.
     """
     lines: list[str] = []
-    try:
-        from backend.config import load_instagram
-
-        relay = load_instagram()
-        if relay.relay_enabled and relay.relay_url:
-            lines.append(f"  relay:       on — {relay.relay_url}")
-        elif relay.relay_url:
-            lines.append("  relay:       configured but switched off (amethyst sync --on)")
-        else:
-            lines.append("  relay:       not set up — phone pairing needs one")
-    except Exception:
-        lines.append("  relay:       unknown (could not read the configuration)")
-
     try:
         from backend.db.connection import get_connection as _conn
         from backend.sync import devices as _devices
@@ -1136,7 +1142,7 @@ def cmd_desktop(args: argparse.Namespace) -> int:
         log_level=args.log_level,
         open_browser=args.open,
         native_window=not args.no_window,
-        present=not args.background,
+        present=not (args.background or getattr(args, "spotlight_only", False)),
     )
 
 
@@ -1154,62 +1160,12 @@ def cmd_palette(args: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
-    """Switch cross-device sync on, and say where it stands.
-
-    The relay it points at is the same one Instagram capture uses, and this
-    writes the same settings -- `amethyst instagram relay` is the other door to
-    one room, not a second room. It exists because "run an Instagram command to
-    sync your phone" is a sentence nobody should have to be told, and because
-    the relay was named after the first thing that needed it rather than the
-    only thing.
-    """
-    from backend.config import load_instagram, save_instagram
+    """Show paired devices and sync status."""
     from backend.db.connection import get_connection
-    from backend.instagram import relay
-    from backend.secrets import CredentialError
     from backend.sync import crypto, devices
-
-    patch: dict = {}
-    if args.url:
-        url = args.url.strip().rstrip("/")
-        if not url.startswith("https://"):
-            # Every op travels this link, sealed -- but the device tokens and
-            # the pairing handshake travel it too, and those are only as private
-            # as the transport.
-            print("the relay URL has to be https")
-            return 1
-        patch["relay_url"] = url
-    if args.token:
-        try:
-            relay.set_token(args.token)
-        except CredentialError as exc:
-            print(f"could not store the token: {exc}")
-            return 1
-    if args.on:
-        patch["relay_enabled"] = True
-    if args.off:
-        patch["relay_enabled"] = False
-    if patch:
-        save_instagram(patch)
-
-    settings = load_instagram()
-    if patch.get("relay_enabled") and not relay.configured():
-        print("sync needs both a relay URL and its token before it can start")
-        print("  amethyst sync --url https://…workers.dev --token <RELAY_TOKEN> --on")
-        return 1
-
-    if args.now:
-        result = asyncio.run(relay.RelayPoller().sync())
-        if not result.get("synced"):
-            print(result.get("error") or "the relay was not asked")
-            return 1
-        print(f"synced. {result.get('ops', 0)} change(s) applied.")
-        return 0
 
     conn = get_connection()
     paired = devices.live(conn)
-    print(f"relay:    {settings.relay_url or 'not set'}")
-    print(f"polling:  {'on' if settings.relay_enabled and relay.configured() else 'off'}")
     print(f"identity: {devices.local_id(conn)}")
     print(f"key:      {'shared with paired devices' if crypto.group_key() else 'not created yet'}")
     if paired:
@@ -1218,21 +1174,11 @@ def cmd_sync(args: argparse.Namespace) -> int:
             print(f"  {device.name} ({device.role}) — last seen {device.last_seen_at or 'never'}")
     else:
         print("devices: none paired yet. Add one with: amethyst device --pair")
-    if not settings.relay_enabled or not relay.configured():
-        print()
-        print("Nothing syncs until a relay is set. Deploy one from relay/, then:")
-        print("  amethyst sync --url https://…workers.dev --token <RELAY_TOKEN> --on")
     return 0
 
 
 def cmd_device(args: argparse.Namespace) -> int:
-    """List, pair and revoke the devices this machine syncs with.
-
-    Pairing prints a secret and waits. The secret is the only thing that lets the
-    far side open what comes back, and it is never sent anywhere -- the relay
-    carries two sealed blobs and cannot complete the handshake itself. See
-    ADR-0024.
-    """
+    """List, pair and revoke the devices this machine syncs with."""
     from backend.db.connection import get_connection, transaction
     from backend.sync import devices
 
@@ -1244,55 +1190,29 @@ def cmd_device(args: argparse.Namespace) -> int:
         if not gone:
             print(f"no live device has the id {args.revoke}")
             return 1
-        print("Revoked. It stops being recognised at the relay within one poll.")
-        return 0
-
-    if args.join:
-        from backend.config import load_instagram
-
-        secret = args.join.rsplit("s=", 1)[-1].strip()
-        relay_url = args.relay or load_instagram().relay_url
-        if not relay_url:
-            print("no relay is configured. Pass --relay https://…workers.dev,")
-            print("or set one up first:  amethyst instagram relay --url …")
-            return 1
-        print(f"Offering this machine to {relay_url} …")
-        print("The other machine answers on its next poll; this can take a minute.")
-        try:
-            joined = asyncio.run(
-                devices.join(relay_url, secret, name=args.name or platform.node())
-            )
-        except Exception as exc:
-            print(f"could not pair: {exc}")
-            return 1
-        print(f"Paired. This machine is {joined['device_id']}.")
-        print("Changes now travel on the relay poll this machine was already making.")
+        print("Revoked.")
         return 0
 
     if args.pair:
-        secret, payload = devices.open_pairing(name_hint=args.name or "", conn=conn)
-        # An actual symbol. This used to say "Scan this" above a bare URL, which
-        # is the one thing a camera cannot do anything with.
-        drawn = _terminal_qr(payload)
-        if drawn:
-            print("Scan this with your phone:")
+        from backend.pairing.service import pairing_service
+        try:
+            result = pairing_service.start_pairing()
+            qr_b64 = result.get("qr", "")
+            drawn = _terminal_qr(qr_b64)
+            if drawn:
+                print("Scan this with your phone (Amethyst Companion):")
+                print()
+                print(drawn)
+            else:
+                print("Pairing QR payload:")
+                print(qr_b64)
             print()
-            print(drawn)
-        else:
-            print("Type this into the other device:")
-            print()
-        print(f"  {payload}")
-        print()
-        # Grouped in fours: it is 32 base32 characters, and an unbroken run of
-        # 32 is where the typo comes from.
-        print(f"  code: {' '.join(secret[i:i + 4] for i in range(0, len(secret), 4))}")
-        print()
-        print(f"Good for {int(devices.PAIRING_TTL_SECONDS / 60)} minutes, once.")
-        if not payload.startswith("http"):
-            print("Tip: set where your phone opens Amethyst (Settings, Devices) and this")
-            print("     becomes a link its camera can open on its own.")
-        print("Leave this machine running: it completes the handshake within seconds.")
-        return 0
+            print("Pairing v2 server active on LAN HTTPS (port 8443).")
+            print("Confirm approval on this machine when phone connects.")
+            return 0
+        except Exception as exc:
+            print(f"could not start pairing: {exc}")
+            return 1
 
     live = devices.live(conn)
     if not live:
@@ -1636,57 +1556,8 @@ def cmd_instagram(args: argparse.Namespace) -> int:
 
 
 def _relay(args: argparse.Namespace, asyncio) -> int:
-    """Point this machine at its relay, or ask the relay what it is holding."""
-    from backend.config import load_instagram, save_instagram
-    from backend.instagram import relay
-    from backend.secrets import CredentialError
-
-    patch: dict = {}
-    if args.forget:
-        relay.clear_token()
-        save_instagram({"relay_url": "", "relay_enabled": False})
-        print("forgotten. Meta now has nowhere to deliver to but this machine.")
-        return 0
-    if args.url:
-        url = args.url.strip().rstrip("/")
-        if not url.startswith("https://"):
-            # The access token travels this link in both directions.
-            print("the relay URL has to be https")
-            return 1
-        patch["relay_url"] = url
-    if args.token:
-        try:
-            relay.set_token(args.token)
-        except CredentialError as exc:
-            print(f"could not store the token: {exc}")
-            return 1
-    if args.on:
-        patch["relay_enabled"] = True
-    if args.off:
-        patch["relay_enabled"] = False
-    if patch:
-        save_instagram(patch)
-
-    settings = load_instagram()
-    if patch.get("relay_enabled") and not relay.configured():
-        print("the relay needs both a URL and a token before it can be used")
-        return 1
-
-    if args.sync:
-        result = asyncio.run(relay.RelayPoller().sync())
-        if not result.get("synced"):
-            print(result.get("error") or result.get("note") or "the relay was not asked")
-            return 1
-        print(f"deliveries: took {result['pulled']}, jobs: {result.get('jobs', 0)},"
-              f" acknowledged {result['acked']}, {result['queued']} still waiting there")
-        return 0
-
-    print(f"url:     {settings.relay_url or 'not set'}")
-    print(f"token:   {'set' if relay.token() else 'not set'}")
-    print(f"polling: {settings.relay_enabled}")
-    if not (settings.relay_enabled and relay.configured()):
-        print("\nwithout it, Meta delivers straight to this machine -- which only")
-        print("works while it is awake and reachable. See docs/deployment.md.")
+    """Relay is retired."""
+    print("Relay is decommissioned. Amethyst runs self-hosted with direct/Drive sync.")
     return 0
 
 
@@ -1753,20 +1624,7 @@ def _send_sample(args: argparse.Namespace, _json, asyncio) -> int:
 
     raw = _json.dumps(_sample_body(args.route)).encode()
     digest = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-    if args.relay:
-        # The whole path Meta will take: the relay verifies the signature with
-        # its own copy of the app secret, queues the delivery, and this machine
-        # collects it on the next sync. A mismatch between the two copies of the
-        # app secret shows up here as a 403 rather than as silence weeks later.
-        from backend.config import load_instagram
-
-        base = load_instagram().relay_url
-        if not base:
-            print("no relay is configured. Set one with: amethyst instagram relay --url ...")
-            return 1
-        url = base.rstrip("/") + "/ig/webhook"
-    else:
-        url = args.url.rstrip("/") + "/api/instagram/webhook"
+    url = args.url.rstrip("/") + "/api/instagram/webhook"
     try:
         response = httpx.post(
             url,
@@ -1993,30 +1851,12 @@ def main(argv: list[str] | None = None) -> int:
         "--route", default="dm-reel", choices=["dm-reel", "dm-link", "mention", "unsupported"]
     )
     sample.add_argument("--url", default="http://127.0.0.1:8000")
-    sample.add_argument(
-        "--relay", action="store_true",
-        help="post at the relay instead, exercising the whole path Meta will take"
-    )
-    rly = ig.add_parser(
-        "relay", help="the always-on receiver that catches deliveries while this machine is off"
-    )
-    rly.add_argument("--url", help="https://amethyst-relay.<you>.workers.dev")
-    rly.add_argument("--token", help="the RELAY_TOKEN the Worker was deployed with")
-    rly.add_argument("--on", action="store_true", help="start polling it")
-    rly.add_argument("--off", action="store_true", help="stop polling it")
-    rly.add_argument("--forget", action="store_true", help="drop the URL and the token")
-    rly.add_argument("--sync", action="store_true", help="go and look now")
     marks.set_defaults(func=cmd_bookmarks)
     instagram.set_defaults(func=cmd_instagram)
 
     syn = sub.add_parser(
-        "sync", help="cross-device sync: where it stands, and switching it on"
+        "sync", help="cross-device sync: show paired devices and status"
     )
-    syn.add_argument("--url", help="https://amethyst-relay.<you>.workers.dev")
-    syn.add_argument("--token", help="the RELAY_TOKEN the Worker was deployed with")
-    syn.add_argument("--on", action="store_true", help="start syncing")
-    syn.add_argument("--off", action="store_true", help="stop syncing")
-    syn.add_argument("--now", action="store_true", help="sync immediately rather than waiting")
     syn.set_defaults(func=cmd_sync)
 
     dev = sub.add_parser(
@@ -2024,9 +1864,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     dev.add_argument("--pair", action="store_true", help="show a code to pair a new device")
     dev.add_argument("--name", help="what to call the device being paired")
-    dev.add_argument("--join", metavar="SECRET",
-                     help="pair THIS machine to another, using the code it showed")
-    dev.add_argument("--relay", help="the relay to pair through; defaults to the configured one")
     dev.add_argument("--revoke", metavar="ID", help="stop recognising one device")
     dev.set_defaults(func=cmd_device)
 
@@ -2163,6 +2000,11 @@ def main(argv: list[str] | None = None) -> int:
         "--background",
         action="store_true",
         help="start without showing a window (what the login entry uses)",
+    )
+    desk.add_argument(
+        "--spotlight-only",
+        action="store_true",
+        help="run in spotlight-only mode; main application window stays hidden unless explicitly summoned",
     )
     desk.add_argument(
         "--install-autostart", action="store_true", help="start the tray at login"

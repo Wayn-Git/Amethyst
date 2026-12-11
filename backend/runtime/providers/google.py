@@ -7,9 +7,11 @@ sanitized on the way out, so the tool registry keeps exactly one representation.
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
+from backend.agent.trace import record_llm_call
 from backend.config import ProviderConfig
 from backend.runtime.http import MAX_RETRIES, post_json
 from backend.runtime.types import (
@@ -109,9 +111,12 @@ def sanitize_schema(schema: Any) -> Any:
 
 
 def _to_contents(messages: list[dict[str, Any]]) -> tuple[str | None, list[dict]]:
+    from backend.runtime.history_sanitizer import sanitize_conversation_history
+
+    sanitized = sanitize_conversation_history(messages, provider="google")
     system: str | None = None
     contents: list[dict] = []
-    for m in messages:
+    for m in sanitized:
         role = m.get("role")
         if role == "system":
             system = m.get("content") or system
@@ -137,8 +142,14 @@ def _to_contents(messages: list[dict[str, Any]]) -> tuple[str | None, list[dict]
                 parts.append({"text": m["content"]})
             for tc in m["tool_calls"]:
                 fn = tc.get("function", tc)
+                raw_args = fn.get("arguments") or {}
+                if isinstance(raw_args, str):
+                    try:
+                        raw_args = json.loads(raw_args)
+                    except Exception:
+                        raw_args = {"raw": raw_args}
                 parts.append(
-                    {"functionCall": {"name": fn.get("name"), "args": fn.get("arguments") or {}}}
+                    {"functionCall": {"name": fn.get("name"), "args": raw_args}}
                 )
             contents.append({"role": "model", "parts": parts})
             continue
@@ -177,7 +188,7 @@ class GeminiClient:
         api_key: str | None,
         model: str,
         base_url: str,
-        timeout: float = 120.0,
+        timeout: float = 300.0,
         max_retries: int = MAX_RETRIES,
     ):
         self.api_key = api_key
@@ -224,6 +235,7 @@ class GeminiClient:
         if gen:
             payload["generationConfig"] = gen
 
+        _t0 = time.perf_counter()
         data = await post_json(
             f"{self.base_url}/models/{self.model}:generateContent",
             headers={"Content-Type": "application/json"},
@@ -231,7 +243,10 @@ class GeminiClient:
             timeout=self.timeout,
             params={"key": self.api_key},
             max_retries=self.max_retries,
+            provider="google",
+            client_instance=self,
         )
+        _total_ms = (time.perf_counter() - _t0) * 1000.0
 
         candidate = (data.get("candidates") or [{}])[0]
         text_parts: list[str] = []
@@ -249,7 +264,7 @@ class GeminiClient:
                     )
                 )
         usage = data.get("usageMetadata") or {}
-        return ModelResponse(
+        resp = ModelResponse(
             text="\n".join(t for t in text_parts if t) or None,
             tool_calls=calls,
             stop_reason=candidate.get("finishReason"),
@@ -257,6 +272,15 @@ class GeminiClient:
             output_tokens=usage.get("candidatesTokenCount"),
             raw=data,
         )
+        record_llm_call(
+            provider="google",
+            model=self.model,
+            ttft_ms=_total_ms,
+            total_ms=_total_ms,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+        )
+        return resp
 
 
 def initialize(
@@ -266,10 +290,14 @@ def initialize(
     if not resolved_model:
         raise ValueError(f"no model specified for provider '{config.name}'")
     api_key = resolve_api_key(ref=config.api_key_ref, env=config.api_key_env or "GEMINI_API_KEY")
+    if not api_key and (config.api_key_ref or config.api_key_env):
+        from backend.runtime.registry import ProviderNotConfigured
+        raise ProviderNotConfigured(f"No API key configured for provider '{config.name}'. Set {config.api_key_env or 'GEMINI_API_KEY'} or add a key in Settings.")
     client = GeminiClient(
         api_key=api_key,
         model=resolved_model,
         base_url=config.base_url or BASE,
+        timeout=config.timeout or 300.0,
         max_retries=max_retries,
     )
     return ResolvedModel(

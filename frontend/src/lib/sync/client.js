@@ -17,6 +17,7 @@
  */
 
 import { safeStorage } from '../storage.js'
+import { storedIdentity, saveIdentity, removeIdentity, isNativeMobile } from '../credentials.js'
 import { pairKey, seal, unseal, unb64 } from './crypto.js'
 import { forgetGroupKey, groupKey, storeGroupKey } from './keystore.js'
 import { Clock } from './hlc.js'
@@ -42,7 +43,7 @@ const PAIR_TIMEOUT_MS = 120_000
 const PAIR_INTERVAL_MS = 3_000
 
 export function checkDirectHandoff() {
-  if (typeof window === 'undefined' || !window.location) return false
+  if (isNativeMobile() || typeof window === 'undefined' || !window.location) return false
   const hash = window.location.hash || ''
   if (!hash.includes('token=') && !hash.includes('deviceId=')) return false
   try {
@@ -83,12 +84,7 @@ export function checkDirectHandoff() {
 
 export function identity() {
   checkDirectHandoff()
-  try {
-    const raw = safeStorage.getItem(IDENTITY_KEY)
-    return raw ? JSON.parse(raw) : null
-  } catch {
-    return null
-  }
+  return storedIdentity()
 }
 
 export function paired() {
@@ -100,7 +96,7 @@ export function paired() {
 }
 
 export async function forget() {
-  safeStorage.removeItem(IDENTITY_KEY)
+  await removeIdentity()
   safeStorage.removeItem(OUTBOX_KEY)
   // The merged transcript goes too. It is the unpaired machine's, and a device
   // that pairs with a different one next would otherwise open on somebody
@@ -120,11 +116,8 @@ function outbox() {
 }
 
 function setOutbox(ops) {
-  if (ops.length > OUTBOX_LIMIT) {
-    console.warn(`Sync outbox exceeded limit of ${OUTBOX_LIMIT}. Oldest operations were dropped.`)
-  }
-  const kept = ops.length > OUTBOX_LIMIT ? ops.slice(-OUTBOX_LIMIT) : ops
-  safeStorage.setItem(OUTBOX_KEY, JSON.stringify(kept))
+  if (ops.length > OUTBOX_LIMIT) throw new Error('Outbox is full. Synchronize before adding more requests.')
+  if (!safeStorage.setItem(OUTBOX_KEY, JSON.stringify(ops))) throw new Error('Could not save the request on this device.')
 }
 
 /** How many requests are waiting to go out. Shown, so a phone with no signal
@@ -144,6 +137,15 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
  * scanner and the clipboard can act on. Both carry the relay address and local LAN
  * host address alongside the secret.
  */
+export function normalizeUrl(url) {
+  let u = String(url || '').trim()
+  if (!u) return ''
+  if (!/^https?:\/\//i.test(u)) {
+    u = `http://${u}`
+  }
+  return u.replace(/\/+$/, '')
+}
+
 export function readPayload(text) {
   const raw = String(text ?? '').trim()
   if (!raw) return { secret: '', relayUrl: '' }
@@ -168,10 +170,10 @@ export function readPayload(text) {
     .toUpperCase()
   const res = {
     secret,
-    relayUrl: (fields.get('r') || '').replace(/\/+$/, ''),
+    relayUrl: normalizeUrl(fields.get('r') || ''),
   }
   const h = fields.get('h')
-  if (h) res.hostUrl = h.replace(/\/+$/, '')
+  if (h) res.hostUrl = normalizeUrl(h)
   return res
 }
 
@@ -224,16 +226,16 @@ export async function pair(relayOrOptions, pairSecret, name, { hostUrl: directHo
   let devName = name
 
   if (typeof relayOrOptions === 'object' && relayOrOptions !== null) {
-    base = String(relayOrOptions.relayUrl || '').trim().replace(/\/+$/, '')
-    hostUrl = String(relayOrOptions.hostUrl || '').trim().replace(/\/+$/, '')
+    base = normalizeUrl(relayOrOptions.relayUrl || relayOrOptions.relay || '')
+    hostUrl = normalizeUrl(relayOrOptions.hostUrl || relayOrOptions.host || '')
     secret = readPayload(relayOrOptions.secret || '').secret
     devName = relayOrOptions.name || name
   } else {
-    base = String(relayOrOptions || '').trim().replace(/\/+$/, '')
+    base = normalizeUrl(relayOrOptions || '')
     const payload = readPayload(pairSecret)
     secret = payload.secret
-    if (!hostUrl && payload.hostUrl) hostUrl = payload.hostUrl
-    if (!base && payload.relayUrl) base = payload.relayUrl
+    if (!hostUrl && payload.hostUrl) hostUrl = normalizeUrl(payload.hostUrl)
+    if (!base && payload.relayUrl) base = normalizeUrl(payload.relayUrl)
   }
 
   if (!base && !hostUrl) {
@@ -311,66 +313,7 @@ export async function pair(relayOrOptions, pairSecret, name, { hostUrl: directHo
     }
   }
 
-  // 2. If direct LAN did not answer and we have a relay, run relay loop
-  if (!answer && base) {
-    let offered = false
-    while (Date.now() < deadline) {
-      if (signal?.aborted) throw new PairError('timeout', 'pairing aborted')
-      if (!offered) {
-        try {
-          const req = await fetch(`${base}/pair`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ request_id: requestId, ...sealed }),
-            signal,
-          })
-          if (!req.ok) throw new PairError('relay', `the relay would not take the offer (HTTP ${req.status})`)
-          offered = true
-        } catch (e) {
-          if (e instanceof PairError) throw e
-          throw new PairError('offline', 'could not reach the relay from this device')
-        }
-      }
-
-      let gotAnswer = null
-      const answerDeadline = Date.now() + 15000
-      while (Date.now() < answerDeadline && Date.now() < deadline) {
-        if (signal?.aborted) throw new PairError('timeout', 'pairing aborted')
-        let got
-        try {
-          got = await fetch(`${base}/pair?request_id=${encodeURIComponent(requestId)}`, { signal })
-        } catch {
-          throw new PairError('offline', 'lost the relay while waiting for an answer')
-        }
-        if (got.status === 200) { gotAnswer = await got.json(); break }
-        await sleep(PAIR_INTERVAL_MS)
-      }
-
-      if (!gotAnswer) continue
-
-      if (gotAnswer.refused === 'pending_approval') {
-        await sleep(PAIR_INTERVAL_MS)
-        continue
-      }
-      if (gotAnswer.refused === 'rejected') {
-        throw new PairError('invalid', 'Pairing was rejected by your computer')
-      }
-      if (gotAnswer.refused) {
-        throw new PairError('expired', 'That code has expired -- show a new one on your machine')
-      }
-
-      try {
-        opened = await unseal(gotAnswer.nonce, gotAnswer.ciphertext, {
-          opId: String(gotAnswer.request_id ?? ''), deviceId: 'pairing', key,
-        })
-        answer = gotAnswer
-        break
-      } catch {
-        throw new PairError('invalid', 'The answer did not open under that code')
-      }
-    }
-  }
-
+  // Direct LAN did not answer
   if (!answer || !opened) {
     throw new PairError(
       'timeout',
@@ -382,14 +325,13 @@ export async function pair(relayOrOptions, pairSecret, name, { hostUrl: directHo
   await storeGroupKey(unb64(opened.group_key))
 
   const held = {
-    relayUrl: base,
     hostUrl: hostUrl || (typeof window !== 'undefined' ? window.location.origin : ''),
     deviceId: opened.device_id,
     token: opened.token,
     permissions: opened.permissions || {},
     name: devName,
   }
-  safeStorage.setItem(IDENTITY_KEY, JSON.stringify(held))
+  await saveIdentity(held)
   return held
 }
 
@@ -419,6 +361,10 @@ export async function sync() {
   // Acknowledged late: what was taken last time goes back now, not when it was
   // taken. A tab closed in between re-takes rather than loses.
   const acking = state.pendingAck ?? []
+
+  if (!held.relayUrl) {
+    return { synced: false, reason: 'no relay configured' }
+  }
 
   let payload
   try {
@@ -517,8 +463,8 @@ export function change(entity, key, fields) {
   if (!held?.deviceId) return null
   const state = replica.load()
   const op = replica.emit(state, new Clock(held.deviceId), entity, key, fields)
-  replica.save(state)
   setOutbox([...outbox(), op])
+  replica.save(state)
   return op
 }
 

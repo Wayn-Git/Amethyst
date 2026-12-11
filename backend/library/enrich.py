@@ -241,6 +241,8 @@ RESOURCE_TYPES = (
     "recipe",
     "tool",
     "product",
+    "repo",
+    "code",
     "book",
     "place",
     "person",
@@ -261,9 +263,18 @@ REAL_TEXT_SOURCES = (
     "slide analysis",
     "caption and slide analysis",
     "page",
+    "note",
     "notes",
     "description",
     "video description",
+    "thread text",
+    "tweet",
+    "social post",
+    "document",
+    "manual",
+    "text",
+    "user",
+    "file",
 )
 
 PROMPT = """\
@@ -274,9 +285,30 @@ Reply with JSON and nothing else:
 {"category": "movie|travel|food|tool|book|general",
  "summary": "...",
  "tags": ["..."],
+ "entity": {
+   "title": "Exact Title of Film, Tool, Book, Place, or Article",
+   "subtitle": "Creator/Director · Category (e.g. 'Jake Lewis · Horror Comedy' or 'Vercel · Frontend Framework')",
+   "rating": "e.g. '10.0/10 TMDB', '4.8/5 Goodreads', '4.9★ Google', or null",
+   "synopsis": "1-2 sentence compelling summary of the core work itself.",
+   "actions": [
+     {"label": "Watch trailer", "url": "https://...", "kind": "trailer"},
+     {"label": "Open details", "url": "https://...", "kind": "details"}
+   ],
+   "attributes": {
+     "Genre": "...",
+     "Rating": "...",
+     "Cast": "...",
+     "Creator": "...",
+     "Runtime": "...",
+     "Released": "..."
+   }
+ },
  "resources": [{"type": "...", "name": "...", "detail": "...", "url": "..."}]}
 
 Rules:
+- Core Subject vs Secondary References:
+  * CRITICAL: Distinguish the CORE SUBJECT (e.g. the movie, short film, tech tool, book, destination) from illustrative jokes, background memes, or passing quotes.
+  * For example, if a video is about the film "Remain Calm" (a horror-comedy short starring Pauly Shore and directed by Jake Lewis), the entity title is "Remain Calm", the creator is "Jake Lewis", cast is "Pauly Shore, ...". DO NOT set the entity or primary subject to secondary comedy references (e.g. Will Ferrell, Step Brothers).
 - category: one of movie|travel|food|tool|book|general. Pick:
   - "movie" for films, cinema, tv shows, series, anime, documentaries, streaming watchlists, clips or reels discussing movies/shows/actors/characters. NEVER mark movies, films, or series as "general" or "society".
   - "travel" for travel spots, vacation destinations, cities, sights, trip itineraries.
@@ -284,12 +316,29 @@ Rules:
   - "tool" for software, developer tools, AI apps, SaaS, hardware, tech utilities.
   - "book" for books, reading lists, literature, papers.
   - "general" for other topics only when none of the above fit.
-- summary: Two to three dense, high-signal sentences stating the core thesis, actionable takeaway, technique, or valuable concepts directly.
-  CRITICAL NEGATIVE CONSTRAINTS:
-  * NEVER use meta-commentary: DO NOT say "This is a social media post/caption...", "The creator/author talks about...", "This video announces...", "The post features...", or "In this clip...".
-  * State the actual subject matter and insights directly as factual knowledge. Focus on what is useful, actionable, or notable (tools used, workflows explained, book/movie plot/analysis, key lessons).
+- entity:
+  * title: The clean, official name of the work, product, book, place, or article.
+  * subtitle: Creator and category (e.g. "Christopher Nolan · Sci-Fi", "Anthropic · AI Research").
+  * rating: Official rating or score if mentioned or known (e.g. "8.8/10 IMDb", "9.1/10 TMDB", "4.6★"), else null.
+  * synopsis: 1-2 factual sentences describing what the item actually is.
+  * actions: 1 to 2 prominent action links (e.g. trailer, official site, repository, paper, buy/read link).
+  * attributes: Key-value dictionary tailored to the category:
+    - For movie/series: Genre, Rating, Cast, Creator/Director, Runtime, Released.
+    - For tool/software: Category, Creator/Team, Platforms, License/Pricing, Released.
+    - For book/reading: Author, Genre, Publisher, Pages/Length, Published.
+    - For food/travel: Location, Cuisine/Category, Best For, Hours/Season.
+    - For general/article: Author, Publication, Topic, Read Time.
+- summary: Exhaustive, high-density, descriptive synthesis capturing EVERYTHING significant mentioned in the content.
+  * Structure:
+    1. Executive Overview: 1-2 punchy, authoritative sentences establishing the central thesis, core subject, and context.
+    2. Comprehensive Analysis: Exhaustive breakdown of EVERY single technique, concept, tool, argument, step, or rule mentioned. If the video covers multiple items or steps, enumerate every single one as bold bullet points with thorough, concrete explanations. Do NOT summarize generally or skip items; capture everything taught or discussed.
+    3. Practical Takeaways & Recommendations: Concrete instructions, commands, decisions, or workflows specified in the content.
+  * Tone & Quality:
+    - Write with deep technical precision and substance. Retain exact model names, versions, library names, code snippets, numbers, and dates.
+    - NEVER use meta-commentary: DO NOT write "This video describes...", "In this reel...", "The speaker shares...", "The creator explains...", or "This post is about...". State the facts, insights, and concepts directly as established knowledge.
 - tags: two to three lowercase canonical topic words (e.g. ai, algorithms, programming, tools, design, cinema, streaming, data-science, reading). For movies/series/actors/films, always use "cinema" or "streaming" as primary tag.
 - resources: extract concrete named things the text names that the user could go and find, use, read, visit, or watch:
+  - repo / codebase: open-source software, library, GitHub repository. Set type: "repo", name: "owner/repo" or project name, and url: "https://github.com/owner/repo" or the repo name. NEVER invent a synthetic ".com" domain for open-source repositories or code libraries.
   - book: title, author, key context.
   - tool/product: app/software/hardware name, what it does.
   - movie/show: title, genre/platform, key context.
@@ -297,11 +346,12 @@ Rules:
   - travel/destination: city/country, spot name.
   - link/person/place/other: exact named entity, handles, or external services.
   `type` must be one of movie|show|travel|destination|food|restaurant|cafe|\
-recipe|tool|product|book|place|person|link|other.
-  `detail` is key information in ten words or fewer. For `url`, provide the direct link from the text or the official domain (e.g. "github.com", "goodreads.com", "chatgpt.com").
+recipe|tool|repo|code|product|book|place|person|link|other.
+  `detail` is key information in ten words or fewer.
+  `url`: You MUST use an exact URL from <known_links> if one matches this resource. If it is a famous tool, platform, or GitHub repository, provide its exact official URL. NEVER invent random, fake, or broken URLs. If no verified link exists, leave `url` null.
 - An empty list is the right answer when the text names nothing. Do not invent entities.
 - If the text is too thin to say anything true about, reply \
-{"category": "general", "summary": null, "tags": [], "resources": []}."""
+{"category": "general", "summary": null, "tags": [], "entity": null, "resources": []}."""
 
 
 def infer_category(
@@ -370,6 +420,7 @@ class Enrichment:
     summary: str | None = None
     tags: tuple[str, ...] = ()
     resources: tuple[dict, ...] = ()
+    entity: dict | None = None
     #: Why there is nothing, when there is nothing. Never prose, always a reason.
     note: str | None = None
     provider: str | None = None
@@ -377,7 +428,7 @@ class Enrichment:
 
     @property
     def empty(self) -> bool:
-        return not (self.summary or self.tags or self.resources)
+        return not (self.summary or self.tags or self.resources or self.entity)
 
 
 def _clean_tag(value: object) -> str | None:
@@ -413,9 +464,27 @@ def normalize_url(raw: str) -> str:
     try:
         parsed = urlparse(url)
         if parsed.scheme in ("http", "https") and parsed.netloc and "." in parsed.netloc:
-            host = parsed.netloc.split(":")[0]
+            host = parsed.netloc.split(":")[0].lower()
             parts = host.split(".")
             if len(parts) >= 2 and len(parts[-1]) >= 2 and not parts[-1].isdigit():
+                if any(sh in host for sh in ("instagram.com", "instagr.am", "threads.net", "threads.com", "tiktok.com", "x.com", "twitter.com")):
+                    from urllib.parse import parse_qsl, urlencode, urlunparse
+                    tracking_params = {
+                        "igsh", "xtok", "mdxt", "cplk", "vrfl", "dlrf", "psln",
+                        "fbclid", "gclid", "dpr", "ref", "ref_src", "source", "obrf",
+                        "t", "s", "si", "feature", "context", "mibextid", "sender_device"
+                    }
+                    clean_query = [
+                        (k, v)
+                        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                        if not k.startswith("utm_") and k.lower() not in tracking_params
+                    ]
+                    path = parsed.path
+                    if "instagram.com" in host or "instagr.am" in host:
+                        path = re.sub(r"^/share/p/", "/p/", path)
+                        path = re.sub(r"^/share/reel/", "/reel/", path)
+                    cleaned = parsed._replace(path=path, query=urlencode(clean_query) if clean_query else "")
+                    return urlunparse(cleaned)
                 return url
     except Exception:
         pass
@@ -480,7 +549,96 @@ KNOWN_TOOL_URLS = {
     "spotify": "https://spotify.com",
     "netflix": "https://netflix.com",
     "youtube": "https://youtube.com",
+    # Modern UI libraries & design engineering tools
+    "skiperui": "https://skiper-ui.com",
+    "skiper-ui": "https://skiper-ui.com",
+    "skiper": "https://skiper-ui.com",
+    "cultui": "https://cult-ui.com",
+    "cult-ui": "https://cult-ui.com",
+    "cult": "https://cult-ui.com",
+    "watermelonui": "https://ui.watermelon.sh",
+    "watermelon-ui": "https://ui.watermelon.sh",
+    "watermelon": "https://ui.watermelon.sh",
+    "motionprimitives": "https://motion-primitives.com",
+    "motion-primitives": "https://motion-primitives.com",
+    "shadcn": "https://ui.shadcn.com",
+    "shadcnui": "https://ui.shadcn.com",
+    "shadcn/ui": "https://ui.shadcn.com",
+    "21stdev": "https://21st.dev",
+    "21st.dev": "https://21st.dev",
+    "magicui": "https://magicui.design",
+    "magic-ui": "https://magicui.design",
+    "aceternity": "https://ui.aceternity.com",
+    "aceternityui": "https://ui.aceternity.com",
+    "aceternity-ui": "https://ui.aceternity.com",
+    "layers": "https://layers.so",
+    "designmd": "https://design.md",
+    "design.md": "https://design.md",
+    "craftwork": "https://craftwork.com",
+    "opendot": "https://opendot.app",
+    "open dot": "https://opendot.app",
+    "rednote": "https://rednote.ai",
+    "dotsocr": "https://rednote.ai",
+    "dots.ocr": "https://rednote.ai",
+    "lucide": "https://lucide.dev",
+    "heroicons": "https://heroicons.com",
+    "radix": "https://radix-ui.com",
+    "radixui": "https://radix-ui.com",
+    "chakra": "https://chakra-ui.com",
+    "chakraui": "https://chakra-ui.com",
+    "mantine": "https://mantine.dev",
+    "daisyui": "https://daisyui.com",
+    "heroui": "https://heroui.com",
+    "tremor": "https://tremor.so",
+    "animata": "https://animata.design",
+    "originui": "https://originui.com",
+    "fastapi": "https://github.com/fastapi/fastapi",
+    "vllm": "https://github.com/vllm-project/vllm",
+    "uv": "https://github.com/astral-sh/uv",
+    "apple tv": "https://tv.apple.com",
+    "appletv": "https://tv.apple.com",
+    "roku": "https://www.roku.com",
+    "inkitt": "https://www.inkitt.com",
+    "candyjar": "https://www.inkitt.com",
+    "inkitt candyjar": "https://www.inkitt.com",
+    "netflix": "https://www.netflix.com",
+    "hulu": "https://www.hulu.com",
+    "disney plus": "https://www.disneyplus.com",
+    "disney+": "https://www.disneyplus.com",
+    "prime video": "https://www.primevideo.com",
+    "max": "https://www.max.com",
+    "peacock": "https://www.peacocktv.com",
+    "shazam": "https://www.shazam.com",
 }
+
+
+def is_internal_or_cdn_url(url: str) -> bool:
+    """Check if a URL is an internal CDN, asset delivery, or media stream link that should not be a user link."""
+    if not url:
+        return True
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.lower()
+        if any(path.endswith(ext) for ext in (".mp4", ".webm", ".mov", ".m4v", ".mkv", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".m4a", ".mp3")):
+            return True
+        cdn_domains = (
+            "fbcdn.net",
+            "cdninstagram.com",
+            "instagram.f",
+            "twimg.com",
+            "tiktokcdn.com",
+            "googlevideo.com",
+            "ytimg.com",
+            "media.tenor.com",
+            "giphy.com/media",
+            "pbs.twimg.com",
+            "licdn.com",
+            "cloudfront.net",
+        )
+        return any(d in host for d in cdn_domains)
+    except Exception:
+        return False
 
 
 def resolve_entity_url(name: str, kind: str) -> str:
@@ -507,6 +665,8 @@ def resolve_entity_url(name: str, kind: str) -> str:
     if kind in ("music", "song", "artist", "album", "audio", "track", "podcast"):
         return f"https://open.spotify.com/search/{q}"
     if kind in ("code", "repo", "library", "framework", "package", "github"):
+        if re.match(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$", name.strip()):
+            return f"https://github.com/{name.strip()}"
         return f"https://github.com/search?q={q}"
 
     return f"https://www.google.com/search?q={q}"
@@ -523,6 +683,16 @@ def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict |
 
     normalized = normalize_url(raw_url)
 
+    # Check for direct github repository paths like "owner/repo"
+    repo_pattern = r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$"
+    if re.match(repo_pattern, raw_url):
+        normalized = f"https://github.com/{raw_url}"
+    elif not normalized and (kind in ("repo", "code") or re.match(repo_pattern, name)):
+        if re.match(repo_pattern, name):
+            normalized = f"https://github.com/{name}"
+        else:
+            normalized = resolve_entity_url(name, "code")
+
     # If url was display text (e.g. "Dust", "Relay") or empty, see if a matching
     # URL exists in the source text
     if not normalized and text_urls:
@@ -534,18 +704,29 @@ def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict |
                 normalized = u
                 break
 
-    # If the model didn't provide a URL, auto-resolve to an authoritative platform link.
-    # If the model explicitly hallucinated prose (e.g. "probably somewhere in Bristol"),
-    # drop it unless it matches a known tool name.
+    # If the model didn't provide a URL, auto-resolve to a curated platform search or known tool.
     if not normalized:
-        if not raw_url:
-            normalized = resolve_entity_url(name, kind)
-        else:
-            name_clean = re.sub(r"[^a-z0-9]", "", raw_url.lower())
-            for tool_key, tool_url in KNOWN_TOOL_URLS.items():
-                if name_clean == re.sub(r"[^a-z0-9]", "", tool_key):
-                    normalized = tool_url
-                    break
+        name_clean = re.sub(r"[^a-z0-9]", "", name.lower())
+        for tool_key, tool_url in KNOWN_TOOL_URLS.items():
+            if name_clean == re.sub(r"[^a-z0-9]", "", tool_key):
+                normalized = tool_url
+                break
+        if not normalized and not raw_url:
+            # For media/entity types, resolve to the authoritative curated search URL
+            if kind in ("movie", "show", "film", "series", "tv", "cinema",
+                        "book", "novel", "reading", "author",
+                        "music", "song", "artist", "album", "audio", "track", "podcast",
+                        "place", "restaurant", "cafe", "food", "travel", "destination", "hotel"):
+                normalized = resolve_entity_url(name, kind)
+            elif kind in ("repo", "code") or re.match(repo_pattern, name.strip()):
+                resolved = resolve_entity_url(name, "code")
+                if resolved and "/search?" not in resolved:
+                    normalized = resolved
+
+    # Drop only generic Google search results (not curated platform searches like TMDB, Goodreads, Spotify)
+    GENERIC_SEARCH_PATTERNS = ("google.com/search", "search_query=")
+    if normalized and any(p in normalized for p in GENERIC_SEARCH_PATTERNS):
+        normalized = None
 
     return {
         "type": kind if kind in RESOURCE_TYPES else "other",
@@ -555,7 +736,59 @@ def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict |
     }
 
 
-def parse_enrichment(text: str, source_text: str = "") -> Enrichment | None:
+def _clean_entity(raw: object, category: str = "general", text_urls: list[str] | None = None) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    title = str(raw.get("title") or "").strip()[:140]
+    if not title:
+        return None
+    subtitle = str(raw.get("subtitle") or "").strip()[:160] or None
+    rating = str(raw.get("rating") or "").strip()[:60] or None
+    synopsis = str(raw.get("synopsis") or "").strip()[:600] or None
+
+    actions = []
+    for a in raw.get("actions") or []:
+        if not isinstance(a, dict):
+            continue
+        label = str(a.get("label") or "").strip()[:50]
+        url = normalize_url(str(a.get("url") or ""))
+        kind = str(a.get("kind") or "link").strip().lower()[:30]
+        if label:
+            if not url:
+                label_clean = re.sub(r"[^a-z0-9]", "", label.lower())
+                for tool_key, tool_url in KNOWN_TOOL_URLS.items():
+                    if label_clean == re.sub(r"[^a-z0-9]", "", tool_key):
+                        url = tool_url
+                        break
+            if url and not ("/search?" in url or "google.com/search" in url or "search_query=" in url):
+                actions.append({"label": label, "url": url, "kind": kind})
+            if len(actions) >= 2:
+                break
+
+    attributes = {}
+    raw_attrs = raw.get("attributes")
+    if isinstance(raw_attrs, dict):
+        for k, v in raw_attrs.items():
+            if not k or not v:
+                continue
+            k_clean = str(k).strip()[:40]
+            v_clean = str(v).strip()[:200]
+            if k_clean and v_clean:
+                attributes[k_clean] = v_clean
+            if len(attributes) >= 12:
+                break
+
+    return {
+        "title": title,
+        "subtitle": subtitle,
+        "rating": rating,
+        "synopsis": synopsis,
+        "actions": actions,
+        "attributes": attributes,
+    }
+
+
+def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | None = None) -> Enrichment | None:
     """Read the model's reply, keeping only what is the right shape."""
     body = (text or "").strip()
     if not body:
@@ -585,7 +818,8 @@ def parse_enrichment(text: str, source_text: str = "") -> Enrichment | None:
         if tag and tag not in tags:
             tags.append(tag)
 
-    text_urls = extract_urls(source_text) if source_text else []
+    extracted = extract_urls(source_text) if source_text else []
+    text_urls = list(dict.fromkeys([*(known_urls or []), *extracted]))
 
     resources = []
     seen_urls: set[str] = set()
@@ -597,9 +831,35 @@ def parse_enrichment(text: str, source_text: str = "") -> Enrichment | None:
                 seen_urls.add(cleaned["url"].lower())
 
     # Any URL visibly present in the source content that was not already captured
-    # should be added as an extracted link resource.
+    # should be added as an extracted link resource (excluding CDN assets and media streams).
+    has_video_resource = any(
+        r.get("type") in ("video", "mp4") or (isinstance(r.get("url"), str) and any(r["url"].lower().endswith(ext) for ext in (".mp4", ".webm", ".mov")))
+        for r in resources
+    )
+
     for u in text_urls:
-        if u.lower() not in seen_urls and len(resources) < MAX_RESOURCES:
+        if not u or u.lower() in seen_urls:
+            continue
+
+        # If it's a direct video link and we don't have a video resource yet, register it as direct video
+        u_lower = u.lower()
+        if any(ext in u_lower for ext in (".mp4", ".webm", ".mov")):
+            if not has_video_resource:
+                resources.append({
+                    "type": "video",
+                    "name": "Direct Video",
+                    "detail": "High-res source video stream",
+                    "url": u,
+                })
+                has_video_resource = True
+                seen_urls.add(u_lower)
+            continue
+
+        # Skip all internal CDN domains and image/audio assets
+        if is_internal_or_cdn_url(u):
+            continue
+
+        if len(resources) < MAX_RESOURCES:
             host = (urlparse(u).hostname or u).lower()
             link_name = host.removeprefix("www.")
             resources.append({
@@ -608,7 +868,7 @@ def parse_enrichment(text: str, source_text: str = "") -> Enrichment | None:
                 "detail": "Link from content",
                 "url": u,
             })
-            seen_urls.add(u.lower())
+            seen_urls.add(u_lower)
 
     raw_cat = str(data.get("category") or "").strip().lower()
     category = raw_cat if raw_cat in CATEGORIES and raw_cat != "general" else infer_category(resources, tags)
@@ -619,23 +879,52 @@ def parse_enrichment(text: str, source_text: str = "") -> Enrichment | None:
     if not canonical_tags and tags:
         canonical_tags = tags[:MAX_TAGS]
 
+    raw_entity = data.get("entity")
+    cleaned_entity = _clean_entity(raw_entity, category=category, text_urls=text_urls)
+
     return Enrichment(
         category=category,
         summary=summary,
         tags=tuple(canonical_tags[:MAX_TAGS]),
         resources=tuple(resources[:MAX_RESOURCES]),
+        entity=cleaned_entity,
     )
 
 
 def _refusal(text: str, text_source: str | None) -> str | None:
     """The reason not to ask a model, when there is one."""
-    if (text_source or "none") not in REAL_TEXT_SOURCES:
+    src = (text_source or "none").lower().strip()
+    if src not in REAL_TEXT_SOURCES and not any(
+        known in src
+        for known in (
+            "caption",
+            "transcript",
+            "visual",
+            "slide",
+            "page",
+            "note",
+            "desc",
+            "tweet",
+            "thread",
+            "post",
+            "doc",
+            "text",
+            "manual",
+            "user",
+            "file",
+        )
+    ):
         return (
             "there is no text for this one. A direct-message share carries the video"
             " and a title, and no caption -- nothing was summarised because there"
             " would have been nothing to summarise from."
         )
-    if len(text.strip()) < MIN_ENRICHABLE_CHARS:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return (
+            "there was no readable text, transcript or caption available for this item to summarise."
+        )
+    if len(cleaned) < MIN_ENRICHABLE_CHARS:
         return (
             "the text is a line or two, which is already the whole of it. Summarising"
             " it would just be repeating it."
@@ -643,10 +932,22 @@ def _refusal(text: str, text_source: str | None) -> str | None:
     return None
 
 
+
 async def enrich_text(
-    text: str, *, title: str, kind: str = "video", text_source: str = "none", client=None
+    text: str,
+    *,
+    title: str,
+    kind: str = "video",
+    text_source: str = "none",
+    client=None,
+    provider: str | None = None,
+    model: str | None = None,
+    known_urls: list[str] | None = None,
 ) -> Enrichment:
     """Summary, tags and resources for some text -- or a stated reason there are none."""
+    if kind == "note" or text_source in ("note", "notes", "manual"):
+        return Enrichment(note="personal notes are preserved verbatim and not summarized")
+
     refusal = _refusal(text, text_source)
     if refusal:
         # Returns before any client is resolved. This is the guard, and it is
@@ -656,23 +957,80 @@ async def enrich_text(
     body = text.strip()[:MAX_ENRICH_CHARS]
     if len(text.strip()) > MAX_ENRICH_CHARS:
         body += "\n…(cut off)"
+
+    user_parts = [
+        f"<title>{title}</title>",
+        f"<kind>{kind}</kind>",
+        f"<source>{text_source}</source>",
+    ]
+    if known_urls:
+        clean_known = [u for u in known_urls if u and u.startswith("http")][:10]
+        if clean_known:
+            user_parts.append("<known_links>\n" + "\n".join(f"- {u}" for u in clean_known) + "\n</known_links>")
+    user_parts.append(f"<text>\n{body}\n</text>")
+
     messages = [
         {"role": "system", "content": PROMPT},
-        {
-            "role": "user",
-            # The source is named because a whisper transcript has no reliable
-            # punctuation and the model should know it is reading speech.
-            "content": (
-                f"<title>{title}</title>\n<kind>{kind}</kind>\n"
-                f"<source>{text_source}</source>\n<text>\n{body}\n</text>"
-            ),
-        },
+        {"role": "user", "content": "\n".join(user_parts)},
     ]
 
     if client is not None:
-        return await _ask(client, messages, None, None, source_text=body)
+        return await _ask(client, messages, None, None, source_text=body, known_urls=known_urls)
 
-    links = default_chain(limit=BACKGROUND_FALLBACK_LINKS)
+    from backend.config import load_library, load_providers
+    from backend.provider_catalogue import preset as find_preset
+
+    lib_settings = load_library()
+    is_explicit = bool(provider or model)
+    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None)
+    target_model = model or (lib_settings.enrich_model if lib_settings else None)
+
+    if target_provider and not target_model:
+        cfgs = load_providers()
+        cfg = cfgs.get(target_provider)
+        if cfg and cfg.default_model:
+            target_model = cfg.default_model
+        else:
+            pr = find_preset(target_provider)
+            if pr and pr.default_model:
+                target_model = pr.default_model
+
+    if target_provider and target_model:
+        try:
+            m = resolve(target_provider, target_model)
+            res = await _ask(m.client, messages, target_provider, target_model, source_text=body, known_urls=known_urls)
+            if not res.empty:
+                availability.record_success(target_provider)
+                return res
+            if res.provider and res.note is None:
+                availability.record_success(target_provider)
+                clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
+                return Enrichment(
+                    category=res.category,
+                    summary=clean_fallback,
+                    tags=res.tags,
+                    resources=res.resources,
+                    entity=res.entity,
+                    provider=res.provider,
+                    model=res.model,
+                    note=None if clean_fallback else "the text was too brief to extract further insights from.",
+                )
+            if is_explicit:
+                # Explicit model requested by user failed or returned note: never substitute random models
+                return res
+        except Exception as exc:
+            log.warning("explicit enrichment model %s:%s failed: %s", target_provider, target_model, exc)
+            if is_explicit:
+                return Enrichment(
+                    note=f"Model {target_provider}:{target_model} failed: {exc}",
+                    provider=target_provider,
+                    model=target_model,
+                )
+
+    # Use default chain only when no explicit model was requested
+    links = default_chain(tier="default", limit=BACKGROUND_FALLBACK_LINKS)
+    if not links:
+        links = default_chain(tier="fast", limit=BACKGROUND_FALLBACK_LINKS)
     if not links:
         return Enrichment(
             note="no model is configured, so there is no summary. The text above is"
@@ -682,14 +1040,27 @@ async def enrich_text(
     last: Enrichment | None = None
     for link in links:
         try:
-            model = resolve(link.provider, link.model)
+            m_resolved = resolve(link.provider, link.model)
         except Exception as exc:
             last = Enrichment(note=f"{link.provider} could not be resolved: {exc}")
             continue
-        result = await _ask(model.client, messages, link.provider, link.model, source_text=body)
+        result = await _ask(m_resolved.client, messages, link.provider, link.model, source_text=body, known_urls=known_urls)
         if not result.empty:
             availability.record_success(link.provider)
             return result
+        if result.provider and result.note is None:
+            availability.record_success(link.provider)
+            clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
+            return Enrichment(
+                category=result.category,
+                summary=clean_fallback,
+                tags=result.tags,
+                resources=result.resources,
+                entity=result.entity,
+                provider=result.provider,
+                model=result.model,
+                note=None if clean_fallback else "the text was too brief to extract further insights from.",
+            )
         last = result
 
     tried = ", ".join(str(link) for link in links)
@@ -697,8 +1068,132 @@ async def enrich_text(
     return Enrichment(note=f"none of the configured providers answered ({tried}). {reason}")
 
 
+async def _verify_single_url(url: str, client: Any) -> bool:
+    if not url or not url.startswith("http"):
+        return False
+    try:
+        from backend.mcp.ssrf import check_url_async
+        await check_url_async(url)
+    except Exception:
+        return False
+    try:
+        r = await client.head(url, follow_redirects=True, timeout=2.5, headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code < 400:
+            return True
+        r = await client.get(url, follow_redirects=True, timeout=2.5, headers={"User-Agent": "Mozilla/5.0"})
+        return r.status_code < 400
+    except Exception:
+        return False
+
+
+async def _resolve_working_resource_url(res: dict, client: Any) -> dict:
+    item = dict(res)
+    name = item.get("name", "").strip()
+    raw_url = item.get("url", "").strip()
+    kind = item.get("type", "other")
+
+    clean_name = re.sub(r"[^a-z0-9]", "", name.lower())
+    if clean_name in KNOWN_TOOL_URLS:
+        item["url"] = KNOWN_TOOL_URLS[clean_name]
+        return item
+
+    if raw_url:
+        clean_raw = re.sub(r"[^a-z0-9]", "", raw_url.lower())
+        if clean_raw in KNOWN_TOOL_URLS:
+            item["url"] = KNOWN_TOOL_URLS[clean_raw]
+            return item
+
+    # If raw_url is provided and not a generic domain / search page, verify it
+    if raw_url and not any(raw_url.startswith(s) for s in ("https://www.google.com/search", "https://github.com/search")):
+        is_generic_root = raw_url.rstrip("/") in ("https://github.com", "https://google.com", "http://github.com", "https://motion.dev")
+        if not is_generic_root:
+            if await _verify_single_url(raw_url, client):
+                item["url"] = raw_url
+                return item
+
+    # Never search code/GitHub for people, actors, directors, movies, shows, books, or places
+    import urllib.parse
+    if kind in ("person", "actor", "director", "author", "creator", "cast"):
+        if not raw_url or "github.com" in raw_url:
+            handle_match = re.search(r"@([a-zA-Z0-9_.]+)", f"{name} {item.get('detail', '')}")
+            if handle_match:
+                handle = handle_match.group(1).rstrip(".")
+                item["url"] = f"https://www.instagram.com/{handle}/"
+            else:
+                q = urllib.parse.quote_plus(name.strip())
+                item["url"] = f"https://www.imdb.com/find/?q={q}&s=nm"
+        return item
+
+    if kind in ("movie", "show", "film", "series", "tv", "cinema"):
+        if not raw_url or "github.com" in raw_url:
+            q = urllib.parse.quote_plus(name.strip())
+            item["url"] = f"https://www.themoviedb.org/search?query={q}"
+        return item
+
+    if kind in ("book", "novel", "reading"):
+        if not raw_url or "github.com" in raw_url:
+            q = urllib.parse.quote_plus(name.strip())
+            item["url"] = f"https://www.goodreads.com/search?q={q}"
+        return item
+
+    # Try common domain candidate patterns for tools/products
+    if kind in ("tool", "product", "app", "software", "streaming"):
+        slug = re.sub(r"\s+", "-", name.strip().lower())
+        slug_clean = re.sub(r"[^a-z0-9\-]", "", slug)
+        if slug_clean:
+            candidates = [
+                f"https://{slug_clean}.com",
+                f"https://{slug_clean}.dev",
+                f"https://{slug_clean}.io",
+                f"https://ui.{slug_clean}.sh",
+                f"https://{slug_clean}.org",
+                f"https://{slug_clean}.app",
+            ]
+            for cand in candidates:
+                if await _verify_single_url(cand, client):
+                    item["url"] = cand
+                    return item
+
+    # Search GitHub ONLY for developer/code tools, repos, libraries, and frameworks
+    if kind in ("code", "repo", "library", "framework", "package", "github"):
+        try:
+            from backend.web.search_service import search_github
+            gh_results = await search_github(name, limit=1)
+            if gh_results and gh_results[0].get("url"):
+                gh_url = gh_results[0]["url"]
+                if await _verify_single_url(gh_url, client):
+                    item["url"] = gh_url
+                    return item
+        except Exception:
+            pass
+
+    return item
+
+
+async def resolve_and_verify_resource_urls(resources: tuple[dict, ...] | list[dict]) -> tuple[dict, ...]:
+    if not resources:
+        return ()
+    try:
+        import httpx
+        async with httpx.AsyncClient() as client:
+            tasks = [_resolve_working_resource_url(r, client) for r in resources]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            return tuple(
+                r if isinstance(r, dict) else orig
+                for r, orig in zip(results, resources)
+            )
+    except Exception as exc:
+        log.debug("resource URL resolution failed: %s", exc)
+        return tuple(resources)
+
+
 async def _ask(
-    client, messages: list[dict], provider: str | None, model: str | None, source_text: str = ""
+    client,
+    messages: list[dict],
+    provider: str | None,
+    model: str | None,
+    source_text: str = "",
+    known_urls: list[str] | None = None,
 ) -> Enrichment:
     try:
         response = await asyncio.wait_for(
@@ -718,15 +1213,18 @@ async def _ask(
         return Enrichment(note=f"{provider or 'the model'} could not be reached: {exc}")
 
     raw_text = getattr(response, "text", "") or ""
-    parsed = parse_enrichment(raw_text, source_text=source_text)
+    parsed = parse_enrichment(raw_text, source_text=source_text, known_urls=known_urls)
     if parsed is None:
         return Enrichment(
             note="the model did not answer in the expected format", provider=provider, model=model
         )
+    verified_resources = await resolve_and_verify_resource_urls(parsed.resources)
     return Enrichment(
+        category=parsed.category,
         summary=parsed.summary,
         tags=parsed.tags,
-        resources=parsed.resources,
+        resources=verified_resources,
+        entity=parsed.entity,
         provider=provider,
         model=model,
     )
@@ -786,7 +1284,19 @@ def render_markdown(
 #: The headings `render_markdown` writes a body under. Knowing them is what lets
 #: the source text be read back out of a file that has already been enriched --
 #: without it, re-enriching would summarise the previous summary.
-BODY_HEADINGS = ("Transcript", "Caption", "Caption and Transcript", "Text", "Notes")
+BODY_HEADINGS = (
+    "Transcript",
+    "Caption",
+    "Caption and Transcript",
+    "Text",
+    "Notes",
+    "Post",
+    "Description",
+    "Slide Analysis",
+    "Visual Content",
+    "Document",
+    "Title",
+)
 
 _HEADING = re.compile(rf"^## ({'|'.join(BODY_HEADINGS)})\s*$", re.MULTILINE)
 
@@ -801,17 +1311,28 @@ def body_of(markdown: str) -> tuple[str, str]:
     match = _HEADING.search(text)
     if match:
         body = text[match.end() :]
-        # Everything up to the provenance rule, which is the last thing written.
-        cut = body.rfind("\n---\n")
+        # Cut at first provenance divider rule so legacy stacked footers are discarded
+        cut = body.find("\n---\n")
         if cut != -1:
             body = body[:cut]
+        # Clean any repeated headings from past buggy cycles
+        body = re.sub(
+            rf"^##\s*(?:{'|'.join(BODY_HEADINGS)})\s*\n*", "", body, flags=re.MULTILINE
+        )
         return body.strip(), match.group(1)
 
-    # Never enriched: the file is a title and then the text.
+    # Never enriched or non-standard format: the file is a title and then the text.
     lines = text.splitlines()
     if lines and lines[0].startswith("# "):
         lines = lines[1:]
-    return "\n".join(lines).strip(), "Text"
+    body = "\n".join(lines).strip()
+    cut = body.find("\n---\n")
+    if cut != -1:
+        body = body[:cut]
+    body = re.sub(
+        rf"^##\s*(?:{'|'.join(BODY_HEADINGS)})\s*\n*", "", body, flags=re.MULTILINE
+    )
+    return body.strip(), "Text"
 
 
 def stamp() -> str:

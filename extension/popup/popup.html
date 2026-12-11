@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Amethyst Library</title>
+  <link rel="stylesheet" href="../styles/tokens.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-shell">
+    <!-- Header -->
+    <header class="popup-header">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 4h12l4 6-10 11L2 10z"></path>
+            <path d="M2 10h20M9 4l-2 6 5 11 5-11-2-6"></path>
+          </svg>
+        </span>
+        <span class="brand-title">Amethyst</span>
+      </div>
+      <button
+        type="button"
+        id="connection-status"
+        class="status-pill status-checking"
+        title="Check connection to Amethyst"
+        aria-live="polite"
+      >
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Checking…</span>
+      </button>
+    </header>
+
+    <main class="popup-main">
+      <!-- Active Tab From Card -->
+      <section class="section" aria-label="Active page">
+        <div class="section-label">From</div>
+        <div class="from-card">
+          <span id="page-favicon-box" class="favicon-box" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path>
+            </svg>
+          </span>
+          <div class="from-meta">
+            <div id="page-title" class="from-title clamp1">Loading active tab…</div>
+            <div id="page-url" class="from-host clamp1">--</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Selection Excerpt (shown only when page has selection) -->
+      <section id="selection-section" class="section" hidden>
+        <div class="section-label">Selected text</div>
+        <blockquote id="selection-excerpt" class="selection-box clamp3"></blockquote>
+      </section>
+
+      <!-- Kind Pills -->
+      <section class="section">
+        <div class="section-label">Kind</div>
+        <div id="kind-pills" class="kind-row" role="radiogroup" aria-label="Content kind">
+          <button type="button" class="kind-pill selected" data-role="kind-pill" data-kind="" role="radio" aria-checked="true">Auto</button>
+          <button type="button" class="kind-pill" data-role="kind-pill" data-kind="article" role="radio" aria-checked="false">Article</button>
+          <button type="button" class="kind-pill" data-role="kind-pill" data-kind="video" role="radio" aria-checked="false">Video</button>
+          <button type="button" class="kind-pill" data-role="kind-pill" data-kind="paper" role="radio" aria-checked="false">Paper</button>
+          <button type="button" class="kind-pill" data-role="kind-pill" data-kind="note" role="radio" aria-checked="false">Note</button>
+        </div>
+      </section>
+
+      <!-- Collection Chips -->
+      <section class="section">
+        <div class="section-label">Collection</div>
+        <div id="collection-chips" class="chip-row"></div>
+        <div id="collection-error" class="inline-error" role="alert" hidden></div>
+      </section>
+
+      <!-- Tag Chips -->
+      <section class="section">
+        <div class="section-label">Tags</div>
+        <div id="tag-chips" class="chip-row"></div>
+      </section>
+
+      <!-- Quick Note -->
+      <section class="section">
+        <label for="capture-note" class="section-label">Quick note</label>
+        <textarea
+          id="capture-note"
+          class="note-input"
+          rows="2"
+          placeholder="Add context or why this matters…"
+        ></textarea>
+      </section>
+
+      <!-- Primary Actions -->
+      <div class="actions-row">
+        <button type="button" id="save-btn" class="btn p action-save">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12.5l4.5 4.5L19 7.5"></path>
+          </svg>
+          <span id="save-btn-text">Save to Library</span>
+        </button>
+        <button type="button" id="ask-agent-btn" class="btn s action-ask">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z"></path>
+            <path d="M18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z"></path>
+          </svg>
+          <span>Ask Agent</span>
+        </button>
+      </div>
+
+      <div id="feedback-msg" class="feedback-banner" role="status" aria-live="polite" hidden></div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="popup-footer">
+      <button type="button" id="open-library-link" class="footer-btn">
+        <span>Open Library</span>
+      </button>
+      <button type="button" id="queue-badge" class="queue-badge" title="View offline queue">
+        <span class="queue-dot" aria-hidden="true"></span>
+        <span id="queue-badge-text">0 queued</span>
+      </button>
+      <button type="button" id="open-options-link" class="footer-btn">
+        <span>Settings</span>
+      </button>
+    </footer>
+  </div>
+
+  <script src="../lib/shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

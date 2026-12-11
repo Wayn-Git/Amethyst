@@ -33,6 +33,7 @@ MANIFEST
 #  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+!packaging/*.spec
 
 # Installer logs
 pip-log.txt
@@ -190,7 +191,18 @@ sketch
 # Agent tooling scratch, not part of the project
 .claude/
 .skills/
+.github/skills/
+.github/hooks/
 .playwright-mcp/
+.agent/
+.agents/
+.kiro/
+.opencode/
+.openhands/
+.aider-desk/
+agents/
+skills-lock.json
+frontend/transitions/
 
 # An empty directory another tool left behind, owned by root. Not part of AMETHYST.
 LibreChat/
@@ -199,16 +211,15 @@ LibreChat/
 relay/node_modules/
 relay/.wrangler/
 
-# Agent tooling, same reasoning as .claude/ above: this is how one person drives
-# their editor, not how AMETHYST is built. Kept on disk, out of the repository.
-.agents/
-
 # Scratch that keeps reappearing at the root. `,*` catches the editor-backup
 # convention that left a 51MB `,frontend.zip` here.
 /scratch*/
 /nothing/
 /info/
 ,*
+today-*.zip
+today-section/
+
 
 # Wrangler state at the root, as distinct from relay/.wrangler/ below.
 /.wrangler/
@@ -223,3 +234,19 @@ amethyst.db-wal
 
 # Local compose overrides, which are per-machine by definition.
 docker-compose.override.yml
+frontend/pnpm-lock.yaml
+benchmark_results.json
+
+# Local visual review artifacts
+/ui-review/
+
+# Local UI design inspirations (kept locally, not in git)
+/UIInspirations/
+
+# Packaged desktop dist
+dist-desktop/
+resources/bin/
+*.apk
+
+# Codex assistant metadata
+.codex/

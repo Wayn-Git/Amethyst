@@ -1,5 +1,7 @@
+import { Button as HouseButton } from '../../ui/bento/index.jsx'
 import Icon from '../../Icon.jsx'
 import { copyText, openUrl } from '../../../api.js'
+import { AsciiSkeleton } from 'ascii-reveal'
 import LoadMoreSentinel from '../LoadMoreSentinel.jsx'
 
 export default function WebResultsView({
@@ -17,9 +19,12 @@ export default function WebResultsView({
 }) {
   if (loading && results.length === 0) {
     return (
-      <div className="damon-loading-state">
-        <div className="damon-spinner" />
-        <span>Searching the web…</span>
+      <div className="damon-loading-state" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 14, padding: '24px 16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-dim)', fontSize: 13 }}>
+          <AsciiSkeleton variant="dither" width={16} height={16} circle />
+          <span>Searching the web…</span>
+        </div>
+        <AsciiSkeleton variant="scan" lines={3} widths={['82%', '96%', '70%']} />
       </div>
     )
   }
@@ -30,14 +35,14 @@ export default function WebResultsView({
         <Icon name={error ? 'alert-triangle' : 'globe'} size={24} />
         <p>{error ? 'Web search failed. Check your connection and try again.' : 'No web results came back for this.'}</p>
         <div className="damon-fallback-actions">
-          <button
+          <HouseButton
             type="button"
             className="damon-primary-action-btn"
             onClick={() => openUrl(`https://www.google.com/search?q=${encodeURIComponent(query || '')}`)}
           >
             <Icon name="arrow-up-right" size={14} />
             <span>Search Google in browser</span>
-          </button>
+          </HouseButton>
         </div>
       </div>
     )
@@ -82,14 +87,14 @@ export default function WebResultsView({
             </div>
 
             <div className="damon-web-actions">
-              <button
+              <HouseButton
                 type="button"
                 className="damon-action-btn"
                 title="Copy URL"
                 onClick={(e) => handleCopy(e, res.url)}
               >
                 <Icon name="copy" size={13} />
-              </button>
+              </HouseButton>
               <kbd className="kbd">↵ Open</kbd>
             </div>
           </div>

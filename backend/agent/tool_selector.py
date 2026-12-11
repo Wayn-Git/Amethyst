@@ -28,6 +28,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from backend.mcp.provider_ownership import (
+    get_withheld_local_servers,
+    get_withheld_local_tool_names,
+)
+
 #: Decoded out of the composite MCP key. See `prompt._server_of`, which this
 #: mirrors deliberately -- a `ToolSchema` carries no source (ADR-0005), so the
 #: name is the only place the server survives.
@@ -45,9 +50,9 @@ def _bare(name: str) -> str:
     return name.split(_MCP_MARKER)[0]
 
 
-#: Offered on every turn, whatever the request looks like. These are the tools
-#: almost every task routes through; withholding one to save schema tokens is
-#: how a capable agent starts looking incapable.
+from backend.mcp.composio_service import ALL_FAST_LANE_SLUGS, FAST_LANE_CONFIG
+
+#: Universal core tools offered across turns.
 CORE = (
     "view_file",
     "list_files",
@@ -57,17 +62,65 @@ CORE = (
     "create_artifact",
     "run_shell_command",
     "ask_user",
-    "dispatch_parallel_jobs",
-    "collect_jobs",
-    "task",
     "search_web",
     "fetch_url",
+    # Discovery and execution fallback tools (always present)
+    "COMPOSIO_SEARCH_TOOLS",
+    "COMPOSIO_MULTI_EXECUTE_TOOL",
+    "COMPOSIO_GET_TOOL_SCHEMAS",
+    "COMPOSIO_MANAGE_CONNECTIONS",
+    "tool_search",
+    "read_scratch_payload",
 )
+
+#: Toolkit-level intent keywords for cheap (0ms, zero-LLM) routing
+TOOLKIT_INTENT_WORDS: dict[str, tuple[str, ...]] = {
+    "googlecalendar": (
+        "calendar", "calendars", "event", "events", "meeting", "meetings",
+        "schedule", "schedules", "appointment", "appointments", "invite", "invites",
+        "tomorrow", "today", "slot", "slots", "free slot", "book", "agenda",
+        "time", "times", "night", "morning", "afternoon", "evening", "tonight",
+        "reminder", "remind", "alarm", "day", "days", "week", "month", "year",
+        "date", "dates", "when", "clock", "block", "entry", "entries", "due",
+        "study", "routine",
+    ),
+    "gmail": (
+        "email", "emails", "mail", "mails", "gmail", "inbox", "message", "messages",
+        "reply", "draft", "drafts", "sender", "unread", "subject", "thread", "threads",
+    ),
+    "github": (
+        "github", "repo", "repos", "repository", "repositories", "pull request", "pull requests",
+        "pr", "prs", "issue", "issues", "commit", "commits", "branch", "branches",
+    ),
+    "slack": (
+        "slack", "channel", "channels", "message", "messages", "dm", "dms", "workspace", "thread", "threads",
+    ),
+    "notion": (
+        "notion", "page", "pages", "database", "databases", "doc", "docs", "workspace",
+    ),
+    "microsofttodo": (
+        "todo", "todos", "to-do", "to-dos", "task", "tasks", "tasklist", "task list",
+        "checklist", "check list", "due", "backlog", "study", "reminder", "remind",
+        "night", "tonight", "work", "action", "item", "items",
+    ),
+    "googledrive": (
+        "drive", "google drive", "gdrive", "upload", "download", "folder", "folders",
+        "sheet", "sheets", "doc", "docs", "presentation", "slides",
+    ),
+}
 
 #: Builtin tools grouped by the kind of request that needs them, with the words
 #: that signal that kind. Matching is generous on purpose: a category included
 #: needlessly costs a few hundred tokens, while one missed costs the answer.
 CATEGORIES: dict[str, dict[str, Any]] = {
+    "generative_ui": {
+        "tools": ("generate_sandboxed_ui",),
+        "words": (
+            "calculator", "calc", "splitter", "tip", "bill", "chart", "graph",
+            "plot", "3d", "simulation", "simulator", "diagram", "flowchart",
+            "interactive", "widget", "tool", "itinerary", "model", "visualize",
+        ),
+    },
     "files": {
         "tools": ("delete_file", "open_file", "convert_file"),
         "words": (
@@ -92,14 +145,14 @@ CATEGORIES: dict[str, dict[str, Any]] = {
         ),
     },
     "tasks": {
-        "tools": ("create_task", "create_tasks", "update_task", "list_task_lists"),
+        "tools": ("create_task", "create_tasks", "update_task", "list_task_lists", "list_upcoming"),
         "words": (
             "task", "todo", "to-do", "reminder", "remind", "checklist", "due",
-            "backlog", "assign",
+            "backlog", "assign", "upcoming",
         ),
     },
     "calendar": {
-        "tools": ("create_calendar_event", "list_calendar", "list_upcoming", "find_free_slot"),
+        "tools": ("create_calendar_event", "list_calendar", "find_free_slot"),
         "words": (
             "calendar", "event", "meeting", "schedule", "appointment", "invite",
             "free slot", "availability", "tomorrow", "next week", "book",
@@ -130,7 +183,7 @@ CATEGORIES: dict[str, dict[str, Any]] = {
     },
     "media": {
         "tools": ("upload_image",),
-        "words": ("image", "photo", "picture", "screenshot", "upload", "thumbnail"),
+        "words": ("upload image", "upload photo"),
     },
     "jobs": {
         "tools": ("collect_jobs", "dispatch_parallel_jobs"),
@@ -174,6 +227,12 @@ CONNECTOR_HINTS: dict[str, tuple[str, ...]] = {
     "firecrawl": ("firecrawl", "crawl", "web scrape"),
     "memory": ("remember", "memory", "recall", "note", "knowledge"),
     "fetch": ("fetch", "url", "webpage"),
+    "composio": (
+        "composio", "calendar", "event", "meeting", "schedule", "reminder", "remind",
+        "email", "gmail", "mail", "inbox", "slack", "github", "notion", "linear",
+        "jira", "asana", "trello", "crm", "salesforce", "hubspot", "tweet", "twitter",
+        "cloud", "integration", "app", "todo", "task",
+    ),
 }
 
 #: Never offer more than this many connectors' tool sets on one turn. A single
@@ -229,6 +288,9 @@ _TASK_INTENTS: list[tuple[str, tuple[str, ...]]] = [
     ("research ", ("research_web", "search_web", "extract_page")),
     ("google ", ("search_web",)),
     ("look up online", ("search_web", "research_web", "fetch_url")),
+    ("@images", ("search_images",)),
+    ("@image", ("search_images",)),
+    ("/images", ("search_images",)),
     ("fetch url", ("fetch_url", "extract_page")),
     ("extract page", ("extract_page", "fetch_url")),
     ("open url", ("fetch_url", "open_url")),
@@ -242,37 +304,45 @@ _TASK_INTENTS: list[tuple[str, tuple[str, ...]]] = [
     ("do this in parallel", ("task",)),
     ("research this", ("task",)),
     ("explore this", ("task",)),
-    # Connector-specific workflows
-    ("check my email", ("dispatch_parallel_jobs",)),
-    ("check email", ("dispatch_parallel_jobs",)),
-    ("read my email", ("dispatch_parallel_jobs",)),
-    ("send email", ("dispatch_parallel_jobs",)),
-    ("check my calendar", ("dispatch_parallel_jobs",)),
-    ("what's on my calendar", ("dispatch_parallel_jobs",)),
-    ("create event", ("dispatch_parallel_jobs",)),
-    ("schedule meeting", ("dispatch_parallel_jobs",)),
-    ("check github", ("dispatch_parallel_jobs",)),
-    ("github notifications", ("dispatch_parallel_jobs",)),
-    ("create issue", ("dispatch_parallel_jobs",)),
-    ("create pull request", ("dispatch_parallel_jobs",)),
-    ("browse the web", ("dispatch_parallel_jobs",)),
-    ("open a browser", ("dispatch_parallel_jobs",)),
-    ("take a screenshot", ("dispatch_parallel_jobs",)),
-    ("scrape a page", ("dispatch_parallel_jobs",)),
-    ("deploy to vercel", ("dispatch_parallel_jobs",)),
-    ("check vercel", ("dispatch_parallel_jobs",)),
-    ("play music", ("dispatch_parallel_jobs",)),
-    ("search spotify", ("dispatch_parallel_jobs",)),
-    ("check linkedin", ("dispatch_parallel_jobs",)),
-    ("search linkedin", ("dispatch_parallel_jobs",)),
     ("send agentmail", ("send_agentmail",)),
     ("via agentmail", ("send_agentmail", "search_agentmail", "read_agentmail")),
     ("agentmail", ("send_agentmail", "search_agentmail", "read_agentmail")),
 ]
 
 
+def _compile_words_regex(words: tuple[str, ...]) -> re.Pattern[str]:
+    escaped = [re.escape(w.strip()) for w in sorted(words, key=len, reverse=True) if w.strip()]
+    if not escaped:
+        return re.compile(r"(?!)")
+    return re.compile(r"\b(?:" + "|".join(escaped) + r")\b", re.IGNORECASE)
+
+
+_CATEGORY_REGEXES: dict[str, re.Pattern[str]] = {
+    cat: _compile_words_regex(spec["words"]) for cat, spec in CATEGORIES.items()
+}
+
+_HINT_REGEXES: dict[str, re.Pattern[str]] = {
+    hint_key: _compile_words_regex(words) for hint_key, words in CONNECTOR_HINTS.items()
+}
+
+_TASK_INTENT_PATTERNS: list[tuple[re.Pattern[str], tuple[str, ...]]] = [
+    (re.compile(rf"\b{re.escape(phrase.strip())}\b", re.IGNORECASE), tools)
+    for phrase, tools in _TASK_INTENTS
+]
+
+LANE_CATEGORIES: dict[str, set[str]] = {
+    "chat": set(),
+    "connector": {"mail", "calendar", "tasks", "social"},
+    "research": {"web", "search_local", "documents", "library"},
+    "widget": {"generative_ui"},
+    "agent": set(CATEGORIES.keys()),
+}
+
+
 def _matches(text: str, words: tuple[str, ...]) -> bool:
-    return any(word in text for word in words)
+    if not text or not words:
+        return False
+    return bool(_compile_words_regex(words).search(text))
 
 
 def select_tools(
@@ -280,6 +350,7 @@ def select_tools(
     text: str,
     *,
     max_mcp_servers: int = MAX_MCP_SERVERS,
+    lane: str | None = None,
 ) -> tuple[list[Any], int]:
     """Narrow `schemas` to what this request plausibly needs.
 
@@ -295,19 +366,58 @@ def select_tools(
 
         wanted: set[str] = set(CORE)
 
-        # Phase 1: Task-intent matching. Multi-word phrases are higher-signal
-        # than single keywords — "fix the bug" means grep+view+edit+shell, not
-        # just "shell" from matching "fix".
-        for phrase, tools in _TASK_INTENTS:
-            if phrase in haystack:
+        # Tools that are hard-denied for this lane — never returned even on fail-open.
+        lane_denied: set[str] = set()
+
+        # Lane-specific tuning
+        has_code_signals = any(re.search(rf"\b{k}\b", haystack) for k in ("edit", "file", "run", "command", "shell", "bash", "fix", "code", "directory"))
+        if lane == "widget":
+            wanted.add("generate_sandboxed_ui")
+        elif lane in ("chat", "connector") and not has_code_signals:
+            # Pure chat or connector turns do not need heavy code-editing or local terminal execution
+            _heavy = {"edit_file", "write_file", "delete_file", "run_shell_command",
+                      "patch_file_with_search", "apply_file_diff", "grep_files"}
+            wanted.difference_update(_heavy)
+            lane_denied.update(_heavy)
+        elif lane == "research" and not has_code_signals:
+            # Research turns focus on search / reading / web / docs
+            _heavy = {"edit_file", "write_file", "delete_file", "run_shell_command",
+                      "patch_file_with_search", "apply_file_diff"}
+            wanted.difference_update(_heavy)
+            lane_denied.update(_heavy)
+
+        # Phase 1: Toolkit intent matching for connected services (0ms regex matching)
+        for tk_name, tk_words in TOOLKIT_INTENT_WORDS.items():
+            if any(re.search(rf"\b{re.escape(w.strip())}\b", haystack) for w in tk_words):
+                if tk_name in FAST_LANE_CONFIG:
+                    wanted.update(FAST_LANE_CONFIG[tk_name].keys())
+                if tk_name == "googlecalendar":
+                    wanted.update({"list_calendar", "create_calendar_event", "find_free_slot"})
+                elif tk_name == "gmail":
+                    wanted.update({"search_email", "read_email", "send_email", "reply_email", "draft_email"})
+                elif tk_name == "microsofttodo":
+                    wanted.update({
+                        "create_task", "create_tasks", "update_task", "list_task_lists", "list_upcoming",
+                        "MICROSOFTTODO_LIST_TODO_TASK_LISTS", "MICROSOFTTODO_CREATE_TODO_TASK",
+                        "MICROSOFTTODO_LIST_TASKS_IN_TASKLIST", "MICROSOFTTODO_UPDATE_TODO_TASK",
+                    })
+                elif tk_name == "googledrive":
+                    wanted.update({
+                        "GOOGLE_DRIVE_LIST_FILES", "GOOGLE_DRIVE_GET_FILE_METADATA", "GOOGLE_DRIVE_SEARCH_FILES",
+                    })
+
+        # Phase 2: Task-intent matching using word boundaries
+        for pat, tools in _TASK_INTENT_PATTERNS:
+            if pat.search(haystack):
                 wanted.update(tools)
 
-        # Phase 2: Category keyword matching (existing logic, lower priority)
-        for spec in CATEGORIES.values():
-            if _matches(haystack, spec["words"]):
-                wanted.update(spec["tools"])
+        # Phase 3: Category keyword matching driven by lane
+        allowed_cats = LANE_CATEGORIES.get(lane, set(CATEGORIES.keys())) if lane else set(CATEGORIES.keys())
+        for cat_name, rx in _CATEGORY_REGEXES.items():
+            if cat_name in allowed_cats and rx.search(haystack):
+                wanted.update(CATEGORIES[cat_name]["tools"])
 
-        # Phase 3: Connector matching. A connector is offered when its name is
+        # Phase 4: Connector matching. A connector is offered when its name is
         # said, when one of its own tool names is said, or when a hint word for
         # it appears.
         by_server: dict[str, list[Any]] = {}
@@ -317,12 +427,24 @@ def select_tools(
                 by_server.setdefault(server, []).append(schema)
 
         chosen_servers: list[str] = []
+        if "composio" in by_server:
+            chosen_servers.append("composio")
+
+        try:
+            withheld_servers = get_withheld_local_servers()
+            withheld_local_tools = get_withheld_local_tool_names()
+        except Exception:
+            withheld_servers = set()
+            withheld_local_tools = set()
+
         for server, tools in by_server.items():
+            if server in chosen_servers or server in withheld_servers:
+                continue
             key = server.lower().replace("-", "").replace("_", "")
             hit = key in haystack.replace("-", "").replace("_", "")
             if not hit:
-                for hint_key, words in CONNECTOR_HINTS.items():
-                    if hint_key in key and _matches(haystack, words):
+                for hint_key, rx in _HINT_REGEXES.items():
+                    if hint_key in key and rx.search(haystack):
                         hit = True
                         break
             if not hit:
@@ -330,15 +452,90 @@ def select_tools(
             if hit:
                 chosen_servers.append(server)
 
-        chosen_servers = chosen_servers[:max_mcp_servers]
+        composio_offset = 1 if "composio" in chosen_servers else 0
+        chosen_servers = chosen_servers[:max_mcp_servers + composio_offset]
         for server in chosen_servers:
-            wanted.update(getattr(t, "name", "") for t in by_server[server])
+            server_tools = by_server.get(server, [])
+            if server == "composio":
+                # For composio, keep meta tools; individual toolkits are handled via TOOLKIT_INTENT_WORDS
+                wanted.update({"COMPOSIO_SEARCH_TOOLS", "COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_GET_TOOL_SCHEMAS"})
+            else:
+                for t in server_tools[:5]:
+                    wanted.add(getattr(t, "name", ""))
 
-        kept = [s for s in schemas if getattr(s, "name", "") in wanted]
-        # Nothing matched at all: the request is too vague to narrow safely, so
-        # do not narrow. Better to spend tokens than to answer without the tool.
+        # search_images is strictly opt-in
+        has_images_tag = any(tag in haystack for tag in ("@images", "@image", "/images", "/image"))
+        if has_images_tag:
+            wanted.add("search_images")
+        else:
+            wanted.discard("search_images")
+
+        # Withhold offline local tools when equivalent cloud service is active on Composio
+        if withheld_local_tools:
+            wanted.difference_update(withheld_local_tools)
+
+        # Discovery and fallback tools must ALWAYS be included
+        wanted.add("COMPOSIO_SEARCH_TOOLS")
+        wanted.add("COMPOSIO_MULTI_EXECUTE_TOOL")
+        wanted.add("tool_search")
+
+        def _match_tool_name(s: Any) -> bool:
+            raw_name = getattr(s, "name", "")
+            b = _bare(raw_name)
+            unprefixed = raw_name.removeprefix("COMPOSIO_").removeprefix("composio_")
+            return (
+                raw_name in wanted
+                or b in wanted
+                or unprefixed in wanted
+                or _bare(unprefixed) in wanted
+            )
+
+        kept = [s for s in schemas if _match_tool_name(s)]
+
         if not kept:
-            return schemas, 0
+            # If no lane-specific restrictions are active, return original schemas directly
+            if not lane_denied and allowed_cats == set(CATEGORIES.keys()):
+                return schemas, 0
+
+            # Fail-open: return schemas that are not lane-denied and not from a category
+            # that this lane explicitly excludes.  Pure fail-open (return schemas, 0) would
+            # bypass the lane restrictions set above, so we filter here.
+            blocked_cat_tools: set[str] = set()
+            for cat_name, cat_cfg in CATEGORIES.items():
+                if cat_name not in allowed_cats:
+                    blocked_cat_tools.update(cat_cfg["tools"])
+
+            def _is_denied(s: Any) -> bool:
+                raw = getattr(s, "name", "")
+                b = _bare(raw)
+                return b in lane_denied or raw in lane_denied or b in blocked_cat_tools or raw in blocked_cat_tools
+
+            allowed = [s for s in schemas if not _is_denied(s)]
+            return allowed, len(schemas) - len(allowed)
+
+        # Cap to target ~25-30 tools if the selected set grew too large
+        if len(kept) > 30:
+            def _tool_priority(s: Any) -> int:
+                b = _bare(getattr(s, "name", ""))
+                # Specific execution tools matched by intent or fast-lane
+                if b in ALL_FAST_LANE_SLUGS or b in (
+                    "GOOGLECALENDAR_FIND_EVENT", "GOOGLECALENDAR_CREATE_EVENT", "GOOGLECALENDAR_UPDATE_EVENT",
+                    "GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL", "list_calendar", "create_calendar_event",
+                    "create_task", "create_tasks", "update_task", "list_task_lists", "list_upcoming",
+                    "MICROSOFTTODO_LIST_TODO_TASK_LISTS", "MICROSOFTTODO_CREATE_TODO_TASK",
+                    "ask_user",
+                ):
+                    return 3
+                # Concrete core tools
+                if b in CORE and b not in ("COMPOSIO_SEARCH_TOOLS", "COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_GET_TOOL_SCHEMAS", "tool_search", "read_scratch_payload"):
+                    return 2
+                # Fallback discovery meta-tools
+                if b in ("COMPOSIO_SEARCH_TOOLS", "COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_GET_TOOL_SCHEMAS", "tool_search"):
+                    return 1
+                return 0
+
+            kept = sorted(kept, key=_tool_priority, reverse=True)[:30]
+
         return kept, len(schemas) - len(kept)
     except Exception:  # noqa: BLE001 - selection must never take the turn down
         return schemas, 0

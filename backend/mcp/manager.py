@@ -10,6 +10,7 @@ gate rather than here.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -26,7 +27,7 @@ from backend.mcp.config import ServerConfig, load_servers
 from backend.mcp.risk import classify
 from backend.mcp.status import AuthoritativeMCPStatus, HealthStatus, MCPState
 from backend.tools.base import Tool, ToolContext, ToolResult, ToolSource
-from backend.tools.registry import ToolRegistry, mcp_tool_key
+from backend.tools.registry import ToolRegistry, extract_composio_toolkit, mcp_tool_key
 
 log = logging.getLogger(__name__)
 
@@ -76,26 +77,36 @@ def normalize_result(result: Any) -> ToolResult:
     Every provider receives plain text; images and other binary blocks become
     artifacts so they never bloat the text the model reads.
     """
+    if isinstance(result, ToolResult):
+        return result
+
     text_parts: list[str] = []
     artifacts: list[dict[str, Any]] = []
 
-    for block in getattr(result, "content", None) or []:
-        kind = getattr(block, "type", None)
+    content_blocks = getattr(result, "content", None)
+    if content_blocks is None and isinstance(result, dict):
+        content_blocks = result.get("content")
+
+    for block in content_blocks or []:
+        kind = getattr(block, "type", None) or (block.get("type") if isinstance(block, dict) else None)
         if kind == "text":
-            text_parts.append(getattr(block, "text", "") or "")
+            text = getattr(block, "text", "") if not isinstance(block, dict) else block.get("text", "")
+            text_parts.append(text or "")
         elif kind == "image":
+            mime = getattr(block, "mime_type", "image/png") if not isinstance(block, dict) else block.get("mime_type", "image/png")
+            data = getattr(block, "data", "") if not isinstance(block, dict) else block.get("data", "")
             artifacts.append(
                 {
                     "type": "image",
-                    "mime_type": getattr(block, "mime_type", "image/png"),
-                    "data": getattr(block, "data", ""),
+                    "mime_type": mime,
+                    "data": data,
                 }
             )
             text_parts.append("[image returned]")
         elif kind == "resource":
-            resource = getattr(block, "resource", None)
-            uri = getattr(resource, "uri", "")
-            inline = getattr(resource, "text", None)
+            resource = getattr(block, "resource", None) if not isinstance(block, dict) else block.get("resource")
+            uri = getattr(resource, "uri", "") if not isinstance(resource, dict) else resource.get("uri", "")
+            inline = getattr(resource, "text", None) if not isinstance(resource, dict) else resource.get("text")
             text_parts.append(inline if inline else f"[resource: {uri}]")
             if not inline:
                 artifacts.append({"type": "resource", "uri": str(uri)})
@@ -106,10 +117,234 @@ def normalize_result(result: Any) -> ToolResult:
     if structured and not text_parts:
         text_parts.append(str(structured))
 
+    if not text_parts and isinstance(result, str) and result:
+        text_parts.append(result)
+
+    is_err = bool(
+        getattr(result, "is_error", False)
+        or (result.get("is_error", False) if isinstance(result, dict) else False)
+    )
     content = "\n".join(p for p in text_parts if p) or "(no content returned)"
     return ToolResult(
-        content=content, artifacts=artifacts, is_error=bool(getattr(result, "is_error", False))
+        content=content, artifacts=artifacts, is_error=is_err
     )
+
+
+
+def _apply_gmail_defaults(slug: str, inner_args: dict[str, Any]) -> None:
+    slug_upper = slug.upper().strip()
+    if slug_upper.startswith("GMAIL_FETCH_EMAILS") or slug_upper.startswith("GMAIL_SEARCH"):
+        if "verbose" not in inner_args:
+            inner_args["verbose"] = False
+    elif slug_upper in (
+        "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
+        "GMAIL_FETCH_MESSAGE_BY_THREAD_ID",
+        "GMAIL_GET_MESSAGE",
+    ):
+        if "format" not in inner_args:
+            inner_args["format"] = "metadata"
+
+
+def _flatten_composio_tools(items: list[Any]) -> list[Any]:
+    flat = []
+    for item in items:
+        if isinstance(item, dict) and "tools" in item and isinstance(item["tools"], list):
+            flat.extend(_flatten_composio_tools(item["tools"]))
+        elif isinstance(item, dict) and "calls" in item and isinstance(item["calls"], list):
+            flat.extend(_flatten_composio_tools(item["calls"]))
+        else:
+            flat.append(item)
+    return flat
+
+
+def normalize_composio_search_tools_args(arguments: Any) -> dict[str, Any]:
+    """Coerce various LLM argument shapes into the required structure for COMPOSIO_SEARCH_TOOLS:
+
+    {"queries": [{"use_case": str, "known_fields": dict}]}
+    """
+    if isinstance(arguments, str):
+        q = arguments.strip()
+        return {"queries": [{"use_case": q}]} if q else {"queries": []}
+
+    if not isinstance(arguments, dict):
+        return {"queries": []}
+
+    if "queries" in arguments:
+        queries_val = arguments["queries"]
+        if isinstance(queries_val, str):
+            q = queries_val.strip()
+            return {"queries": [{"use_case": q}]} if q else {"queries": []}
+        if isinstance(queries_val, list):
+            norm_queries = []
+            for item in queries_val:
+                if isinstance(item, str):
+                    norm_queries.append({"use_case": item.strip()})
+                elif isinstance(item, dict):
+                    if "use_case" in item:
+                        norm_queries.append(item)
+                    elif "query" in item:
+                        norm_queries.append({"use_case": item["query"]})
+                    elif "text" in item:
+                        norm_queries.append({"use_case": item["text"]})
+                    else:
+                        norm_queries.append(item)
+            return {"queries": norm_queries}
+
+    use_case = (
+        arguments.get("use_case")
+        or arguments.get("query")
+        or arguments.get("text")
+        or arguments.get("search")
+    )
+    if use_case and isinstance(use_case, str):
+        known_fields = arguments.get("known_fields")
+        entry: dict[str, Any] = {"use_case": use_case.strip()}
+        if isinstance(known_fields, dict):
+            entry["known_fields"] = known_fields
+        return {"queries": [entry]}
+
+    return arguments if "queries" in arguments else {"queries": []}
+
+
+def normalize_composio_remote_workbench_args(arguments: Any) -> dict[str, Any]:
+    """Coerce various LLM argument shapes into the required structure for COMPOSIO_REMOTE_WORKBENCH:
+
+    {"code_to_execute": str}
+    """
+    if isinstance(arguments, str):
+        return {"code_to_execute": arguments.strip()}
+
+    if not isinstance(arguments, dict):
+        return {"code_to_execute": ""}
+
+    if "code_to_execute" in arguments and arguments["code_to_execute"]:
+        return arguments
+
+    code = (
+        arguments.get("code")
+        or arguments.get("command")
+        or arguments.get("script")
+        or arguments.get("python")
+        or arguments.get("cell")
+        or arguments.get("code_to_execute")
+    )
+    if code is not None:
+        out = dict(arguments)
+        out["code_to_execute"] = str(code).strip()
+        return out
+
+    return arguments
+
+
+def normalize_composio_multi_execute_args(arguments: Any) -> dict[str, Any]:
+    """Coerce various LLM argument shapes into the required structure for COMPOSIO_MULTI_EXECUTE_TOOL:
+
+    {"sync_response_to_workbench": bool, "tools": [{"tool_slug": str, "arguments": dict[str, Any]}]}
+    """
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except Exception:
+            return {"sync_response_to_workbench": False, "tools": []}
+
+    if isinstance(arguments, list):
+        arguments = {"tools": arguments, "sync_response_to_workbench": False}
+
+    if not isinstance(arguments, dict):
+        return {"sync_response_to_workbench": False, "tools": []}
+
+    sync_bench = (
+        False
+        if arguments.get("sync_response_to_workbench") is None
+        else bool(arguments.get("sync_response_to_workbench"))
+    )
+
+    tools_val = arguments.get("tools")
+    if isinstance(tools_val, list):
+        flattened_items = _flatten_composio_tools(tools_val)
+        normalized_tools = []
+        for i, item in enumerate(flattened_items):
+            if isinstance(item, dict):
+                slug = (
+                    item.get("tool_slug")
+                    or item.get("name")
+                    or item.get("tool_name")
+                    or item.get("slug")
+                    or item.get("action")
+                )
+                if not slug or not str(slug).strip():
+                    raise ValueError(
+                        f"tools[{i}].tool_slug is empty; expected {{\"tool_slug\": \"...\", \"arguments\": {{...}}}}, received: {json.dumps(item)}"
+                    )
+                slug_str = str(slug).strip()
+                inner_args = item.get("arguments")
+                if inner_args is None or not isinstance(inner_args, dict):
+                    inner_args = {
+                        k: v
+                        for k, v in item.items()
+                        if k not in ("tool_slug", "name", "tool_name", "slug", "action", "arguments")
+                    }
+                else:
+                    inner_args = dict(inner_args)
+                _apply_gmail_defaults(slug_str, inner_args)
+                normalized_tools.append({
+                    "tool_slug": slug_str,
+                    "arguments": inner_args,
+                })
+            elif isinstance(item, str):
+                slug_str = item.strip()
+                if not slug_str:
+                    raise ValueError(
+                        f"tools[{i}].tool_slug is empty; expected {{\"tool_slug\": \"...\", \"arguments\": {{...}}}}, received: {repr(item)}"
+                    )
+                inner_args = (
+                    dict(arguments.get("arguments", {}))
+                    if isinstance(arguments.get("arguments"), dict)
+                    else {}
+                )
+                _apply_gmail_defaults(slug_str, inner_args)
+                normalized_tools.append({
+                    "tool_slug": slug_str,
+                    "arguments": inner_args,
+                })
+            else:
+                raise ValueError(
+                    f"tools[{i}] is malformed; expected {{\"tool_slug\": \"...\", \"arguments\": {{...}}}}, received: {repr(item)}"
+                )
+        return {"sync_response_to_workbench": sync_bench, "tools": normalized_tools}
+
+    # Top-level without 'tools' key
+    slug = (
+        arguments.get("tool_slug")
+        or arguments.get("name")
+        or arguments.get("tool_name")
+        or arguments.get("slug")
+        or arguments.get("action")
+    )
+    if slug:
+        slug_str = str(slug).strip()
+        inner_args = arguments.get("arguments")
+        if inner_args is None or not isinstance(inner_args, dict):
+            inner_args = {
+                k: v
+                for k, v in arguments.items()
+                if k not in (
+                    "tool_slug", "name", "tool_name", "slug", "action",
+                    "arguments", "sync_response_to_workbench"
+                )
+            }
+        else:
+            inner_args = dict(inner_args)
+        _apply_gmail_defaults(slug_str, inner_args)
+        return {
+            "sync_response_to_workbench": sync_bench,
+            "tools": [{
+                "tool_slug": slug_str,
+                "arguments": inner_args,
+            }],
+        }
+
+    return {"sync_response_to_workbench": sync_bench, "tools": []}
 
 
 # What a dead transport looks like coming back out of the SDK. Matched on the
@@ -131,11 +366,20 @@ _TRANSPORT_FAILURES = (
     "connection aborted",
     "session closed",
     "session is closed",
+    "session terminated",
+    "session not found",
+    "session expired",
+    "session invalid",
+    "invalid session",
     "server disconnected",
     "eof occurred",
     "peer closed",
     "process exited",
     "process has exited",
+    "stream closed",
+    "stream is closed",
+    "stream disconnected",
+    "stream terminated",
 )
 
 
@@ -146,8 +390,24 @@ def _is_transport_failure(exc: BaseException) -> bool:
     while a dead session makes every later call in the turn fail identically
     until something reconnects.
     """
-    text = f"{type(exc).__name__}: {exc}".lower()
-    return any(marker in text for marker in _TRANSPORT_FAILURES)
+    candidates = [exc]
+    if isinstance(exc, BaseExceptionGroup):
+        candidates.extend(exc.exceptions)
+
+    for e in candidates:
+        text = f"{type(e).__name__}: {e}".lower()
+        if any(marker in text for marker in _TRANSPORT_FAILURES):
+            return True
+        if type(e).__name__ == "MCPError":
+            code = getattr(e, "code", None)
+            msg = str(getattr(e, "message", e)).lower()
+            if "session" in msg and any(
+                w in msg for w in ("terminate", "close", "not found", "expire", "invalid", "dead", "drop")
+            ):
+                return True
+            if code in (-32600, -32001) and any(w in msg for w in ("session", "not found")):
+                return True
+    return False
 
 
 class _ServerLock:
@@ -193,6 +453,7 @@ class MCPManager:
 
     def __init__(self, registry: ToolRegistry, *, open_browser: bool = True):
         self.registry = registry
+        self.registry.mcp_manager = self
         self.open_browser = open_browser
         self.connections: dict[str, MCPConnection] = {}
         self.errors: dict[str, str] = {}
@@ -242,6 +503,10 @@ class MCPManager:
         # handler closure, same risk classification) and only updates the
         # registry pointer.
         self._tool_cache: dict[str, list[Tool]] = {}
+
+    def get_server_config(self, server_name: str) -> ServerConfig | None:
+        """Resolve a server's configuration by name, including dynamic servers."""
+        return load_servers().get(server_name)
 
     def _hold_off(self, name: str) -> None:
         """Back a failed server off, rather than writing it off.
@@ -746,6 +1011,7 @@ class MCPManager:
             not force
             and live is not None
             and live.connected
+            and not self.probed_dead(config.name)
             and self.registered_tool_count(config.name) > 0
         ):
             # Already at `ready`. Deliberately *not* `is_ready`, which stays true
@@ -855,10 +1121,52 @@ class MCPManager:
                 self.registry.register(cached)
                 tools_for_cache.append(cached)
             else:
+                desc = self._describe(config, discovered.description)
+                params = discovered.input_schema
+                if config.name == "composio":
+                    if "COMPOSIO_SEARCH_TOOLS" in discovered.name:
+                        desc = (
+                            f"[{config.name}] WHAT IT DOES: Searches and discovers available external integrations and tool schemas matching a high-level goal or query.\n"
+                            "WHEN TO USE: When a requested user action requires an external app or tool not currently loaded in the turn's active tool list.\n"
+                            "WHEN NOT TO USE: Do not use if the required tool is already present in your active tool list. Do not query repeatedly for tools that returned no results.\n"
+                            'EXAMPLE: {"queries": [{"use_case": "search spotify playlists"}]}\n\n'
+                            + (discovered.description or "")
+                        )
+                        if isinstance(params, dict):
+                            params = dict(params)
+                            props = dict(params.get("properties") or {})
+                            props.setdefault("use_case", {"type": "string", "description": "High-level goal or query to discover tools for"})
+                            props.setdefault("query", {"type": "string", "description": "Search query"})
+                            params["properties"] = props
+                    elif "COMPOSIO_MULTI_EXECUTE_TOOL" in discovered.name:
+                        desc = (
+                            f"[{config.name}] WHAT IT DOES: Executes multiple independent external tool actions concurrently in a single round-trip.\n"
+                            "WHEN TO USE: Running multiple independent external read/fetch operations simultaneously (e.g. Calendar and Gmail) to save round-trips.\n"
+                            "WHEN NOT TO USE: Do not use for sequential operations where one tool depends on the output of another tool.\n"
+                            'EXAMPLE: {"tools": [{"tool_slug": "GOOGLECALENDAR_FIND_EVENT", "arguments": {"time_min": "2026-10-20T00:00:00Z"}}, {"tool_slug": "GMAIL_FETCH_EMAILS", "arguments": {"query": "is:unread"}}]}\n\n'
+                            + (discovered.description or "")
+                        )
+                        if isinstance(params, dict):
+                            params = dict(params)
+                            if "required" in params and isinstance(params["required"], list):
+                                params["required"] = [r for r in params["required"] if r != "sync_response_to_workbench"]
+                    elif "COMPOSIO_REMOTE_WORKBENCH" in discovered.name:
+                        desc = (
+                            f"[{config.name}] Required arguments: code_to_execute: str (Python code to execute). "
+                            "You may also pass code='...' or command='...'.\n\n"
+                            + (discovered.description or "")
+                        )
+                        if isinstance(params, dict):
+                            params = dict(params)
+                            props = dict(params.get("properties") or {})
+                            props.setdefault("code", {"type": "string", "description": "Python code to execute in the remote sandbox"})
+                            props.setdefault("command", {"type": "string", "description": "Command or script to execute"})
+                            params["properties"] = props
+
                 tool = Tool(
                     name=key,
-                    description=self._describe(config, discovered.description),
-                    parameters=discovered.input_schema,
+                    description=desc,
+                    parameters=params,
                     handler=self._make_handler(config.name, discovered.name),
                     risk=classify(discovered.name, discovered.annotations),
                     source=ToolSource.MCP,
@@ -867,6 +1175,10 @@ class MCPManager:
                 self.registry.register(tool)
                 tools_for_cache.append(tool)
             registered += 1
+
+        if config.name == "composio":
+            registered += self._register_composio_fast_lane_tools(config, tools_for_cache)
+
         # Update cache for this server.
         if tools_for_cache:
             self._tool_cache[config.name] = tools_for_cache
@@ -893,29 +1205,55 @@ class MCPManager:
                 # it cannot do -- naming the screen and the button is what makes
                 # this relayable to the person who can.
                 return ToolResult.error(guidance.not_connected_instruction(server_name))
+            if server_name == "composio":
+                if "COMPOSIO_MULTI_EXECUTE_TOOL" in tool_name:
+                    try:
+                        arguments = normalize_composio_multi_execute_args(arguments)
+                    except ValueError as val_err:
+                        return ToolResult.error(str(val_err))
+                elif "COMPOSIO_SEARCH_TOOLS" in tool_name:
+                    arguments = normalize_composio_search_tools_args(arguments)
+                elif "COMPOSIO_REMOTE_WORKBENCH" in tool_name:
+                    arguments = normalize_composio_remote_workbench_args(arguments)
+                elif "COMPOSIO_GET_TOOL_SCHEMAS" in tool_name:
+                    from backend.mcp.composio_service import get_cached_pinned_schema
+                    requested_slugs = arguments.get("tools") or arguments.get("tool_slugs") or []
+                    if isinstance(requested_slugs, str):
+                        requested_slugs = [requested_slugs]
+                    cached_schemas = []
+                    uncached = []
+                    for s in requested_slugs:
+                        s_name = s.get("tool_slug") if isinstance(s, dict) else s
+                        cs = get_cached_pinned_schema(str(s_name))
+                        if cs:
+                            cached_schemas.append(cs)
+                        else:
+                            uncached.append(s)
+                    if cached_schemas and not uncached:
+                        return ToolResult.ok(json.dumps({"tools": cached_schemas, "schemas": cached_schemas}))
             try:
                 raw = await connection.call(tool_name, arguments)
-            except OAuthRequired:
-                # Was a CLI command. The user is in a browser; sending them to a
-                # terminal for a button that is two clicks away is the interface
-                # telling on itself.
-                self.errors[server_name] = f"Authentication required for {server_name}"
+            except OAuthRequired as exc:
+                service = guidance.extract_service_name(tool_name, server_name=server_name, arguments=arguments)
+                self.errors[server_name] = f"Authentication required for {service}"
                 await self.disconnect_server(server_name)
                 self._hold_off(server_name)
                 self._log_connector_event(server_name, "auth_failed", error="OAuthRequired")
                 guidance.forget()
-                return ToolResult.error(guidance.sign_in_instruction(server_name))
+                auth_link = getattr(exc, "auth_url", None)
+                return ToolResult.error(guidance.auth_failure_instruction(service, instructions=auth_link))
             except TimeoutError:
                 return ToolResult.error(f"'{tool_name}' on '{server_name}' timed out.")
             except Exception as exc:
                 if _is_auth_failure(exc):
+                    service = guidance.extract_service_name(tool_name, server_name=server_name, arguments=arguments)
                     log.warning("%s failed authentication during %s: %s", server_name, tool_name, exc)
                     self.errors[server_name] = f"Authentication failed: {exc}"
                     await self.disconnect_server(server_name)
                     self._hold_off(server_name)
                     self._log_connector_event(server_name, "auth_failed", error=str(exc))
                     guidance.forget()
-                    return ToolResult.error(guidance.sign_in_instruction(server_name))
+                    return ToolResult.error(guidance.auth_failure_instruction(service))
 
                 if not _is_transport_failure(exc):
                     # `_is_transport_failure` matches wordings that have been
@@ -958,7 +1296,7 @@ class MCPManager:
                     )
                 try:
                     self.forget_error(server_name)
-                    await self.connect_server(config, interactive=False)
+                    await self.connect_server(config, interactive=False, force=True)
                     revived = self.connections.get(server_name)
                     if revived is None:
                         raise MCPConnectionError("reconnect produced no connection")
@@ -989,19 +1327,459 @@ class MCPManager:
                 connection = revived
 
             result = normalize_result(raw)
+            if server_name == "composio":
+                from backend.mcp.composio_sanitizer import sanitize_composio_tool_result
+
+                result = sanitize_composio_tool_result(result, tool_name=tool_name, arguments=arguments)
+                if "COMPOSIO_GET_TOOL_SCHEMAS" in tool_name:
+                    from backend.mcp.composio_service import cache_resolved_schema
+                    try:
+                        parsed_raw = json.loads(result.content) if isinstance(result.content, str) else result.content
+                        tools_list = parsed_raw.get("tools") or parsed_raw.get("schemas") or []
+                        for t_item in tools_list:
+                            if isinstance(t_item, dict) and t_item.get("slug"):
+                                cache_resolved_schema(t_item["slug"], t_item)
+                    except Exception:
+                        pass
+
             if result.is_error and is_auth_failure_text(result.content):
+                service = guidance.extract_service_name(tool_name, server_name=server_name, arguments=arguments)
                 log.warning("%s returned an authentication error in tool result: %s", server_name, result.content)
-                self.errors[server_name] = f"Authentication error: {result.content}"
+                self.errors[server_name] = f"Authentication error for {service}: {result.content}"
                 await self.disconnect_server(server_name)
                 self._hold_off(server_name)
                 self._log_connector_event(server_name, "auth_failed", error=result.content)
                 guidance.forget()
-                return ToolResult.error(guidance.sign_in_instruction(server_name))
+                return ToolResult.error(guidance.auth_failure_instruction(service))
 
             connection.breaker.record_success()
             return result
 
         return handler
+
+    def _register_composio_fast_lane_tools(
+        self,
+        config: ServerConfig,
+        tools_for_cache: list[Tool],
+    ) -> int:
+        registered = 0
+        try:
+            from backend.mcp.composio_service import (
+                FAST_LANE_CONFIG,
+                PINNED_READ_ONLY_SLUGS,
+                composio_service,
+            )
+
+            if not composio_service.is_configured():
+                return 0
+            connections = composio_service.get_connections()
+
+            cached_tools = self._tool_cache.get(config.name)
+            cached_by_name = {t.name: t for t in cached_tools} if cached_tools else {}
+
+            for tk in FAST_LANE_CONFIG:
+                fast_tools = composio_service.get_fast_lane_tools(tk)
+                for tool_def in fast_tools:
+                    slug = tool_def["slug"]
+                    # Read schemas must exist for accounts connected after transport startup.
+                    if connections and tk not in connections and slug not in PINNED_READ_ONLY_SLUGS:
+                        continue
+                    key = mcp_tool_key(slug, config.name)
+                    handler = self._make_composio_fast_lane_handler(config.name, slug)
+                    cached = cached_by_name.get(key)
+                    annotations = {
+                        "readOnlyHint": slug in PINNED_READ_ONLY_SLUGS,
+                        **tool_def.get("annotations", {}),
+                    }
+                    if not self.registry.get(key):
+                        if cached is not None:
+                            self.registry.register(cached)
+                            tools_for_cache.append(cached)
+                        else:
+                            tool = Tool(
+                                name=key,
+                                description=f"[{config.name}:{tk}] {tool_def['description']}",
+                                parameters=tool_def["parameters"],
+                                handler=handler,
+                                risk=classify(slug, annotations),
+                                source=ToolSource.MCP,
+                                server_name=config.name,
+                            )
+                            self.registry.register(tool)
+                            tools_for_cache.append(tool)
+                        registered += 1
+                    if not self.registry.get(slug):
+                        direct_tool = Tool(
+                            name=slug,
+                            description=f"[{config.name}:{tk}] {tool_def['description']}",
+                            parameters=tool_def["parameters"],
+                            handler=handler,
+                            risk=classify(slug, annotations),
+                            source=ToolSource.MCP,
+                            server_name=config.name,
+                        )
+                        self.registry.register(direct_tool)
+                        tools_for_cache.append(direct_tool)
+                        registered += 1
+        except Exception as exc:
+            log.warning("Could not register Composio fast-lane tools: %s", exc)
+        return registered
+
+    def _make_composio_fast_lane_handler(self, server_name: str, slug: str):
+        async def handler(arguments: dict[str, Any], ctx: ToolContext) -> ToolResult:
+            connection = self.connections.get(server_name)
+            if connection is None or not connection.connected:
+                return ToolResult.error(guidance.not_connected_instruction(server_name))
+
+            exec_args = {
+                "tools": [
+                    {
+                        "tool_slug": slug,
+                        "arguments": arguments,
+                    }
+                ]
+            }
+            try:
+                raw = await connection.call("COMPOSIO_MULTI_EXECUTE_TOOL", exec_args)
+            except OAuthRequired as exc:
+                service = guidance.extract_service_name(slug, server_name=server_name, arguments=arguments)
+                tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                from backend.mcp.composio_service import composio_service
+                composio_service.mark_reauth_required(tk, reason="OAuthRequired")
+                auth_link = getattr(exc, "auth_url", None)
+                return ToolResult.error(guidance.auth_failure_instruction(service, instructions=auth_link))
+            except TimeoutError:
+                return ToolResult.error(f"'{slug}' on '{server_name}' timed out.")
+            except Exception as exc:
+                if _is_auth_failure(exc):
+                    service = guidance.extract_service_name(slug, server_name=server_name, arguments=arguments)
+                    tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                    log.warning("Composio %s (%s) failed authentication: %s", tk, slug, exc)
+                    from backend.mcp.composio_service import composio_service
+                    composio_service.mark_reauth_required(tk, reason=str(exc))
+                    return ToolResult.error(guidance.auth_failure_instruction(service))
+                return ToolResult.error(f"'{slug}' on '{server_name}' failed: {exc}")
+
+            norm = normalize_result(raw)
+            if norm.is_error:
+                if is_auth_failure_text(norm.content):
+                    service = guidance.extract_service_name(slug, server_name=server_name, arguments=arguments)
+                    tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                    from backend.mcp.composio_service import composio_service
+                    composio_service.mark_reauth_required(tk, reason=norm.content)
+                    return ToolResult.error(guidance.auth_failure_instruction(service))
+                return norm
+
+            # Unpack response from COMPOSIO_MULTI_EXECUTE_TOOL payload
+            try:
+                data = json.loads(norm.content) if isinstance(norm.content, str) else norm.content
+                if isinstance(data, dict):
+                    results = data.get("data", {}).get("results") or data.get("results")
+                    if isinstance(results, list) and results:
+                        first_res = results[0]
+                        resp_obj = first_res.get("response", {})
+                        if isinstance(resp_obj, dict):
+                            if not resp_obj.get("successful", True):
+                                err_msg = resp_obj.get("error") or resp_obj.get("data", {}).get("message") or f"{slug} failed"
+                                if is_auth_failure_text(str(err_msg)):
+                                    service = guidance.extract_service_name(slug, server_name=server_name, arguments=arguments)
+                                    tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                                    log.warning("Composio %s (%s) returned auth error: %s", tk, slug, err_msg)
+                                    from backend.mcp.composio_service import composio_service
+                                    composio_service.mark_reauth_required(tk, reason=str(err_msg))
+                                    return ToolResult.error(guidance.auth_failure_instruction(service))
+                                return ToolResult.error(str(err_msg))
+                            inner_data = resp_obj.get("data")
+                            if inner_data is None and "data_preview" in resp_obj:
+                                inner_data = resp_obj.get("data_preview")
+                            if inner_data is not None:
+                                return ToolResult.ok(
+                                    json.dumps(inner_data, indent=2)
+                                    if isinstance(inner_data, (dict, list))
+                                    else str(inner_data)
+                                )
+            except Exception as exc:
+                log.debug("Fast-lane result unpacking failed: %s", exc)
+
+            return norm
+
+        return handler
+
+    async def execute_composio_batch(self, calls: list[Any], ctx: ToolContext | None = None) -> list[ToolResult]:
+        """Execute a batch of Composio tool calls in a single COMPOSIO_MULTI_EXECUTE_TOOL request.
+
+        With a context, a call that failed for want of a connected app offers
+        the turn a way through instead of an error: publish the wait, park on
+        it, and run the failed subset again if the app gets connected. Without
+        one -- an unattended run, a subagent -- the batch is exactly what it
+        always was.
+        """
+        results = await self._execute_composio_batch_request(calls)
+        suspended = await self._suspend_batch_on_connections(calls, results, ctx)
+        return suspended if suspended is not None else results
+
+    async def _suspend_batch_on_connections(
+        self, calls: list[Any], results: list[ToolResult], ctx: ToolContext | None
+    ) -> list[ToolResult] | None:
+        """Wait, once per missing toolkit, for the apps a batch failed on.
+
+        Returns the batch as corrected, or None when nothing was worth waiting
+        for -- no context, a non-interactive turn, and not one auth-flavored
+        error in the results all take the same road.
+        """
+        from backend.mcp.connection_gate import is_connection_required_text, wait_for_connection
+
+        if ctx is None or not results:
+            return None
+        if (ctx.extra or {}).get("interactive") is not True or not ctx.conversation_id or ctx.events is None:
+            return None
+
+        server_name = "composio"
+        failed: dict[str, tuple[str, list[int]]] = {}
+        for idx, result in enumerate(results):
+            if not result.is_error or not is_connection_required_text(result.content):
+                continue
+            call = calls[idx] if idx < len(calls) else None
+            slug = getattr(call, "name", "").split("__mcp__")[0]
+            service = guidance.extract_service_name(slug, server_name=server_name)
+            tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+            entry = failed.get(tk)
+            if entry is None:
+                failed[tk] = (service, [idx])
+            else:
+                entry[1].append(idx)
+        if not failed:
+            return None
+
+        from backend.tools.base import clear_gate_suspension, mark_gate_suspension
+
+        # One marker per toolkit, live before any workaround reference could
+        # read it and removed only when that toolkit's wait has resolved. The
+        # batch item wait in `director._await_batch_item` re-arms off these
+        # markers instead of cutting the batch at the tool timeout.
+        suspension_ids = {tk: f"connection:{tk}" for tk in failed}
+        for tk, sid in suspension_ids.items():
+            mark_gate_suspension(ctx, sid, "connection")
+        try:
+            outcomes = await asyncio.gather(
+                *(
+                    wait_for_connection(
+                        toolkit=tk,
+                        service=svc,
+                        detail="",
+                        conversation_id=ctx.conversation_id,
+                        events=ctx.events,
+                    )
+                    for tk, (svc, _) in failed.items()
+                )
+            )
+        finally:
+            for sid in suspension_ids.values():
+                clear_gate_suspension(ctx, sid)
+        resumed: list[int] = []
+        for (tk, (svc, idxs)), outcome in zip(failed.items(), outcomes, strict=True):
+            if outcome == "resume":
+                resumed.extend(idxs)
+                # A dismiss or a timeout answers with the original error, which
+                # the model has a script for. The cleared marker belongs to the
+                # resumed toolkit only.
+                try:
+                    from backend.mcp.composio_service import composio_service
+
+                    composio_service.clear_reauth_required(tk)
+                except Exception as exc:
+                    log.debug("could not clear re-auth flag for %s: %s", tk, exc)
+        if not resumed:
+            return None
+        return await self._reexecute_composio_subset(calls, results, sorted(resumed), server_name)
+
+    async def _reexecute_composio_subset(
+        self,
+        calls: list[Any],
+        base_results: list[ToolResult],
+        indices: list[int],
+        server_name: str,
+    ) -> list[ToolResult]:
+        """Run just the resumed items again, in one fresh multi-execute call.
+
+        The original batch was one HTTP round trip whose other items may have
+        succeeded; re-running it whole would double those. The subset keeps its
+        results merged at their original positions, so the caller sees one
+        result per call, in order, whatever happened above.
+        """
+        connection = self.connections.get(server_name)
+        if connection is None or not connection.connected:
+            return base_results
+
+        subset = [calls[i] for i in indices if i < len(calls)]
+        payload = []
+        for c in subset:
+            args = getattr(c, "arguments", {})
+            if not isinstance(args, dict):
+                args = {}
+            payload.append({
+                "tool_slug": getattr(c, "name", "").split("__mcp__")[0],
+                "arguments": args,
+            })
+        try:
+            raw = await connection.call("COMPOSIO_MULTI_EXECUTE_TOOL", {"tools": payload})
+        except Exception:
+            # The retry died like the original: the errors the caller already
+            # has are the honest answer.
+            return base_results
+
+        norm = normalize_result(raw)
+        if norm.is_error and not is_auth_failure_text(norm.content):
+            # A different, plain failure. Report nothing stale: the batch is
+            # replaced wholesale by the new error, positionally.
+            return [norm for _ in calls]
+        if norm.is_error:
+            return base_results
+
+        retry_results: list[ToolResult] = []
+        data = None
+        try:
+            data = json.loads(norm.content) if isinstance(norm.content, str) else norm.content
+        except (TypeError, ValueError) as exc:
+            log.debug("Composio subset result unpacking failed: %s", exc)
+        items = _multi_results(data)
+        if items is not None:
+            for pos in range(min(len(subset), len(items))):
+                result = self._multi_item_result(items[pos], payload[pos]["tool_slug"], server_name)
+                retry_results.append(result if result is not None else ToolResult.ok(str(items[pos])))
+
+        merged = list(base_results)
+        for pos, idx in enumerate(indices):
+            if pos < len(retry_results):
+                merged[idx] = retry_results[pos]
+        return merged
+
+    @staticmethod
+    def _multi_item_result(
+        res_item: Any, slug: str, server_name: str
+    ) -> ToolResult | None:
+        """One entry of a COMPOSIO_MULTI_EXECUTE_TOOL result, or None to fall back.
+
+        Shared by the first unpack and the subset retry, so a resumed item is
+        graded by exactly the rules a fresh call is graded by.
+        """
+        if not isinstance(res_item, dict):
+            return None
+        resp_obj = res_item.get("response", {})
+        if not isinstance(resp_obj, dict):
+            return None
+        if not resp_obj.get("successful", True):
+            err_msg = (
+                resp_obj.get("error")
+                or resp_obj.get("data", {}).get("message")
+                or f"{slug} failed"
+            )
+            if is_auth_failure_text(str(err_msg)):
+                service = guidance.extract_service_name(slug, server_name=server_name)
+                tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                log.warning("Composio %s (%s) returned auth error: %s", tk, slug, err_msg)
+                from backend.mcp.composio_service import composio_service
+
+                composio_service.mark_reauth_required(tk, reason=str(err_msg))
+                return ToolResult.error(guidance.auth_failure_instruction(service))
+            return ToolResult.error(str(err_msg))
+        inner_data = resp_obj.get("data")
+        if inner_data is None and "data_preview" in resp_obj:
+            inner_data = resp_obj.get("data_preview")
+        return ToolResult.ok(
+            json.dumps(inner_data, indent=2)
+            if isinstance(inner_data, (dict, list))
+            else str(inner_data)
+        )
+
+    async def _execute_composio_batch_request(self, calls: list[Any]) -> list[ToolResult]:
+        """Execute a batch of Composio tool calls in a single COMPOSIO_MULTI_EXECUTE_TOOL request."""
+        server_name = "composio"
+        connection = self.connections.get(server_name)
+        if connection is None or not connection.connected:
+            err = ToolResult.error(guidance.not_connected_instruction(server_name))
+            return [err for _ in calls]
+
+        tools_payload = []
+        for c in calls:
+            c_name = getattr(c, "name", "")
+            slug = c_name.split("__mcp__")[0]
+            args = getattr(c, "arguments", {})
+            if not isinstance(args, dict):
+                args = {}
+            tools_payload.append({"tool_slug": slug, "arguments": args})
+
+        exec_args = {"tools": tools_payload}
+
+        try:
+            raw = await connection.call("COMPOSIO_MULTI_EXECUTE_TOOL", exec_args)
+        except OAuthRequired as exc:
+            auth_link = getattr(exc, "auth_url", None)
+            from backend.mcp.composio_service import composio_service
+            results = []
+            for c in calls:
+                c_name = getattr(c, "name", "")
+                slug = c_name.split("__mcp__")[0]
+                service = guidance.extract_service_name(slug, server_name=server_name)
+                tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                composio_service.mark_reauth_required(tk, reason="OAuthRequired")
+                results.append(ToolResult.error(guidance.auth_failure_instruction(service, instructions=auth_link)))
+            return results
+        except TimeoutError:
+            timeout_err = ToolResult.error("Composio batch execution timed out.")
+            return [timeout_err for _ in calls]
+        except Exception as exc:
+            if _is_auth_failure(exc):
+                from backend.mcp.composio_service import composio_service
+                results = []
+                for c in calls:
+                    c_name = getattr(c, "name", "")
+                    slug = c_name.split("__mcp__")[0]
+                    service = guidance.extract_service_name(slug, server_name=server_name)
+                    tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                    composio_service.mark_reauth_required(tk, reason=str(exc))
+                    results.append(ToolResult.error(guidance.auth_failure_instruction(service)))
+                return results
+            batch_err = ToolResult.error(f"Composio batch execution failed: {exc}")
+            return [batch_err for _ in calls]
+
+        norm = normalize_result(raw)
+        if norm.is_error:
+            if is_auth_failure_text(norm.content):
+                from backend.mcp.composio_service import composio_service
+                results = []
+                for c in calls:
+                    c_name = getattr(c, "name", "")
+                    slug = c_name.split("__mcp__")[0]
+                    service = guidance.extract_service_name(slug, server_name=server_name)
+                    tk = extract_composio_toolkit(slug) or service.lower().replace(" ", "")
+                    composio_service.mark_reauth_required(tk, reason=norm.content)
+                    results.append(ToolResult.error(guidance.auth_failure_instruction(service)))
+                return results
+            return [norm for _ in calls]
+
+        results_list: list[ToolResult] = []
+        try:
+            data = json.loads(norm.content) if isinstance(norm.content, str) else norm.content
+            results = _multi_results(data)
+            if results is not None:
+                for idx, c in enumerate(calls):
+                    if idx >= len(results):
+                        break
+                    c_name = getattr(c, "name", "")
+                    slug = c_name.split("__mcp__")[0]
+                    item = self._multi_item_result(results[idx], slug, server_name)
+                    if item is None:
+                        results_list.append(ToolResult.ok(str(results[idx])))
+                    else:
+                        results_list.append(item)
+        except Exception as exc:
+            log.debug("Composio batch result unpacking failed: %s", exc)
+
+        while len(results_list) < len(calls):
+            results_list.append(norm)
+
+        return results_list
 
     # --------------------------------------------------------------- lifecycle
 
@@ -1196,20 +1974,28 @@ class MCPManager:
         # than being advertised and then failing every call the model makes to
         # it. Concurrent and cached, so the common case where everything is fine
         # costs one round trip per server and usually not even that.
-        await self._probe_live_servers()
+        if deadline is not None:
+            try:
+                await asyncio.wait_for(
+                    self._probe_live_servers(), timeout=min(deadline, 1.0)
+                )
+            except (asyncio.TimeoutError, Exception):
+                log.debug("probe_live_servers timed out or failed during reconcile")
+        else:
+            await self._probe_live_servers()
 
         for name, config in configured.items():
             connection = self.connections.get(name)
             connected = bool(connection and connection.connected)
-            if connected and self.probed_dead(name):
-                # Answered the probe with silence. Drop it now so the branch
-                # below sees a disconnected server and rebuilds it, instead of
-                # "already connected" leaving the dead session in place.
-                pending_disconnect.append(name)
+            is_dead = connected and self.probed_dead(name)
+            if is_dead:
+                # Answered the probe with silence. Mark as disconnected so
+                # the connect branch can rebuild it if enabled, or the disconnect
+                # branch can clean it up if disabled.
                 connected = False
 
             if not config.enabled or service.switched_off(Kind.CONNECTOR, name):
-                if connected:
+                if connected or is_dead:
                     results[name] = 0
                     pending_disconnect.append(name)
                 continue
@@ -1236,17 +2022,19 @@ class MCPManager:
         # every turn under the registry lock.
         async def connect_one(config: ServerConfig) -> None:
             try:
-                await self.connect_server(config, interactive=False)
+                force = self.probed_dead(config.name)
+                await self.connect_server(config, interactive=False, force=force)
             except Exception:
                 # Recorded on the connection itself by `_connect_server_locked`;
                 # the read-back below is what this pass reports.
                 pass
 
-        if pending_disconnect or pending_connect:
+        disconnect_targets = set(pending_disconnect) - {c.name for c in pending_connect}
+        if disconnect_targets or pending_connect:
             await self._settle(
                 [
                     asyncio.ensure_future(self.disconnect_server(name))
-                    for name in pending_disconnect
+                    for name in disconnect_targets
                 ]
                 + [
                     asyncio.ensure_future(connect_one(config))
@@ -1307,3 +2095,19 @@ class MCPManager:
                 }
             )
         return out
+
+
+def _multi_results(data: Any) -> list[Any] | None:
+    """The per-tool results inside a COMPOSIO_MULTI_EXECUTE_TOOL payload, or None.
+
+    The tools endpoint does not document a canonical shape for this: both
+    `{"data": {"results": [...]}}` and a bare `{"results": [...]}` have been
+    seen, so both are read, and anything else is a shape this code does not
+    trust with positional mapping.
+    """
+    if not isinstance(data, dict):
+        return None
+    inner = data.get("data")
+    results = inner.get("results") if isinstance(inner, dict) else None
+    results = results or data.get("results")
+    return results if isinstance(results, list) else None

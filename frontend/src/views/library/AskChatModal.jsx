@@ -1,5 +1,7 @@
+import { Button as HouseButton, Input as HouseInput } from '../../components/ui/bento/index.jsx'
 import { useEffect, useRef, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
+import Skeleton from '../../components/Skeleton.jsx'
 import { api } from '../../api.js'
 import { useModalDismiss, onOverlayMouseDown } from '../../hooks/useModalDismiss.js'
 
@@ -58,33 +60,33 @@ export default function AskChatModal({ open, onClose, onSelectResource }) {
             </span>
             <span>Query Library</span>
           </div>
-          <button
+          <HouseButton
             type="button"
             className="icon-btn modal-close"
             onClick={onClose}
             aria-label="Close modal"
           >
             <Icon name="x" size={14} />
-          </button>
+          </HouseButton>
         </div>
 
         <form className="lib-ask-form" onSubmit={handleAsk}>
           <div className="lib-ask-input-wrap">
             <Icon name="search" size={16} className="lib-ask-search-icon" />
-            <input
+            <HouseInput
               ref={inputRef}
               className="lib-ask-input"
               placeholder="Ask anything about your saved knowledge, articles, or videos..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-            <button
+            <HouseButton
               type="submit"
               className="btn btn--small btn--primary lib-ask-submit-btn"
               disabled={loading || !query.trim()}
             >
               {loading ? 'Searching...' : 'Ask'}
-            </button>
+            </HouseButton>
           </div>
         </form>
 
@@ -99,7 +101,7 @@ export default function AskChatModal({ open, onClose, onSelectResource }) {
                   'What movies or series did I bookmark recently?',
                   'Find my notes on system design and architecture',
                 ].map((prompt) => (
-                  <button
+                  <HouseButton
                     key={prompt}
                     type="button"
                     className="lib-ask-prompt-pill"
@@ -113,14 +115,28 @@ export default function AskChatModal({ open, onClose, onSelectResource }) {
                   >
                     <Icon name="search" size={12} />
                     <span>{prompt}</span>
-                  </button>
+                  </HouseButton>
                 ))}
               </div>
             </div>
           ) : loading ? (
-            <div className="lib-ask-loading">
-              <span className="lib-card-spinner" />
-              <span>Searching semantic knowledge index...</span>
+            <div className="lib-ask-cards" aria-hidden="true" style={{ padding: '8px 0' }}>
+              {Array.from({ length: 3 }, (_, i) => (
+                <div key={i} className="lib-ask-card" style={{ pointerEvents: 'none' }}>
+                  <div className="lib-ask-card-top">
+                    <Skeleton w={45} h={16} r={99} />
+                    <Skeleton w={`${50 + (i * 15)}%`} h={14} r={4} />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '6px 0' }}>
+                    <Skeleton w="95%" h={11} r={3} />
+                    <Skeleton w="70%" h={11} r={3} />
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <Skeleton w={50} h={16} r={99} />
+                    <Skeleton w={40} h={16} r={99} />
+                  </div>
+                </div>
+              ))}
             </div>
           ) : results.length === 0 ? (
             <div className="lib-ask-empty">

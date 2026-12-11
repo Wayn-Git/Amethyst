@@ -1,6 +1,8 @@
+import { Button as HouseButton } from '../../components/ui/bento/index.jsx'
 import { useState, useCallback, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import Icon from '../../components/Icon.jsx'
+import Skeleton from '../../components/Skeleton.jsx'
 import { api } from '../../api.js'
 
 function parseSender(from) {
@@ -99,7 +101,7 @@ export default function TodayMailsCard({ toast }) {
         </div>
 
         <div className="today-card-actions">
-          <button
+          <HouseButton
             type="button"
             className="btn btn--small btn--ghost"
             style={{ borderRadius: 9999, padding: '4px 10px', fontSize: 12 }}
@@ -107,7 +109,7 @@ export default function TodayMailsCard({ toast }) {
             title="Refresh inbox"
           >
             <Icon name="refresh" size={13} />
-          </button>
+          </HouseButton>
         </div>
       </div>
 
@@ -125,7 +127,7 @@ export default function TodayMailsCard({ toast }) {
               transition={{ duration: 0.18, ease: 'easeOut' }}
             >
               <div className="today-mail-reader-nav">
-                <button
+                <HouseButton
                   type="button"
                   className="today-mail-reader-back"
                   onClick={() => {
@@ -134,16 +136,16 @@ export default function TodayMailsCard({ toast }) {
                   }}
                 >
                   <Icon name="arrow-left" size={14} /> Back to Mails
-                </button>
+                </HouseButton>
 
-                <button
+                <HouseButton
                   type="button"
                   className="btn btn--small btn--ghost"
                   style={{ fontSize: 11, padding: '2px 8px', borderRadius: 6 }}
                   onClick={(e) => handleDismiss(e, selectedMail)}
                 >
                   <Icon name="trash" size={13} /> Dismiss
-                </button>
+                </HouseButton>
               </div>
 
               <div style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--hairline)' }}>
@@ -158,12 +160,30 @@ export default function TodayMailsCard({ toast }) {
 
               <div className="today-mail-reader-body">
                 {loadingThread ? (
-                  <p style={{ color: 'var(--text-faint)' }}>Loading mail content…</p>
+                  <div className="skel-stack" style={{ gap: 8 }} aria-hidden="true">
+                    <Skeleton w="95%" h={12} r={3} />
+                    <Skeleton w="88%" h={12} r={3} />
+                    <Skeleton w="70%" h={12} r={3} />
+                    <Skeleton w="45%" h={12} r={3} />
+                  </div>
                 ) : (
                   threadDetail?.messages?.[0]?.body || selectedMail.snippet || 'No message content available.'
                 )}
               </div>
             </motion.div>
+          ) : loading && activeMails.length === 0 ? (
+            /* Loading Skeleton State */
+            <div className="skel-stack" style={{ gap: 14, padding: '4px 0' }} aria-hidden="true">
+              {Array.from({ length: 3 }, (_, i) => (
+                <div key={i} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                  <Skeleton w={26} h={26} rounded />
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <Skeleton w={`${60 + (i * 12)}%`} h={13} r={4} />
+                    <Skeleton w="85%" h={10} r={3} />
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : activeMails.length === 0 ? (
             /* Empty State */
             <motion.div
@@ -177,7 +197,7 @@ export default function TodayMailsCard({ toast }) {
               </div>
               <div className="today-empty-title">No mails yet.</div>
               <div className="today-empty-desc">
-                {loading ? 'Checking inbox…' : 'Your recent inbox messages will appear here when connected.'}
+                Your recent inbox messages will appear here when connected.
               </div>
             </motion.div>
           ) : (
@@ -216,7 +236,7 @@ export default function TodayMailsCard({ toast }) {
                     </div>
 
                     {/* Dismiss Button */}
-                    <button
+                    <HouseButton
                       type="button"
                       className="today-mail-dismiss-btn"
                       title="Dismiss mail"
@@ -224,7 +244,7 @@ export default function TodayMailsCard({ toast }) {
                       onClick={(e) => handleDismiss(e, mail)}
                     >
                       <Icon name="x" size={14} />
-                    </button>
+                    </HouseButton>
                   </div>
                 )
               })}

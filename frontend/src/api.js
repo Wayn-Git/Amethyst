@@ -1,3 +1,6 @@
+import { storedIdentity, isNativeMobile } from './lib/credentials.js'
+import { safeStorage } from './lib/storage.js'
+import { getTransportManager } from './lib/sync/transportManager.js'
 /* Where the API is.
 
    Empty in development and in the single-process build, where the API is served
@@ -11,12 +14,50 @@ export const API_ORIGIN = (import.meta.env?.VITE_API_BASE || '').trim().replace(
 export function getApiOrigin() {
   if (API_ORIGIN) return API_ORIGIN
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('amethyst.sync.identity.v1') : null
-    if (raw) {
-      const id = JSON.parse(raw)
-      if (id?.hostUrl && typeof window !== 'undefined' && window.location.origin !== id.hostUrl) {
-        return id.hostUrl.replace(/\/+$/, '')
+    const tmHost = getTransportManager?.()?.getState?.()?.hostUrl
+    if (tmHost) {
+      const u = tmHost.replace(/\/+$/, '')
+      if (u && !u.includes('localhost') && !u.includes('127.0.0.1')) {
+        return u
       }
+    }
+    const pcHost = safeStorage.getItem('amethyst.pc_host')
+    if (pcHost) {
+      const u = pcHost.replace(/\/+$/, '')
+      if (u && !u.includes('localhost') && !u.includes('127.0.0.1')) {
+        return u
+      }
+    }
+    const raw = storedIdentity()
+    if (raw?.hostUrl) {
+      const u = raw.hostUrl.replace(/\/+$/, '')
+      if (!u.includes('localhost') && !u.includes('127.0.0.1')) {
+        return u
+      }
+      if (typeof window !== 'undefined' && window.location.origin !== u) {
+        return u
+      }
+    }
+    const rawId = safeStorage.getItem('amethyst.sync.identity.v1')
+    if (rawId) {
+      try {
+        const parsed = JSON.parse(rawId)
+        if (parsed?.hostUrl) {
+          const u = parsed.hostUrl.replace(/\/+$/, '')
+          if (!u.includes('localhost') && !u.includes('127.0.0.1')) return u
+        }
+      } catch {}
+    }
+    const rawBundle = safeStorage.getItem('amethyst.v2.bundle')
+    if (rawBundle) {
+      try {
+        const b = JSON.parse(rawBundle)
+        const host = b?.hosts?.[0] || b?.host
+        const port = b?.api_port || 8000
+        if (host && !host.includes('localhost') && !host.includes('127.0.0.1')) {
+          return host.startsWith('http') ? host : `http://${host}:${port}`
+        }
+      } catch {}
     }
   } catch {}
   return ''
@@ -29,9 +70,9 @@ export function getBase() {
 
 export function getAuthHeaders() {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('amethyst.sync.identity.v1') : null
+    const raw = storedIdentity()
     if (raw) {
-      const id = JSON.parse(raw)
+      const id = raw
       if (id?.token) {
         return {
           Authorization: `Bearer ${id.token}`,
@@ -41,6 +82,23 @@ export function getAuthHeaders() {
     }
   } catch {}
   return {}
+}
+
+export function getAuthToken() {
+  try {
+    const raw = storedIdentity()
+    return raw?.token || ''
+  } catch {
+    return ''
+  }
+}
+
+export function appendAuthToken(url) {
+  if (!url) return ''
+  const token = getAuthToken()
+  if (!token || url.includes('token=')) return url
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}token=${encodeURIComponent(token)}`
 }
 
 const BASE = `${API_ORIGIN}/api`
@@ -189,26 +247,55 @@ if (API_ORIGIN && typeof document !== 'undefined') {
  *  booting while React is still parsing. */
 export const backendReady = wakeBackend()
 
+let probing = false
+async function verifyOrWake() {
+  if (probing) return
+  probing = true
+  try {
+    const isAlive = await ping(2000)
+    if (!isAlive) {
+      const retryAlive = await ping(3000)
+      if (!retryAlive) {
+        if (state.phase === 'ready') publish({ verified: false })
+        wakeBackend()
+      }
+    }
+  } finally {
+    probing = false
+  }
+}
+
+async function reviewedRemoteAction(path, body) {
+  const draft = await j(path, json('POST', body))
+  const { confirm } = await import('./components/ui/confirmStore.js')
+  const approved = await confirm({
+    title: `Review ${draft.action}`,
+    description: JSON.stringify(draft.arguments),
+    confirmLabel: 'Approve action', required: true, danger: true,
+  })
+  const result = await j(`/remote/actions/${encodeURIComponent(draft.draft_id)}/decision`, json('POST', { approved }))
+  if (!result.ok) throw new Error(result.error || 'Action denied')
+  return result
+}
+
 async function j(url, opts) {
   let res
   const base = getBase()
   const auth = getAuthHeaders()
+  const cleanUrl = url.startsWith('/api/') ? url.slice(4) : (url.startsWith('/') ? url : `/${url}`)
   try {
-    res = await fetch(base + url, {
+    res = await fetch(base + cleanUrl, {
+      ...opts,
       headers: {
         'Content-Type': 'application/json',
-        ...auth,
         ...(opts?.headers || {}),
+        ...auth,
       },
-      ...opts,
     })
   } catch (err) {
-    // `fetch` rejects with a bare "Failed to fetch" for a container that has
-    // gone back to sleep, a CORS origin that was never allowed, and a laptop
-    // with no wifi alike. The interface showed that string verbatim, which
-    // named none of them. Say where it was trying to reach, and put the backend
-    // back into waking so the boot frame comes up rather than a dead page.
-    if (state.phase === 'ready') { publish({ verified: false }); wakeBackend() }
+    if (err.name === 'AbortError') throw err
+    // Only wake the backend if ping explicitly confirms it did not answer.
+    verifyOrWake()
     const where = getApiOrigin() || API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
     throw new Error(`Could not reach ${where} — ${err.message || 'the request failed'}`)
   }
@@ -238,22 +325,91 @@ async function j(url, opts) {
 const json = (method, body) => ({ method, body: body === undefined ? undefined : JSON.stringify(body) })
 
 export const api = {
+  get: (url) => j(url),
+  post: (url, body) => j(url, json('POST', body)),
+  patch: (url, body) => j(url, json('PATCH', body)),
+  delete: (url, body) => j(url, json('DELETE', body)),
+
   // Cheap by design: it exists to be the request that wakes a stopped
   // container, so it must not do any work of its own.
   ping: () => j('/ping'),
   health: () => j('/health'),
+  setupStatus: () => j('/setup/status'),
+  detectModels: () => j('/setup/detect-models'),
+  connectDetected: (body) => j('/setup/connect-detected', json('POST', body)),
+  startOpenRouterAuth: (redirectUri) => j('/auth/openrouter/start', json('POST', { redirect_uri: redirectUri })),
+  pollOpenRouterAuth: (state) => j(`/auth/openrouter/poll/${encodeURIComponent(state)}`),
+  startMicrosoftAuth: (redirectUri, clientId) => j('/auth/microsoft/start', json('POST', { redirect_uri: redirectUri, client_id: clientId })),
+  pollMicrosoftAuth: (state) => j(`/auth/microsoft/poll/${encodeURIComponent(state)}`),
+  startMicrosoftDeviceAuth: () => j('/auth/microsoft/device/start', json('POST', {})),
+  pollMicrosoftDeviceAuth: (deviceCode) => j(`/auth/microsoft/device/poll/${encodeURIComponent(deviceCode)}`),
+  microsoftStatus: () => j('/auth/microsoft/status'),
+  disconnectMicrosoft: () => j('/auth/microsoft/disconnect', json('POST', {})),
+  completeSetup: (body = {}) => j('/setup/complete', json('POST', body)),
+  enableKeychainFallback: () => j('/setup/keychain/fallback', json('POST', { consent: true })),
+  installUv: () => j('/setup/runtimes/uv/install', json('POST', {})),
+  autoConfigureEmbeddings: () => j('/setup/embeddings/auto', json('POST', {})),
+  pullOllamaModel: async (model, onProgress, signal) => {
+    const base = getApiOrigin() || API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+    const url = (base ? base.replace(/\/$/, '') : '') + '/api/ollama/pull'
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+      signal,
+    })
+    if (!res.ok) {
+      let errText = res.statusText
+      try {
+        const errJson = await res.json()
+        errText = errJson.detail || errJson.error || errText
+      } catch {}
+      throw new Error(`Ollama pull failed: ${errText}`)
+    }
+    const reader = res.body?.getReader()
+    if (!reader) throw new Error('ReadableStream not supported')
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        try {
+          const parsed = JSON.parse(line.trim())
+          if (onProgress) onProgress(parsed)
+        } catch {}
+      }
+    }
+    if (buffer.trim()) {
+      try {
+        const parsed = JSON.parse(buffer.trim())
+        if (onProgress) onProgress(parsed)
+      } catch {}
+    }
+    return { ok: true }
+  },
+
 
   // Providers. `addProvider` is the only call that carries a key, and nothing
   // gives one back: the server stores it in the OS keychain and every response
   // reports whether a key exists, never what it is.
   providers: () => j('/providers'),
   addProvider: (body) => j('/providers', json('POST', body)),
+  verifyProvider: (name, body) =>
+    j(`/providers/${encodeURIComponent(name)}/verify`, json('POST', body)),
+  testModel: (body) => j('/models/test', json('POST', body)),
   removeProvider: (name) => j(`/providers/${encodeURIComponent(name)}`, json('DELETE')),
   deleteProvider: (name) => j(`/providers/${encodeURIComponent(name)}`, json('DELETE')),
   // A fresh liveness check the user asked for, cache ignored. `pingAll` is the
   // one-button version; both update the picker's badge from what came back.
   pingProvider: (name) => j(`/providers/${encodeURIComponent(name)}/ping`, json('POST')),
   pingAll: () => j('/providers/ping-all', json('POST')),
+  // Eager warm-up when a provider is selected so first message is instant
+  warmupProvider: (provider, model) => j('/providers/warmup', json('POST', { provider, model })),
   // The models this provider's own API lists right now, so the menu offers what
   // the endpoint serves instead of asking the user to retype an id from docs.
   providerModels: (name) => j(`/providers/${encodeURIComponent(name)}/models`),
@@ -293,15 +449,46 @@ export const api = {
   updateDevicePermissions: (deviceId, permissions) =>
     j(`/devices/${encodeURIComponent(deviceId)}/permissions`, json('PATCH', { permissions })),
   setAppUrl: (appUrl) => j('/devices/app-url', json('PUT', { app_url: appUrl })),
-  checkPairingClaim: (requestId) => j(`/pair/claim?request_id=${encodeURIComponent(requestId)}`),
+  // CONTRACT v2 Pairing and Phone-only LLM
+  startPairingV2: () => j('/pairing/v2/start', json('POST')),
+  pairingV2Status: () => j('/pairing/v2/status'),
+  approvePairingV2: (deviceLabel) => j('/pairing/v2/approve', json('POST', { device_label: deviceLabel })),
+  denyPairingV2: () => j('/pairing/v2/deny', json('POST')),
+  cancelPairingV2: () => j('/pairing/v2/cancel', json('POST')),
+  claimPairingCode: (code, deviceLabel, customHost) => {
+    const origin = customHost ? (customHost.startsWith('http') ? customHost : `http://${customHost}:8000`) : getApiOrigin()
+    return fetch(`${origin}/api/pairing/v2/claim-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, device_label: deviceLabel || 'Mobile Companion' }),
+    }).then(async (r) => {
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.detail || data.error || 'Failed to claim code')
+      return data
+    })
+  },
+  getPairingCodeStatus: (code, customHost) => {
+    const origin = customHost ? (customHost.startsWith('http') ? customHost : `http://${customHost}:8000`) : getApiOrigin()
+    return fetch(`${origin}/api/pairing/v2/claim-code-status?code=${encodeURIComponent(code)}`).then((r) => r.json())
+  },
+  revokeDeviceV2: (deviceId) => j(`/pairing/v2/devices/${encodeURIComponent(deviceId)}`, json('DELETE')),
+  getPhoneLlmSettings: () => j('/settings/phone-llm'),
+  savePhoneLlmSettings: (cfg) => j('/settings/phone-llm', json('POST', cfg)),
+  deletePhoneLlmSettings: () => j('/settings/phone-llm', json('DELETE')),
+  getPhoneComposioSettings: () => j('/settings/phone-composio'),
+  savePhoneComposioSettings: (cfg) => j('/settings/phone-composio', json('POST', cfg)),
+  deletePhoneComposioSettings: () => j('/settings/phone-composio', json('DELETE')),
+  getPhonePairingSettings: () => j('/settings/phone-pairing'),
+  savePhonePairingSettings: (cfg) => j('/settings/phone-pairing', json('POST', cfg)),
 
   // Remote PC & System Telemetry
+  getCredentialsBundle: () => j('/remote/credentials/bundle'),
   remoteStatus: () => j('/remote/status'),
   remoteProcesses: () => j('/remote/processes'),
-  remoteKillProcess: (pid, sig = 15) => j('/remote/processes/kill', json('POST', { pid, sig })),
+  remoteKillProcess: (pid, sig = 15) => reviewedRemoteAction('/remote/processes/kill', { pid, signal: sig === 9 ? 'SIGKILL' : 'SIGTERM' }),
   remoteApplications: () => j('/remote/applications'),
-  remoteLaunchApp: (target) => j('/remote/applications/launch', json('POST', { target })),
-  remoteCommand: (command, root = false) => j('/remote/command', json('POST', { command, root })),
+  remoteLaunchApp: (target) => reviewedRemoteAction('/remote/applications/launch', { target }),
+  remoteCommand: (command, root = false) => reviewedRemoteAction('/remote/command', { command, elevated: root }),
 
   // Remote Media & Audio
   remoteMedia: (command) => j('/remote/media', json('POST', { command })),
@@ -311,7 +498,7 @@ export const api = {
   remoteSink: (sink) => j('/remote/media/sink', json('POST', { sink })),
 
   // Remote Power
-  remotePower: (action) => j(`/remote/power/${encodeURIComponent(action)}`, json('POST')),
+  remotePower: (action) => reviewedRemoteAction(`/remote/power/${encodeURIComponent(action)}`, {}),
   remoteWake: () => j('/remote/power/wake'),
 
   // Remote Input (Mouse, Keyboard, Clipboard)
@@ -359,7 +546,61 @@ export const api = {
     j(`/tiers/${encodeURIComponent(tier)}`, json('PUT', { provider, model })),
   clearTier: (tier) => j(`/tiers/${encodeURIComponent(tier)}`, json('DELETE')),
 
-  conversations: () => j('/conversations'),
+  // Composio
+  composioStatus: () => j('/composio/status'),
+  saveComposioKey: (apiKey) => j('/composio/key', json('POST', { api_key: apiKey })),
+  deleteComposioKey: () => j('/composio/key', json('DELETE')),
+  composioToolkits: () => j('/composio/toolkits'),
+  toggleComposioToolkit: (toolkit, enabled) =>
+    j('/composio/toolkits/toggle', json('POST', { toolkit, enabled })),
+  connectComposioToolkit: (slug) =>
+    j(`/composio/toolkits/${encodeURIComponent(slug)}/connect`, json('POST')),
+  disconnectComposioToolkit: (slug) =>
+    j(`/composio/toolkits/${encodeURIComponent(slug)}/disconnect`, json('DELETE')),
+
+  // Connector waits: a turn suspended on an app card mid-conversation
+  connectorWaits: () => j('/connector-waits'),
+  resolveConnectorWait: (waitId, action) =>
+    j(`/connector-waits/${encodeURIComponent(waitId)}`, json('POST', { action })),
+  composioConnections: () => j('/composio/connections'),
+  composioFallbackStatus: () => j('/composio/fallback/status'),
+  switchComposioFallback: (provider, target, reason) =>
+    j('/composio/fallback/switch', json('POST', { provider, target, reason })),
+  resetComposioFallback: (provider) =>
+    j('/composio/fallback/reset', json('POST', { provider })),
+  startComposioLogin: () => j('/composio/login/start', json('POST')),
+  pollComposioLogin: (sessionId) => j(`/composio/login/poll/${encodeURIComponent(sessionId)}`),
+
+  connectorsCatalog: (search) => j(`/connectors/catalog${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+  connectorsConnected: () => j('/connectors/connected'),
+  connectorsTools: () => j('/connectors/tools'),
+  connectorsStatus: (services) => j(`/connectors${services ? `?services=${encodeURIComponent(services)}` : ''}`),
+  connectorsAuthorize: (slug, alias) => j(`/connectors/${encodeURIComponent(slug)}/authorize`, json('POST', alias ? { alias } : {})),
+  connectorsDisconnectAccount: (slug, accountId) => j(`/connectors/${encodeURIComponent(slug)}/accounts/${encodeURIComponent(accountId)}`, json('DELETE')),
+  connectorsDisconnectService: (slug) => j(`/connectors/${encodeURIComponent(slug)}`, json('DELETE')),
+  testConnector: (slug) => j(`/connectors/${encodeURIComponent(slug)}/test`, json('POST', {})),
+
+
+  // Custom MCP servers (OpenMausBot interface)
+  mcpServersList: () => j('/mcp/servers'),
+  mcpServerTest: (name) => j(`/mcp/servers/${encodeURIComponent(name)}/test`, json('POST', {})),
+  mcpServerToggle: (name, enabled) => j(`/mcp/servers/${encodeURIComponent(name)}`, json('PATCH', { enabled })),
+  mcpServerSave: (name, body, isNew = false) => isNew ? j('/mcp/servers', json('POST', { name, ...body })) : j(`/mcp/servers/${encodeURIComponent(name)}`, json('PUT', body)),
+  mcpServerDelete: (name) => j(`/mcp/servers/${encodeURIComponent(name)}`, json('DELETE')),
+  mcpServersImport: (jsonStr) => j('/mcp/servers/import', json('POST', { json: jsonStr })),
+
+
+  conversations: (opts = {}) => {
+    const q = new URLSearchParams()
+    if (opts.archived) q.set('archived', 'true')
+    const qs = q.toString()
+    return j(`/conversations${qs ? '?' + qs : ''}`)
+  },
+  storageStats: () => j('/storage/stats'),
+  worktrees: () => j('/worktrees'),
+  pruneWorktrees: () => j('/worktrees/prune', json('POST', {})),
+  configToml: () => j('/config/toml'),
+  diagnoseWorkspace: () => j('/workspace/diagnose', json('POST', {})),
   createConversation: (provider, model, title) =>
     j('/conversations', json('POST', { provider, model, title })),
   updateConversation: (id, patch) => j(`/conversations/${id}`, json('PATCH', patch)),
@@ -420,7 +661,22 @@ export const api = {
   // `mode` is 'chat' or 'plan'. It is a field rather than a sentence glued to
   // the message: the sentence landed in the transcript and was replayed on
   // every later turn, and the server had no idea the mode existed.
-  turn: async ({ conversationId, message, workspace, mode, attachments, guard, effort, variant, model, onEvent, signal }) => {
+  // Client session signals: coarse, local-derived, allowlisted server-side.
+  // IANA tz + locale + desktop/mobile only. No geo, no UA, no hostname.
+  turn: async ({ conversationId, message, workspace, mode, attachments, guard, effort, variant, model, depth, onEvent, signal }) => {
+    let clientCtx = {}
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null
+      const locale = navigator.language || null
+      const coarseMobile = window.matchMedia && window.matchMedia('(pointer: coarse)').matches
+      const smallScreen = Math.min(window.innerWidth || 0, window.innerHeight || 0) < 500
+      clientCtx = {
+        client_tz: tz,
+        client_tz_offset: -new Date().getTimezoneOffset(),
+        locale,
+        device_class: coarseMobile || smallScreen ? 'mobile' : 'desktop',
+      }
+    } catch { clientCtx = {} }
     let res
     try {
       res = await fetch(`${getBase()}/conversations/${conversationId}/turn`, {
@@ -448,13 +704,14 @@ export const api = {
           effort: effort || null,
           variant: variant || null,
           model: model || null,
+          depth: depth || null,
+          ...clientCtx,
         }),
         signal,
       })
     } catch (err) {
       if (err instanceof TypeError) {
-        publish({ phase: 'down', verified: false, attempts: 1, error: err.message })
-        wakeBackend()
+        verifyOrWake()
       }
       throw err
     }
@@ -497,8 +754,10 @@ export const api = {
     }
   },
 
-  // Stops the turn on the server. Aborting the browser's read only closes the
-  // response: the loop behind it keeps calling models and tools.
+  // The graceful stop: the loop ends on its own guard frame and the partial
+  // answer is kept. Closing the browser's read also ends the turn -- Starlette
+  // cancels the streaming task on disconnect -- but through the interruption
+  // path, with no guard frame.
   stopTurn: (id) => j(`/conversations/${id}/turn/stop`, json('POST', {})),
 
   // A turn suspended on a clarifying question. `answerQuestion` is what
@@ -506,63 +765,46 @@ export const api = {
   questions: (conversationId) =>
     j(`/questions${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : ''}`),
   answerQuestion: (id, answers) => j(`/questions/${id}`, json('POST', { answers })),
+  // Declining is a real answer to give back to the turn, which is why it is a
+  // call of its own rather than an empty `answerQuestion`: an empty list would
+  // reach the model as no answer at all, and the turn would stay suspended.
+  dismissQuestion: (id) => j(`/questions/${id}/reject`, json('POST', {})),
 
   confirmations: () => j('/confirmations'),
-  decideConfirmation: (id, { allow, remember }) =>
-    j(`/confirmations/${id}`, json('POST', { allow, remember })),
+  decideConfirmation: (id, { allow, remember, scope }) =>
+    j(`/confirmations/${id}`, json('POST', { allow, remember, scope })),
 
   standingApprovals: () => j('/confirmations/preferences'),
   revokeApproval: (operationKey) =>
     j(`/confirmations/preferences/${encodeURIComponent(operationKey)}`, json('DELETE')),
 
-  // Automations. A turn that runs without anyone typing.
-  automations: () => j('/automations'),
-  createAutomation: (body) => j('/automations', json('POST', body)),
-  updateAutomation: (id, patch) => j(`/automations/${id}`, json('PATCH', patch)),
-  deleteAutomation: (id) => j(`/automations/${id}`, json('DELETE')),
-  // Answers with a job, not a result. It used to await the whole run -- up to
-  // three minutes of open request, which a proxy times out and a person reads
-  // as a failure while the run carries on unseen.
-  runAutomation: (id) => j(`/automations/${id}/run`, json('POST', {})),
-  retryAutomation: (id) => j(`/automations/${id}/retry`, json('POST', {})),
-  // The run in flight for this automation, or the last one. What the page asks
-  // on open, so a reload reconnects to a run rather than offering to start a
-  // second one.
-  automationJob: (id) => j(`/automations/${id}/job`),
   jobs: (params = '') => j(`/jobs${params}`),
   job: (id) => j(`/jobs/${id}`),
   // `reset_steps` clears the ledger of what already happened, so every step runs
   // again including the ones that sent something. Never the default.
   actOnJob: (id, action, body = {}) => j(`/jobs/${id}/${action}`, json('POST', body)),
-  // Every kept run of one automation. They are out of the conversation rail,
-  // so this is where they are read.
-  automationRuns: (id) => j(`/automations/${id}/runs`),
-  // Recent runs across all automations (for the Runs tab).
-  recentRuns: (limit = 100) => j(`/automations/runs/recent?limit=${limit}`),
-  // Run history chart stats for one automation.
-  automationStats: (id, days = 30) => j(`/automations/${id}/stats?days=${days}`),
-  // Run counts across every automation. What the chart is actually about.
-  automationOverallStats: (days = 30) => j(`/automations/runs/stats?days=${days}`),
-  // One run, in full: what ran, what it called, and what it produced.
-  automationRunDetail: (runId) => j(`/automations/runs/${runId}`),
-  // Whether anything will run these when this process is not running.
-  automationScheduler: () => j('/automations/scheduler'),
-  // The grants an automation can hold, and whether each can work right now.
-  automationActions: () => j('/automations/actions'),
-  // Available automation templates.
-  automationTemplates: (category) => j(`/automations/templates${category ? `?category=${category}` : ''}`),
-  // Due automations (for GitHub Actions scheduler).
-  dueAutomations: () => j('/automations/due'),
+
+  // Cloud Notifier & 24/7 Briefings
+  notifierSettings: () => j('/notifier/settings'),
+  updateNotifierSettings: (body) => j('/notifier/settings', json('POST', body)),
+  testNotifierSend: (body = {}) => j('/notifier/test-send', json('POST', body)),
+  runNotifierBriefing: () => j('/notifier/run-briefing', json('POST', {})),
 
   logs: (limit = 100) => j(`/logs?limit=${limit}`),
 
-  memory: (conversationId) =>
-    j(`/memory${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : ''}`),
+  memory: (conversationId, includeRetired = true) => {
+    const params = new URLSearchParams()
+    if (conversationId) params.set('conversation_id', conversationId)
+    if (includeRetired) params.set('include_retired', 'true')
+    const qs = params.toString()
+    return j(`/memory${qs ? `?${qs}` : ''}`)
+  },
   addMemory: (fact, conversationId) =>
     j('/memory', json('POST', { fact, conversation_id: conversationId || null })),
   toggleMemory: (enabled, conversationId) =>
     j('/memory/toggle', json('POST', { enabled, conversation_id: conversationId || null })),
   forgetMemory: (id) => j(`/memory/${id}`, json('DELETE')),
+  restoreMemory: (id) => j(`/memory/${id}/restore`, json('POST', {})),
   forgetAllMemories: () => j('/memory', json('DELETE')),
 
   skills: () => j('/skills'),
@@ -571,6 +813,19 @@ export const api = {
   createSkill: ({ name, description, instruction, overwrite = false }) =>
     j('/skills/create', json('POST', { name, description, instruction, overwrite })),
   removeSkill: (name) => j(`/skills/${encodeURIComponent(name)}`, json('DELETE')),
+  skillArchived: () => j('/skills/archived'),
+  skillCurator: () => j('/skills/curator'),
+  runSkillCurator: () => j('/skills/curator/run', { method: 'POST' }),
+  setSkillState: (name, state) =>
+    j(`/skills/${encodeURIComponent(name)}/state`, json('POST', { state })),
+  setSkillFlags: (name, flags) =>
+    j(`/skills/${encodeURIComponent(name)}/flags`, json('POST', flags)),
+  restoreSkill: (name) =>
+    j(`/skills/${encodeURIComponent(name)}/restore`, { method: 'POST' }),
+  learning: () => j('/learning'),
+  saveLearningSettings: (settings) => j('/learning/settings', json('POST', settings)),
+  approveLearning: (id) => j(`/learning/proposals/${id}/approve`, { method: 'POST' }),
+  rejectLearning: (id) => j(`/learning/proposals/${id}/reject`, { method: 'POST' }),
 
   tools: () => j('/tools'),
   tasks: ({ bucket = 'all', listId = null, limit = 200 } = {}) =>
@@ -619,6 +874,57 @@ export const api = {
     }
     return res.json()
   },
+
+  // File Converter & Processing
+  converterCapabilities: () => j('/converter/capabilities'),
+  converterCatalogTools: () => j('/converter/catalog/tools'),
+  converterUpload: async (files, onProgress) => {
+    const form = new FormData()
+    const fileList = Array.isArray(files) ? files : [files]
+    for (const f of fileList) {
+      form.append('files', f)
+    }
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `${getBase()}/converter/upload`)
+      const headers = getAuthHeaders()
+      for (const [k, v] of Object.entries(headers)) {
+        xhr.setRequestHeader(k, v)
+      }
+      if (xhr.upload && onProgress) {
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const pct = Math.round((e.loaded / e.total) * 100)
+            onProgress(pct, e.loaded, e.total)
+          }
+        }
+      }
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText))
+          } catch {
+            reject(new Error('Invalid JSON response'))
+          }
+        } else {
+          let detail = xhr.statusText
+          try {
+            detail = JSON.parse(xhr.responseText).detail || detail
+          } catch {}
+          reject(new Error(`${xhr.status}: ${detail}`))
+        }
+      }
+      xhr.onerror = () => reject(new Error('Network error during upload'))
+      xhr.send(form)
+    })
+  },
+  converterProcess: (payload) => j('/converter/process', json('POST', payload)),
+  converterDelete: (fileId) => j(`/converter/files/${encodeURIComponent(fileId)}`, json('DELETE')),
+  converterDownloadUrl: (jobId) => `${getBase()}/converter/download/${encodeURIComponent(jobId)}`,
+  converterPreviewUrl: (jobId) => `${getBase()}/converter/preview/${encodeURIComponent(jobId)}`,
+  converterThumbnailUrl: (fileId) => appendAuthToken(`${getBase()}/converter/thumbnail/${encodeURIComponent(fileId)}`),
+  converterGenerateQR: (payload) => j('/converter/qr', json('POST', payload)),
+
   skillSearch: (q, conversationId) =>
     j(`/skills/search?q=${encodeURIComponent(q)}${conversationId ? `&conversation_id=${encodeURIComponent(conversationId)}` : ''}`),
 
@@ -646,6 +952,8 @@ export const api = {
   mcpOauthClient: (name, body) =>
     j(`/mcp/servers/${encodeURIComponent(name)}/oauth-client`, json('POST', body)),
   mcpSetEnv: (name, body) => j(`/mcp/servers/${encodeURIComponent(name)}/env`, json('POST', body)),
+  mcpSetApiKey: (name, apiKey) =>
+    j(`/mcp/servers/${encodeURIComponent(name)}/api-key`, json('POST', { api_key: apiKey })),
   mcpUnsetEnv: (name, key) =>
     j(`/mcp/servers/${encodeURIComponent(name)}/env/${encodeURIComponent(key)}`, json('DELETE')),
   // `force` signs out first, so the provider shows its account chooser rather
@@ -666,6 +974,13 @@ export const api = {
   // section that could not be read, so the page says so instead of showing a
   // zero nobody measured.
   today: () => j('/today'),
+  todayItems: () => j('/today/items'),
+  importTodayConversation: (body) => j('/today/messages/import', json('POST', body)),
+  trackTodayItem: (body) => j('/today/items', json('POST', body)),
+  updateTodayItem: (id, body) => j(`/today/items/${encodeURIComponent(id)}`, json('PATCH', body)),
+  todayMail: (refresh = false) => j(`/today/mail?refresh=${refresh}`),
+  todayLocations: (q) => j(`/today/locations?q=${encodeURIComponent(q)}`),
+  todayWeather: ({ latitude, longitude }) => j(`/today/weather?latitude=${latitude}&longitude=${longitude}`),
 
   journal: (kind) => j(`/journal${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   journalEntry: (id) => j(`/journal/${id}`),
@@ -680,13 +995,16 @@ export const api = {
 
   // With `q`, a hybrid search over captured text; without it, the most recent
   // items. Both come back as items rather than passages.
-  library: ({ q = '', kind = '', category = '', tag = '', order = 'desc', limit = 50, offset = 0 } = {}) =>
-    j(`/library?limit=${limit}&offset=${offset}`
+  library: ({ q = '', kind = '', category = '', tag = '', list_id = '', listId = '', order = 'desc', limit = 500, offset = 0, signal } = {}) => {
+    const activeListId = list_id || listId
+    return j(`/library?limit=${limit}&offset=${offset}`
       + (q ? `&q=${encodeURIComponent(q)}` : '')
       + (kind ? `&kind=${encodeURIComponent(kind)}` : '')
       + (category ? `&category=${encodeURIComponent(category)}` : '')
       + (tag ? `&tag=${encodeURIComponent(tag)}` : '')
-      + (order ? `&order=${encodeURIComponent(order)}` : '')),
+      + (activeListId ? `&list_id=${encodeURIComponent(activeListId)}` : '')
+      + (order ? `&order=${encodeURIComponent(order)}` : ''), signal ? { signal } : undefined)
+  },
   libraryItem: (id) => j(`/library/${id}`),
   addLibraryItem: (body) => j('/library', json('POST', body)),
   updateLibraryItem: (id, patch) => j(`/library/${id}`, json('PATCH', patch)),
@@ -701,15 +1019,60 @@ export const api = {
   saveBrand: (body) => j('/brand', json('PUT', body)),
 
   // Enrichment is the mirror of reindex: "add a provider and press this".
-  enrichLibraryItem: (id) => j(`/library/${id}/enrich`, json('POST')),
+  enrichLibraryItem: (id, body) => j(`/library/${id}/enrich`, json('POST', body || {})),
+  librarySettings: () => j('/settings/library'),
+  updateLibrarySettings: (patch) => j('/settings/library', json('PATCH', patch)),
   // A route rather than a path: the browser is never handed a filesystem
   // location, and a missing still is a 404 rather than a broken <img>.
-  thumbnailUrl: (id) => `${getBase()}/library/${id}/thumbnail`,
-  mediaUrl: (id) => `${getBase()}/library/${id}/media`,
+  thumbnailUrl: (id) => appendAuthToken(`${getBase()}/library/${id}/thumbnail`),
+  slideUrl: (id, index) => appendAuthToken(`${getBase()}/library/${id}/slides/${index}`),
+  mediaUrl: (id) => appendAuthToken(`${getBase()}/library/${id}/media`),
 
   // Export selected library items as a Spotify playlist via the MCP connector.
   exportPlaylist: (itemIds, name = '') =>
     j('/library/export-playlist', json('POST', { item_ids: itemIds, name })),
+
+  // SaveToList Tier 2: arrange items and merge lists
+  reorderLibrary: (itemIds) => j('/library/reorder', json('POST', { item_ids: itemIds })),
+  mergeLibraryLists: (source, destination, type = 'tag') =>
+    j('/library/merge-lists', json('POST', { source, destination, type })),
+
+  // Smart lists and extracted outbound links
+  getLibraryLists: () => j('/library/lists'),
+  createLibraryList: (body) => j('/library/lists', json('POST', body)),
+  updateLibraryList: (id, body) => j(`/library/lists/${id}`, json('PATCH', body)),
+  getLibraryListDetail: (id) => j(`/library/lists/${id}`),
+  deleteLibraryList: (id) => j(`/library/lists/${id}`, json('DELETE')),
+  addLibraryListMember: (listId, body) => j(`/library/lists/${listId}/members`, json('POST', body)),
+  removeLibraryListMember: (listId, params = {}) => {
+    const q = new URLSearchParams()
+    const itemId = params.itemId !== undefined ? params.itemId : params.item_id
+    const linkId = params.linkId !== undefined ? params.linkId : params.link_id
+    if (itemId !== undefined && itemId !== null) q.set('item_id', itemId)
+    if (linkId !== undefined && linkId !== null) q.set('link_id', linkId)
+    const qs = q.toString()
+    return j(`/library/lists/${listId}/members${qs ? `?${qs}` : ''}`, json('DELETE'))
+  },
+  autoClusterLibraryLists: () => j('/library/lists/auto-cluster', json('POST')),
+  getLibraryLinks: (params = 100) => {
+    const q = typeof params === 'object' && params !== null ? new URLSearchParams(params).toString() : `limit=${params}`
+    return j(`/library/links${q ? `?${q}` : ''}`)
+  },
+  backfillLibraryLinks: () => j('/library/links/backfill', json('POST')),
+
+  // Library cloud storage and Google Drive migration
+  storageConfig: () => j('/storage/config'),
+  updateStorageConfig: (patch) => j('/storage/config', json('PATCH', patch)),
+  libraryCloudStorageStatus: () => j('/storage/config'),
+  updateLibraryCloudStorage: (patch) => j('/storage/config', json('PATCH', patch)),
+  connectComposioApp: (slug) => j(`/connectors/${encodeURIComponent(slug)}/authorize`, json('POST', {})),
+  migrationStatus: () => j('/storage/migration/status'),
+  startMigration: () => j('/storage/migration/start', json('POST', {})),
+  retryMigration: () => j('/storage/migration/retry', json('POST', {})),
+  librarySyncDetect: (body) => j('/library/sync/detect-path', json('POST', body || { mode: 'auto' })),
+  librarySyncStart: (body) => j('/library/sync/start', json('POST', body || {})),
+  librarySyncStatus: () => j('/library/sync/status'),
+  librarySyncCancel: () => j('/library/sync/cancel', json('POST', {})),
 
   // Instagram capture. Credentials go one way only — set and delete; the status
   // reports whether each is present, never what it is.
@@ -719,9 +1082,6 @@ export const api = {
   updateInstagram: (patch) => j('/instagram/settings', json('PATCH', patch)),
   allowInstagramSender: (id) => j(`/instagram/senders/${encodeURIComponent(id)}`, json('POST')),
   denyInstagramSender: (id) => j(`/instagram/senders/${encodeURIComponent(id)}`, json('DELETE')),
-  setInstagramRelay: (body) => j('/instagram/relay', json('PUT', body)),
-  clearInstagramRelay: () => j('/instagram/relay', json('DELETE')),
-  syncInstagramRelay: () => j('/instagram/relay/sync', json('POST')),
   instagramEvents: () => j('/instagram/events'),
   retryInstagramEvent: (id) => j(`/instagram/events/${id}/retry`, json('POST')),
 
@@ -747,6 +1107,12 @@ export const api = {
     }),
 
   // Spotlight search endpoints (Damon)
+  executeLauncherAction: (provider_id, action_id, payload = {}) =>
+    j('/launcher/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider_id, action_id, payload }),
+    }),
   searchWeb: (q, limit = 8, signal, offset = 0) =>
     j(`/search/web?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`, { signal }),
   searchYouTube: (q, limit = 8, signal, offset = 0, sort = 'relevance') =>
@@ -760,8 +1126,12 @@ export const api = {
   // Which web-search API is set up, and setting one. Write-only for the key
   // itself: the GET says a provider has one, never what it is.
   searchProvider: () => j('/search/provider'),
-  setSearchProvider: (name, key) =>
-    j('/search/provider', { method: 'PUT', body: JSON.stringify({ name, key }) }),
+  setSearchProvider: (nameOrPayload, key, preferred) => {
+    const body = typeof nameOrPayload === 'object' && nameOrPayload !== null
+      ? nameOrPayload
+      : { name: nameOrPayload, key, preferred }
+    return j('/search/provider', { method: 'PUT', body: JSON.stringify(body) })
+  },
   // The palette passes the article list and wiki card it already shows as
   // the evidence, so an answer never re-searches what is already on screen.
   // `wiki` is only sent when the caller decided it: `null` means "no wiki
@@ -828,6 +1198,13 @@ export function prettyJSON(value) {
  */
 export async function copyText(text) {
   if (!text) return false
+  if (isNativeMobile()) {
+    try {
+      const { Clipboard } = await import('@capacitor/clipboard')
+      await Clipboard.write({ string: String(text) })
+      return true
+    } catch {}
+  }
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text)
@@ -859,8 +1236,15 @@ export async function copyText(text) {
  *  The bridge hands the URL to the OS browser instead, which is where a
  *  link from a floating bar always belonged.
  */
-export function openUrl(url) {
+export async function openUrl(url) {
   if (!url) return
+  if (isNativeMobile()) {
+    try {
+      const { Browser } = await import('@capacitor/browser')
+      await Browser.open({ url })
+      return
+    } catch {}
+  }
   if (window.pywebview?.api?.open_external) {
     window.pywebview.api.open_external(url)
     return

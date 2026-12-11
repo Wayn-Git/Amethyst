@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Amethyst Extension Settings</title>
+  <link rel="stylesheet" href="../styles/tokens.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="options-container">
+    <header class="options-header">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 4h12l4 6-10 11L2 10z"></path>
+            <path d="M2 10h20M9 4l-2 6 5 11 5-11-2-6"></path>
+          </svg>
+        </span>
+        <div>
+          <h1>Amethyst Extension Settings</h1>
+          <p class="subtitle">Connect your browser to Amethyst Library and configure capture behavior</p>
+        </div>
+      </div>
+    </header>
+
+    <main class="options-body">
+      <!-- Connection Card -->
+      <section class="card" aria-labelledby="heading-connection">
+        <h2 id="heading-connection">Connection</h2>
+
+        <div class="field-group">
+          <label for="server-url">Server URL</label>
+          <input
+            type="url"
+            id="server-url"
+            class="text-input mono"
+            placeholder="http://127.0.0.1:8000"
+          />
+          <span class="field-hint">Local backend address where Amethyst API is running.</span>
+        </div>
+
+        <div class="field-group">
+          <label for="app-url">Web App URL (optional)</label>
+          <input
+            type="url"
+            id="app-url"
+            class="text-input mono"
+            placeholder="http://127.0.0.1:5173"
+          />
+          <span class="field-hint">Override for Open Library &amp; Ask Agent links when frontend runs on a separate port.</span>
+        </div>
+
+        <div class="field-group">
+          <label for="device-token">Device Token (optional)</label>
+          <input
+            type="password"
+            id="device-token"
+            class="text-input mono"
+            placeholder="Leave empty for local loopback"
+          />
+          <span class="field-hint">Required only if connecting to a paired or token-protected Amethyst instance.</span>
+        </div>
+
+        <div class="button-row">
+          <button type="button" id="test-btn" class="btn s">Test Connection</button>
+          <span id="test-result" class="status-text" role="status" aria-live="polite" hidden></span>
+        </div>
+      </section>
+
+      <!-- Capture Preferences Card -->
+      <section class="card" aria-labelledby="heading-preferences">
+        <h2 id="heading-preferences">Capture Preferences</h2>
+
+        <div class="toggle-list">
+          <label class="toggle-row" for="floating-btn-toggle">
+            <input type="checkbox" id="floating-btn-toggle" class="toggle-input" checked />
+            <span class="toggle-slider" aria-hidden="true"></span>
+            <span class="toggle-copy">
+              <span class="toggle-title">Show floating toolbar on text selection</span>
+              <span class="toggle-hint">Display Save, Ask Agent, and Note actions when you highlight text on a page.</span>
+            </span>
+          </label>
+
+          <label class="toggle-row" for="inline-highlights-toggle">
+            <input type="checkbox" id="inline-highlights-toggle" class="toggle-input" checked />
+            <span class="toggle-slider" aria-hidden="true"></span>
+            <span class="toggle-copy">
+              <span class="toggle-title">Show inline highlights on saved pages</span>
+              <span class="toggle-hint">Restore subtle blue highlights and saved-note pills when revisiting captured passages.</span>
+            </span>
+          </label>
+        </div>
+
+        <div class="field-group">
+          <label for="default-collection-select">Default Collection</label>
+          <select id="default-collection-select" class="select-input">
+            <option value="">None (ask each time)</option>
+          </select>
+          <span class="field-hint">Pre-selected collection for quick-save highlights and the toolbar popup.</span>
+        </div>
+
+        <div class="field-group">
+          <label for="add-blocked-domain">Blocked Sites</label>
+          <div id="blocked-domains-list" class="chip-list" aria-live="polite"></div>
+          <div class="add-domain-row">
+            <input
+              type="text"
+              id="add-blocked-domain"
+              class="text-input domain-input"
+              placeholder="e.g. mail.google.com"
+              aria-label="Add blocked domain"
+            />
+            <button type="button" id="add-blocked-btn" class="btn s">Block site</button>
+          </div>
+          <span class="field-hint">Floating selection toolbar is disabled on these domains.</span>
+        </div>
+      </section>
+
+      <!-- Offline Queue Card -->
+      <section id="queue" class="card" aria-labelledby="heading-queue">
+        <div class="card-head-row">
+          <div>
+            <h2 id="heading-queue">Offline Queue</h2>
+            <p class="queue-description">
+              Captures saved while Amethyst is offline are stored locally and synced automatically on reconnect.
+            </p>
+          </div>
+          <div class="queue-controls">
+            <span class="queue-count-pill">
+              <span id="queue-count">0</span> queued
+            </span>
+            <button type="button" id="sync-now-btn" class="btn s">Sync Now</button>
+          </div>
+        </div>
+
+        <div id="sync-result" class="status-text" role="status" aria-live="polite" hidden></div>
+
+        <ul id="queue-list" class="queue-list" aria-live="polite"></ul>
+      </section>
+
+      <!-- Save Bar -->
+      <div class="save-bar">
+        <button type="button" id="save-settings-btn" class="btn p save-settings-btn">Save Settings</button>
+        <span id="save-status" class="status-text status-ok" role="status" aria-live="polite" hidden>Settings saved</span>
+      </div>
+    </main>
+  </div>
+
+  <script src="../lib/shared.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

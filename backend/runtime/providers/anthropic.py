@@ -10,10 +10,12 @@ max_tokens -- a provider quirk absorbed here and invisible above (ADR-0001).
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
+from backend.agent.trace import record_llm_call
 from backend.config import ProviderConfig
 from backend.runtime.failures import classify_stream_error
 from backend.runtime.http import MAX_RETRIES, ProviderStreamError, post_json, stream_sse
@@ -159,12 +161,18 @@ def _to_anthropic_messages(messages: list[dict[str, Any]]) -> tuple[str | None, 
                 blocks.append({"type": "text", "text": m["content"]})
             for tc in m["tool_calls"]:
                 fn = tc.get("function", tc)
+                raw_args = fn.get("arguments") or {}
+                if isinstance(raw_args, str):
+                    try:
+                        raw_args = json.loads(raw_args)
+                    except Exception:
+                        raw_args = {"raw": raw_args}
                 blocks.append(
                     {
                         "type": "tool_use",
                         "id": tc.get("id"),
                         "name": fn.get("name"),
-                        "input": fn.get("arguments") or {},
+                        "input": raw_args,
                     }
                 )
             out.append({"role": "assistant", "content": blocks})
@@ -198,7 +206,7 @@ class AnthropicClient:
         api_key: str | None,
         model: str,
         base_url: str,
-        timeout: float = 120.0,
+        timeout: float = 300.0,
         max_retries: int = MAX_RETRIES,
         max_output_tokens: int | None = None,
     ):
@@ -270,6 +278,7 @@ class AnthropicClient:
         tools: list[ToolSchema] | None = None,
         params: ModelParameters | None = None,
     ) -> ModelResponse:
+        _t0 = time.perf_counter()
         data = await post_json(
             f"{self.base_url}/messages",
             headers=self._headers(),
@@ -278,7 +287,10 @@ class AnthropicClient:
             ),
             timeout=self.timeout,
             max_retries=self.max_retries,
+            provider="anthropic",
+            client_instance=self,
         )
+        _total_ms = (time.perf_counter() - _t0) * 1000.0
         text_parts: list[str] = []
         calls: list[ToolCall] = []
         for block in data.get("content") or []:
@@ -293,14 +305,27 @@ class AnthropicClient:
                     )
                 )
         usage = data.get("usage") or {}
-        return ModelResponse(
+        resp = ModelResponse(
             text="\n".join(t for t in text_parts if t) or None,
             tool_calls=calls,
             stop_reason=data.get("stop_reason"),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
+            cache_read_tokens=usage.get("cache_read_input_tokens"),
+            cache_write_tokens=usage.get("cache_creation_input_tokens"),
             raw=data,
         )
+        record_llm_call(
+            provider="anthropic",
+            model=self.model,
+            ttft_ms=_total_ms,
+            total_ms=_total_ms,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+            cache_read_tokens=resp.cache_read_tokens,
+            cache_write_tokens=resp.cache_write_tokens,
+        )
+        return resp
 
     async def stream(
         self,
@@ -324,12 +349,17 @@ class AnthropicClient:
         stop_reason: str | None = None
         usage: dict[str, Any] = {}
 
+        _stream_start = time.perf_counter()
+        _ttft_ms: float | None = None
+
         async for raw in stream_sse(
             f"{self.base_url}/messages",
             headers=self._headers(),
             payload=payload,
             timeout=self.timeout,
             max_retries=self.max_retries,
+            provider="anthropic",
+            client_instance=self,
         ):
             try:
                 event = json.loads(raw)
@@ -351,6 +381,8 @@ class AnthropicClient:
                 )
 
             if kind == "content_block_start":
+                if _ttft_ms is None:
+                    _ttft_ms = (time.perf_counter() - _stream_start) * 1000.0
                 block = event.get("content_block") or {}
                 if block.get("type") == "tool_use":
                     blocks[index] = {
@@ -359,6 +391,8 @@ class AnthropicClient:
                         "arguments": "",
                     }
             elif kind == "content_block_delta":
+                if _ttft_ms is None:
+                    _ttft_ms = (time.perf_counter() - _stream_start) * 1000.0
                 delta = event.get("delta") or {}
                 delta_type = delta.get("type")
                 if delta_type == "text_delta" and delta.get("text"):
@@ -399,6 +433,20 @@ class AnthropicClient:
             yield StreamEvent(type="done", response=await self.complete(messages, tools, params))
             return
 
+        _total_ms = (time.perf_counter() - _stream_start) * 1000.0
+        if _ttft_ms is None:
+            _ttft_ms = _total_ms
+        record_llm_call(
+            provider="anthropic",
+            model=self.model,
+            ttft_ms=_ttft_ms,
+            total_ms=_total_ms,
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            cache_read_tokens=usage.get("cache_read_input_tokens"),
+            cache_write_tokens=usage.get("cache_creation_input_tokens"),
+        )
+
         yield StreamEvent(
             type="done",
             response=ModelResponse(
@@ -408,6 +456,8 @@ class AnthropicClient:
                 stop_reason=stop_reason,
                 input_tokens=usage.get("input_tokens"),
                 output_tokens=usage.get("output_tokens"),
+                cache_read_tokens=usage.get("cache_read_input_tokens"),
+                cache_write_tokens=usage.get("cache_creation_input_tokens"),
             ),
         )
 
@@ -419,10 +469,14 @@ def initialize(
     if not resolved_model:
         raise ValueError(f"no model specified for provider '{config.name}'")
     api_key = resolve_api_key(ref=config.api_key_ref, env=config.api_key_env or "ANTHROPIC_API_KEY")
+    if not api_key and (config.api_key_ref or config.api_key_env):
+        from backend.runtime.registry import ProviderNotConfigured
+        raise ProviderNotConfigured(f"No API key configured for provider '{config.name}'. Set {config.api_key_env or 'ANTHROPIC_API_KEY'} or add a key in Settings.")
     client = AnthropicClient(
         api_key=api_key,
         model=resolved_model,
         base_url=config.base_url or DEFAULT_BASE_URL,
+        timeout=config.timeout or 300.0,
         max_retries=max_retries,
         max_output_tokens=config.extra.get("max_output_tokens"),
     )

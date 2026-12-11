@@ -147,14 +147,26 @@ CREATE TABLE IF NOT EXISTS task_lists (
     -- account look identical and only one of them is recoverable.
     retired_at      TEXT,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    uuid            TEXT,
+    updated_hlc     TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_lists_uuid
+    ON task_lists(uuid) WHERE uuid IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_task_lists_external
     ON task_lists(external_source, external_id)
     WHERE external_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_task_lists_local_name
     ON task_lists(name)
     WHERE external_id IS NULL;
+
+-- Stored metadata and HLC stamps for synced integration credentials.
+-- Plaintext secrets are NEVER stored in this table; they live in the secure vault/keychain.
+CREATE TABLE IF NOT EXISTS synced_credentials (
+    key         TEXT PRIMARY KEY,
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_hlc TEXT
+);
 
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -196,6 +208,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- the list the task is in, `list_id`, and nothing else.
     external_categories      TEXT,
     completed_at             TEXT,
+    -- Date assigned to My Day in Amethyst (e.g. '2026-09-28'), kept date-based.
+    my_day_date              TEXT,
+    -- JSON array of subtask checklist items: [{id, displayName, isChecked}, ...]
+    checklist_items          TEXT,
     -- A local change that has not reached To Do yet. The push half of the sync
     -- reads exactly this; cleared when the upstream write returns.
     dirty_at                 TEXT,
@@ -367,7 +383,24 @@ CREATE TABLE IF NOT EXISTS automations (
     -- send_email is a grant to every conversation on the machine; a morning
     -- briefing needs the grant for *itself*, made deliberately in the dialog
     -- that created it, and a second automation does not inherit it.
-    actions       TEXT
+    actions       TEXT,
+    -- Carry the previous completed run's answer into the next one (bounded),
+    -- so building work can pick up where it left off instead of restarting
+    -- from zero every interval. 0: each run starts cold, what every automation
+    -- did before this column. The carry is read-only context governed by a
+    -- fixed caveat in the executed prompt -- it must never turn last run's
+    -- output into this run's instructions.
+    remember_before INTEGER NOT NULL DEFAULT 0,
+    -- Where a run's report lands. 'new' (what everything did before this
+    -- column): a fresh conversation per run, title "{name} · automation".
+    -- 'dedicated': one conversation per automation, "{name} · results", runs
+    -- appending so dated reports collect in one thread. 'thread:<id>': an
+    -- existing conversation chosen when the automation was created from chat,
+    -- so its reports keep arriving in the conversation it was born in.
+    results_to    TEXT NOT NULL DEFAULT 'new',
+    -- The dedicated thread, once one exists. Set by the first run that needed
+    -- it; cleared when the destination goes back to 'new'. NULL otherwise.
+    results_thread_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_automations_due ON automations(enabled, next_run_at);
 
@@ -546,6 +579,21 @@ CREATE TABLE IF NOT EXISTS library_items (
     -- saving the same reel again a year later is a real event -- but it is what
     -- lets an ingest offer the existing row instead of making a second one.
     source_ref       TEXT,
+    -- SaveToList feature fields: progress tracking, pinning, reminders, and private notes
+    progress         TEXT DEFAULT 'unstarted', -- unstarted|in_progress|completed
+    is_pinned        INTEGER DEFAULT 0,
+    position         INTEGER DEFAULT 0, -- manual sort order for arrange items
+    remind_at        TEXT,              -- ISO/naive local timestamp when reminder should fire
+    remind_action    TEXT DEFAULT 'revisit', -- e.g. 'read', 'watch', 'book', 'revisit'
+    reminded_at      TEXT,              -- timestamp when reminder was announced
+    private_notes    TEXT,              -- local-only private notes, confidential to user
+    -- Cloud storage provider integration & migration fields
+    storage_provider TEXT DEFAULT 'local', -- local | google_drive
+    external_id      TEXT,              -- external provider file/object ID
+    cached_locally   INTEGER DEFAULT 1, -- 1 = available in local filesystem/cache, 0 = cloud-only
+    sync_state       TEXT DEFAULT 'synced', -- synced | pending | syncing | failed
+    checksum         TEXT,              -- sha256 checksum for verification
+    last_synced_at   TEXT,              -- ISO/naive local timestamp of last successful sync
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
     -- A name that does not depend on insertion order, so a phone and a machine
@@ -557,10 +605,67 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_library_uuid
     ON library_items(uuid) WHERE uuid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_library_source_ref
     ON library_items(source_ref) WHERE source_ref IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_library_pinned
+    ON library_items(is_pinned DESC);
+CREATE INDEX IF NOT EXISTS idx_library_position
+    ON library_items(position ASC);
+CREATE INDEX IF NOT EXISTS idx_library_progress
+    ON library_items(progress);
+CREATE INDEX IF NOT EXISTS idx_library_remind
+    ON library_items(remind_at) WHERE remind_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_library_storage_provider
+    ON library_items(storage_provider);
+CREATE INDEX IF NOT EXISTS idx_library_external_id
+    ON library_items(external_id) WHERE external_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_library_sync_state
+    ON library_items(sync_state);
 -- Not unique: re-reading something a year later is a real event worth logging
 -- twice. Capture looks here first and offers what it finds rather than refusing.
 CREATE INDEX IF NOT EXISTS idx_library_url ON library_items(url) WHERE url IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_library_consumed ON library_items(consumed_on DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS library_extracted_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_item_id INTEGER NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    normalized_url TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    title TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(source_item_id, normalized_url)
+);
+CREATE INDEX IF NOT EXISTS idx_extracted_links_norm ON library_extracted_links(normalized_url);
+CREATE INDEX IF NOT EXISTS idx_extracted_links_source ON library_extracted_links(source_item_id);
+CREATE INDEX IF NOT EXISTS idx_extracted_links_domain ON library_extracted_links(domain);
+
+CREATE TABLE IF NOT EXISTS library_lists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT,
+    title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    icon TEXT DEFAULT 'bookmark',
+    is_smart BOOLEAN DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now')),
+    updated_hlc TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_library_lists_title ON library_lists(title);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_library_lists_uuid ON library_lists(uuid) WHERE uuid IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS library_list_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL REFERENCES library_lists(id) ON DELETE CASCADE,
+    item_id INTEGER REFERENCES library_items(id) ON DELETE CASCADE,
+    link_id INTEGER REFERENCES library_extracted_links(id) ON DELETE CASCADE,
+    position INTEGER DEFAULT 0,
+    added_at TEXT DEFAULT (datetime('now')),
+    CHECK ((item_id IS NOT NULL AND link_id IS NULL) OR (item_id IS NULL AND link_id IS NOT NULL)),
+    UNIQUE(list_id, item_id),
+    UNIQUE(list_id, link_id)
+);
+CREATE INDEX IF NOT EXISTS idx_list_members_list ON library_list_members(list_id);
+CREATE INDEX IF NOT EXISTS idx_list_members_item ON library_list_members(item_id);
+CREATE INDEX IF NOT EXISTS idx_list_members_link ON library_list_members(link_id);
 
 -- How AMETHYST writes when it writes *for* the user rather than *to* them.
 --
@@ -704,6 +809,19 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     link            TEXT,               -- "provider/model" that answered
     error           TEXT,
     checkpoint      INTEGER NOT NULL DEFAULT 0,
+    -- What the turn actually cost. Written when the turn reaches a terminal
+    -- phase, from the provider's own reported counts. These live on the row
+    -- rather than only in the JSONL trace because the usage panel and the
+    -- routing decisions both need to aggregate them in SQL; a log file cannot
+    -- answer "which model cost the most this month" without a full scan and a
+    -- parser. `cache_read_tokens` is the prompt-cache win and the number that
+    -- says whether the cache breakpoints are working.
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    tool_call_count    INTEGER NOT NULL DEFAULT 0,
+    duration_ms        REAL,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now')),
     -- Per-field HLC stamps, as a JSON object {field: stamp}. A map rather than
@@ -963,3 +1081,136 @@ CREATE TABLE IF NOT EXISTS sync_intents (
 );
 CREATE INDEX IF NOT EXISTS idx_intents_pending
     ON sync_intents(state, created_at) WHERE state = 'pending';
+
+-- Recent-conversation summaries: ChatGPT layer-3 parity, local precompute.
+-- One row per conversation, refreshed post-turn from user messages only (no
+-- assistant/tool text). Read pre-turn as a cheap continuity block — no
+-- embedding, no vector search, no model call on the critical path.
+-- source_max_id versions the summary so refresh is incremental.
+CREATE TABLE IF NOT EXISTS conversation_summaries (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    summary         TEXT NOT NULL,
+    source_max_id   INTEGER NOT NULL DEFAULT 0,
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_summaries_updated
+    ON conversation_summaries(updated_at DESC);
+
+-- Composio session state: tracks the active hosted MCP session and enabled toolkits.
+-- Exactly one row (id = 1) per local Amethyst instance.
+CREATE TABLE IF NOT EXISTS composio_state (
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    session_id       TEXT NOT NULL,
+    user_id          TEXT NOT NULL,
+    enabled_toolkits TEXT NOT NULL DEFAULT '[]',
+    mcp_url          TEXT NOT NULL,
+    key_mode         TEXT NOT NULL DEFAULT 'project',
+    updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Provider fallback state: tracks whether a provider's active target has switched
+-- from Composio to a direct/local MCP integration (e.g. upon credit exhaustion).
+CREATE TABLE IF NOT EXISTS provider_fallbacks (
+    provider        TEXT PRIMARY KEY,
+    active_target   TEXT NOT NULL DEFAULT 'composio',
+    failure_reason  TEXT,
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Library storage configuration: controls whether items are local or cloud-backed,
+-- and tracks the designated root folder in Google Drive.
+CREATE TABLE IF NOT EXISTS storage_configurations (
+    id                 INTEGER PRIMARY KEY CHECK (id = 1),
+    active_provider    TEXT NOT NULL DEFAULT 'local', -- local | google_drive
+    gdrive_root_id     TEXT,
+    gdrive_root_name   TEXT DEFAULT 'Amethyst/Library',
+    auto_upload_new    INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Library migration manifest: tracks granular, resumable migration of items
+-- from local storage into Google Drive.
+CREATE TABLE IF NOT EXISTS storage_migration_manifest (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id            INTEGER NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+    file_type          TEXT NOT NULL, -- text | media | thumbnail | slide
+    local_path         TEXT NOT NULL,
+    file_size          INTEGER NOT NULL,
+    checksum           TEXT NOT NULL,
+    target_folder      TEXT NOT NULL,
+    status             TEXT NOT NULL DEFAULT 'pending', -- pending | in_progress | completed | failed
+    external_id        TEXT,
+    error_message      TEXT,
+    attempt_count      INTEGER DEFAULT 0,
+    updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_migration_status ON storage_migration_manifest(status);
+CREATE INDEX IF NOT EXISTS idx_migration_item ON storage_migration_manifest(item_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_manifest_item_file ON storage_migration_manifest(item_id, file_type);
+
+
+
+-- Today keeps user triage and cached provider reads on this machine.
+CREATE TABLE IF NOT EXISTS today_items (
+    id TEXT PRIMARY KEY, payload TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS today_snapshots (
+    key TEXT PRIMARY KEY, payload TEXT NOT NULL
+);
+
+-- Day 1 dashboard: cache-first widgets and per-mode user layout.
+CREATE TABLE IF NOT EXISTS widget_cache (
+    widget_id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('loading','ok','empty','not-connected','error','stale')),
+    error TEXT,
+    synced_at TEXT
+);
+CREATE TABLE IF NOT EXISTS layouts (
+    mode TEXT PRIMARY KEY,
+    layout_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS widget_settings (
+    widget_id TEXT PRIMARY KEY,
+    settings_json TEXT NOT NULL
+);
+
+-- A fresh explicit decision is required for every sensitive remote OS action.
+CREATE TABLE IF NOT EXISTS remote_action_drafts (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    permission TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    decision TEXT
+);
+
+-- What the post-turn learning review proposed, and what a person decided.
+--
+-- A proposal is stored rather than applied so that switching the review on
+-- cannot quietly rewrite the skill library: the review costs tokens, the write
+-- costs trust, and only the second one needs a yes. `body` is the whole thing
+-- (a skill's instruction, or one memory fact), so approving works even after
+-- the conversation that produced it has been deleted.
+CREATE TABLE IF NOT EXISTS learning_proposals (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT,
+    run_id          TEXT,
+    kind            TEXT NOT NULL CHECK(kind IN ('skill', 'memory')),
+    name            TEXT,               -- skill slug; NULL for a memory
+    title           TEXT NOT NULL,      -- the description, or the fact
+    body            TEXT NOT NULL DEFAULT '',
+    rationale       TEXT,
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending', 'approved', 'rejected', 'failed')),
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at      TEXT,
+    applied_at      TEXT,
+    error           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_learning_proposals_status
+    ON learning_proposals(status, created_at);

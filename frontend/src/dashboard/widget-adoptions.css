@@ -1,0 +1,189 @@
+/* Scoped to adopted groups, including their settings and Show all drawers. */
+/* Surface isolation: eliminate double boundaries, outer borders, backgrounds, and double padding on dashboard */
+.home-layout-grid .today-widget-slot.widget-slot-adopted,
+.home-layout-grid .today-widget-slot:has(.widget-adoption),
+.home-layout-grid .today-widget-slot:has(.wg-card) {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.home-layout-grid .today-widget-slot.widget-slot-adopted::before,
+.home-layout-grid .today-widget-slot:has(.widget-adoption)::before,
+.home-layout-grid .today-widget-slot:has(.wg-card)::before {
+  content: none !important;
+  display: none !important;
+}
+
+.home-layout-grid .today-widget-slot.widget-slot-adopted:hover,
+.home-layout-grid .today-widget-slot:has(.widget-adoption):hover,
+.home-layout-grid .today-widget-slot:has(.wg-card):hover {
+  border: 0 !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+}
+
+.home-layout-grid .today-widget-slot.widget-slot-adopted > .today-slot-body,
+.home-layout-grid .today-widget-slot:has(.widget-adoption) > .today-slot-body,
+.home-layout-grid .today-widget-slot:has(.wg-card) > .today-slot-body {
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-sizing: border-box !important;
+  overflow: hidden !important;
+  border-radius: var(--w-radius, 24px) !important;
+}
+
+.home-layout-grid .today-slot-body > .home-widget.widget-adoption,
+.today-widgets-canvas .today-slot-body > .home-widget.widget-adoption,
+.bento-foundation .home-widget.widget-adoption[data-widget]:not([data-view='detail']),
+.bento-foundation .home-widget.widget-adoption[data-composition]:not([data-view='detail']) {
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  padding: 0 !important;
+  padding-bottom: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0 !important;
+}
+
+/* Fallback & disconnected states in adopted widgets must retain solid card enclosures */
+.home-layout-grid .today-slot-body .home-connect,
+.home-layout-grid .today-slot-body .widget-setup,
+.home-layout-grid .widget-adoption .home-connect,
+.home-layout-grid .widget-adoption .widget-setup,
+.home-layout-grid .today-slot-body > .widget-state,
+.home-layout-grid .widget-adoption .widget-content:has(.widget-state:only-child) {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 100% !important;
+  background: var(--w-card, var(--tile-bg, #1c1c1e)) !important;
+  border: 1px solid var(--w-border, var(--hairline, rgba(255, 255, 255, 0.08))) !important;
+  border-radius: var(--w-radius, 24px) !important;
+  padding: var(--w-pad, 16px) !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+}
+
+.home-layout-grid .today-slot-body > .home-widget.widget-adoption > .widget-header,
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']) > .widget-header {
+  position: absolute !important;
+  top: 8px !important;
+  right: 8px !important;
+  z-index: 10 !important;
+  display: flex !important;
+  width: auto !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  gap: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']) :is(.widget-title, .widget-source, .widget-freshness, .widget-chip, .widget-icon, .widget-heading-icon) {
+  display: none !important;
+}
+
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail'])[data-widget^='glance.'] .widget-actions {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail'])[data-widget^='glance.'] .widget-actions > :is(button, details) {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']) .widget-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 150ms ease !important;
+}
+
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']):is(:hover, :focus-within) .widget-actions,
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']) .widget-menu[open] {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']) > .widget-footer,
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']) .widget-footer {
+  display: none !important;
+}
+
+.home-layout-grid .home-widget.widget-adoption > .widget-content,
+.bento-foundation .home-widget.widget-adoption:not([data-view='detail']) > .widget-content {
+  display: flex !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  overflow: visible !important;
+  scrollbar-width: none !important;
+}
+
+.home-layout-grid .today-slot-body > .home-widget.widget-adoption > .widget-content {
+  overflow: auto !important;
+  overscroll-behavior: contain;
+  scrollbar-width: thin !important;
+}
+
+.home-layout-grid .home-widget.widget-adoption .widget-state {
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+}
+
+.home-layout-grid .home-widget.widget-adoption .widget-root {
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.home-layout-grid .home-widget.widget-adoption .wg-card {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  border-radius: var(--w-radius, 24px) !important;
+  box-sizing: border-box !important;
+}

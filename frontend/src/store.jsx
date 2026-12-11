@@ -6,9 +6,11 @@ import { useCompact, usePhone } from './hooks/useMediaQuery.js'
 
 import { safeStorage } from './lib/storage.js'
 import { useSync } from './lib/sync/useSync.js'
+import { showBoardUINotification } from './lib/boardui-notifications.js'
 
 function pathToId(pathname) {
-  if (pathname === '/' || pathname === '/chat') return 'chat'
+  if (pathname === '/') return 'today'
+  if (pathname === '/chat') return 'chat'
   const hit = pathname.split('/').filter(Boolean)[0]
   return byId(hit) ? hit : 'chat'
 }
@@ -80,6 +82,11 @@ const SYNCED_PREFS = new Set([
   'theme', 'accentColor', 'defaultGuard', 'defaultEffort', 'sendWith',
   'archiveChats', 'confirmDestructive', 'shellConfirm', 'fileConfirm',
   'netConfirm', 'showUsage', 'notifyOnDone', 'draftProvider', 'draftModel',
+  'thinkingStyle',
+  'editorDestination', 'confirmClose', 'closeToTray', 'fullViewDefault', 'restoreTabs',
+  'preventSleep', 'autoArchiveDays', 'compressHistory', 'speedProfile',
+  'followUpBehavior', 'plainTextComposer', 'showContextUsage',
+  'confettiEnabled', 'defaultStandaloneChat',
 ])
 
 function savePrefs(patch) {
@@ -144,7 +151,9 @@ const HEALTH_INTERVAL = 8000
    be set to. 'system' is still selectable and still follows the machine; it is
    just no longer the answer nobody chose. The chosen value is written to the
    document element so the stylesheet -- not JavaScript -- owns every colour. */
-const THEMES = ['system', 'apple', 'anthropic', 'cohere', 'sunshine', 'stripe', 'graphite', 'ink', 'nocturne', 'paper', 'sand']
+export const THEMES = ['system', 'graphite', 'ink', 'nocturne', 'nvidia', 'paper', 'sand', 'claude', 'cursor']
+export const DARK_THEMES = ['graphite', 'ink', 'nocturne', 'nvidia']
+export const LIGHT_THEMES = ['paper', 'sand', 'claude', 'cursor']
 
 /* The panel has to stay wide enough to hold a line of code and narrow enough to
    leave a conversation beside it. A stored value from a wider monitor is
@@ -161,17 +170,21 @@ function clampPanel(value) {
 
 function applyTheme(theme) {
   const root = document.documentElement
+  const prefs = loadPrefs()
+  const darkPref = prefs.preferredDarkTheme || 'graphite'
+  const lightPref = prefs.preferredLightTheme || 'paper'
   /* Resolve `system` to the machine's preference, then stamp it. All
      themes map to either a dark or light colour scheme for the browser chrome. */
   const resolved = theme === 'system'
-    ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'graphite' : 'paper')
+    ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? darkPref : lightPref)
     : theme
   root.setAttribute('data-theme', resolved)
-  // Dark-family themes: graphite, ink, nocturne, cohere, stripe. Light-family: apple, anthropic, sunshine, paper, sand.
-  const isDark = ['graphite', 'ink', 'nocturne', 'cohere', 'stripe'].includes(resolved)
+  const isDark = DARK_THEMES.includes(resolved)
+  root.setAttribute('data-theme-mode', isDark ? 'dark' : 'light')
   root.style.colorScheme = isDark ? 'dark' : 'light'
   root.classList.toggle('dark', isDark)
   root.classList.toggle('dark-mode', isDark)
+  root.classList.toggle('light', !isDark)
   const tag = document.querySelector('meta[name="theme-color"]')
   if (tag) {
     const canvas = getComputedStyle(root).getPropertyValue('--canvas').trim()
@@ -187,14 +200,16 @@ function applyAccentColor(hex) {
   const styleTag = document.getElementById('custom-accent-style')
   if (styleTag) styleTag.remove()
 
+  const accentKeys = [
+    '--accent', '--accent-hover', '--accent-line', '--accent-soft', '--accent-wash',
+    '--ember', '--focus-ring', '--color-brand', '--primary',
+    '--color-accent-50', '--color-accent-100', '--color-accent-200', '--color-accent-300',
+    '--color-accent-400', '--color-accent-500', '--color-accent-600', '--color-accent-700',
+    '--color-accent-800', '--color-accent-900', '--color-accent-950'
+  ]
+
   if (!hex || typeof hex !== 'string') {
-    root.style.removeProperty('--accent')
-    root.style.removeProperty('--accent-hover')
-    root.style.removeProperty('--accent-line')
-    root.style.removeProperty('--accent-soft')
-    root.style.removeProperty('--accent-wash')
-    root.style.removeProperty('--ember')
-    root.style.removeProperty('--focus-ring')
+    accentKeys.forEach((key) => root.style.removeProperty(key))
     return
   }
 
@@ -211,15 +226,36 @@ function applyAccentColor(hex) {
   root.style.setProperty('--accent-wash', washHex)
   root.style.setProperty('--ember', validHex)
   root.style.setProperty('--focus-ring', ringHex)
+
+  // Tailwind / BoardUI 11-step ramp
+  root.style.setProperty('--color-accent-50', `color-mix(in srgb, ${validHex} 6%, white)`)
+  root.style.setProperty('--color-accent-100', `color-mix(in srgb, ${validHex} 12%, white)`)
+  root.style.setProperty('--color-accent-200', `color-mix(in srgb, ${validHex} 24%, white)`)
+  root.style.setProperty('--color-accent-300', `color-mix(in srgb, ${validHex} 45%, white)`)
+  root.style.setProperty('--color-accent-400', `color-mix(in srgb, ${validHex} 70%, white)`)
+  root.style.setProperty('--color-accent-500', validHex)
+  root.style.setProperty('--color-accent-600', `color-mix(in srgb, ${validHex} 85%, black)`)
+  root.style.setProperty('--color-accent-700', `color-mix(in srgb, ${validHex} 70%, black)`)
+  root.style.setProperty('--color-accent-800', `color-mix(in srgb, ${validHex} 52%, black)`)
+  root.style.setProperty('--color-accent-900', `color-mix(in srgb, ${validHex} 36%, black)`)
+  root.style.setProperty('--color-accent-950', `color-mix(in srgb, ${validHex} 20%, black)`)
+  root.style.setProperty('--color-brand', validHex)
+  root.style.setProperty('--primary', validHex)
 }
 applyAccentColor(loadPrefs().accentColor)
 
 function applyTextSize(pct) {
   const root = document.documentElement
   const scale = pct / 100
-  root.style.setProperty('--text-scale', scale)
-  root.style.setProperty('--ui-scale', scale)
-  root.style.fontSize = `${scale * 16}px`
+  if (typeof window !== 'undefined' && window.amethystDesktop?.setZoomFactor) {
+    window.amethystDesktop.setZoomFactor(scale)
+    root.style.setProperty('--ui-scale', 1)
+    root.style.setProperty('--text-scale', 1)
+  } else {
+    root.style.setProperty('--ui-scale', scale)
+    root.style.setProperty('--text-scale', scale)
+  }
+  root.style.fontSize = ''
 }
 
 function applyDensity(density) {
@@ -235,6 +271,113 @@ if (typeof document !== 'undefined') document.documentElement.setAttribute('data
 // frame of the page loading, and reading this from state would mean the first
 // summon of a session played the default animation rather than the chosen one.
 if (typeof document !== 'undefined') document.documentElement.setAttribute('data-spotlight-anim', loadPrefs().spotlightAnimation || 'spring')
+
+export function applyAppearanceSettings(prefs = {}) {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+
+  if (prefs.uiFontSize) {
+    root.style.setProperty('--ui-font-size', `${prefs.uiFontSize}px`)
+    root.style.setProperty('--text-scale', prefs.uiFontSize / 14)
+  }
+  if (prefs.codeFontSize) {
+    root.style.setProperty('--code-font-size', `${prefs.codeFontSize}px`)
+  }
+  if (prefs.reduceMotion) {
+    root.setAttribute('data-reduce-motion', prefs.reduceMotion)
+  }
+  if (prefs.uiFontStyle) {
+    root.style.setProperty('--font-weight-ui', prefs.uiFontStyle)
+  }
+  const defaultUiFont = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+
+  if (prefs.fontFamily && prefs.fontFamily !== 'system') {
+    const familyMap = {
+      inter: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      'plus-jakarta': "'Plus Jakarta Sans', 'Inter', -apple-system, sans-serif",
+      geist: "'Geist', 'Inter', -apple-system, sans-serif",
+      serif: "Charter, 'Bitstream Charter', 'Sitka Text', Cambria, serif",
+    }
+    if (familyMap[prefs.fontFamily]) {
+      const fam = familyMap[prefs.fontFamily]
+      root.style.setProperty('--font-sans', fam)
+      root.style.setProperty('--font-body', fam)
+      root.style.setProperty('--font-display', fam)
+      root.style.setProperty('--font-openai-sans', fam)
+    }
+  } else {
+    root.style.setProperty('--font-sans', defaultUiFont)
+    root.style.setProperty('--font-body', defaultUiFont)
+    root.style.setProperty('--font-display', defaultUiFont)
+    root.style.setProperty('--font-openai-sans', defaultUiFont)
+    root.style.setProperty('--ui-font', defaultUiFont)
+  }
+
+  if (prefs.codeFont && prefs.codeFont !== 'system') {
+    const codeMap = {
+      geist: "'Geist Mono', ui-monospace, monospace",
+      jetbrains: "'JetBrains Mono', ui-monospace, monospace",
+      fira: "'Fira Code', ui-monospace, monospace",
+      sfmono: "'SF Mono', Monaco, Menlo, monospace",
+    }
+    if (codeMap[prefs.codeFont]) {
+      root.style.setProperty('--font-mono', codeMap[prefs.codeFont])
+    }
+  } else {
+    root.style.setProperty('--font-mono', "'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace")
+  }
+
+  if (prefs.contentFont && prefs.contentFont !== 'same') {
+    const contentMap = {
+      inter: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      system: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif",
+      serif: "Charter, 'Bitstream Charter', 'Sitka Text', Cambria, serif",
+    }
+    if (contentMap[prefs.contentFont]) {
+      root.style.setProperty('--font-chat-prose', contentMap[prefs.contentFont])
+      root.style.setProperty('--font-body', contentMap[prefs.contentFont])
+    }
+  } else {
+    root.style.setProperty('--font-chat-prose', defaultUiFont)
+    root.style.setProperty('--font-body', defaultUiFont)
+  }
+
+  if (prefs.contentFontWeight) {
+    root.style.setProperty('--font-weight-content', prefs.contentFontWeight)
+  }
+  if (prefs.codeFontWeight) {
+    root.style.setProperty('--font-weight-code', prefs.codeFontWeight)
+  }
+
+  if (prefs.contrast !== undefined) {
+    const factor = Number(prefs.contrast) / 60
+    root.style.setProperty('--contrast-factor', factor)
+  }
+
+  if (prefs.diffMarkers) {
+    root.setAttribute('data-diff-style', prefs.diffMarkers)
+  }
+
+  root.setAttribute('data-pointer-cursors', prefs.pointerCursors ? 'true' : 'false')
+
+  if (prefs.customBg) {
+    root.style.setProperty('--canvas', prefs.customBg)
+    root.style.setProperty('--surface', prefs.customBg)
+    root.style.setProperty('--bg-app', prefs.customBg)
+  } else {
+    root.style.removeProperty('--canvas')
+    root.style.removeProperty('--surface')
+    root.style.removeProperty('--bg-app')
+  }
+
+  if (prefs.customFg) {
+    root.style.setProperty('--text', prefs.customFg)
+  } else {
+    root.style.removeProperty('--text')
+  }
+}
+
+applyAppearanceSettings(loadPrefs())
 
 
 export function AppProvider({ children }) {
@@ -259,7 +402,6 @@ export function AppProvider({ children }) {
   const [server, setServer] = useState(serverState)
   const [health, setHealth] = useState(null)
   const [healthError, setHealthError] = useState(null)
-  const [toasts, setToasts] = useState([])
   const [overlay, setOverlay] = useState(null) // 'palette' | 'shortcuts' | null
 
   const [conversations, setConversations] = useState([])
@@ -272,6 +414,37 @@ export function AppProvider({ children }) {
       return null
     }
   })
+
+  // Mode architecture: 'app' (Workspace & Home overview) vs 'agent' (Agentic chat & execution)
+  const [appMode, setAppModeState] = useState(() => {
+    try {
+      const stored = safeStorage.getItem('amethyst.ui.appMode')
+      if (stored === 'app' || stored === 'agent') return stored
+    } catch {}
+    return location.pathname === '/chat' ? 'agent' : 'app'
+  })
+
+  const setAppMode = useCallback((mode) => {
+    try {
+      safeStorage.setItem('amethyst.ui.appMode', mode)
+    } catch {}
+    setAppModeState(mode)
+    if (mode === 'agent' && view !== 'chat') {
+      navigate('/chat')
+    } else if (mode === 'app' && view === 'chat') {
+      navigate('/today')
+    }
+  }, [view, navigate])
+
+  useEffect(() => {
+    if (view === 'chat' && appMode !== 'agent') {
+      setAppModeState('agent')
+      try { safeStorage.setItem('amethyst.ui.appMode', 'agent') } catch {}
+    } else if (view !== 'chat' && appMode !== 'app') {
+      setAppModeState('app')
+      try { safeStorage.setItem('amethyst.ui.appMode', 'app') } catch {}
+    }
+  }, [view, appMode])
   const [caps, setCaps] = useState({ skills: [], connectors: [] })
   const [busyCap, setBusyCap] = useState('')
   const [workspace, setWorkspaceRaw] = useState(prefs.workspace || '')
@@ -392,12 +565,184 @@ export function AppProvider({ children }) {
     }
   }, [])
 
+  const [thinkingStyle, setThinkingStyleRaw] = useState(prefs.thinkingStyle || 'cards')
+  const setThinkingStyle = useCallback((value) => {
+    const v = (value === 'chips' || value === 'activity') ? value : 'cards'
+    setThinkingStyleRaw(v)
+    savePrefs({ thinkingStyle: v })
+  }, [])
+
+  /* Codex Appearance Preferences */
+  const [uiFontSize, setUiFontSizeRaw] = useState(() => Number(prefs.uiFontSize) || 14)
+  const setUiFontSize = useCallback((val) => {
+    const n = Math.min(22, Math.max(10, Math.round(Number(val) || 14)))
+    setUiFontSizeRaw(n)
+    savePrefs({ uiFontSize: n })
+    applyAppearanceSettings({ ...loadPrefs(), uiFontSize: n })
+  }, [])
+
+  const [codeFontSize, setCodeFontSizeRaw] = useState(() => Number(prefs.codeFontSize) || 12)
+  const setCodeFontSize = useCallback((val) => {
+    const n = Math.min(22, Math.max(9, Math.round(Number(val) || 12)))
+    setCodeFontSizeRaw(n)
+    savePrefs({ codeFontSize: n })
+    applyAppearanceSettings({ ...loadPrefs(), codeFontSize: n })
+  }, [])
+
+  const [reduceMotion, setReduceMotionRaw] = useState(prefs.reduceMotion || 'system')
+  const setReduceMotion = useCallback((val) => {
+    setReduceMotionRaw(val)
+    savePrefs({ reduceMotion: val })
+    applyAppearanceSettings({ ...loadPrefs(), reduceMotion: val })
+  }, [])
+
+  const [separateLightDark, setSeparateLightDarkRaw] = useState(Boolean(prefs.separateLightDark))
+  const setSeparateLightDark = useCallback((val) => {
+    const b = Boolean(val)
+    setSeparateLightDarkRaw(b)
+    savePrefs({ separateLightDark: b })
+  }, [])
+
+  const [preferredDarkTheme, setPreferredDarkThemeRaw] = useState(prefs.preferredDarkTheme || 'graphite')
+  const setPreferredDarkTheme = useCallback((val) => {
+    setPreferredDarkThemeRaw(val)
+    savePrefs({ preferredDarkTheme: val })
+    if (loadPrefs().theme === 'system') applyTheme('system')
+  }, [])
+
+  const [preferredLightTheme, setPreferredLightThemeRaw] = useState(prefs.preferredLightTheme || 'paper')
+  const setPreferredLightTheme = useCallback((val) => {
+    setPreferredLightThemeRaw(val)
+    savePrefs({ preferredLightTheme: val })
+    if (loadPrefs().theme === 'system') applyTheme('system')
+  }, [])
+
+  const [uiFontStyle, setUiFontStyleRaw] = useState(prefs.uiFontStyle || '400')
+  const setUiFontStyle = useCallback((val) => {
+    setUiFontStyleRaw(val)
+    savePrefs({ uiFontStyle: val })
+    applyAppearanceSettings({ ...loadPrefs(), uiFontStyle: val })
+  }, [])
+
+  const [contentFont, setContentFontRaw] = useState(prefs.contentFont || 'same')
+  const setContentFont = useCallback((val) => {
+    setContentFontRaw(val)
+    savePrefs({ contentFont: val })
+    applyAppearanceSettings({ ...loadPrefs(), contentFont: val })
+  }, [])
+
+  const [contentFontWeight, setContentFontWeightRaw] = useState(prefs.contentFontWeight || '400')
+  const setContentFontWeight = useCallback((val) => {
+    setContentFontWeightRaw(val)
+    savePrefs({ contentFontWeight: val })
+  }, [])
+
+  const [codeFont, setCodeFontRaw] = useState(prefs.codeFont || 'system')
+  const setCodeFont = useCallback((val) => {
+    setCodeFontRaw(val)
+    savePrefs({ codeFont: val })
+    applyAppearanceSettings({ ...loadPrefs(), codeFont: val })
+  }, [])
+
+  const [codeFontWeight, setCodeFontWeightRaw] = useState(prefs.codeFontWeight || '400')
+  const setCodeFontWeight = useCallback((val) => {
+    setCodeFontWeightRaw(val)
+    savePrefs({ codeFontWeight: val })
+  }, [])
+
+  const [contrast, setContrastRaw] = useState(prefs.contrast !== undefined ? Number(prefs.contrast) : 60)
+  const setContrast = useCallback((val) => {
+    const n = Math.min(100, Math.max(30, Math.round(Number(val) || 60)))
+    setContrastRaw(n)
+    savePrefs({ contrast: n })
+    applyAppearanceSettings({ ...loadPrefs(), contrast: n })
+  }, [])
+
+  const [diffMarkers, setDiffMarkersRaw] = useState(prefs.diffMarkers || 'color')
+  const setDiffMarkers = useCallback((val) => {
+    setDiffMarkersRaw(val)
+    savePrefs({ diffMarkers: val })
+    applyAppearanceSettings({ ...loadPrefs(), diffMarkers: val })
+  }, [])
+
+  const [pointerCursors, setPointerCursorsRaw] = useState(Boolean(prefs.pointerCursors))
+  const setPointerCursors = useCallback((val) => {
+    const b = Boolean(val)
+    setPointerCursorsRaw(b)
+    savePrefs({ pointerCursors: b })
+    applyAppearanceSettings({ ...loadPrefs(), pointerCursors: b })
+  }, [])
+
+  const [customBg, setCustomBgRaw] = useState(prefs.customBg || '')
+  const setCustomBg = useCallback((val) => {
+    setCustomBgRaw(val)
+    savePrefs({ customBg: val })
+    applyAppearanceSettings({ ...loadPrefs(), customBg: val })
+  }, [])
+
+  const [customFg, setCustomFgRaw] = useState(prefs.customFg || '')
+  const setCustomFg = useCallback((val) => {
+    setCustomFgRaw(val)
+    savePrefs({ customFg: val })
+    applyAppearanceSettings({ ...loadPrefs(), customFg: val })
+  }, [])
+
+  const [fontFamily, setFontFamilyRaw] = useState(prefs.fontFamily || 'system')
+  const setFontFamily = useCallback((val) => {
+    setFontFamilyRaw(val)
+    savePrefs({ fontFamily: val })
+    applyAppearanceSettings({ ...loadPrefs(), fontFamily: val })
+  }, [])
+
   const [shellConfirm, setShellConfirmRaw] = useState(prefs.shellConfirm !== false)
   const setShellConfirm = useCallback((value) => { setShellConfirmRaw(value); savePrefs({ shellConfirm: value }) }, [])
   const [fileConfirm, setFileConfirmRaw] = useState(prefs.fileConfirm !== false)
   const setFileConfirm = useCallback((value) => { setFileConfirmRaw(value); savePrefs({ fileConfirm: value }) }, [])
   const [netConfirm, setNetConfirmRaw] = useState(prefs.netConfirm !== false)
   const setNetConfirm = useCallback((value) => { setNetConfirmRaw(value); savePrefs({ netConfirm: value }) }, [])
+
+  const [editorDestination, setEditorDestinationRaw] = useState(prefs.editorDestination || 'vscode')
+  const setEditorDestination = useCallback((value) => { setEditorDestinationRaw(value); savePrefs({ editorDestination: value }) }, [])
+
+  const [confirmClose, setConfirmCloseRaw] = useState(prefs.confirmClose || 'shortcut-only')
+  const setConfirmClose = useCallback((value) => { setConfirmCloseRaw(value); savePrefs({ confirmClose: value }) }, [])
+
+  const [closeToTray, setCloseToTrayRaw] = useState(prefs.closeToTray !== false)
+  const setCloseToTray = useCallback((value) => {
+    setCloseToTrayRaw(value)
+    savePrefs({ closeToTray: value })
+    api.updateSettings({ close_to_tray: value }).catch(() => {})
+  }, [])
+
+  const [fullViewDefault, setFullViewDefaultRaw] = useState(Boolean(prefs.fullViewDefault))
+  const setFullViewDefault = useCallback((value) => { setFullViewDefaultRaw(value); savePrefs({ fullViewDefault: value }) }, [])
+
+  const [preventSleep, setPreventSleepRaw] = useState(Boolean(prefs.preventSleep))
+  const setPreventSleep = useCallback((value) => { setPreventSleepRaw(value); savePrefs({ preventSleep: value }) }, [])
+
+  const [autoArchiveDays, setAutoArchiveDaysRaw] = useState(Number(prefs.autoArchiveDays) || 0)
+  const setAutoArchiveDays = useCallback((value) => { setAutoArchiveDaysRaw(value); savePrefs({ autoArchiveDays: value }) }, [])
+
+  const [compressHistory, setCompressHistoryRaw] = useState(prefs.compressHistory !== false)
+  const setCompressHistory = useCallback((value) => { setCompressHistoryRaw(value); savePrefs({ compressHistory: value }) }, [])
+
+  const [speedProfile, setSpeedProfileRaw] = useState(prefs.speedProfile || 'standard')
+  const setSpeedProfile = useCallback((value) => { setSpeedProfileRaw(value); savePrefs({ speedProfile: value }) }, [])
+
+  const [followUpBehavior, setFollowUpBehaviorRaw] = useState(prefs.followUpBehavior || 'queue')
+  const setFollowUpBehavior = useCallback((value) => { setFollowUpBehaviorRaw(value); savePrefs({ followUpBehavior: value }) }, [])
+
+  const [plainTextComposer, setPlainTextComposerRaw] = useState(Boolean(prefs.plainTextComposer))
+  const setPlainTextComposer = useCallback((value) => { setPlainTextComposerRaw(value); savePrefs({ plainTextComposer: value }) }, [])
+
+  const [showContextUsage, setShowContextUsageRaw] = useState(Boolean(prefs.showContextUsage))
+  const setShowContextUsage = useCallback((value) => { setShowContextUsageRaw(value); savePrefs({ showContextUsage: value }) }, [])
+
+  const [confettiEnabled, setConfettiEnabledRaw] = useState(Boolean(prefs.confettiEnabled))
+  const setConfettiEnabled = useCallback((value) => { setConfettiEnabledRaw(value); savePrefs({ confettiEnabled: value }) }, [])
+
+  const [defaultStandaloneChat, setDefaultStandaloneChatRaw] = useState(Boolean(prefs.defaultStandaloneChat))
+  const setDefaultStandaloneChat = useCallback((value) => { setDefaultStandaloneChatRaw(value); savePrefs({ defaultStandaloneChat: value }) }, [])
 
   const resetAllPreferences = useCallback(() => {
     safeStorage.clear()
@@ -419,6 +764,9 @@ export function AppProvider({ children }) {
   const setOnboardingDone = useCallback((value) => {
     setOnboardingDoneRaw(value)
     savePrefs({ onboardingDone: value })
+    if (value) {
+      api.completeSetup().catch(() => {})
+    }
   }, [])
   const openOnboarding = useCallback(() => {
     setOnboardingDone(false)
@@ -447,15 +795,10 @@ export function AppProvider({ children }) {
     savePrefs({ view: 'chat' })
   }, [navigate])
 
-  // Reopen where you left off, but only from the bare root: a direct visit or
-  // bookmark to e.g. /mail is a real URL and must never be overridden by
-  // whatever the last session happened to have open.
+  // Today is the default home. Explicit deep links still open their destination.
   useEffect(() => {
-    if (location.pathname === '/' && prefs.view && prefs.view !== 'chat') {
-      navigate(pathFor(prefs.view), { replace: true })
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (location.pathname === '/') navigate('/today', { replace: true })
+  }, [location.pathname, navigate])
 
   const setActiveId = useCallback((next) => {
     setActiveIdRaw(next)
@@ -485,9 +828,16 @@ export function AppProvider({ children }) {
     setThemeRaw(value)
     applyTheme(value)
     savePrefs({ theme: value })
+    if (DARK_THEMES.includes(value)) {
+      setPreferredDarkThemeRaw(value)
+      savePrefs({ preferredDarkTheme: value })
+    } else if (LIGHT_THEMES.includes(value)) {
+      setPreferredLightThemeRaw(value)
+      savePrefs({ preferredLightTheme: value })
+    }
   }, [])
 
-  /* Beta pages -- Mail and Automations -- are hidden until this is on.
+  /* Beta pages -- e.g. Mail -- are hidden until this is on.
 
      Off by default, and per-browser like the rest of `prefs`: it decides what
      this interface shows, not what the server will do, so it has no business
@@ -591,16 +941,27 @@ export function AppProvider({ children }) {
     return () => watch.removeEventListener('change', relay)
   }, [theme])
 
-  const toast = useCallback((message, tone = 'info') => {
-    const id = Math.random().toString(36).slice(2)
-    setToasts((t) => [...t.filter((x) => x.message !== message), { id, message, tone }])
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4600)
+  const toast = useCallback((payload, tone = 'info') => {
+    return showBoardUINotification(payload, tone)
   }, [])
 
   const refreshHealth = useCallback(async () => {
     try {
       const h = await api.health()
-      setHealth(h)
+      setHealth((prev) => {
+        if (!prev) return h
+        if (
+          prev.phase === h.phase &&
+          prev.tools === h.tools &&
+          prev.skills === h.skills &&
+          prev.running === h.running &&
+          prev.error === h.error &&
+          prev.version === h.version
+        ) {
+          return prev
+        }
+        return h
+      })
       setHealthError(null)
       return h
     } catch (err) {
@@ -612,12 +973,29 @@ export function AppProvider({ children }) {
   const refreshConvs = useCallback(async () => {
     try {
       const rows = await api.conversations()
-      setConversations(rows)
-      return rows
+      const list = Array.isArray(rows) ? rows : []
+      setConversations((prev) => {
+        if (Array.isArray(prev) && prev.length === list.length) {
+          const unchanged = prev.every((p, i) => {
+            const r = list[i]
+            return p.id === r.id && p.updated_at === r.updated_at && p.title === r.title
+          })
+          if (unchanged) return prev
+        }
+        return list
+      })
+      return list
     } catch (err) {
       setHealthError(err.message)
       return []
     }
+  }, [])
+
+  const updateConversationOptimistic = useCallback((id, patch) => {
+    if (!id || !patch) return
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, ...patch } : c))
+    )
   }, [])
 
   const renameConversation = useCallback(async (id, title) => {
@@ -646,7 +1024,19 @@ export function AppProvider({ children }) {
       return false
     }
     const rows = await refreshConvs()
-    if (id === activeId) setActiveId(rows.find((c) => c.id !== id)?.id ?? null)
+    if (id === activeId) {
+      const nextId = rows.find((c) => c.id !== id)?.id ?? null
+      if (nextId) {
+        if (chatRef.current?.selectConversation) {
+          chatRef.current.selectConversation(nextId)
+        } else {
+          setActiveId(nextId)
+        }
+      } else {
+        setActiveId(null)
+        chatRef.current?.startFresh?.()
+      }
+    }
     toast(doArchive ? 'Conversation archived' : 'Conversation deleted', 'info')
     return true
   }, [activeId, refreshConvs, setActiveId, toast])
@@ -673,7 +1063,12 @@ export function AppProvider({ children }) {
   const refreshCaps = useCallback(async (scope = activeId) => {
     try {
       const next = await api.capabilities(scope || null)
-      setCaps(next)
+      setCaps((prev) => {
+        if (prev && JSON.stringify(prev) === JSON.stringify(next)) {
+          return prev
+        }
+        return next
+      })
       return next
     } catch {
       return null
@@ -759,6 +1154,15 @@ export function AppProvider({ children }) {
   useEffect(() => { if (ready) refreshConvs() }, [ready, refreshConvs])
   useEffect(() => { if (ready) refreshCaps() }, [ready, refreshCaps])
   useEffect(() => { if (ready) refreshUserProfile() }, [ready, refreshUserProfile])
+  useEffect(() => {
+    if (!ready) return
+    api.setupStatus().then((status) => {
+      if (status?.setup?.completed) {
+        setOnboardingDoneRaw(true)
+        savePrefs({ onboardingDone: true })
+      }
+    }).catch(() => {})
+  }, [ready])
 
   /* The phone's poll.
    *
@@ -781,6 +1185,9 @@ export function AppProvider({ children }) {
       setAccentColorRaw(changed.accentColor)
       applyAccentColor(changed.accentColor)
     }
+    if (changed.thinkingStyle !== undefined) {
+      setThinkingStyleRaw(changed.thinkingStyle)
+    }
   }, [])
   useSync(server.phase !== 'ready' || isPhone, onSyncedPrefs)
 
@@ -799,6 +1206,9 @@ export function AppProvider({ children }) {
       if (adopted.accentColor !== undefined) {
         setAccentColorRaw(adopted.accentColor)
         applyAccentColor(adopted.accentColor)
+      }
+      if (adopted.thinkingStyle !== undefined) {
+        setThinkingStyleRaw(adopted.thinkingStyle)
       }
     })
     return () => { cancelled = true }
@@ -822,13 +1232,121 @@ export function AppProvider({ children }) {
     }
   }, [ready, refreshHealth, refreshCaps])
 
+  const [updateInfo, setUpdateInfo] = useState({
+    checking: false,
+    available: false,
+    downloaded: false,
+    version: null,
+    releaseUrl: null,
+    error: null,
+  })
+
+  // Listen for Electron autoUpdater notifications if running in desktop shell
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.amethystDesktop) {
+      const unsubAvail = window.amethystDesktop.onUpdateAvailable?.((info) => {
+        setUpdateInfo((prev) => ({
+          ...prev,
+          available: true,
+          version: info?.version || null,
+        }))
+        toast(`Amethyst update ${info?.version ? `v${info.version}` : ''} is downloading...`, 'ok')
+      })
+      const unsubDown = window.amethystDesktop.onUpdateDownloaded?.((info) => {
+        setUpdateInfo((prev) => ({
+          ...prev,
+          available: true,
+          downloaded: true,
+          version: info?.version || null,
+        }))
+        toast(`Amethyst update ${info?.version ? `v${info.version}` : ''} is ready to install!`, 'ok')
+      })
+      return () => {
+        unsubAvail?.()
+        unsubDown?.()
+      }
+    }
+  }, [toast])
+
+  const checkForUpdates = useCallback(async (manual = false) => {
+    setUpdateInfo((prev) => ({ ...prev, checking: true, error: null }))
+    try {
+      if (typeof window !== 'undefined' && window.amethystDesktop?.checkForUpdates) {
+        const res = await window.amethystDesktop.checkForUpdates()
+        if (res?.updateInfo?.version) {
+          setUpdateInfo((prev) => ({
+            ...prev,
+            available: true,
+            version: res.updateInfo.version,
+            checking: false,
+          }))
+          if (manual) toast(`Update found: v${res.updateInfo.version}`, 'ok')
+          return
+        }
+      }
+
+      // Web/fallback: check GitHub releases
+      const res = await fetch('https://api.github.com/repos/wayn-wayn/amethyst/releases/latest', {
+        headers: { Accept: 'application/vnd.github.v3+json' },
+      }).catch(() => null)
+
+      if (res && res.ok) {
+        const data = await res.json()
+        const latestTag = data.tag_name ? data.tag_name.replace(/^v/, '') : null
+        const currentVersion = '0.1.3-beta'
+        if (latestTag && latestTag !== currentVersion) {
+          setUpdateInfo((prev) => ({
+            ...prev,
+            available: true,
+            version: latestTag,
+            releaseUrl: data.html_url,
+            checking: false,
+          }))
+          if (manual) toast(`Update available: v${latestTag}`, 'ok')
+          return
+        }
+      }
+
+      setUpdateInfo((prev) => ({ ...prev, checking: false, available: false }))
+      if (manual) toast('You are using the latest version of Amethyst.', 'ok')
+    } catch (err) {
+      setUpdateInfo((prev) => ({ ...prev, checking: false, error: err.message }))
+      if (manual) toast(`Could not check for updates: ${err.message}`, 'amber')
+    }
+  }, [toast])
+
+  const quitAndInstallUpdate = useCallback(() => {
+    if (typeof window !== 'undefined' && window.amethystDesktop?.quitAndInstall) {
+      window.amethystDesktop.quitAndInstall()
+    } else if (updateInfo.releaseUrl) {
+      window.open(updateInfo.releaseUrl, '_blank')
+    }
+  }, [updateInfo.releaseUrl])
+
+  // Automatic background update checking for desktop / web
+  useEffect(() => {
+    const initialTimer = setTimeout(() => {
+      checkForUpdates(false).catch(() => {})
+    }, 8000)
+
+    const intervalTimer = setInterval(() => {
+      checkForUpdates(false).catch(() => {})
+    }, 2 * 60 * 60 * 1000)
+
+    return () => {
+      clearTimeout(initialTimer)
+      clearInterval(intervalTimer)
+    }
+  }, [checkForUpdates])
+
   const value = useMemo(() => ({
+    appMode, setAppMode,
     view, setView,
     server, retryServer: wakeBackend,
     health, healthError, refreshHealth,
-    toasts, toast,
+    toast,
     overlay, setOverlay,
-    conversations, refreshConvs,
+    conversations, refreshConvs, updateConversationOptimistic,
     activeId, setActiveId,
     renaming, setRenaming, renameConversation, deleteConversation, deleteAllConversations,
     caps, refreshCaps, setCapEnabled, busyCap,
@@ -843,12 +1361,31 @@ export function AppProvider({ children }) {
     textSize, setTextSize,
     density, setDensity,
     agentLoader, setAgentLoader,
+    thinkingStyle, setThinkingStyle,
     autoHideTopBar, setAutoHideTopBar,
+    uiFontSize, setUiFontSize,
+    codeFontSize, setCodeFontSize,
+    reduceMotion, setReduceMotion,
+    separateLightDark, setSeparateLightDark,
+    preferredDarkTheme, setPreferredDarkTheme,
+    preferredLightTheme, setPreferredLightTheme,
+    uiFontStyle, setUiFontStyle,
+    contentFont, setContentFont,
+    contentFontWeight, setContentFontWeight,
+    codeFont, setCodeFont,
+    codeFontWeight, setCodeFontWeight,
+    contrast, setContrast,
+    diffMarkers, setDiffMarkers,
+    pointerCursors, setPointerCursors,
+    customBg, setCustomBg,
+    customFg, setCustomFg,
+    fontFamily, setFontFamily,
     defaultGuard, setDefaultGuard,
     guard: defaultGuard, setGuard: setDefaultGuard,
     defaultEffort, setDefaultEffort,
     sendWith, setSendWith,
     archiveChats, setArchiveChats, confirmDestructive, setConfirmDestructive, restoreTabs, setRestoreTabs, showUsage, setShowUsage, draftProvider, setDraftProvider, draftModel, setDraftModel, glassMaterial, setGlassMaterial, spotlightAnimation, setSpotlightAnimation,
+    editorDestination, setEditorDestination, confirmClose, setConfirmClose, closeToTray, setCloseToTray, fullViewDefault, setFullViewDefault, preventSleep, setPreventSleep, autoArchiveDays, setAutoArchiveDays, compressHistory, setCompressHistory, speedProfile, setSpeedProfile, followUpBehavior, setFollowUpBehavior, plainTextComposer, setPlainTextComposer, showContextUsage, setShowContextUsage, confettiEnabled, setConfettiEnabled, defaultStandaloneChat, setDefaultStandaloneChat,
     shellConfirm, setShellConfirm, fileConfirm, setFileConfirm, netConfirm, setNetConfirm, resetAllPreferences,
     onboardingDone, setOnboardingDone, openOnboarding, openSetupWizard,
     betaPages, setBetaPages,
@@ -859,11 +1396,13 @@ export function AppProvider({ children }) {
     terminalOpen, setTerminalOpen, toggleTerminal,
     terminalHeight, setTerminalHeight,
     terminalMinimized, setTerminalMinimized,
+    updateInfo, checkForUpdates, quitAndInstallUpdate,
     chat: chatRef.current,
     registerChat: (actions) => Object.assign(chatRef.current, actions),
   }), [
-    view, setView, server, health, healthError, refreshHealth, toasts, toast, overlay,
-    conversations, refreshConvs, activeId, setActiveId, caps, refreshCaps,
+    appMode, setAppMode,
+    view, setView, server, health, healthError, refreshHealth, toast, overlay,
+    conversations, refreshConvs, updateConversationOptimistic, activeId, setActiveId, caps, refreshCaps,
     setCapEnabled, busyCap, workspace, setWorkspace, sidebar, setSidebar,
     compact, railOpen, toggleRail, closeRail, panel, setPanel, togglePanel,
     panelWidth, setPanelWidth, panelExpanded, setPanelExpanded, togglePanelExpanded,
@@ -872,11 +1411,30 @@ export function AppProvider({ children }) {
     textSize, setTextSize,
     density, setDensity,
     agentLoader, setAgentLoader,
+    thinkingStyle, setThinkingStyle,
     autoHideTopBar, setAutoHideTopBar,
+    uiFontSize, setUiFontSize,
+    codeFontSize, setCodeFontSize,
+    reduceMotion, setReduceMotion,
+    separateLightDark, setSeparateLightDark,
+    preferredDarkTheme, setPreferredDarkTheme,
+    preferredLightTheme, setPreferredLightTheme,
+    uiFontStyle, setUiFontStyle,
+    contentFont, setContentFont,
+    contentFontWeight, setContentFontWeight,
+    codeFont, setCodeFont,
+    codeFontWeight, setCodeFontWeight,
+    contrast, setContrast,
+    diffMarkers, setDiffMarkers,
+    pointerCursors, setPointerCursors,
+    customBg, setCustomBg,
+    customFg, setCustomFg,
+    fontFamily, setFontFamily,
     defaultGuard, setDefaultGuard,
     defaultEffort, setDefaultEffort,
     sendWith, setSendWith,
     archiveChats, setArchiveChats, confirmDestructive, setConfirmDestructive, restoreTabs, setRestoreTabs, showUsage, setShowUsage, draftProvider, setDraftProvider, draftModel, setDraftModel, glassMaterial, setGlassMaterial, spotlightAnimation, setSpotlightAnimation,
+    editorDestination, setEditorDestination, confirmClose, setConfirmClose, closeToTray, setCloseToTray, fullViewDefault, setFullViewDefault, preventSleep, setPreventSleep, autoArchiveDays, setAutoArchiveDays, compressHistory, setCompressHistory, speedProfile, setSpeedProfile, followUpBehavior, setFollowUpBehavior, plainTextComposer, setPlainTextComposer, showContextUsage, setShowContextUsage, confettiEnabled, setConfettiEnabled, defaultStandaloneChat, setDefaultStandaloneChat,
     shellConfirm, fileConfirm, netConfirm, resetAllPreferences,
     onboardingDone, setOnboardingDone, openOnboarding, openSetupWizard,
     betaPages, setBetaPages,
@@ -886,6 +1444,7 @@ export function AppProvider({ children }) {
     userProfile, refreshUserProfile, updateUserProfile,
     renaming, renameConversation, deleteConversation, deleteAllConversations,
     terminalOpen, toggleTerminal, terminalHeight, terminalMinimized,
+    updateInfo, checkForUpdates, quitAndInstallUpdate,
   ])
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>

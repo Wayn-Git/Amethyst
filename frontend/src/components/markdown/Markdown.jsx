@@ -1,8 +1,16 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { Button as HouseButton } from '../ui/bento/index.jsx'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import Icon from '../Icon.jsx'
 import { copyText } from '../../api.js'
 import { parseBlocks, parseInline, SAFE_PROTOCOL } from './parse.js'
 import { grammarFor, loadGrammar, tokenize } from './highlight.js'
+import { CodeBlock as AgentCodeBlock } from '../agents/code-block.tsx'
+import { TreeView } from '../arc/tree-view/tree-view'
+import { JsonViewer } from '../arc/json-viewer/json-viewer'
+import { isAsciiTree, parseAsciiTree } from '../arc/tree-view/tree-parser'
+import ImageGalleryWidget from '../widgets/ImageGallery.jsx'
+import WidgetRenderer from '../widgets/WidgetRenderer.jsx'
 
 /* Model output, rendered to React elements rather than HTML.
  *
@@ -22,148 +30,34 @@ function domain(url) {
   try { return new URL(String(url)).host.replace(/^www\./, '') } catch { return '' }
 }
 
-/* Lightbox modal with smooth frosted backdrop for full-size visual inspection. */
-function LightboxModal({ item, onClose }) {
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
-  const label = item.alt || 'Visual context'
-
-  return (
-    <div
-      className="md-lightbox-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={label}
-      onClick={onClose}
-    >
-      <button
-        type="button"
-        className="md-lightbox-close"
-        onClick={onClose}
-        aria-label="Close image preview"
-      >
-        <Icon name="x" size={16} />
-      </button>
-      <div className="md-lightbox-content" onClick={(e) => e.stopPropagation()}>
-        <img
-          src={item.href}
-          alt={label}
-          className="md-lightbox-img"
-        />
-        <div className="md-lightbox-caption">
-          <span>{label}</span>
-          {item.href && (
-            <a
-              href={item.href}
-              target="_blank"
-              rel="noreferrer noopener nofollow"
-              className="md-lightbox-link"
-            >
-              Open original ↗
-            </a>
-          )}
-        </div>
-      </div>
-    </div>
-  )
+export function resolveMediaUrl(href) {
+  if (!href) return ''
+  if (/^https?:\/\//i.test(href) || href.startsWith('data:image/')) {
+    return href
+  }
+  let clean = href.trim()
+  if (clean.startsWith('file://')) {
+    clean = clean.slice(7)
+  }
+  return `/api/media/local?path=${encodeURIComponent(clean)}`
 }
 
-/* OpenAI-style visual context gallery: clean 16:9 thumbnail strip with subtle borders,
- * hover elevation, count badge on overflow, and click-to-enlarge lightbox modal.
- * No dark gradient text overlays blocking the images. */
-function ImageGallery({ items }) {
-  const [activeItem, setActiveItem] = useState(null)
-  if (!items || items.length === 0) return null
-
-  const isSingle = items.length === 1
-  const displayCount = isSingle ? 1 : Math.min(items.length, 3)
-  const displayItems = items.slice(0, displayCount)
-  const totalCount = items.length
-
-  return (
-    <div className={`md-gallery-container${isSingle ? ' is-single' : ''}`}>
-      <div className={isSingle ? 'md-image-single' : `md-image-gallery md-image-gallery--count-${displayCount}`}>
-        {displayItems.map((item, idx) => {
-          const label = item.alt || 'Visual context'
-          const isLast = idx === displayItems.length - 1 && totalCount > displayItems.length
-
-          return (
-            <figure
-              key={idx}
-              className="md-image-card"
-              role="button"
-              tabIndex={0}
-              title={`Click to enlarge: ${label}`}
-              onClick={() => setActiveItem(item)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  setActiveItem(item)
-                }
-              }}
-            >
-              <div className="md-image-thumb-wrap">
-                <img
-                  src={item.href}
-                  alt={label}
-                  loading="lazy"
-                  className="md-image-thumb"
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none'
-                  }}
-                />
-                {isLast && (
-                  <div className="md-image-count-badge" title={`${totalCount} images total`}>
-                    <Icon name="image" size={13} />
-                    <span>{totalCount}</span>
-                  </div>
-                )}
-              </div>
-            </figure>
-          )
-        })}
-      </div>
-
-      {activeItem && (
-        <LightboxModal item={activeItem} onClose={() => setActiveItem(null)} />
-      )}
-    </div>
-  )
+function isAllowedImageHref(href) {
+  if (!href) return false
+  if (SAFE_PROTOCOL.test(href)) return true
+  if (href.startsWith('data:image/')) return true
+  if (href.startsWith('/') || href.startsWith('file://') || href.startsWith('./') || href.startsWith('~/')) return true
+  return false
 }
+
+
+
 
 function ImageRef({ alt, href }) {
-  const [failed, setFailed] = useState(false)
-  const [open, setOpen] = useState(false)
-  const label = alt || 'Visual context'
-  if (!SAFE_PROTOCOL.test(href || '') || failed) {
-    return <span className="md-image-fallback" title={href}>{label}</span>
+  if (!isAllowedImageHref(href || '')) {
+    return <span className="md-image-fallback" title={href}>{alt || 'Visual context'}</span>
   }
-  return (
-    <>
-      <figure
-        className="md-image-card md-image-card--inline"
-        role="button"
-        tabIndex={0}
-        onClick={() => setOpen(true)}
-        title={`Click to enlarge: ${label}`}
-      >
-        <div className="md-image-thumb-wrap">
-          <img
-            src={href}
-            alt={label}
-            loading="lazy"
-            className="md-image-thumb"
-            onError={() => setFailed(true)}
-          />
-        </div>
-      </figure>
-      {open && <LightboxModal item={{ href, alt: label }} onClose={() => setOpen(false)} />}
-    </>
-  )
+  return <ImageGalleryWidget items={[{ href, alt }]} />
 }
 
 function SourcePill({ href, children }) {
@@ -172,27 +66,93 @@ function SourcePill({ href, children }) {
   const textStr = (Array.isArray(linkText) ? linkText.filter((c) => typeof c === 'string').join('') : String(linkText || '')).trim()
   const isUrl = /^https?:\/\//i.test(textStr) || textStr === host || textStr === `www.${host}`
 
-  // Check for badge counter e.g. "Rockstar Games +2" or "+1" (Image 1)
+  // Check for badge counter e.g. "Rockstar Games +2" or "OLX +1" (Image 4 & 5)
   const badgeMatch = textStr.match(/\+(\d+)$/)
-  const badgeCount = badgeMatch ? badgeMatch[1] : null
+  const badgeCount = badgeMatch ? parseInt(badgeMatch[1], 10) : 0
   const displayLabel = isUrl ? host : (badgeMatch ? textStr.replace(/\s*\+\d+$/, '').trim() : textStr)
   const initial = (host.charAt(0) || 'S').toUpperCase()
 
+  const [isOpen, setIsOpen] = useState(false)
+  const [sourceIndex, setSourceIndex] = useState(0)
+  const closeTimerRef = useRef(null)
+
+  const isDescriptiveLink = !badgeCount && !isUrl && (textStr.length > 20 || /\b(page|guide|read|download|click|here|view|full|report|cover story|article|gallery|album|newswire)\b/i.test(textStr))
+
+  const handleMouseEnter = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+    setIsOpen(true)
+  }
+
+  const handleMouseLeave = () => {
+    closeTimerRef.current = setTimeout(() => {
+      setIsOpen(false)
+    }, 220)
+  }
+
   const handleClick = (e) => {
     if (e.metaKey || e.ctrlKey) return
-    e.preventDefault()
     window.dispatchEvent(new CustomEvent('amethyst-open-sources', {
       detail: { url: href, host, title: displayLabel },
     }))
   }
 
+  const totalSources = 1 + badgeCount
+  const previewTitle = isDescriptiveLink ? textStr : (displayLabel && displayLabel !== host ? `${displayLabel} — ${host}` : host)
+
+  if (isDescriptiveLink) {
+    return (
+      <span className="md-text-link-wrap" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
+        <a
+          href={href}
+          target="_blank"
+          rel="noreferrer noopener nofollow"
+          className="md-text-link"
+          title={href}
+          onClick={handleClick}
+        >
+          <span className="md-text-link-label">{textStr}</span>
+          <span className="md-link-arrow">↗</span>
+        </a>
+        {isOpen && (
+          <div className="citation-popover" role="tooltip" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
+            <div className="citation-popover-site">
+              <img
+                src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`}
+                alt=""
+                className="citation-popover-favicon"
+                onError={(e) => { e.currentTarget.style.display = 'none' }}
+              />
+              <span className="citation-popover-host">{host}</span>
+            </div>
+            <a
+              href={href}
+              target="_blank"
+              rel="noreferrer noopener nofollow"
+              className="citation-popover-title"
+              onClick={handleClick}
+            >
+              {textStr}
+            </a>
+          </div>
+        )}
+      </span>
+    )
+  }
+
   return (
-    <span className="md-citation-pill-wrap">
+    <span
+      className="md-citation-pill-wrap"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
       <a
         href={href}
         target="_blank"
         rel="noreferrer noopener nofollow"
-        className="md-citation-badge"
+        className={`md-citation-badge${isOpen ? ' is-active' : ''}`}
         title={`Source: ${displayLabel} (${href})`}
         onClick={handleClick}
       >
@@ -211,10 +171,71 @@ function SourcePill({ href, children }) {
           </span>
         </span>
         <span className="citation-badge-label">{displayLabel}</span>
-        {badgeCount && (
+        {badgeCount > 0 && (
           <span className="citation-badge-counter">+{badgeCount}</span>
         )}
       </a>
+
+      {isOpen && (
+        <div
+          className="citation-popover"
+          role="tooltip"
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+        >
+          <div className="citation-popover-header">
+            <div className="citation-popover-nav">
+              <HouseButton
+                type="button"
+                className="citation-nav-btn"
+                disabled={totalSources <= 1 || sourceIndex === 0}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSourceIndex((i) => Math.max(0, i - 1))
+                }}
+                aria-label="Previous source"
+              >
+                <Icon name="caret-left" size={11} />
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className="citation-nav-btn"
+                disabled={totalSources <= 1 || sourceIndex >= totalSources - 1}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSourceIndex((i) => Math.min(totalSources - 1, i + 1))
+                }}
+                aria-label="Next source"
+              >
+                <Icon name="caret-right" size={11} />
+              </HouseButton>
+              <span className="citation-nav-counter">
+                {sourceIndex + 1}/{totalSources}
+              </span>
+            </div>
+          </div>
+
+          <div className="citation-popover-site">
+            <img
+              src={`https://www.google.com/s2/favicons?domain=${host}&sz=32`}
+              alt=""
+              className="citation-popover-favicon"
+              onError={(e) => { e.currentTarget.style.display = 'none' }}
+            />
+            <span className="citation-popover-host">{displayLabel || host}</span>
+          </div>
+
+          <a
+            href={href}
+            target="_blank"
+            rel="noreferrer noopener nofollow"
+            className="citation-popover-title"
+            onClick={handleClick}
+          >
+            {previewTitle}
+          </a>
+        </div>
+      )}
     </span>
   )
 }
@@ -256,23 +277,20 @@ function ArticleCarousel({ items, galleryImages = [] }) {
   return (
     <div className="openai-carousel-wrap">
       {canScrollLeft && (
-        <button
+        <HouseButton
           type="button"
           className="openai-carousel-nav openai-carousel-nav--left"
           onClick={() => handleScroll(-1)}
           aria-label="Previous articles"
         >
           <Icon name="caret-left" size={16} />
-        </button>
+        </HouseButton>
       )}
 
       <div className="openai-carousel-track" ref={scrollRef}>
         {items.map((art, idx) => {
           const host = art.domain || domain(art.url)
-          const previewService = art.url && /^https?:\/\//i.test(art.url)
-            ? `https://api.microlink.io/?url=${encodeURIComponent(art.url)}&screenshot=true&embed=screenshot.url`
-            : null
-          const thumb = art.image || (galleryImages.length > 0 ? galleryImages[idx % galleryImages.length]?.href : null) || previewService
+          const thumb = art.image || null
           const label = art.title || host
           const dateStr = art.date || (art.snippet && /\b\d{4}\b/.test(art.snippet) ? art.snippet : null)
 
@@ -345,14 +363,14 @@ function ArticleCarousel({ items, galleryImages = [] }) {
       </div>
 
       {canScrollRight && (
-        <button
+        <HouseButton
           type="button"
           className="openai-carousel-nav openai-carousel-nav--right"
           onClick={() => handleScroll(1)}
           aria-label="Next articles"
         >
           <Icon name="caret-right" size={16} />
-        </button>
+        </HouseButton>
       )}
     </div>
   )
@@ -420,84 +438,132 @@ function spans(nodes, keyBase = 't') {
   })
 }
 
-/* A fenced block, with the two controls a reader of model output reaches for.
- *
- * Highlighting waits for the closing fence. Re-tokenising a growing buffer on
- * every streamed delta is work thrown away sixty times a second, and a token
- * that is half-written highlights as the wrong thing and then changes colour
- * when the rest of it arrives — which reads worse than plain text for the
- * second it takes. */
+/* A fenced block with Arc CodeBlock, interactive TreeView for ASCII trees, and JsonViewer */
 function CodeBlock({ lang, file, text: code, open }) {
-  const [copied, setCopied] = useState(false)
-  const [wrap, setWrap] = useState(false)
-  const [tokens, setTokens] = useState(null)
-  const grammar = grammarFor(lang || file)
+  const [viewMode, setViewMode] = useState('rich') // 'rich' | 'code'
 
-  /* The `current` flag is the whole cancellation story, and deliberately so.
-     There was a second `alive` ref here guarding against a resolve after
-     unmount, and under StrictMode — which mounts, cleans up, and mounts again
-     — its cleanup set it false on the first pass and nothing ever set it back.
-     Every code block in the application stayed unhighlighted, in development
-     and in any future remount. This effect's own cleanup already runs on
-     unmount, so the ref was guarding something that was covered. */
-  useEffect(() => {
-    if (open || !grammar) { setTokens(null); return undefined }
-    let current = true
-    loadGrammar(grammar).then((refractor) => {
-      if (current) setTokens(tokenize(refractor, code, grammar))
-    })
-    return () => { current = false }
-  }, [grammar, code, open])
+  const isWidgetEnvelope = useMemo(() => {
+    const l = (lang || '').toLowerCase()
+    return l === 'amethyst:widget' || l === 'widget'
+  }, [lang])
 
-  const copy = useCallback(async () => {
-    setCopied(await copyText(code) ? 'copied' : 'blocked')
-    setTimeout(() => setCopied(false), 1600)
+  const parsedWidget = useMemo(() => {
+    if (!isWidgetEnvelope || !code) return null
+    try {
+      const parsed = JSON.parse(code.trim())
+      if (parsed && typeof parsed === 'object' && parsed.type && parsed.data) {
+        return parsed
+      }
+    } catch {
+      return null
+    }
+    return null
+  }, [isWidgetEnvelope, code])
+
+  const asciiTree = useMemo(() => {
+    if (isAsciiTree(code)) {
+      try {
+        const nodes = parseAsciiTree(code)
+        if (nodes && nodes.length > 0) return nodes
+      } catch {
+        return null
+      }
+    }
+    return null
   }, [code])
 
-  return (
-    <div className="md-pre-wrap">
-      <div className="md-pre-head">
-        {/* The filename when the model gave one, the language otherwise, and
-            nothing at all when it gave neither — rather than the word "text",
-            which was a label for the absence of a label. */}
-        {file && <span className="md-pre-file" title={file}>{shortPath(file)}</span>}
-        {(lang || file) && <span className="md-pre-lang">{lang || 'text'}</span>}
-        {open && (
-          <span className="md-pre-live">
-            writing<span className="ellipsis"><i /><i /><i /></span>
-          </span>
-        )}
-        <div className="md-pre-actions">
-          {/* Long lines scroll by default, because a shell command broken over
-              three lines is no longer the command. Wrapping is offered because
-              sometimes you want all of it at once. */}
-          <button
-            type="button"
-            className={`md-pre-btn${wrap ? ' is-on' : ''}`}
-            onClick={() => setWrap((w) => !w)}
-            title={wrap ? 'Stop wrapping long lines' : 'Wrap long lines'}
-            aria-pressed={wrap}
-            aria-label="Wrap long lines"
-          >
-            <Icon name="wrap" size={13} />
-          </button>
-          <button
-            type="button"
-            className="md-pre-btn"
-            onClick={copy}
-            title="Copy this block"
-            aria-label={copied === 'copied' ? 'Copied' : 'Copy this block'}
-          >
-            <Icon
-              name={copied === 'copied' ? 'check' : copied === 'blocked' ? 'x' : 'copy'}
-              size={13}
-            />
-          </button>
-        </div>
+  const parsedJson = useMemo(() => {
+    const l = (lang || '').toLowerCase()
+    if ((l === 'json' || l === 'jsonc' || l === 'json5' || !lang) && code && (code.trim().startsWith('{') || code.trim().startsWith('['))) {
+      try {
+        return JSON.parse(code)
+      } catch {
+        return null
+      }
+    }
+    return null
+  }, [code, lang])
+
+  if (parsedWidget) {
+    return (
+      <div className="md-inline-widget" style={{ margin: '18px 0' }}>
+        <WidgetRenderer widget={parsedWidget} />
       </div>
-      <pre className={`md-pre${wrap ? ' md-pre--wrap' : ''}`}>
-        <code>{tokens ? spans(tokens) : code}</code>
-      </pre>
+    )
+  }
+
+  // If it's an ASCII tree (e.g. project structure)
+  if (asciiTree && viewMode === 'rich') {
+    return (
+      <div className="md-tree-container">
+        <div className="md-tree-header">
+          <div className="md-tree-title">
+            <Icon name="folder" size={14} />
+            <span>{file || 'Project structure'}</span>
+          </div>
+          <div className="md-tree-actions">
+            <HouseButton
+              type="button"
+              className="md-tree-toggle-btn"
+              onClick={() => setViewMode('code')}
+              title="View raw ASCII tree"
+            >
+              <Icon name="code" size={12} />
+              <span>Raw</span>
+            </HouseButton>
+          </div>
+        </div>
+        <TreeView nodes={asciiTree} defaultExpandedIds={[asciiTree[0]?.id]} />
+      </div>
+    )
+  }
+
+  // If it's multi-line JSON, offer interactive JsonViewer
+  if (parsedJson && viewMode === 'rich' && code.split('\n').length > 4) {
+    return (
+      <div className="md-json-container">
+        <div className="md-tree-header">
+          <div className="md-tree-title">
+            <Icon name="code" size={14} />
+            <span>{file || 'JSON Data'}</span>
+          </div>
+          <div className="md-tree-actions">
+            <HouseButton
+              type="button"
+              className="md-tree-toggle-btn"
+              onClick={() => setViewMode('code')}
+              title="View formatted text"
+            >
+              <Icon name="code" size={12} />
+              <span>Raw</span>
+            </HouseButton>
+          </div>
+        </div>
+        <JsonViewer data={parsedJson} rootName={file || 'root'} defaultExpandDepth={2} maxHeight={360} />
+      </div>
+    )
+  }
+
+  return (
+    <div className="md-arc-code-wrap">
+      {(asciiTree || (parsedJson && code.split('\n').length > 4)) && (
+        <div className="md-tree-switch-bar">
+          <HouseButton
+            type="button"
+            className="md-tree-toggle-btn is-active"
+            onClick={() => setViewMode('rich')}
+          >
+            <Icon name="spark" size={12} />
+            <span>Interactive {asciiTree ? 'Tree' : 'JSON'}</span>
+          </HouseButton>
+        </div>
+      )}
+      <AgentCodeBlock
+        code={code}
+        filename={file}
+        language={lang || 'text'}
+        showLineNumbers={true}
+      />
     </div>
   )
 }
@@ -546,12 +612,74 @@ function List({ block, keyBase }) {
   )
 }
 
-function getStatusKind(val) {
-  const str = String(val || '').trim().toLowerCase()
-  if (/^(confirmed|official|verified|active|done)/i.test(str)) return 'confirmed'
-  if (/^(reported|corroborated|in review|planned)/i.test(str)) return 'reported'
-  if (/^(unconfirmed|pending|rumor|speculation|tba|tbd)/i.test(str)) return 'pending'
-  return null
+function TableBlock({ head, rows }) {
+  const [copied, setCopied] = useState(false)
+  const colCount = head.length
+  const rowCount = rows.length
+
+  const handleCopy = useCallback(async () => {
+    const headerLine = `| ${head.join(' | ')} |`
+    const sepLine = `| ${head.map(() => '---').join(' | ')} |`
+    const rowLines = rows.map((r) => `| ${(Array.isArray(r) ? r : []).join(' | ')} |`)
+    const tableMd = [headerLine, sepLine, ...rowLines].join('\n')
+    const ok = await copyText(tableMd)
+    setCopied(ok ? 'copied' : 'failed')
+    setTimeout(() => setCopied(false), 1500)
+  }, [head, rows])
+
+  return (
+    <div className="md-table-wrap" tabIndex={0} role="region" aria-label="Table">
+      <div className="md-table-topbar">
+        <div className="md-table-meta">
+          <span className="md-table-count">{rowCount} {rowCount === 1 ? 'row' : 'rows'}</span>
+        </div>
+        <HouseButton
+          type="button"
+          className={`md-table-copy-btn${copied === 'copied' ? ' is-copied' : ''}`}
+          onClick={handleCopy}
+          title={copied === 'copied' ? 'Copied markdown table' : 'Copy markdown table'}
+          aria-label="Copy table"
+        >
+          <Icon name={copied === 'copied' ? 'check' : 'copy'} size={12} />
+          <span>{copied === 'copied' ? 'Copied' : 'Copy'}</span>
+        </HouseButton>
+      </div>
+      <div className="md-table-scroll">
+        <table className="md-table">
+          <thead>
+            <tr>
+              {head.map((c, x) => (
+                <th key={x} scope="col">
+                  {text(c)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((rawRow, y) => {
+              const row = Array.isArray(rawRow) ? rawRow : []
+              return (
+                <tr key={y}>
+                  {row.map((c, x) => {
+                    const isFirst = x === 0
+                    const isLast = x === colCount - 1
+                    return (
+                      <td
+                        key={x}
+                        className={isFirst ? 'md-table-cell--first' : isLast ? 'md-table-cell--last' : undefined}
+                      >
+                        {text(c)}
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
 }
 
 function block(node, key, extra = {}) {
@@ -560,23 +688,24 @@ function block(node, key, extra = {}) {
       return <CodeBlock key={key} lang={node.lang} file={node.file} text={node.text} open={node.open} />
 
     case 'h': {
-      // Shifted down two levels: the page already owns its `h1`, and a reply
-      // that opens with `#` must not become a second one.
-      const Tag = `h${Math.min(node.level + 2, 6)}`
-      return <Tag key={key} className="md-h">{text(node.text)}</Tag>
+      // Shifted down one level: the page owns its h1, while responses start at h2 for high-contrast section hierarchy
+      const Tag = `h${Math.min(node.level + 1, 6)}`
+      return <Tag key={key} className={`md-h md-h${node.level}`}>{text(node.text)}</Tag>
     }
 
     case 'hr':
       return <hr key={key} className="md-hr" />
 
     case 'callout': {
-      const kind = CALLOUTS[node.kind]
+      const kind = CALLOUTS[node.kind] || CALLOUTS.note
       return (
         <div key={key} className={`md-callout md-callout--${node.kind}`}>
-          <p className="md-callout-head">
-            <Icon name={kind.icon} size={14} weight="fill" />
-            {kind.label}
-          </p>
+          <div className="md-callout-head">
+            <span className="md-callout-badge">
+              <Icon name={kind.icon} size={13} weight="fill" />
+              <span>{kind.label}</span>
+            </span>
+          </div>
           <div className="md-callout-body">{text(node.text)}</div>
         </div>
       )
@@ -590,46 +719,13 @@ function block(node, key, extra = {}) {
       return <List key={key} block={node} keyBase={key} />
 
     case 'gallery':
-      return <ImageGallery key={key} items={node.items} />
+      return <ImageGalleryWidget key={key} items={node.items} />
 
     case 'article_carousel':
       return <ArticleCarousel key={key} items={node.items} galleryImages={extra.galleryImages || []} />
 
-    case 'table': {
-      const colCount = node.head.length
-      return (
-        <div key={key} className="md-table-wrap" tabIndex={0} role="region" aria-label="Table">
-          <table className="md-table">
-            <thead>
-              <tr>{node.head.map((c, x) => <th key={x} scope="col">{text(c)}</th>)}</tr>
-            </thead>
-            <tbody>
-              {node.rows.map((rawRow, y) => {
-                const row = Array.isArray(rawRow) ? rawRow : []
-                return (
-                  <tr key={y}>
-                    {row.map((c, x) => {
-                      const isLast = x === colCount - 1
-                      const isFirst = x === 0
-                      const statusKind = isLast ? getStatusKind(c) : null
-                      return (
-                        <td key={x} className={isFirst ? 'md-table-cell--first' : isLast ? 'md-table-cell--last' : undefined}>
-                          {statusKind ? (
-                            <span className={`md-status-pill md-status-pill--${statusKind}`}>{text(c)}</span>
-                          ) : (
-                            text(c)
-                          )}
-                        </td>
-                      )
-                    })}
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      )
-    }
+    case 'table':
+      return <TableBlock key={key} head={node.head} rows={node.rows} />
 
     default:
       return <p key={key} className="md-p">{text(node.text)}</p>

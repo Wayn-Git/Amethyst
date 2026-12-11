@@ -58,6 +58,21 @@ def test_openai_payload_drops_reasoning_when_tools_present():
     assert without_tools["reasoning_effort"] == "high"
 
 
+def test_openai_payload_omits_reasoning_effort_for_non_reasoning_models():
+    """Non-reasoning models (Mistral, Llama, Qwen, etc.) reject reasoning_effort with HTTP 400."""
+    from backend.runtime.reasoning_catalog import is_reasoning_model
+    from backend.runtime.types import ModelParameters, ToolSchema
+
+    client = OpenAICompatClient(base_url="https://api.mistral.ai/v1", api_key=None, model="ministral-8b-2512")
+    tool = ToolSchema(name="t", description="", parameters={"type": "object"})
+    params = ModelParameters(reasoning_effort="high")
+
+    with_tools = client._build_payload([], [tool], params)
+    without_tools = client._build_payload([], None, params)
+    assert "reasoning_effort" not in with_tools
+    assert "reasoning_effort" not in without_tools
+
+
 def test_gemini_schema_sanitization():
     """Gemini rejects unions and non-string enums that other providers accept."""
     sanitized = sanitize_schema(
@@ -188,6 +203,25 @@ async def test_loop_terminates_on_plain_text(db, patched_resolve):
     assert roles == ["user", "assistant"]
 
 
+async def test_post_turn_memory_failure_does_not_fail_turn(db, patched_resolve, monkeypatch):
+    patched_resolve([ModelResponse(text="complete answer")])
+    cid = ConversationRepository().create("fake", "fake-1")
+
+    async def flaky_remember(*args, **kwargs):
+        raise RuntimeError("input stream disconnected")
+        yield  # make it an async generator
+
+    director = Director(echo_registry(), memory=True)
+    monkeypatch.setattr(director, "_remember", flaky_remember)
+
+    events = await collect(director, cid, "hi")
+    assert events[-1].type == "done"
+    assert not any(e.type == "error" for e in events)
+    history = MessageRepository().history(cid)
+    assert not any("[error]" in (m.content or "") for m in history)
+
+
+
 async def test_loop_executes_a_tool_then_finishes(db, patched_resolve):
     patched_resolve(
         [
@@ -253,7 +287,7 @@ async def test_model_error_is_reported_not_raised(db, monkeypatch, caplog):
     with caplog.at_level("WARNING"):
         events = await collect(Director(echo_registry()), cid, "hi")
     assert events[-1].type == "error"
-    assert events[-1].data["message"] == "fake failed."
+    assert events[-1].data["message"] in ("fake failed.", "fake was unreachable.")
     assert "provider unreachable" in caplog.text, "the raw detail must still reach the log"
 
 

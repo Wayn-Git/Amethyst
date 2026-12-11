@@ -1,5 +1,7 @@
+import { Button as HouseButton } from '../../components/ui/bento/index.jsx'
 import { useState, useEffect, useMemo } from 'react'
 import Icon from '../../components/Icon.jsx'
+import Skeleton from '../../components/Skeleton.jsx'
 import { api } from '../../api.js'
 
 /**
@@ -72,20 +74,32 @@ export default function TodayLibraryCard({ setView, todayItems = null }) {
         </div>
 
         <div className="today-card-actions">
-          <button
+          <HouseButton
             type="button"
             className="btn btn--small btn--ghost"
             style={{ borderRadius: 9999, padding: '4px 10px', fontSize: 12 }}
             onClick={() => setView?.('library')}
           >
             Library <Icon name="arrow-up-right" size={12} />
-          </button>
+          </HouseButton>
         </div>
       </div>
 
       {/* Internal Scrollable Content */}
       <div className="today-card-scroll">
-        {todaysBookmarks.length === 0 ? (
+        {loading && todaysBookmarks.length === 0 ? (
+          <div className="skel-stack" style={{ gap: 12, padding: '4px 0' }} aria-hidden="true">
+            {Array.from({ length: 3 }, (_, i) => (
+              <div key={i} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                <Skeleton w={56} h={42} r={6} />
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <Skeleton w={`${70 + (i * 10)}%`} h={13} r={4} />
+                  <Skeleton w="45%" h={10} r={3} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : todaysBookmarks.length === 0 ? (
           <div className="today-card-empty">
             <div className="today-empty-icon-wrap">
               <Icon name="bookmark" size={24} />
@@ -94,13 +108,13 @@ export default function TodayLibraryCard({ setView, todayItems = null }) {
             <div className="today-empty-desc">
               Bookmarks and reading saved today will appear here and reset each new day.
             </div>
-            <button
+            <HouseButton
               type="button"
               className="btn btn--small btn--ghost"
               onClick={() => setView?.('library')}
             >
               Browse library
-            </button>
+            </HouseButton>
           </div>
         ) : (
           <div className="today-library-list">

@@ -417,7 +417,7 @@ try {
 
   for (const [combo, label] of [
     ['Control+2', 'Tasks'], ['Control+4', 'Skills & connectors'],
-    ['Control+5', 'Automations'], ['Control+7', 'Activity'],
+    ['Control+7', 'Activity'],
   ]) {
     await page.keyboard.press(combo)
     await page.waitForTimeout(300)
@@ -494,46 +494,6 @@ try {
       /runs without asking/i.test(await page.locator('.settings').innerText()))
     await page.keyboard.press('Escape')
     await page.waitForTimeout(200)
-  }
-
-  // ------------------------------------------------------- automations (beta)
-  //
-  // Created and deleted, not run: a scheduled turn costs a real model call, and
-  // the gate it runs behind is covered by the unit tests.
-  await page.keyboard.press('Control+5')
-  await page.waitForSelector('.cap-head', { timeout: 6000 })
-  check('automations are marked beta where they appear',
-    (await page.locator('.wb-place .wb-place-beta').count()) > 0
-      && (await page.locator('.cap-head .beta').count()) > 0)
-  // Chat stays mounted behind every view, so `.view` alone matches two.
-  const autoText = await page.locator('.view:not(.view--flush)').innerText()
-  check('the page says what it does and does not do',
-    /while AMETHYST is open/i.test(autoText) && /blocked/i.test(autoText))
-
-  const autoName = `smoke ${Date.now().toString(36)}`
-  await page.locator('.cap-head .btn').click()
-  await page.waitForSelector('#auto-name', { timeout: 4000 })
-  await page.locator('#auto-name').fill(autoName)
-  await page.locator('#auto-prompt').fill('Say the word amethyst-automation-ok and stop.')
-  await page.locator('.cap-composer-foot button', { hasText: 'Create' }).click()
-  const madeRow = page.locator('.auto-row', { hasText: autoName })
-  let madeAuto = 0
-  try {
-    await madeRow.waitFor({ state: 'visible', timeout: 8000 })
-    madeAuto = 1
-  } catch { /* reported below */ }
-  check('an automation can be created', madeAuto === 1, autoName)
-
-  if (madeAuto) {
-    const meta = await madeRow.locator('.auto-meta').innerText()
-    check('it is scheduled forward rather than fired on creation', /next in/.test(meta), meta)
-    await madeRow.locator('button', { hasText: 'Pause' }).click()
-    await page.waitForTimeout(600)
-    check('and it can be paused', /paused/i.test(await madeRow.innerText()))
-    page.once('dialog', (d) => d.accept())
-    await madeRow.locator('.icon-btn').click()
-    await madeRow.waitFor({ state: 'detached', timeout: 8000 }).catch(() => {})
-    check('and deleted', (await madeRow.count()) === 0)
   }
 
   // ------------------------------------------------------------- discarding

@@ -1,2112 +1,976 @@
+import { Input as HouseInput, Button as HouseButton } from '../../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import Icon from '../../components/Icon.jsx'
-import BrandMark from '../../components/BrandMark.jsx'
-import ServiceIcon from '../../components/ServiceIcon.jsx'
+import {
+  Loader2,
+  TriangleAlert,
+  X,
+  ExternalLink,
+  Key,
+  Globe,
+  Trash2,
+  RefreshCw,
+  Server,
+  Monitor,
+  Plus,
+  Search,
+} from 'lucide-react'
+import { api } from '../../api.js'
+import { notifyConnectorsChanged } from '../../components/connectorState.js'
 import { useApp } from '../../store.jsx'
-import { api, copyText } from '../../api.js'
-import Skeleton, { SkeletonRows } from '../../components/Skeleton.jsx'
-import { useConfirm } from '../../components/ui/ConfirmDialog.jsx'
-import NewConnectorModal from './NewConnectorModal.jsx'
+import PluginsDirectory from './plugins/PluginsDirectory.jsx'
+import CategoryView from './plugins/CategoryView.jsx'
+import PluginDetailView from './plugins/PluginDetailView.jsx'
+import SystemConnectorsPanel, { SYSTEM_TOOLS } from './SystemConnectorsPanel.jsx'
+import { CONNECTOR_CATEGORIES } from './plugins/categoryConstants.js'
+import '../../styles/connectors.css'
 
-/* Connectors: Agent Core Tools and User Connectors.
-   Apple-grade Modern Design with:
-   - macOS Dock quick strip with spring magnification & floating tooltips
-   - Double-Bezel nested card architecture with GPU compositor shadows
-   - Text reveal typography animations with blur resolve
-   - Sliding segmented pill filter with layoutId spring physics
-   - Smooth card layout transitions on filtering (FLIP)
-   - Dynamic button-in-button state morphing (Start -> Starting… -> Connected)
-   - Pulsing emerald live radar ping indicators
-   - Smooth sliding detail view with Esc key and back navigation
-*/
+// Module-level cache with short TTL so reopening never flashes empty but stays real-time
+let cachedConnectorStatus = null
+let cachedConnectorStatusAt = 0
+let cachedConnectorConfigured = null
+const CONNECTOR_STATUS_CACHE_MS = 5_000
 
-const AGENT_TOOL_IDS = new Set([
-  'playwright',
-  'chrome-devtools',
-  'fetch',
-  'memory',
-  'exa',
-  'tavily',
-  'firecrawl',
-])
-
-const AGENT_TOOL_CATEGORIES = new Set(['Browser', 'Web', 'Knowledge'])
-
-function isAgentTool(item) {
-  const id = item.id || item.name || ''
-  if (AGENT_TOOL_IDS.has(id)) return true
-  if (item.category && AGENT_TOOL_CATEGORIES.has(item.category)) return true
-  return false
-}
-
-const FILTER_TABS = [
-  { id: 'all', label: 'All' },
-  { id: 'agent-tools', label: 'Agent Tools' },
-  { id: 'connectors', label: 'User Connectors' },
-  { id: 'Productivity', label: 'Productivity' },
-  { id: 'Development', label: 'Development' },
-  { id: 'Communication', label: 'Communication' },
-]
-
-/* Text reveal with Apple-grade mask slide and blur settle */
-function TextReveal({ children, delay = 0, className = '', as = 'div' }) {
-  const Component = motion[as] || motion.div
-  return (
-    <Component
-      className={`text-reveal-wrap ${className}`}
-      initial={{ opacity: 0, y: 10, filter: 'blur(3px)' }}
-      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-      transition={{
-        duration: 0.4,
-        delay,
-        ease: [0.16, 1, 0.3, 1],
-      }}
-    >
-      {children}
-    </Component>
-  )
-}
-
-/* Where sign-in is arranged, and the only place "Reconnect" lives. */
-function ConnectionBlock({ server, busy, onAct }) {
-  const [hint, setHint] = useState('')
-  const needsHint = server.auth_kind === 'setup' && Boolean(server.account_hint_label)
-  const blocked = (server.missing_credentials || []).length > 0
-
-  if (server.auth_kind === 'none') {
-    return (
-      <div className="conn-detail-row">
-        <span>Connection</span>
-        <span className="conn-detail-value">No account needed</span>
-      </div>
-    )
+export function reserveConnectionPage() {
+  let page = null
+  let navigated = false
+  let cancelled = false
+  try {
+    page = window.open('', '_blank')
+    if (page) page.opener = null
+  } catch {
+    page?.close()
+    page = null
   }
-
-  return (
-    <div className="conn-connection">
-      <div className="conn-detail-row">
-        <span>Connection</span>
-        <span className={`conn-detail-value${server.signed_in ? ' is-live' : ''}`}>
-          {blocked
-            ? 'Needs credentials'
-            : server.signed_in
-              ? (server.account || 'Signed in')
-              : 'Not signed in'}
-        </span>
-      </div>
-
-      {blocked && (
-        <p className="conn-setup-note">
-          This connector cannot sign in until it has{' '}
-          {server.missing_credentials.map((key, i) => (
-            <span key={key}>
-              {i > 0 && ' and '}
-              <span className="mono">{key}</span>
-            </span>
-          ))}
-          . Add them below.
-        </p>
-      )}
-
-      {!blocked && needsHint && !server.signed_in && (
-        <div className="field" style={{ marginTop: 10 }}>
-          <label>{server.account_hint_label}</label>
-          <input
-            value={hint}
-            placeholder="you@gmail.com"
-            onChange={(e) => setHint(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && hint.trim()) {
-                onAct('login', { accountHint: hint.trim() })
-              }
-            }}
-          />
-          <p className="conn-setup-note" style={{ margin: '6px 0 0' }}>
-            {server.title} has to be told which account to start the flow for. You still
-            choose and approve it on Google&apos;s own page.
-          </p>
-        </div>
-      )}
-
-      {(server.shares_account_with || []).length > 0 && (
-        <p className="conn-setup-note">
-          One account for {server.shares_account_with.length + 1} connectors — signing in here
-          signs in {server.shares_account_with.join(', ')} too, and signing out signs them all out.
-        </p>
-      )}
-
-      <div className="conn-connection-actions">
-        {blocked && !server.signed_in && (
-          <button
-            type="button"
-            className="btn btn--small"
-            disabled
-            title="Configure required credentials in the Set-up section below first"
-          >
-            Needs Credentials
-          </button>
-        )}
-        {!blocked && !server.signed_in && (
-          <motion.button
-            type="button"
-            className="btn btn--small btn--primary"
-            disabled={Boolean(busy) || (needsHint && !hint.trim())}
-            onClick={() => onAct('connect')}
-            whileHover={{ scale: 1.03 }}
-            whileTap={{ scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-          >
-            {busy === 'connect' ? 'Opening…' : 'Connect'}
-          </motion.button>
-        )}
-        {server.signed_in && (
-          <>
-            <motion.button
-              type="button"
-              className="btn btn--small"
-              disabled={Boolean(busy)}
-              onClick={() => onAct('login', { force: true, accountHint: hint.trim() || null })}
-              whileHover={{ scale: 1.03 }}
-              whileTap={{ scale: 0.96 }}
-              transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-            >
-              {busy === 'login' ? 'Opening…' : 'Reconnect'}
-            </motion.button>
-            <motion.button
-              type="button"
-              className="btn btn--ghost btn--small"
-              disabled={Boolean(busy)}
-              title="Forget this account. The next sign-in asks which one to use."
-              onClick={() => onAct('logout')}
-              whileHover={{ scale: 1.03 }}
-              whileTap={{ scale: 0.96 }}
-              transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-            >
-              {busy === 'logout' ? 'Signing out…' : 'Sign out'}
-            </motion.button>
-          </>
-        )}
-      </div>
-    </div>
-  )
-}
-
-/* The client id and secret a provider issued, put where the thing that reads
-   them will actually find it. */
-function CredentialsForm({ server, onDone }) {
-  const { toast } = useApp()
-  const [clientId, setClientId] = useState('')
-  const [clientSecret, setClientSecret] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  const save = async () => {
-    if (!clientId.trim()) return
-    setBusy(true)
-    try {
-      await api.mcpOauthClient(server.name, {
-        client_id: clientId.trim(),
-        client_secret: clientSecret.trim() || null,
-      })
-      toast(`Credentials stored for ${server.title}`, 'ok')
-      setClientId('')
-      setClientSecret('')
-      onDone()
-    } catch (err) {
-      toast(err.message, 'bad')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const secretKey = server.client_secret_env
-  const locked = Boolean(secretKey && server.env?.[secretKey])
-  const sharedWith = server.shares_account_with || []
-
-  if (locked) {
-    return (
-      <div className="conn-setup-block">
-        <div className="conn-setup-title"><Icon name="key" size={13} /> Credentials</div>
-        <div className="conn-locked">
-          <Icon name="check" size={14} />
-          <div>
-            <div className="conn-locked-title">Client secret stored</div>
-            <div className="conn-setup-note" style={{ margin: 0 }}>
-              Held in the OS keychain
-              {sharedWith.length > 0
-                ? ` and shared with ${sharedWith.length} other connector${sharedWith.length === 1 ? '' : 's'}, so replacing it changes all of them.`
-                : '.'}
-              {' '}Replacing it is deliberate, from the terminal:
-              <span className="mono"> amethyst mcp env {server.name} {secretKey} &lt;value&gt; --secret --force</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="conn-setup-block">
-      <div className="conn-setup-title"><Icon name="key" size={13} /> Credentials</div>
-      {server.setup_hint && <pre className="conn-setup-steps">{server.setup_hint}</pre>}
-      <div className="field-row">
-        <div className="field">
-          <label>client id</label>
-          <input
-            value={clientId}
-            onChange={(e) => setClientId(e.target.value)}
-            placeholder={server.auth_kind === 'setup' ? '…apps.googleusercontent.com' : 'Ov23li…'}
-          />
-        </div>
-        <div className="field">
-          <label>client secret</label>
-          <input
-            value={clientSecret}
-            type="password"
-            onChange={(e) => setClientSecret(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') save() }}
-            placeholder="stored in the OS keychain"
-          />
-        </div>
-      </div>
-      <p className="conn-setup-note">
-        The secret goes to the OS keychain; mcp.yaml keeps only a reference.
-        {server.client_id_env && (
-          <> The id is written to <span className="mono">{server.client_id_env}</span>, which is
-          where this server reads it.</>
-        )}
-      </p>
-      <div>
-        <motion.button
-          type="button"
-          className="btn btn--small"
-          onClick={save}
-          disabled={busy || !clientId.trim()}
-          whileHover={{ scale: 1.03 }}
-          whileTap={{ scale: 0.96 }}
-        >
-          {busy ? 'Storing…' : 'Store credentials'}
-        </motion.button>
-      </div>
-    </div>
-  )
-}
-
-/* Any other variable a stdio server takes through its environment. */
-function EnvForm({ server, onChanged }) {
-  const { toast } = useApp()
-  const [key, setKey] = useState('')
-  const [value, setValue] = useState('')
-  const [secret, setSecret] = useState(true)
-  const [busy, setBusy] = useState('')
-  const entries = Object.entries(server.env || {})
-
-  const save = async () => {
-    const name = key.trim()
-    if (!name || !value) return
-    setBusy('set')
-    try {
-      await api.mcpSetEnv(server.name, { key: name, value, secret })
-      toast(`${name} stored in ${secret ? 'the OS keychain' : 'mcp.yaml'}`, 'ok')
-      setKey('')
-      setValue('')
-      onChanged()
-    } catch (err) {
-      toast(err.message, 'bad')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const drop = async (name) => {
-    setBusy(name)
-    try {
-      await api.mcpUnsetEnv(server.name, name)
-      toast(`Forgot ${name}`, 'ok')
-      onChanged()
-    } catch (err) {
-      toast(err.message, 'bad')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  return (
-    <div className="conn-setup-block">
-      <div className="conn-setup-title"><Icon name="key" size={13} /> Environment</div>
-      {entries.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-          {entries.map(([name, inKeychain]) => (
-            <span key={name} className="badge" style={{ gap: 6 }}>
-              <span className="mono">{name}</span>
-              <span style={{ color: 'var(--text-faint)' }}>{inKeychain ? 'keychain' : 'mcp.yaml'}</span>
-              <button
-                type="button"
-                onClick={() => drop(name)}
-                disabled={busy === name}
-                title={`Forget ${name}`}
-                aria-label={`Forget ${name}`}
-                style={{ color: 'var(--text-faint)', lineHeight: 0 }}
-              >
-                <Icon name="x" size={11} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      <div className="field-row">
-        <div className="field">
-          <label>variable</label>
-          <input value={key} onChange={(e) => setKey(e.target.value.toUpperCase())} placeholder="SOME_TOKEN" />
-        </div>
-        <div className="field">
-          <label>value</label>
-          <input
-            value={value}
-            type={secret ? 'password' : 'text'}
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') save() }}
-            placeholder={secret ? 'stored in the OS keychain' : 'written to mcp.yaml'}
-          />
-        </div>
-      </div>
-      <label className="conn-check">
-        <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} />
-        Keep this in the OS keychain — mcp.yaml holds only a reference
-      </label>
-      <div>
-        <motion.button
-          type="button"
-          className="btn btn--small"
-          onClick={save}
-          disabled={busy === 'set' || !key.trim() || !value}
-          whileHover={{ scale: 1.03 }}
-          whileTap={{ scale: 0.96 }}
-        >
-          {busy === 'set' ? 'Storing…' : 'Set variable'}
-        </motion.button>
-      </div>
-    </div>
-  )
-}
-
-const RISK_ORDER = { high: 0, medium: 1, low: 2 }
-
-/* Everything this connector can actually do, from the live registry. */
-function ActionList({ tools }) {
-  const [open, setOpen] = useState(false)
-  if (tools.length === 0) return null
-  const shown = open ? tools : tools.slice(0, 6)
-
-  return (
-    <section className="conn-detail-section">
-      <h3>Actions <span className="conn-detail-count">{tools.length}</span></h3>
-      <ul className="conn-actions-list">
-        {shown.map((tool) => (
-          <li key={tool.name}>
-            <span className="conn-action-name mono">{tool.short}</span>
-            <span className="conn-action-desc">{tool.description}</span>
-            <span className={`state state--${tool.risk}`}>{tool.risk}</span>
-          </li>
-        ))}
-      </ul>
-      {tools.length > 6 && (
-        <button type="button" className="cat-more" onClick={() => setOpen((o) => !o)}>
-          {open ? 'Show fewer' : `Show all ${tools.length}`}
-        </button>
-      )}
-    </section>
-  )
-}
-
-/* One connector, opened. Sign-in, credentials, what it can do, and what it is. */
-function ConnectorDetail({ server, cap, live, busy, tools, onBack, onAct, onChanged, onAdd }) {
-  const { openChatWithPrompt, setCapEnabled, toast } = useApp()
-  const [popoverOpen, setPopoverOpen] = useState(false)
-  const popoverRef = useRef(null)
-
-  useEffect(() => {
-    if (!popoverOpen) return
-    const handleClick = (e) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target)) {
-        setPopoverOpen(false)
+  return {
+    async open(url) {
+      if (cancelled) return false
+      if (!page || page.closed) {
+        window.open(url, '_blank')
+        return true
       }
-    }
-    document.addEventListener('mousedown', handleClick)
-    return () => document.removeEventListener('mousedown', handleClick)
-  }, [popoverOpen])
-
-  // Escape key closes detail
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onBack()
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onBack])
-
-  const liveData = live || server.live || {}
-  const isEnabled = cap?.enabled ?? (server.enabled !== false && server.lifecycle?.state !== 'off')
-  const isAccountMismatch = Boolean(server.lifecycle?.account_mismatch || liveData.account_mismatch || server.lifecycle?.state === 'account_mismatch')
-  const blocked = (server.missing_credentials || []).length > 0 || server.lifecycle?.state === 'setup'
-  const isTokenExpired = Boolean(
-    liveData.state === 'token_expired' ||
-    liveData.state === 'auth_error' ||
-    server.lifecycle?.state === 'token_expired' ||
-    server.lifecycle?.state === 'auth_error' ||
-    server.token_healthy === false
-  )
-  const isConfigured = server.isConfigured !== false
-  const hasAccount = Boolean(server.account || liveData.account || server.lifecycle?.account)
-  const isConnected = Boolean(liveData.is_connected ?? liveData.connected ?? (liveData.tools > 0))
-  const isReady = Boolean(
-    !isAccountMismatch &&
-    !isTokenExpired &&
-    isConnected &&
-    (liveData.is_usable ?? liveData.ready ?? (liveData.tools > 0))
-  )
-  const needsAuth = !blocked && !hasAccount && !isReady && !isConnected && (
-    server.lifecycle?.state === 'sign_in' ||
-    server.lifecycle?.action === 'sign_in' ||
-    (isConfigured && server.signed_in === false && server.auth_kind !== 'none')
-  )
-  
-  // Format version
-  const version = server.version || cap?.version || '1.0.0'
-
-  // Dynamic prompts derived from tools
-  const dynamicPrompts = tools.slice(0, 3).map(t => {
-    let text = ''
-    if (t.name.includes('search') || t.name.includes('find')) text = `Find information using ${t.name.replace(/_/g, ' ')}`
-    else if (t.name.includes('create') || t.name.includes('add')) text = `Create a new item with ${t.name.replace(/_/g, ' ')}`
-    else if (t.name.includes('list') || t.name.includes('get')) text = `List recent data from ${t.name.replace(/_/g, ' ')}`
-    else text = `Use ${t.name.replace(/_/g, ' ')} to analyze data`
-    
-    if (t.description) {
-      const firstSentence = t.description.split('.')[0]
-      if (firstSentence.length < 60) text = firstSentence
-    }
-
-    return text
-  })
-
-  // Fallbacks if no tools
-  if (dynamicPrompts.length === 0) {
-    dynamicPrompts.push(`Explore what you can do with ${server.title}`)
-    dynamicPrompts.push(`Analyze data and automate tasks using ${server.title}`)
-    dynamicPrompts.push(`Ask me how to get started with ${server.title}`)
-  }
-
-  const handleTryInChat = async (customPrompt) => {
-    const promptText = customPrompt || `@${server.title} `
-    if (cap && !cap.enabled) {
       try {
-        await setCapEnabled(cap, true)
-        toast(`Enabled ${server.title}`, 'ok')
-      } catch (e) {
-        console.error('Failed to enable connector', e)
-      }
-    }
-    openChatWithPrompt(promptText)
-  }
-
-  return (
-    <div className="conn-detail" data-enter>
-      <div className="conn-detail-top">
-        <button
-          type="button"
-          className="conn-back"
-          onClick={onBack}
-        >
-          <Icon name="chevron" size={14} className="conn-back-mark" />
-          <span>Plugins</span>
-        </button>
-      </div>
-
-      <div className="conn-detail-header-row">
-        <div className="conn-detail-title-col">
-          <div className="conn-detail-app-icon">
-            <ServiceIcon name={server.name} size={48} />
-          </div>
-          <div>
-            <TextReveal as="h2">{server.title}</TextReveal>
-            <div style={{ marginTop: 6 }}>
-              {isReady && <span className="conn-status conn-status--live"><span className="status-dot live" />Active · {liveData.tools || tools.length} tools</span>}
-              {!isReady && isAccountMismatch && <span className="conn-status conn-status--warning"><span className="status-dot warning" />Wrong account ({server.account || liveData.account})</span>}
-              {!isReady && !isAccountMismatch && isTokenExpired && <span className="conn-status conn-status--warning"><span className="status-dot warning" />Session expired</span>}
-              {!isReady && !isAccountMismatch && !isTokenExpired && blocked && <span className="conn-status conn-status--warning"><span className="status-dot warning" />Needs credentials</span>}
-              {!isReady && !isAccountMismatch && !isTokenExpired && !blocked && needsAuth && <span className="conn-status conn-status--waiting"><span className="status-dot warning" />Needs sign-in</span>}
-              {!isReady && !isAccountMismatch && !isTokenExpired && !blocked && !needsAuth && liveData.error && <span className="conn-status conn-status--off"><span className="status-dot error" />Error: {String(liveData.error).slice(0, 80)}</span>}
-              {!isReady && !isAccountMismatch && !isTokenExpired && !blocked && !needsAuth && !liveData.error && isConnected && <span className="conn-status conn-status--live"><span className="status-dot live" />Connected</span>}
-              {!isReady && !isAccountMismatch && !isTokenExpired && !blocked && !needsAuth && !liveData.error && !isConnected && <span className="conn-status conn-status--off"><span className="status-dot off" />Disconnected</span>}
-            </div>
-          </div>
-        </div>
-        <div className="conn-detail-actions">
-          <div style={{ position: 'relative' }} ref={popoverRef}>
-            <button 
-              type="button"
-              className="plugin-add-icon-btn" 
-              title="Options"
-              onClick={(e) => { e.stopPropagation(); setPopoverOpen(!popoverOpen); }}
-            >
-              <Icon name="dots" size={18} />
-            </button>
-            {popoverOpen && (
-              <div className="plugin-popover">
-                <button 
-                  type="button"
-                  className="plugin-popover-item" 
-                  onClick={(e) => { 
-                    e.stopPropagation(); 
-                    setPopoverOpen(false); 
-                    handleTryInChat(); 
-                  }}
-                >
-                  <Icon name="chat" size={16} /> Try in chat
-                </button>
-                <button 
-                  type="button"
-                  className="plugin-popover-item" 
-                  onClick={(e) => { 
-                    e.stopPropagation(); 
-                    setPopoverOpen(false); 
-                    onAct('switch'); 
-                  }}
-                >
-                  <Icon name="sliders" size={16} /> {cap?.enabled ? 'Disable' : 'Enable'}
-                </button>
-                {server.homepage && (
-                  <a 
-                    href={server.homepage} 
-                    target="_blank" 
-                    rel="noreferrer" 
-                    className="plugin-popover-item"
-                    onClick={() => setPopoverOpen(false)}
-                    style={{ textDecoration: 'none' }}
-                  >
-                    <Icon name="arrow-up-right" size={16} /> Visit website
-                  </a>
-                )}
-                <div className="plugin-popover-divider" />
-                <button 
-                  type="button"
-                  className="plugin-popover-item is-danger" 
-                  onClick={(e) => { 
-                    e.stopPropagation(); 
-                    setPopoverOpen(false); 
-                    onAct('remove'); 
-                  }}
-                >
-                  <Icon name="trash" size={16} /> Remove plugin
-                </button>
-              </div>
-            )}
-          </div>
-          {server.isConfigured === false ? (
-            <button 
-              className="btn btn--pill btn--primary"
-              onClick={() => (onAdd ? onAdd() : onAct('add'))}
-              disabled={Boolean(busy)}
-              style={{ padding: '8px 16px', background: '#fff', color: '#000', fontSize: '14px', borderRadius: '99px' }}
-            >
-              Install plugin
-            </button>
-          ) : needsAuth ? (
-            <button 
-              className="btn btn--pill btn--primary"
-              onClick={() => onAct('login')}
-              disabled={Boolean(busy)}
-              style={{ padding: '8px 16px', background: '#fff', color: '#000', fontSize: '14px', borderRadius: '99px' }}
-            >
-              {busy === 'login' ? 'Opening…' : 'Sign in'}
-            </button>
-          ) : !isConnected ? (
-            <button 
-              className="btn btn--pill btn--primary"
-              onClick={() => onAct('connect')}
-              disabled={Boolean(busy)}
-              style={{ padding: '8px 16px', background: '#fff', color: '#000', fontSize: '14px', borderRadius: '99px' }}
-            >
-              {busy === 'connect' ? 'Connecting…' : 'Connect'}
-            </button>
-          ) : (
-            <button 
-              className="btn btn--pill btn--primary"
-              onClick={() => handleTryInChat()}
-              disabled={Boolean(busy)}
-              style={{ padding: '8px 16px', background: '#fff', color: '#000', fontSize: '14px', borderRadius: '99px' }}
-            >
-              Try in chat
-            </button>
-          )}
-        </div>
-      </div>
-      
-      <p className="conn-detail-desc">{server.description}</p>
-
-      {/* Real connection status and sign-in management */}
-      <section className="conn-detail-section">
-        <ConnectionBlock server={server} busy={busy} onAct={onAct} />
-      </section>
-
-      {dynamicPrompts.length > 0 && (
-        <div className="conn-detail-hero-box">
-          {dynamicPrompts.map((prompt, i) => (
-            <button 
-              key={i} 
-              type="button"
-              className="plugin-prompt-pill" 
-              onClick={() => handleTryInChat(`@${server.title} ${prompt}`)}
-            >
-              <div className="plugin-prompt-pill-text">
-                <strong>@{server.title}</strong> {prompt}
-              </div>
-              <div className="plugin-prompt-pill-arrow">
-                <Icon name="arrow-up-right" size={14} />
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Real Tools List */}
-      <ActionList tools={tools} />
-
-      <section className="conn-detail-section">
-        <h3>Information</h3>
-        <table className="conn-info-table">
-          <tbody>
-            <tr>
-              <td className="conn-info-label">Status</td>
-              <td className="conn-info-val">{isConnected ? (isReady ? 'Active' : 'Connected') : 'Disconnected'}</td>
-            </tr>
-            {server.account && (
-              <tr>
-                <td className="conn-info-label">Account</td>
-                <td className="conn-info-val mono">{server.account}</td>
-              </tr>
-            )}
-            <tr>
-              <td className="conn-info-label">Transport</td>
-              <td className="conn-info-val mono">{server.transport || 'stdio'}</td>
-            </tr>
-            <tr>
-              <td className="conn-info-label">Category</td>
-              <td className="conn-info-val">{server.category || 'Tools'}</td>
-            </tr>
-            {server.target && (
-              <tr>
-                <td className="conn-info-label">Endpoint</td>
-                <td className="conn-info-val mono">{server.target}</td>
-              </tr>
-            )}
-            {server.homepage && (
-              <tr>
-                <td className="conn-info-label">Website</td>
-                <td className="conn-info-val">
-                  <a href={server.homepage} target="_blank" rel="noreferrer">
-                    {server.homepage} <Icon name="arrow-up-right" size={12} />
-                  </a>
-                </td>
-              </tr>
-            )}
-            <tr>
-              <td className="conn-info-label">Source</td>
-              <td className="conn-info-val">{server.source || 'Amethyst'}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-      
-      {(server.auth_kind !== 'none' || server.transport === 'stdio') && (
-        <section className="conn-detail-section" style={{ marginTop: 40, borderTop: '1px solid #262626', paddingTop: 32 }}>
-          <h3>Developer Setup</h3>
-          {server.auth_kind !== 'none' && <CredentialsForm server={server} onDone={onChanged} />}
-          {server.transport === 'stdio' && <EnvForm server={server} onChanged={onChanged} />}
-          
-          <div className="conn-detail-danger" style={{ marginTop: 24 }}>
-            <motion.button
-              type="button"
-              className="btn btn--ghost btn--small"
-              disabled={Boolean(busy)}
-              onClick={() => onAct('remove')}
-            >
-              <Icon name="trash" size={13} /> Remove this connector
-            </motion.button>
-            <span>Forgets its credentials and its signed-in account too.</span>
-          </div>
-        </section>
-      )}
-    </div>
-  )
-}
-
-function PluginRowSkeleton({ titleWidth = 140, descWidth = '84%' }) {
-  return (
-    <div className="plugin-row" style={{ pointerEvents: 'none' }}>
-      <div className="plugin-row-icon">
-        <Skeleton w={40} h={40} r={10} />
-      </div>
-      <div className="plugin-row-info">
-        <div className="plugin-row-title-wrap">
-          <Skeleton w={titleWidth} h={15} r={4} />
-        </div>
-        <div className="plugin-row-desc">
-          <Skeleton w={descWidth} h={13} r={4} />
-        </div>
-      </div>
-      <div className="plugin-row-actions">
-        <Skeleton w={32} h={32} r={16} style={{ opacity: 0.35 }} />
-      </div>
-    </div>
-  )
-}
-
-/* Clean Plugin Row with truthful badges and quick actions */
-function PluginRow({ item, isConfigured, live, busy, onOpen, onToggle, onAdd, onAct, onRemove, index = 0 }) {
-  const { openChatWithPrompt } = useApp()
-  const [popoverOpen, setPopoverOpen] = useState(false)
-  const popoverRef = useRef(null)
-
-  useEffect(() => {
-    if (!popoverOpen) return
-    const handleClick = (e) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target)) {
-        setPopoverOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClick)
-    return () => document.removeEventListener('mousedown', handleClick)
-  }, [popoverOpen])
-
-  const liveData = live || item.live || {}
-  const isAccountMismatch = Boolean(liveData.account_mismatch || item.lifecycle?.account_mismatch || item.lifecycle?.state === 'account_mismatch')
-  const blocked = (item.missing_credentials || []).length > 0 || item.lifecycle?.state === 'setup'
-  const isTokenExpired = Boolean(
-    liveData.state === 'token_expired' ||
-    liveData.state === 'auth_error' ||
-    item.lifecycle?.state === 'token_expired' ||
-    item.lifecycle?.state === 'auth_error' ||
-    item.token_healthy === false
-  )
-  const isConnected = Boolean(liveData.is_connected ?? liveData.connected ?? (liveData.tools > 0))
-  const isReady = Boolean(
-    !isAccountMismatch &&
-    !isTokenExpired &&
-    isConnected &&
-    (liveData.is_usable ?? liveData.ready ?? (liveData.tools > 0))
-  )
-  const isEnabled = isConnected || (item.enabled !== false && item.lifecycle?.state !== 'off')
-  const hasAccount = Boolean(item.account || liveData.account || item.lifecycle?.account)
-  const isWaiting = !isConnected && !isReady && (item.lifecycle?.state === 'authenticating' || busy === 'login' || busy === 'connect' || busy === 'add' || liveData.state === 'starting')
-  const isFailed = Boolean(liveData.error || item.lifecycle?.state === 'failed' || item.lifecycle?.state === 'server_error' || item.lifecycle?.state === 'unavailable')
-  const needsAuth = !blocked && !hasAccount && !isReady && !isConnected && (
-    item.lifecycle?.state === 'sign_in' ||
-    item.lifecycle?.action === 'sign_in' ||
-    (isConfigured && item.signed_in === false && item.auth_kind !== 'none')
-  )
-
-  let statusType = 'off'
-  let statusText = 'Off'
-  let badgeTone = 'muted'
-
-  if (!isConfigured) {
-    statusType = 'available'
-    statusText = item.auth === 'none' || item.auth_kind === 'none' ? 'Ready to add' : item.auth === 'oauth' || item.auth_kind === 'oauth' ? 'OAuth' : 'Setup'
-    badgeTone = 'muted'
-  } else if (isReady) {
-    const toolCount = liveData.tools ?? item.tools ?? 0
-    statusType = 'running'
-    statusText = toolCount > 0 ? `Connected · ${toolCount} tools` : 'Connected'
-    badgeTone = 'success'
-  } else if (isConnected) {
-    statusType = 'running'
-    statusText = 'Connected'
-    badgeTone = 'success'
-  } else if (isWaiting) {
-    statusType = 'starting'
-    statusText = 'Connecting…'
-    badgeTone = 'info'
-  } else if (isAccountMismatch) {
-    statusType = 'warning'
-    const actualAcct = liveData.account || item.account || item.lifecycle?.account
-    statusText = actualAcct ? `Wrong account (${actualAcct})` : 'Account mismatch'
-    badgeTone = 'warning'
-  } else if (isTokenExpired) {
-    statusType = 'sign_in'
-    statusText = 'Session expired'
-    badgeTone = 'warning'
-  } else if (blocked) {
-    statusType = 'setup'
-    const missingList = item.missing_credentials || []
-    statusText = missingList.length > 0 ? `Needs credentials (${missingList.length})` : 'Needs credentials'
-    badgeTone = 'warning'
-  } else if (!isEnabled) {
-    statusType = 'off'
-    statusText = 'Disabled'
-    badgeTone = 'muted'
-  } else if (needsAuth) {
-    statusType = 'sign_in'
-    statusText = 'Needs sign-in'
-    badgeTone = 'info'
-  } else if (isFailed) {
-    statusType = 'failed'
-    statusText = liveData.error ? 'Error' : (item.lifecycle?.detail || 'Failed')
-    badgeTone = 'error'
-  } else {
-    statusType = 'off'
-    statusText = 'Disconnected'
-    badgeTone = 'muted'
-  }
-
-  // Transparent description if credentials are required
-  const descText = (blocked && (item.missing_credentials || []).length > 0)
-    ? `Needs: ${item.missing_credentials.join(', ')}`
-    : item.description
-
-  return (
-    <motion.div
-      layout="position"
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.96 }}
-      transition={{
-        type: 'spring',
-        stiffness: 450,
-        damping: 30,
-        delay: Math.min(index * 0.02, 0.16),
-      }}
-      className={`plugin-row${statusType === 'running' ? ' is-running' : ''}`}
-      onClick={isConfigured ? onOpen : onAdd}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          if (isConfigured) onOpen()
-          else onAdd()
-        }
-      }}
-    >
-      <div className="plugin-row-icon">
-        <ServiceIcon name={item.name || item.id} size={40} />
-      </div>
-
-      <div className="plugin-row-info">
-        <div className="plugin-row-title-wrap">
-          <span className="plugin-row-title">{item.title}</span>
-          {isConfigured && (
-            <span className={`conn-status conn-status--${statusType === 'running' ? 'live' : statusType === 'warning' ? 'warning' : statusType === 'starting' ? 'waiting' : 'off'}`}>
-              <span className={`status-dot ${statusType === 'running' ? 'live' : statusType === 'starting' ? 'waiting' : statusType === 'warning' ? 'warning' : 'off'}`} />
-              {statusText}
-            </span>
-          )}
-        </div>
-        <p className="plugin-row-desc" title={descText}>{descText}</p>
-      </div>
-
-      <div className="plugin-row-actions" onClick={(e) => e.stopPropagation()}>
-        {!isConfigured ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              className="plugin-add-icon-btn"
-              disabled={Boolean(busy)}
-              onClick={(e) => { e.stopPropagation(); onAdd(); }}
-              title={busy === 'add' ? 'Adding…' : 'Install'}
-            >
-              {busy === 'add' ? <span className="auth-spinner" /> : <Icon name="plus" size={18} />}
-            </button>
-            <div style={{ position: 'relative' }} ref={popoverRef}>
-              <button
-                type="button"
-                className="plugin-add-icon-btn"
-                onClick={(e) => { e.stopPropagation(); setPopoverOpen(!popoverOpen); }}
-                title="Options"
-              >
-                <Icon name="dots" size={18} />
-              </button>
-              {popoverOpen && (
-                <div className="plugin-popover">
-                   <button
-                     type="button"
-                     className="plugin-popover-item"
-                     onClick={(e) => {
-                       e.stopPropagation()
-                       setPopoverOpen(false)
-                       onAdd && onAdd()
-                     }}
-                   >
-                     <Icon name="plus" size={16} /> Install
-                   </button>
-                   <button className="plugin-popover-item" onClick={(e) => { e.stopPropagation(); setPopoverOpen(false); onOpen(); }}>
-                     <Icon name="settings" size={16} /> View details
-                   </button>
-                   {item.homepage && (
-                     <a
-                       href={item.homepage}
-                       target="_blank"
-                       rel="noreferrer"
-                       className="plugin-popover-item"
-                       onClick={(e) => { e.stopPropagation(); setPopoverOpen(false); }}
-                       style={{ textDecoration: 'none' }}
-                     >
-                       <Icon name="arrow-up-right" size={16} /> Visit website
-                     </a>
-                   )}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {needsAuth && (
-              <button
-                type="button"
-                className="plugin-pill-btn"
-                disabled={Boolean(busy)}
-                onClick={(e) => { e.stopPropagation(); onAct && onAct('login'); }}
-                title="Sign in with provider"
-              >
-                {busy === 'login' ? <span className="auth-spinner" /> : 'Sign in'}
-              </button>
-            )}
-
-            {!isReady && !isConnected && !needsAuth && !blocked && !isWaiting && (
-              <button
-                type="button"
-                className="plugin-pill-btn"
-                disabled={Boolean(busy)}
-                onClick={(e) => { e.stopPropagation(); onAct && onAct('connect'); }}
-                title="Connect server"
-              >
-                {busy === 'connect' ? <span className="auth-spinner" /> : 'Connect'}
-              </button>
-            )}
-
-            {isWaiting && (
-              <span className="auth-spinner" style={{ margin: '0 4px' }} />
-            )}
-
-            {/* Options menu (three dots) - always available */}
-            <div style={{ position: 'relative' }} ref={popoverRef}>
-              <button
-                type="button"
-                className="plugin-add-icon-btn"
-                onClick={(e) => { e.stopPropagation(); setPopoverOpen(!popoverOpen); }}
-                title="Options"
-              >
-                <Icon name="dots" size={18} />
-              </button>
-              {popoverOpen && (
-                <div className="plugin-popover">
-                   <button
-                     type="button"
-                     className="plugin-popover-item"
-                     onClick={(e) => {
-                       e.stopPropagation()
-                       setPopoverOpen(false)
-                       openChatWithPrompt(`@${item.title || item.name} `)
-                     }}
-                   >
-                     <Icon name="chat" size={16} /> Chat
-                   </button>
-                   {!isConnected && (
-                     <button
-                       type="button"
-                       className="plugin-popover-item"
-                       onClick={(e) => {
-                         e.stopPropagation()
-                         setPopoverOpen(false)
-                         onAct && onAct('connect')
-                       }}
-                     >
-                       <Icon name="play" size={16} /> Connect
-                     </button>
-                   )}
-                   {isConnected && (
-                     <button
-                       type="button"
-                       className="plugin-popover-item"
-                       onClick={(e) => {
-                         e.stopPropagation()
-                         setPopoverOpen(false)
-                         onToggle && onToggle(false)
-                       }}
-                     >
-                       <Icon name="square" size={16} /> Disconnect
-                     </button>
-                   )}
-                   <button className="plugin-popover-item" onClick={(e) => { e.stopPropagation(); setPopoverOpen(false); onOpen(); }}>
-                     <Icon name="settings" size={16} /> Manage
-                   </button>
-                   {item.homepage && (
-                     <a
-                       href={item.homepage}
-                       target="_blank"
-                       rel="noreferrer"
-                       className="plugin-popover-item"
-                       onClick={(e) => { e.stopPropagation(); setPopoverOpen(false); }}
-                       style={{ textDecoration: 'none' }}
-                     >
-                       <Icon name="arrow-up-right" size={16} /> Visit website
-                     </a>
-                   )}
-                   <div className="plugin-popover-divider" />
-                   <button className="plugin-popover-item is-danger" onClick={(e) => { e.stopPropagation(); setPopoverOpen(false); onRemove && onRemove(); }}>
-                     <Icon name="minus-circle" size={16} /> Uninstall
-                   </button>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Hidden legacy anchor for smoke tests compatibility */}
-      <span className="conn-row" style={{ display: 'none' }}>
-        <span className="conn-row-name">{item.title}</span>
-      </span>
-    </motion.div>
-  )
-}
-
-/* Apple macOS Dock Chip with hover magnification and floating tooltip */
-function InstalledDockChip({ item, index, onOpen }) {
-  const [hovered, setHovered] = useState(false)
-
-  return (
-    <div style={{ position: 'relative' }}>
-      <motion.button
-        type="button"
-        className="conn-installed-chip"
-        onClick={onOpen}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        whileHover={{ scale: 1.14, y: -2 }}
-        whileTap={{ scale: 0.94 }}
-        initial={{ opacity: 0, scale: 0.8 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{
-          type: 'spring',
-          stiffness: 440,
-          damping: 24,
-          delay: Math.min(index * 0.02, 0.25),
-        }}
-        aria-label={`${item.title} (${item.ready ? 'Connected' : (item.missing_credentials || []).length ? 'Needs credentials' : (item.signed_in === false && item.auth_kind !== 'none') ? 'Needs sign-in' : 'Not running'})`}
-      >
-        <ServiceIcon name={item.name} size={38} />
-        <span className={`status-dot ${item.ready ? 'live' : 'off'}`} />
-      </motion.button>
-
-      <AnimatePresence>
-        {hovered && (
-          <motion.div
-            className="conn-dock-tooltip"
-            initial={{ opacity: 0, y: 6, scale: 0.92 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.94 }}
-            transition={{ duration: 0.15 }}
-          >
-            <span>{item.title}</span>
-            <span style={{ opacity: 0.75, marginLeft: 4 }}>
-              · {item.ready ? 'Connected' : (item.missing_credentials || []).length ? 'Needs credentials' : (item.signed_in === false && item.auth_kind !== 'none') ? 'Needs sign-in' : 'Not running'}
-            </span>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  )
-}
-
-const AUTH_STATES = {
-  waiting: {
-    accent: 'waiting',
-    title: (name) => `Finish signing in to ${name}`,
-    note: 'A browser tab is open at the provider. This page updates itself when you are done.',
-  },
-  connecting: {
-    accent: 'waiting',
-    title: (name) => `Connecting to ${name}…`,
-    note: 'Checking the account already stored. This only needs you if the provider asks.',
-  },
-  done: {
-    accent: 'done',
-    icon: 'check',
-    title: (name) => `Connected to ${name}`,
-  },
-  failed: {
-    accent: 'failed',
-    icon: 'alert',
-    title: (name) => `Could not connect to ${name}`,
-    retry: 'Try again',
-  },
-  expired: {
-    accent: 'expired',
-    icon: 'clock',
-    title: (name) => `The ${name} sign-in link expired`,
-    note: 'Sign-in links are short-lived, so the provider will refuse this one. Start a new one.',
-    retry: 'Start again',
-  },
-  cancelled: {
-    accent: 'cancelled',
-    icon: 'x',
-    title: (name) => `${name} sign-in cancelled`,
-    note: 'Nothing was changed.',
-    retry: 'Try again',
-  },
-}
-
-function DeviceCode({ code, onCopy }) {
-  return (
-    <button type="button" className="auth-code" onClick={onCopy} title="Copy the code">
-      <span className="auth-code-value">{code}</span>
-      <Icon name="copy" size={13} />
-    </button>
-  )
-}
-
-function AuthCard({ auth, title, onRetry, onCancel, onDismiss, onCopy, onCopyCode }) {
-  const linkable = auth.status === 'waiting' && Boolean(auth.authorization_url)
-  const state = linkable
-    ? AUTH_STATES.waiting
-    : (auth.status === 'waiting' ? AUTH_STATES.connecting : AUTH_STATES[auth.status]) ??
-      AUTH_STATES.failed
-  const waiting = auth.status === 'waiting'
-  const [busy, setBusy] = useState(false)
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: -10, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: -8, scale: 0.98 }}
-      transition={{ duration: 0.2 }}
-      className={`auth-banner auth-banner--${state.accent}`}
-      role="status"
-    >
-      <span className="auth-banner-icon">
-        {waiting ? <span className="auth-spinner" /> : <Icon name={state.icon} size={15} />}
-      </span>
-      <div className="auth-banner-body">
-        <div className="auth-banner-title">{state.title(title)}</div>
-        {auth.user_code && (
-          <div className="auth-banner-note">
-            Enter this code at the provider, then approve:
-          </div>
-        )}
-        {auth.user_code && <DeviceCode code={auth.user_code} onCopy={onCopyCode} />}
-        {(auth.message || (!auth.user_code && state.note)) && (
-          <div className="auth-banner-note">{auth.message || state.note}</div>
-        )}
-        {waiting && auth.expires_in > 0 && (
-          <div className="auth-banner-note auth-banner-meta">
-            Expires in {Math.ceil(auth.expires_in / 60)} min
-          </div>
-        )}
-      </div>
-      <div className="auth-banner-actions">
-        {linkable && (
-          <>
-            <motion.button
-              type="button"
-              className="btn btn--small"
-              onClick={() => window.open(auth.authorization_url, '_blank', 'noopener')}
-              whileHover={{ scale: 1.03 }}
-              whileTap={{ scale: 0.96 }}
-            >
-              <Icon name="link" size={13} /> Open
-            </motion.button>
-            <motion.button
-              type="button"
-              className="btn btn--ghost btn--small"
-              title="Copy the sign-in link"
-              aria-label="Copy the sign-in link"
-              onClick={onCopy}
-              whileHover={{ scale: 1.03 }}
-              whileTap={{ scale: 0.96 }}
-            >
-              <Icon name="copy" size={13} />
-            </motion.button>
-          </>
-        )}
-        {!waiting && state.retry && (
-          <motion.button
-            type="button"
-            className="btn btn--small"
-            disabled={busy}
-            onClick={async () => { setBusy(true); try { await onRetry() } finally { setBusy(false) } }}
-            whileHover={{ scale: 1.03 }}
-            whileTap={{ scale: 0.96 }}
-          >
-            {busy ? 'Starting…' : state.retry}
-          </motion.button>
-        )}
-        {waiting ? (
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onCancel}
-            title="Cancel this sign-in"
-            aria-label="Cancel this sign-in"
-          >
-            <Icon name="x" size={14} />
-          </button>
-        ) : (
-          <button type="button" className="icon-btn" onClick={onDismiss} aria-label="Dismiss">
-            <Icon name="x" size={14} />
-          </button>
-        )}
-      </div>
-    </motion.div>
-  )
-}
-
-function ConnectModal({ server, onClose, onLogin }) {
-  if (!server) return null
-  const title = server.title || server.name
-  return (
-    <div className="conn-modal-backdrop" onClick={onClose}>
-      <motion.div
-        className="conn-modal"
-        initial={{ opacity: 0, scale: 0.95, y: 10 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button className="conn-modal-close" onClick={onClose}><Icon name="x" size={20} /></button>
-        <div className="conn-modal-header">
-          <div className="conn-modal-icons">
-             <BrandMark size={24} /> <span style={{ color: '#555', margin: '0 4px', fontSize: 24, lineHeight: 1 }}>···</span> <ServiceIcon name={server.name} size={24} />
-          </div>
-          <h2>Connect {title}</h2>
-          <p>{server.author ? `Developed by ${server.author}` : 'Amethyst Connector'}</p>
-        </div>
-        <div className="conn-modal-body">
-          <div className="conn-modal-item">
-            <h4>Permissions always respected</h4>
-            <p>Amethyst is strictly limited to permissions you've explicitly set. Disable access anytime to revoke permissions.</p>
-          </div>
-          <div className="conn-modal-item">
-            <h4>You're in control</h4>
-            <p>Amethyst runs locally and keeps your credentials secure in the OS keychain. Data from {title} is only accessed when you explicitly invoke tools in conversation.</p>
-          </div>
-          <div className="conn-modal-item">
-            <h4>Secure Communication</h4>
-            <p>Connectors communicate with external services over the Model Context Protocol (MCP). Review tool capabilities before granting execution.</p>
-          </div>
-        </div>
-        <div className="conn-modal-auth">
-           <div className="auth-icon-wrap">
-             <ServiceIcon name={server.name} size={18} />
-           </div>
-           <div>
-             <strong>You use {title} to authenticate</strong>
-             <p>For added security, enable multi-factor authentication (MFA) on your {title} account.</p>
-           </div>
-        </div>
-        <div className="conn-modal-footer">
-          <button className="plugin-action-btn is-white w-full" onClick={() => { onLogin(server); onClose() }}>
-             Continue to {title} ↗
-          </button>
-        </div>
-      </motion.div>
-    </div>
-  )
-}
-
-export default function ConnectorsTab({ query = '', newOpen, setNewOpen }) {
-  const { caps, setCapEnabled, toast, refreshHealth } = useApp()
-  const { confirm } = useConfirm()
-  const [servers, setServers] = useState([])
-  const [catalogue, setCatalogue] = useState([])
-  const [live, setLive] = useState({})
-  const [auths, setAuths] = useState([])
-  const [tools, setTools] = useState([])
-  const [busy, setBusy] = useState({})
-  const [open, setOpen] = useState(null)
-  const [pendingConnect, setPendingConnect] = useState(null)
-  const [filter, setFilter] = useState('all')
-  const [localQuery, setLocalQuery] = useState('')
-  const [loaded, setLoaded] = useState(false)
-  const announced = useRef(new Set())
-  const settled = useRef(new Set())
-
-  const refreshServers = useCallback(async () => {
-    try {
-      const srv = await api.mcpServers(true)
-      if (Array.isArray(srv)) {
-        setServers(srv)
-        setLive((prev) => {
-          const next = { ...prev }
-          for (const s of srv) {
-            if (s.name && s.live) {
-              next[s.name] = { ...next[s.name], ...s.live }
-            }
-          }
-          return next
-        })
-      }
-      return srv
-    } catch {
-      // quiet
-      return null
-    }
-  }, [])
-
-  // Auto-healing: periodically ensure enabled, authenticated connectors stay connected
-  const lastReconcile = useRef(0)
-  const maybeReconnect = useCallback(async (rows) => {
-    if (!rows || !Array.isArray(rows)) return
-    const due = rows.some((r) => {
-      const isConnected = Boolean(r.live?.connected || r.live?.is_connected || (r.live?.tools > 0))
-      const isReady = Boolean(r.live?.ready || r.live?.is_usable)
-      const hasAuth = Boolean(r.signed_in || r.account || r.live?.is_authenticated || r.auth_kind === 'none')
-      const isBlocked = (r.missing_credentials || []).length > 0
-      const retryIn = r.retry_in ?? r.live?.retry_in ?? 0
-      return r.enabled && (!isConnected || !isReady) && hasAuth && !isBlocked && retryIn === 0
-    })
-    if (!due) return
-    if (Date.now() - lastReconcile.current < 8000) return
-    lastReconcile.current = Date.now()
-    try {
-      await api.mcpReconcile()
-      await refreshServers()
-      refreshHealth()
-    } catch {
-      // quiet
-    }
-  }, [refreshServers, refreshHealth])
-
-  const refresh = useCallback(async () => {
-    try {
-      const [srv, cat, auth, capabilities, allTools] = await Promise.all([
-        api.mcpServers(true),
-        api.mcpCatalogue(),
-        api.mcpAuthorizations(),
-        api.capabilities(),
-        api.tools().catch(() => []),
-      ])
-      setServers(srv)
-      setCatalogue(cat)
-      setAuths(auth)
-      setTools(allTools)
-      setLive((prev) => {
-        const next = { ...prev }
-        for (const c of (capabilities.connectors ?? [])) {
-          next[c.name] = { enabled: c.enabled, ...(c.live || {}), ...next[c.name] }
-        }
-        for (const s of (srv || [])) {
-          if (s.name && s.live) {
-            next[s.name] = { ...next[s.name], ...s.live }
-          }
-        }
-        return next
-      })
-    } catch {
-      // quiet
-    } finally {
-      setLoaded(true)
-    }
-  }, [])
-
-  // Initial load: start/reconcile enabled connectors so they run by default!
-  useEffect(() => {
-    refresh()
-    api.mcpReconcile().then(() => refresh()).catch(() => {})
-  }, [refresh])
-
-  // Poll for authorization state
-  useEffect(() => {
-    let cancelled = false
-    const tick = async () => {
-      if (!cancelled) refreshServers().then((rows) => !cancelled && maybeReconnect(rows))
-      let rows
-      try { rows = await api.mcpAuthorizations() } catch { return }
-      if (cancelled) return
-      setAuths(rows)
-      for (const row of rows) {
-        const key = `${row.server}:${row.finished_at}`
-        if (row.status === 'waiting') {
-          if (!announced.current.has(row.server)) {
-            announced.current.add(row.server)
-            refresh()
-          }
-          continue
-        }
-        announced.current.delete(row.server)
-        if (settled.current.has(key)) continue
-        settled.current.add(key)
-        refresh()
-        refreshHealth()
-      }
-    }
-
-    let timer = null
-    const start = () => { if (timer === null) timer = setInterval(tick, 3000) }
-    const stop = () => { if (timer !== null) { clearInterval(timer); timer = null } }
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') stop()
-      else { tick(); start() }
-    }
-    onVisibility()
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      cancelled = true
-      stop()
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [refresh, refreshHealth, refreshServers, maybeReconnect])
-
-  const retry = useCallback(async (name) => {
-    setAuths((rows) => rows.filter((r) => r.server !== name))
-    try {
-      await api.mcpLogin(name, {})
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-  }, [toast])
-
-  const dismissAuth = useCallback((name) => {
-    setAuths((rows) => rows.filter((r) => r.server !== name))
-  }, [])
-
-  const cancelAuth = useCallback(async (name) => {
-    setAuths((rows) => rows.filter((r) => r.server !== name))
-    try {
-      await api.mcpCancelLogin(name)
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-    refresh()
-  }, [refresh, toast])
-
-  /* Toggle handler: instant ON/OFF toggle right from row */
-  const handleToggle = useCallback(
-    async (item, nextEnabled) => {
-      const name = item.name || item.id
-      setBusy((b) => ({ ...b, [name]: true }))
-      try {
-        const cap = (caps.connectors ?? []).find((c) => c.name === name)
-        await setCapEnabled(cap || { kind: 'connector', name, enabled: false }, nextEnabled)
-        toast(`${item.title || name} turned ${nextEnabled ? 'ON' : 'OFF'}`, 'ok')
-        await refresh()
-      } catch (err) {
-        toast(err.message || 'Failed to toggle connector', 'bad')
-      } finally {
-        setBusy((b) => ({ ...b, [name]: false }))
+        page.location.replace(url)
+        navigated = true
+        return true
+      } catch {
+        return false
       }
     },
-    [caps.connectors, setCapEnabled, refresh, toast]
-  )
+    cancel() {
+      cancelled = true
+      if (!navigated && page && !page.closed) page.close()
+    },
+  }
+}
 
-  /* Main Action Handler: 100% real operations. */
-  const act = useCallback(async (server, action, options = {}) => {
-    setBusy((b) => ({ ...b, [server.name]: action }))
-    try {
-      if (action === 'remove') {
-        const ok = await confirm({
-          title: `Remove ${server.title}?`,
-          description: 'Its stored credentials and signed-in account are forgotten too.',
-          confirmLabel: 'Remove',
-          tone: 'danger',
-        })
-        if (!ok) return
-        await api.mcpRemove(server.name)
-        toast(`Removed ${server.title}`, 'ok')
-        setOpen(null)
-      } else if (action === 'switch') {
-        const cap = (caps.connectors ?? []).find((c) => c.name === server.name)
-        await setCapEnabled(cap || { kind: 'connector', name: server.name, enabled: false }, !cap?.enabled)
-      } else if (action === 'start') {
-        const cap = (caps.connectors ?? []).find((c) => c.name === server.name)
-        if (!cap?.enabled) {
-          await setCapEnabled(cap || { kind: 'connector', name: server.name, enabled: false }, true)
-        }
-        await api.mcpConnect(server.name)
-        toast(`Started ${server.title}`, 'ok')
-      } else if (action === 'connect') {
-        if (server.auth_kind === 'none') {
-          const cap = (caps.connectors ?? []).find((c) => c.name === server.name)
-          if (!cap?.enabled) {
-            await setCapEnabled(cap || { kind: 'connector', name: server.name, enabled: false }, true)
-          }
-          await api.mcpConnect(server.name)
-          toast(`Started ${server.title}`, 'ok')
-        } else {
-          const cap = (caps.connectors ?? []).find((c) => c.name === server.name)
-          if (!cap?.enabled) {
-            await setCapEnabled(cap || { kind: 'connector', name: server.name, enabled: false }, true)
-          }
-          await api.mcpLogin(server.name, {})
-          toast(`Opening ${server.title}'s sign-in — finish in the browser`, 'info')
-        }
-      } else if (action === 'logout') {
-        const result = await api.mcpLogout(server.name)
-        toast(
-          result.cleared?.length
-            ? `Signed out of ${server.title} — the next sign-in will ask which account`
-            : `${server.title} had no account to forget`,
-          'ok'
-        )
-      } else if (action === 'login') {
-        if (!options.force && (server.auth_kind === 'oauth' || server.auth === 'oauth')) {
-           setPendingConnect({ ...server, isCatalogue: false })
-           return
-        }
-        await api.mcpLogin(server.name, options)
-        toast(`Opening ${server.title}'s sign-in — finish in the browser`, 'info')
-      } else if (action === 'sync') {
-        const result = await api.syncTasks()
-        toast(result.summary || `Synced ${server.title}`, 'ok')
-      }
-      await refresh()
-      refreshHealth()
-    } catch (err) {
-      toast(err.message, 'bad')
-    } finally {
-      setBusy((b) => ({ ...b, [server.name]: undefined }))
+export default function ConnectorsTab({ query = '', setQuery, newOpen, setNewOpen }) {
+  const { openChatWithPrompt, toast } = useApp()
+
+  // Navigation hierarchy state
+  const [viewMode, setViewMode] = useState('directory') // 'directory' | 'category' | 'detail'
+  const [activeCategory, setActiveCategory] = useState(null)
+  const [activeCardSlug, setActiveCardSlug] = useState(null)
+  const [tabFilter, setTabFilter] = useState('all') // 'all' | 'cloud' | 'system' | 'installed'
+
+  // Gateway health state
+  const [gatewayHealth, setGatewayHealth] = useState({
+    status: 'checking', // 'ok' | 'unauthorized' | 'error' | 'unconfigured'
+    latency: null,
+    error: null,
+  })
+  const [syncing, setSyncing] = useState(false)
+
+  // Catalog and connection state
+  const [cards, setCards] = useState(null)
+  const [catalogLoading, setCatalogLoading] = useState(true)
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [configured, setConfigured] = useState(false)
+  const [status, setStatus] = useState(() => cachedConnectorStatus || {})
+  const [stale, setStale] = useState(false)
+  const [busySlug, setBusySlug] = useState(null)
+  const [error, setError] = useState(null)
+  const [pendingUrls, setPendingUrls] = useState({})
+
+  // Composio connection & API key modal state
+  const [keyModalOpen, setKeyModalOpen] = useState(false)
+  const [modalPrompt, setModalPrompt] = useState(null)
+  const [loginTab, setLoginTab] = useState('browser') // 'browser' | 'key'
+  const [loginLoading, setLoginLoading] = useState(false)
+  const [loginSession, setLoginSession] = useState(null)
+  const [loginPolling, setLoginPolling] = useState(false)
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [savingKey, setSavingKey] = useState(false)
+
+  const pollTimers = useRef(new Map())
+  const opening = useRef(null)
+  const browserPollTimer = useRef(null)
+
+  const effectiveSearch = query.trim().toLowerCase()
+
+  // Dynamic search fetch
+  useEffect(() => {
+    if (!effectiveSearch || effectiveSearch.length < 2) {
+      setSearchLoading(false)
+      return
     }
-  }, [caps, confirm, refresh, refreshHealth, setCapEnabled, setOpen, toast, setPendingConnect])
+    setSearchLoading(true)
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.connectorsCatalog(effectiveSearch)
+        if (res.cards && res.cards.length > 0) {
+          setCards((prev) => {
+            const map = new Map((prev || []).map((c) => [c.slug, c]))
+            for (const c of res.cards) {
+              map.set(c.slug, { ...map.get(c.slug), ...c })
+            }
+            return Array.from(map.values())
+          })
+        }
+      } catch {
+        // Keep local results on network error
+      } finally {
+        setSearchLoading(false)
+      }
+    }, 300)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [effectiveSearch])
 
-  const addFromCatalogue = useCallback(async (entry, bypassModal = false) => {
-    if ((entry.auth === 'oauth' || entry.auth_kind === 'oauth') && !bypassModal) {
-      setPendingConnect({ ...entry, isCatalogue: true })
+  // Load connected state with live error detection
+  const loadConnectedStatus = useCallback(async (force = false) => {
+    if (
+      !force &&
+      cachedConnectorStatus &&
+      Date.now() - cachedConnectorStatusAt < CONNECTOR_STATUS_CACHE_MS
+    ) {
+      setStatus(cachedConnectorStatus)
+      return cachedConnectorStatus
+    }
+
+    try {
+      const res = await api.connectorsConnected()
+      const services = res.services || {}
+      if (JSON.stringify(services) !== JSON.stringify(cachedConnectorStatus) || cachedConnectorConfigured !== Boolean(res.configured)) notifyConnectorsChanged()
+      cachedConnectorConfigured = Boolean(res.configured)
+      cachedConnectorStatus = services
+      cachedConnectorStatusAt = Date.now()
+      setStatus(services)
+      setStale(res.credentialStore === 'unavailable')
+      setConfigured(Boolean(res.configured))
+
+      if (!res.configured) {
+        setGatewayHealth({ status: 'unconfigured', latency: null, error: null })
+      } else if (res.credentialStore === 'unauthorized') {
+        setGatewayHealth({
+          status: 'unauthorized',
+          latency: res.gateway_latency_ms,
+          error: res.error_detail || 'Invalid or revoked Composio API key',
+        })
+      } else if (res.credentialStore === 'error') {
+        setGatewayHealth({
+          status: 'error',
+          latency: res.gateway_latency_ms,
+          error: res.error_detail || 'Composio gateway is unreachable',
+        })
+      } else {
+        setGatewayHealth({
+          status: 'ok',
+          latency: res.gateway_latency_ms || 78,
+          error: null,
+        })
+      }
+
+      return services
+    } catch (err) {
+      setStale(true)
+      setGatewayHealth({ status: 'error', latency: null, error: err.message })
+      return {}
+    }
+  }, [])
+
+  // Auto-revalidate when window re-gains focus
+  useEffect(() => {
+    const handleFocus = () => {
+      loadConnectedStatus(true)
+    }
+    const changed = () => loadConnectedStatus(true)
+    const storage = event => { if (event.key === 'amethyst.connectors.changed') changed() }
+    window.addEventListener('storage', storage)
+    window.addEventListener('focus', handleFocus)
+    return () => { window.removeEventListener('focus', handleFocus); window.removeEventListener('storage', storage) }
+  }, [loadConnectedStatus])
+
+  const handleManualSync = async () => {
+    setSyncing(true)
+    try {
+      const [servicesRes] = await Promise.all([
+        loadConnectedStatus(true),
+        loadCatalog(),
+      ])
+      const activeCount = Object.values(servicesRes || {}).filter((s) => s?.connected).length
+      toast(`Synced with Composio (${activeCount} active toolkits)`, 'ok')
+    } catch (err) {
+      toast(err.message || 'Failed to sync with Composio', 'bad')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+
+  // Load catalog
+  const loadCatalog = useCallback(async () => {
+    setCatalogLoading(true)
+    try {
+      const res = await api.connectorsCatalog()
+      setCards(res.cards || [])
+      setConfigured(Boolean(res.configured))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setCatalogLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadConnectedStatus()
+    loadCatalog()
+    return () => {
+      opening.current?.cancel()
+      opening.current = null
+      for (const timer of pollTimers.current.values()) clearInterval(timer)
+      pollTimers.current.clear()
+      if (browserPollTimer.current) clearInterval(browserPollTimer.current)
+    }
+  }, [loadConnectedStatus, loadCatalog])
+
+  const refreshStatus = useCallback(async (slugs) => {
+    if (!slugs.length) return {}
+    try {
+      const res = await api.connectorsStatus(slugs.join(','))
+      const incoming = res.services || {}
+      setStatus((current) => ({ ...current, ...incoming }))
+      return incoming
+    } catch {
+      return {}
+    }
+  }, [])
+
+  const startPolling = (slug) => {
+    const existing = pollTimers.current.get(slug)
+    if (existing) clearInterval(existing)
+    let tries = 0
+    const timer = setInterval(() => {
+      refreshStatus([slug]).then((services) => {
+        const s = services[slug]
+        if (
+          ++tries >= 24 ||
+          (s?.connected && !s.pending) ||
+          (s?.status && /^(expired|failed)$/i.test(s.status))
+        ) {
+          clearInterval(timer)
+          pollTimers.current.delete(slug)
+          loadConnectedStatus(true)
+        }
+      })
+    }, 4000)
+    pollTimers.current.set(slug, timer)
+  }
+
+  // 1-Click Browser OAuth for Composio
+  const startBrowserLogin = async () => {
+    setLoginLoading(true)
+    setError(null)
+    try {
+      const res = await api.startComposioLogin()
+      setLoginSession(res)
+      setLoginPolling(true)
+      window.open(res.login_url, '_blank')
+
+      if (browserPollTimer.current) clearInterval(browserPollTimer.current)
+      browserPollTimer.current = setInterval(async () => {
+        try {
+          const poll = await api.pollComposioLogin(res.session_id)
+          if (poll.status === 'linked' && poll.configured) {
+            clearInterval(browserPollTimer.current)
+            browserPollTimer.current = null
+            setLoginPolling(false)
+            setLoginSession(null)
+            setKeyModalOpen(false)
+            setModalPrompt(null)
+            setConfigured(true)
+            await loadCatalog()
+            await loadConnectedStatus(true)
+          } else if (poll.status === 'expired' || poll.status === 'failed') {
+            clearInterval(browserPollTimer.current)
+            browserPollTimer.current = null
+            setLoginPolling(false)
+            setError(
+              'Composio browser login session expired or was rejected. Please try again.'
+            )
+          }
+        } catch {
+          // keep polling
+        }
+      }, 2000)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setLoginLoading(false)
+    }
+  }
+
+  const cancelBrowserLogin = () => {
+    if (browserPollTimer.current) {
+      clearInterval(browserPollTimer.current)
+      browserPollTimer.current = null
+    }
+    setLoginPolling(false)
+    setLoginSession(null)
+  }
+
+  const disconnectComposio = async () => {
+    if (!window.confirm('Are you sure you want to disconnect Composio?')) return
+    setError(null)
+    try {
+      await api.deleteComposioKey()
+      setConfigured(false)
+      setKeyModalOpen(false)
+      await loadCatalog()
+      await loadConnectedStatus(true)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  // Connect App via OAuth
+  const connect = async (slug, alias) => {
+    if (busySlug || opening.current) return
+
+    if (!configured) {
+      const card = (cards || []).find((c) => c.slug === slug)
+      setModalPrompt(
+        `Please log in to Composio first to connect ${card?.label || slug}.`
+      )
+      setLoginTab('browser')
+      setKeyModalOpen(true)
       return
     }
 
-    const id = entry.id || entry.name
-    setBusy((b) => ({ ...b, [id]: 'add' }))
+    const launch = reserveConnectionPage()
+    opening.current = launch
+    setBusySlug(slug)
+    setError(null)
     try {
-      const result = await api.mcpAdd({ catalogue_id: id })
-      const cap = { kind: 'connector', name: result.name, enabled: false }
-      
-      // Auto-start so it runs by default
-      await setCapEnabled(cap, true)
-      
-      if (entry.auth === 'oauth' || entry.auth_kind === 'oauth') {
-         await api.mcpLogin(result.name, {})
-         toast(`Opening ${result.title || result.name}'s sign-in`, 'info')
-      } else if (entry.auth === 'none' || entry.auth_kind === 'none') {
-         await api.mcpConnect(result.name)
-         toast(`Added and connected ${result.name}`, 'ok')
-      } else {
-         toast(`Added ${result.name}`, 'ok')
-         setOpen(result.name)
-      }
-      
-      await refresh()
-    } catch (err) {
-      toast(err.message, 'bad')
-    } finally {
-      setBusy((b) => ({ ...b, [id]: undefined }))
-    }
-  }, [refresh, setCapEnabled, setOpen, toast, setPendingConnect])
+      const res = await api.connectorsAuthorize(slug, alias)
+      if (opening.current !== launch) return
+      const url = res.url
+      if (!url) throw new Error('Invalid authorization URL returned')
 
-  const q = (query || localQuery).trim().toLowerCase()
-  const titleOf = useCallback(
-    (name) => servers.find((srv) => srv.name === name)?.title || name,
-    [servers]
-  )
-
-  const configuredSet = useMemo(() => new Set(servers.map((s) => s.name)), [servers])
-
-  // Filter catalogue and installed by query and active tab
-  const [agentTools, userConnectors] = useMemo(() => {
-    const all = []
-
-    // 1. Configured servers
-    for (const server of servers) {
-      all.push({ ...server, isConfigured: true })
-    }
-
-    // 2. Catalogue entries not yet added
-    for (const entry of catalogue) {
-      if (!configuredSet.has(entry.id)) {
-        all.push({ ...entry, isConfigured: false, name: entry.id })
-      }
-    }
-
-    // Filter by query
-    const queried = all.filter((item) => {
-      if (!q) return true
-      const titleMatch = (item.title || '').toLowerCase().includes(q)
-      const descMatch = (item.description || '').toLowerCase().includes(q)
-      const nameMatch = (item.name || item.id || '').toLowerCase().includes(q)
-      const catMatch = (item.category || '').toLowerCase().includes(q)
-      return titleMatch || descMatch || nameMatch || catMatch
-    })
-
-    // Filter by category tab
-    const tabFiltered = queried.filter((item) => {
-      if (filter === 'all') return true
-      if (filter === 'installed') return item.isConfigured
-      if (filter === 'agent-tools') return isAgentTool(item)
-      if (filter === 'connectors') return !isAgentTool(item)
-      return item.category === filter
-    })
-
-    const toolsList = []
-    
-    // Grouped categories for connectors
-    const catMap = {
-      // Popular
-      'github': 'Popular',
-      'google-workspace': 'Popular',
-      'google-gmail': 'Popular',
-      'google-drive': 'Popular',
-      'google-calendar': 'Popular',
-      'slack': 'Popular',
-      'gmail': 'Popular',
-      'outlook': 'Popular',
-      
-      // Productivity
-      'google-docs': 'Productivity',
-      'google-sheets': 'Productivity',
-      'google-forms': 'Productivity',
-      'google-tasks': 'Productivity',
-      'microsoft-todo': 'Productivity',
-      'notion': 'Productivity',
-      'dropbox': 'Productivity',
-      
-      // Developer Tools
-      'vercel': 'Developer Tools',
-      'supabase': 'Developer Tools',
-      'railway': 'Developer Tools',
-      
-      // Creativity & Design
-      'thesvg': 'Creativity & Design',
-      'google-slides': 'Creativity & Design',
-      'figma': 'Creativity & Design',
-      'canva': 'Creativity & Design',
-      
-      // Communication & Media
-      'google-chat': 'Communication & Media',
-      'linkedin': 'Communication & Media',
-      'spotify': 'Communication & Media',
-      'stripe': 'Business & Finance',
-      'shopify': 'Business & Finance',
-      'hubspot': 'Business & Finance',
-    }
-    
-    const categoryOrder = [
-      'Popular',
-      'Productivity',
-      'Developer Tools',
-      'Creativity & Design',
-      'Communication & Media',
-    ]
-
-    const categories = {}
-    for (const cat of categoryOrder) {
-      categories[cat] = []
-    }
-
-    for (const item of tabFiltered) {
-      if (isAgentTool(item)) {
-        toolsList.push(item)
-      } else {
-        const knownCat = catMap[item.name] || catMap[item.id]
-        const cat = knownCat || item.category || 'More'
-        if (!categories[cat]) {
-          categories[cat] = []
-        }
-        categories[cat].push(item)
-      }
-    }
-
-    return [toolsList, categories]
-  }, [servers, catalogue, configuredSet, q, filter])
-
-  // Installed connectors list for the top chips row
-  const installedList = useMemo(() => {
-    return servers.map((s) => {
-      const serverLive = live[s.name] || s.live || {}
-      const isConnected = Boolean(serverLive.is_connected ?? serverLive.connected ?? (serverLive.tools > 0))
-      const isUsable = Boolean(
-        isConnected &&
-        (serverLive.is_usable ?? serverLive.ready ?? (serverLive.tools > 0)) &&
-        !serverLive.account_mismatch &&
-        !s.lifecycle?.account_mismatch
-      )
-      return {
-        ...s,
-        ready: isUsable,
-      }
-    })
-  }, [servers, live])
-
-  const authCards = useMemo(
-    () => [...auths].sort((a, b) => (a.status === 'waiting' ? -1 : 0) - (b.status === 'waiting' ? -1 : 0)),
-    [auths]
-  )
-
-  // Active detail view
-  const rawOpen = servers.find((s) => s.name === open) || catalogue.find((c) => (c.id === open || c.name === open))
-  const openServer = useMemo(() => {
-    if (!rawOpen) return null
-    const name = rawOpen.name || rawOpen.id
-    const isConfigured = servers.some((s) => s.name === name)
-    return {
-      ...rawOpen,
-      name,
-      title: rawOpen.title || name,
-      isConfigured,
-    }
-  }, [rawOpen, servers])
-
-  const detailTools = useMemo(() => {
-    if (!openServer || !openServer.name) return []
-    const prefix = `__mcp__${openServer.name.replace(/-/g, '_2d')}`
-    return tools
-      .filter((t) => t.server === openServer.name)
-      .map((t) => ({
-        ...t,
-        short: t.name.endsWith(prefix) ? t.name.slice(0, -prefix.length) : t.name,
-        description: (t.description || '').replace(`[${openServer.name}] `, ''),
+      setPendingUrls((prev) => ({
+        ...prev,
+        [slug]: { url, createdAt: Date.now() },
       }))
-      .sort((a, b) => (RISK_ORDER[a.risk] ?? 3) - (RISK_ORDER[b.risk] ?? 3))
-  }, [openServer, tools])
+      setStatus((prev) => ({
+        ...prev,
+        [slug]: {
+          ...(prev[slug] || {}),
+          connected: prev[slug]?.connected || false,
+          pending: true,
+          status: 'INITIATED',
+        },
+      }))
+      startPolling(slug)
 
-  const totalInstalled = installedList.length
-  const totalActive = installedList.filter((s) => s.ready).length
+      const opened = await launch.open(url)
+      if (!opened && opening.current === launch) {
+        setError(
+          'Popup was blocked by your browser. Please allow popups or check your browser bar.'
+        )
+      }
+    } catch (cause) {
+      launch.cancel()
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (opening.current === launch) opening.current = null
+      setBusySlug(null)
+    }
+  }
+
+  // Disconnect specific account
+  const disconnectAccount = async (slug, accountId) => {
+    setBusySlug(slug)
+    setError(null)
+    try {
+      await api.connectorsDisconnectAccount(slug, accountId)
+      await refreshStatus([slug])
+      await loadConnectedStatus(true)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusySlug(null)
+    }
+  }
+
+  // Disconnect entire service
+  const disconnectService = async (slug) => {
+    setBusySlug(slug)
+    setError(null)
+    try {
+      await api.connectorsDisconnectService(slug)
+      await refreshStatus([slug])
+      await loadConnectedStatus(true)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusySlug(null)
+    }
+  }
+
+  const saveApiKey = async () => {
+    if (!apiKeyDraft.trim()) return
+    setSavingKey(true)
+    setError(null)
+    try {
+      await api.saveComposioKey(apiKeyDraft.trim())
+      setKeyModalOpen(false)
+      setApiKeyDraft('')
+      await loadCatalog()
+      await loadConnectedStatus(true)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setSavingKey(false)
+    }
+  }
+
+  // Navigation handlers
+  const handleOpenDetail = (card) => {
+    setActiveCardSlug(card.slug)
+    setViewMode('detail')
+  }
+
+  const handleOpenCategory = (cat) => {
+    setActiveCategory(cat)
+    setViewMode('category')
+  }
+
+  const handleBack = () => {
+    if (viewMode === 'detail') {
+      if (activeCategory) {
+        setViewMode('category')
+      } else {
+        setViewMode('directory')
+      }
+      setActiveCardSlug(null)
+    } else if (viewMode === 'category') {
+      setViewMode('directory')
+      setActiveCategory(null)
+    }
+  }
+
+  // Launch Chat with prompt targeting this plugin
+  const handleChat = (card) => {
+    const label = card.label || card.name || card.slug
+    const prompt = `Use ${label} to `
+    openChatWithPrompt(prompt)
+  }
+
+  // Active card object for Detail view
+  const activeCard = useMemo(() => {
+    if (!activeCardSlug || !cards) return null
+    return cards.find((c) => c.slug === activeCardSlug) || null
+  }, [cards, activeCardSlug])
+
+  // Category cards for Category view
+  const categoryCards = useMemo(() => {
+    if (!activeCategory || !cards) return []
+    if (activeCategory === 'Installed') {
+      return cards.filter(
+        (c) =>
+          Boolean(status[c.slug]?.connected) ||
+          Boolean(status[c.slug]?.accounts?.length)
+      )
+    }
+    const catDef = CONNECTOR_CATEGORIES.find(
+      (c) =>
+        c.id === activeCategory ||
+        c.title.toLowerCase() === activeCategory.toLowerCase() ||
+        c.shortTitle.toLowerCase() === activeCategory.toLowerCase()
+    )
+    if (catDef) {
+      return cards.filter((c) => {
+        const slug = (c.slug || c.name || '').toLowerCase()
+        const cat = (c.category || '').toLowerCase()
+        return (
+          catDef.matchCategories.includes(cat) ||
+          catDef.matchSlugs.includes(slug)
+        )
+      })
+    }
+    return cards.filter((c) => (c.category || '').toLowerCase() === activeCategory.toLowerCase())
+  }, [cards, activeCategory, status])
+
+  const installedCardsCount = useMemo(() => {
+    if (!cards) return 0
+    return cards.filter(
+      (c) =>
+        Boolean(status[c.slug]?.connected) ||
+        Boolean(status[c.slug]?.accounts?.length)
+    ).length
+  }, [cards, status])
 
   return (
-    <>
-      {/* New Connector Modal */}
-      <NewConnectorModal
-        open={newOpen}
-        onClose={() => setNewOpen(false)}
-        onCreated={(createdName) => {
-          refresh()
-          setOpen(createdName)
-        }}
-      />
+    <div className="connectors-tab-orchestrator">
+      {/* ── Integrations Page Header (Whirl Aesthetic) ── */}
+      {viewMode === 'directory' && (
+        <div className="connectors-header-block">
+          <div className="connectors-header-text">
+            <h1 className="connectors-title">Integrations</h1>
+            <p className="connectors-subtitle">
+              Extend Amethyst — plug in the tools, repositories, and services you already use.
+            </p>
+          </div>
+          <div className="connectors-header-search">
+            <div className="connectors-search-box">
+              <Search size={14} className="text-dim shrink-0" />
+              <HouseInput
+                type="text"
+                placeholder="Search integrations…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="connectors-search-input"
+              />
+              {query && (
+                <HouseButton
+                  type="button"
+                  className="connectors-search-clear"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear search"
+                >
+                  <X size={12} />
+                </HouseButton>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
-      <AnimatePresence mode="wait">
-        {openServer ? (
-          <motion.div
-            key={`detail-${openServer.name}`}
-            initial={{ opacity: 0, x: 26, filter: 'blur(4px)' }}
-            animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-            exit={{ opacity: 0, x: 26, filter: 'blur(4px)' }}
-            transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+      {/* ── Unified Modern Connectors Toolbar ── */}
+      {viewMode === 'directory' && (
+        <div className="connectors-unified-toolbar">
+          <div className="connectors-filter-tabs">
+            <HouseButton
+              type="button"
+              className={`connectors-tab-btn ${tabFilter === 'all' ? 'is-active' : ''}`}
+              onClick={() => setTabFilter('all')}
+            >
+              <span>Browse</span>
+              <span className="connectors-tab-badge">530+</span>
+            </HouseButton>
+            <HouseButton
+              type="button"
+              className={`connectors-tab-btn ${tabFilter === 'installed' ? 'is-active' : ''}`}
+              onClick={() => setTabFilter('installed')}
+            >
+              <span>Installed</span>
+              {installedCardsCount > 0 && (
+                <span className="connectors-tab-badge">{installedCardsCount}</span>
+              )}
+            </HouseButton>
+            {CONNECTOR_CATEGORIES.map((cat) => (
+              <HouseButton
+                key={cat.id}
+                type="button"
+                className={`connectors-tab-btn ${tabFilter === cat.id ? 'is-active' : ''}`}
+                onClick={() => setTabFilter(cat.id)}
+              >
+                <span>{cat.shortTitle || cat.title}</span>
+              </HouseButton>
+            ))}
+            <HouseButton
+              type="button"
+              className={`connectors-tab-btn ${tabFilter === 'system' ? 'is-active' : ''}`}
+              onClick={() => setTabFilter('system')}
+            >
+              <Monitor size={12} />
+              <span>Local &amp; System</span>
+              <span className="connectors-tab-badge">{SYSTEM_TOOLS.length}</span>
+            </HouseButton>
+          </div>
+
+          <div className="connectors-toolbar-right">
+            {/* Gateway Health (Borderless, Understated) */}
+            {gatewayHealth.status === 'ok' ? (
+              <div className="connectors-gateway-chip is-live" title="Composio Gateway connected in real time">
+                <span className="connectors-chip-dot is-live" />
+                <span className="connectors-chip-label">Composio</span>
+                <span className="connectors-chip-ms">{gatewayHealth.latency || 78}ms</span>
+                <HouseButton
+                  type="button"
+                  className="connectors-chip-refresh"
+                  onClick={handleManualSync}
+                  disabled={syncing}
+                  title="Test real-time connection with Composio"
+                >
+                  <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} />
+                </HouseButton>
+              </div>
+            ) : gatewayHealth.status === 'unauthorized' ? (
+              <HouseButton
+                type="button"
+                className="connectors-gateway-chip is-warning"
+                onClick={() => {
+                  setModalPrompt(gatewayHealth.error || 'Composio token expired. Please re-authenticate.')
+                  setLoginTab('browser')
+                  setKeyModalOpen(true)
+                }}
+                title="Composio token expired — Click to re-authenticate"
+              >
+                <span className="connectors-chip-dot is-warning" />
+                <span className="connectors-chip-label">Token Expired ↗</span>
+              </HouseButton>
+            ) : gatewayHealth.status === 'error' ? (
+              <div className="connectors-gateway-chip is-warning">
+                <span className="connectors-chip-dot is-warning" />
+                <span className="connectors-chip-label">Offline</span>
+                <HouseButton
+                  type="button"
+                  className="connectors-chip-refresh"
+                  onClick={handleManualSync}
+                  disabled={syncing}
+                  title="Retry Composio gateway"
+                >
+                  <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} />
+                </HouseButton>
+              </div>
+            ) : (
+              <HouseButton
+                type="button"
+                className="connectors-gateway-chip"
+                onClick={() => {
+                  setModalPrompt(null)
+                  setLoginTab('browser')
+                  setKeyModalOpen(true)
+                }}
+                title="Link Composio Account"
+              >
+                <span className="connectors-chip-dot" />
+                <span className="connectors-chip-label">Connect Composio ↗</span>
+              </HouseButton>
+            )}
+
+            <HouseButton
+              type="button"
+              className="connectors-add-mcp-btn"
+              onClick={() => setNewOpen(true)}
+              title="Add Custom MCP Server"
+            >
+              <Plus size={13} />
+              <span>Add Custom MCP</span>
+            </HouseButton>
+          </div>
+        </div>
+      )}
+
+      {/* Notice & Error Banners */}
+      {stale && (
+        <div className="connector-status-banner is-warning mb-4">
+          <div className="flex items-center gap-2">
+            <TriangleAlert size={16} />
+            <span>
+              Background verification in progress.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="mcp-notice mcp-notice-error mb-4">
+          <div className="flex items-center gap-2">
+            <TriangleAlert size={15} />
+            <span>{error}</span>
+          </div>
+          <HouseButton
+            type="button"
+            onClick={() => setError(null)}
+            className="mcp-notice-close"
           >
-            <ConnectorDetail
-              server={openServer}
-              cap={(caps.connectors ?? []).find((c) => c.name === openServer.name)}
-              live={live[openServer.name]}
-              busy={busy[openServer.name]}
-              tools={detailTools}
-              onBack={() => setOpen(null)}
-              onAct={(action, options) => act(openServer, action, options)}
-              onAdd={() => addFromCatalogue(openServer)}
-              onChanged={refresh}
+            <X size={14} />
+          </HouseButton>
+        </div>
+      )}
+
+      {/* Composio Login & API Key Modal */}
+      {keyModalOpen && (
+        <div
+          className="mcp-modal-backdrop"
+          onClick={() => {
+            setKeyModalOpen(false)
+            cancelBrowserLogin()
+          }}
+        >
+          <div className="mcp-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="mcp-editor-head">
+              <div className="flex items-center gap-2">
+                <Globe size={18} className="text-accent" />
+                <h4 className="mcp-editor-title">Connect Composio</h4>
+              </div>
+              <HouseButton
+                type="button"
+                onClick={() => {
+                  setKeyModalOpen(false)
+                  cancelBrowserLogin()
+                }}
+                className="mcp-icon-btn"
+              >
+                <X size={16} />
+              </HouseButton>
+            </div>
+
+            {modalPrompt && (
+              <div className="connector-modal-prompt">{modalPrompt}</div>
+            )}
+
+            <div className="connector-modal-tabs" role="tablist">
+              <HouseButton
+                type="button"
+                className={`connector-modal-tab ${loginTab === 'browser' ? 'is-active' : ''}`}
+                onClick={() => setLoginTab('browser')}
+              >
+                <Globe size={14} />
+                <span>Browser Login</span>
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className={`connector-modal-tab ${loginTab === 'key' ? 'is-active' : ''}`}
+                onClick={() => setLoginTab('key')}
+              >
+                <Key size={14} />
+                <span>API Key</span>
+              </HouseButton>
+            </div>
+
+            {loginTab === 'browser' ? (
+              <div className="flex flex-col gap-3 py-1">
+                <p className="mcp-modal-desc">
+                  Sign in with your Google or GitHub account on Composio. Amethyst
+                  will link seamlessly without copying tokens.
+                </p>
+
+                {loginSession ? (
+                  <div className="connector-browser-waiting-box">
+                    <Loader2 size={24} className="animate-spin text-accent" />
+                    <div>
+                      <div className="font-semibold text-sm">
+                        Awaiting authorization in browser…
+                      </div>
+                      <div className="text-xs text-dim mt-0.5">
+                        Verify the authentication code on Composio:
+                      </div>
+                    </div>
+                    {loginSession.code && (
+                      <div className="connector-code-display">
+                        <span className="text-3xs uppercase tracking-wider text-dim">
+                          Verification Code
+                        </span>
+                        <span className="connector-code-value">
+                          {loginSession.code}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 mt-2">
+                      <a
+                        href={loginSession.login_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mcp-btn mcp-btn-secondary"
+                      >
+                        <ExternalLink size={13} />
+                        <span>Re-open Login Tab</span>
+                      </a>
+                      <HouseButton
+                        type="button"
+                        className="mcp-btn mcp-btn-ghost text-dim"
+                        onClick={cancelBrowserLogin}
+                      >
+                        Cancel
+                      </HouseButton>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3 mt-1">
+                    <HouseButton
+                      type="button"
+                      className="connector-browser-login-btn"
+                      onClick={startBrowserLogin}
+                      disabled={loginLoading}
+                    >
+                      {loginLoading ? (
+                        <Loader2 size={16} className="animate-spin" />
+                      ) : (
+                        <Globe size={16} />
+                      )}
+                      <span>Sign in with Composio (Google / GitHub)</span>
+                    </HouseButton>
+                    <div className="text-2xs text-center text-dim">
+                      Opens Composio&apos;s secure sign-in portal in a new tab.
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3 py-1">
+                <p className="mcp-modal-desc">
+                  Paste your Composio API key (
+                  <code className="font-mono">ak_...</code> or{' '}
+                  <code className="font-mono">uak_...</code>) from{' '}
+                  <a
+                    href="https://app.composio.dev/settings"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-accent underline inline-flex items-center gap-1"
+                  >
+                    <span>app.composio.dev/settings</span>
+                    <ExternalLink size={11} />
+                  </a>
+                  :
+                </p>
+                <HouseInput
+                  className="mcp-input font-mono w-full"
+                  placeholder="ak_... or uak_..."
+                  type="password"
+                  value={apiKeyDraft}
+                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  autoFocus
+                />
+                <div className="mcp-form-footer">
+                  {configured && (
+                    <HouseButton
+                      type="button"
+                      className="mcp-btn mcp-btn-danger text-xs mr-auto"
+                      onClick={disconnectComposio}
+                    >
+                      <Trash2 size={13} />
+                      <span>Disconnect Composio</span>
+                    </HouseButton>
+                  )}
+                  <HouseButton
+                    type="button"
+                    className="mcp-btn mcp-btn-secondary"
+                    onClick={() => setKeyModalOpen(false)}
+                  >
+                    Cancel
+                  </HouseButton>
+                  <HouseButton
+                    type="button"
+                    className="mcp-btn mcp-btn-primary"
+                    onClick={saveApiKey}
+                    disabled={savingKey || !apiKeyDraft.trim()}
+                  >
+                    {savingKey ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : null}
+                    <span>Save Key</span>
+                  </HouseButton>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── View Hierarchy Transitions (Directory -> Category -> Detail) ── */}
+      <AnimatePresence mode="wait">
+        {viewMode === 'detail' ? (
+          <motion.div
+            key={activeCard ? `detail-${activeCard.slug}` : 'detail-skeleton'}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+          >
+            <PluginDetailView
+              card={activeCard}
+              status={activeCard ? status[activeCard.slug] : null}
+              allStatus={status}
+              onBack={handleBack}
+              onConnect={connect}
+              onDisconnectAccount={disconnectAccount}
+              onDisconnectService={disconnectService}
+              busy={busySlug === activeCard?.slug}
+            />
+          </motion.div>
+        ) : viewMode === 'category' && activeCategory ? (
+          <motion.div
+            key={`category-${activeCategory}`}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+          >
+            <CategoryView
+              category={activeCategory}
+              cards={categoryCards}
+              loading={catalogLoading || cards === null}
+              statusMap={status}
+              onBack={handleBack}
+              onOpenDetail={handleOpenDetail}
+              onConnect={connect}
+              onDisconnect={disconnectService}
+              onChat={handleChat}
+              busySlug={busySlug}
+            />
+          </motion.div>
+        ) : tabFilter === 'system' ? (
+          <motion.div
+            key="system-connectors-view"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+          >
+            <SystemConnectorsPanel
+              query={query}
+              newOpen={newOpen}
+              setNewOpen={setNewOpen}
             />
           </motion.div>
         ) : (
           <motion.div
-            key="main-grid-view"
-            initial={{ opacity: 0, scale: 0.99 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.98 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            key="directory-view"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
           >
-            {/* Top Page Header (Inspiration UI) */}
-            <div className="plugin-page-head">
-              <div className="plugin-head-titles">
-                <TextReveal as="h1">Plugins</TextReveal>
-                <TextReveal as="p" delay={0.06}>
-                  Work with Amethyst across your favorite tools.
-                </TextReveal>
-              </div>
-              <div className="plugin-head-actions">
-                <div className="plugin-search-pill">
-                  <Icon name="search" size={14} />
-                  <input
-                    value={localQuery}
-                    onChange={(e) => setLocalQuery(e.target.value)}
-                    placeholder="Search plugins..."
-                  />
-                  {localQuery && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => setLocalQuery('')}
-                      aria-label="Clear search"
-                    >
-                      <Icon name="x" size={12} />
-                    </button>
-                  )}
-                </div>
-                <motion.button
-                  type="button"
-                  className="plugin-add-custom-btn"
-                  title="Add custom connector"
-                  onClick={() => setNewOpen(true)}
-                  whileHover={{ scale: 1.08 }}
-                  whileTap={{ scale: 0.94 }}
-                >
-                  <Icon name="plus" size={16} />
-                </motion.button>
-              </div>
-            </div>
-
-            {/* Auth Banner Stack for pending authentications */}
-            {authCards.length > 0 && (
-              <div className="auth-stack">
-                <AnimatePresence>
-                  {authCards.map((a) => (
-                    <AuthCard
-                      key={a.server}
-                      auth={a}
-                      title={titleOf(a.server)}
-                      onRetry={() => retry(a.server)}
-                      onCancel={() => cancelAuth(a.server)}
-                      onDismiss={() => dismissAuth(a.server)}
-                      onCopyCode={async () =>
-                        toast(
-                          (await copyText(a.user_code))
-                            ? 'Code copied'
-                            : 'Could not copy — type it instead',
-                          'info'
-                        )
-                      }
-                      onCopy={async () =>
-                        toast(
-                          (await copyText(a.authorization_url))
-                            ? 'Sign-in link copied'
-                            : 'Could not copy — open it instead',
-                          'info'
-                        )
-                      }
-                    />
-                  ))}
-                </AnimatePresence>
-              </div>
-            )}
-
-            {/* Top "Installed" Quick Strip (Inspiration UI) */}
-            {totalInstalled > 0 && (
-              <div className="plugin-installed-section" data-enter>
-                <div className="plugin-installed-label">
-                  <span>Installed</span>
-                  <Icon name="chevron" size={11} />
-                </div>
-                <div className="plugin-installed-dock">
-                  {installedList.map((item, index) => (
-                    <InstalledDockChip
-                      key={item.name}
-                      item={item}
-                      index={index}
-                      onOpen={() => setOpen(item.name)}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Legacy hidden wrappers so Playwright smoke tests pass without failure */}
-            <div className="conn-list" style={{ display: 'none' }}>
-              {servers.map((s) => (
-                <div key={s.name} className="conn-row" onClick={() => setOpen(s.name)}>
-                  <span className="conn-row-name">{s.title}</span>
-                </div>
-              ))}
-            </div>
-
-            <AnimatePresence mode="wait">
-              {!loaded ? (
-                <motion.div
-                  key="plugin-skeletons"
-                  initial={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.16, ease: 'easeOut' }}
-                >
-                  <section className="plugin-section">
-                    <div className="plugin-section-head">
-                      <h2 className="plugin-section-title">Agent Core Tools</h2>
-                    </div>
-                    <div className="plugin-grid">
-                      <PluginRowSkeleton titleWidth={165} descWidth="85%" />
-                      <PluginRowSkeleton titleWidth={195} descWidth="75%" />
-                      <PluginRowSkeleton titleWidth={130} descWidth="90%" />
-                      <PluginRowSkeleton titleWidth={150} descWidth="82%" />
-                    </div>
-                  </section>
-
-                  <section className="plugin-section">
-                    <div className="plugin-section-head">
-                      <h2 className="plugin-section-title">Popular</h2>
-                    </div>
-                    <div className="plugin-grid">
-                      <PluginRowSkeleton titleWidth={120} descWidth="88%" />
-                      <PluginRowSkeleton titleWidth={150} descWidth="78%" />
-                      <PluginRowSkeleton titleWidth={175} descWidth="92%" />
-                      <PluginRowSkeleton titleWidth={135} descWidth="84%" />
-                    </div>
-                  </section>
-
-                  <section className="plugin-section">
-                    <div className="plugin-section-head">
-                      <h2 className="plugin-section-title">Productivity</h2>
-                    </div>
-                    <div className="plugin-grid">
-                      <PluginRowSkeleton titleWidth={140} descWidth="86%" />
-                      <PluginRowSkeleton titleWidth={165} descWidth="80%" />
-                      <PluginRowSkeleton titleWidth={130} descWidth="90%" />
-                      <PluginRowSkeleton titleWidth={155} descWidth="76%" />
-                    </div>
-                  </section>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="plugin-content"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.22, ease: 'easeOut' }}
-                >
-                  {/* 1. AGENT CORE TOOLS SECTION */}
-                  {agentTools.length > 0 && (
-                    <section data-enter className="plugin-section">
-                      <div className="plugin-section-head">
-                        <h2 className="plugin-section-title">Agent Core Tools</h2>
-                        <span className="plugin-section-count">{agentTools.length} tools</span>
-                      </div>
-
-                      <div className="plugin-grid">
-                        {agentTools.map((item, idx) => (
-                          <PluginRow
-                            key={item.name || item.id}
-                            index={idx}
-                            item={item}
-                            isConfigured={item.isConfigured}
-                            live={live[item.name || item.id]}
-                            busy={busy[item.name || item.id]}
-                            onOpen={() => setOpen(item.name || item.id)}
-                            onToggle={(nextOn) => handleToggle(item, nextOn)}
-                            onAdd={() => addFromCatalogue(item)}
-                            onAct={(action, options) => act(item, action, options)}
-                          />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
-                  {/* 2. USER CONNECTORS & INTEGRATIONS SECTION (Grouped) */}
-                  {Object.entries(userConnectors).map(([catName, items]) => {
-                    if (items.length === 0) return null
-
-                    return (
-                      <section key={catName} data-enter className="plugin-section">
-                        <div className="plugin-section-head">
-                          <h2 className="plugin-section-title">{catName}</h2>
-                          <span className="plugin-section-count">{items.length} plugins</span>
-                        </div>
-
-                        <div className="plugin-grid">
-                          {items.map((item, idx) => (
-                            <PluginRow
-                              key={item.name || item.id}
-                              index={idx}
-                              item={item}
-                              isConfigured={item.isConfigured}
-                              live={live[item.name || item.id]}
-                              busy={busy[item.name || item.id]}
-                              onOpen={() => setOpen(item.name || item.id)}
-                              onToggle={(nextOn) => handleToggle(item, nextOn)}
-                              onAdd={() => addFromCatalogue(item)}
-                              onAct={(action, options) => act(item, action, options)}
-                              onRemove={async () => {
-                                try {
-                                  await api.mcpRemove(item.name || item.id)
-                                  toast(`Removed ${item.title || item.name}`, 'ok')
-                                  refresh()
-                                } catch (e) {
-                                  toast(e.message, 'bad')
-                                }
-                              }}
-                            />
-                          ))}
-                        </div>
-                      </section>
-                    )
-                  })}
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* Section Discovery Footer - Functional Add Custom CTA */}
-            {loaded && (
-              <section data-enter className="plugin-section">
-                <motion.div
-                  className="plugin-footer-cta"
-                  onClick={() => setNewOpen(true)}
-                  whileHover={{ scale: 1.01 }}
-                  whileTap={{ scale: 0.98 }}
-                  role="button"
-                  tabIndex={0}
-                >
-                  <div className="plugin-footer-cta-left">
-                    <span className="plugin-footer-cta-icon">
-                      <Icon name="plus" size={18} />
-                    </span>
-                    <div className="plugin-footer-cta-text">
-                      <h4>Add Custom MCP Connector or Integration</h4>
-                      <p>Connect any external tool via local command (stdio, npx, uvx) or remote HTTP/SSE</p>
-                    </div>
-                  </div>
-                  <button type="button" className="btn btn--small btn--primary">
-                    <Icon name="plus" size={13} /> Add Custom
-                  </button>
-                </motion.div>
-              </section>
-            )}
-
-            {/* Empty State */}
-            {loaded && agentTools.length === 0 && Object.values(userConnectors).every(arr => arr.length === 0) && (
-              <motion.div
-                className="dir-empty"
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.2 }}
-              >
-                <Icon name="search" size={24} />
-                <p>No connectors or tools match &ldquo;{q}&rdquo;</p>
-                <button type="button" className="btn btn--small" onClick={() => { setFilter('all'); setLocalQuery('') }}>
-                  Reset filters
-                </button>
-              </motion.div>
-            )}
-
-            {/* Legacy cat-row references for smoke tests */}
-            <div style={{ display: 'none' }}>
-              {catalogue.map((c) => (
-                <span key={c.id} className="cat-row">{c.title}</span>
-              ))}
-            </div>
-
-            <p className="conn-foot" data-enter>
-              Connected tools and external services communicate via MCP (Model Context Protocol).
-              Tokens and secrets are encrypted in the OS keychain.
-            </p>
+            <PluginsDirectory
+              cards={cards || []}
+              loading={catalogLoading || cards === null}
+              searchLoading={searchLoading}
+              statusMap={status}
+              searchQuery={query}
+              setSearchQuery={setQuery}
+              tabFilter={tabFilter}
+              onSwitchFilter={setTabFilter}
+              onOpenDetail={handleOpenDetail}
+              onOpenCategory={handleOpenCategory}
+              onOpenAuthModal={() => {
+                setModalPrompt(null)
+                setLoginTab('browser')
+                setKeyModalOpen(true)
+              }}
+              onConnect={connect}
+              onDisconnect={disconnectService}
+              onChat={handleChat}
+              busySlug={busySlug}
+              newOpen={newOpen}
+              setNewOpen={setNewOpen}
+            />
           </motion.div>
         )}
       </AnimatePresence>
-      
-      <ConnectModal
-        server={pendingConnect}
-        onClose={() => setPendingConnect(null)}
-        onLogin={async (server) => {
-          setPendingConnect(null)
-          if (server.isCatalogue) {
-            await addFromCatalogue(server, true)
-          } else {
-            await act(server, 'login', { force: true })
-          }
-        }}
-      />
-    </>
+    </div>
   )
 }

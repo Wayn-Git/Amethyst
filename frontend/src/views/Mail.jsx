@@ -1,3 +1,4 @@
+import { Textarea as HouseTextarea, Button as HouseButton, Input as HouseInput } from '../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
 import SidePanel from '../components/SidePanel.jsx'
@@ -5,7 +6,8 @@ import { useApp } from '../store.jsx'
 import { useViewEntrance } from '../motion.js'
 import { api } from '../api.js'
 import { MOD_LABEL } from '../keys.js'
-import { SkeletonRows } from '../components/Skeleton.jsx'
+import Skeleton from '../components/Skeleton.jsx'
+import { AsciiSkeleton } from 'ascii-reveal'
 
 /* Mail, as a place rather than as fifteen tools.
 
@@ -72,7 +74,7 @@ function Reply({ threadId, onSent }) {
 
   return (
     <div className="mail-reply">
-      <textarea
+      <HouseTextarea
         value={body}
         rows={4}
         placeholder="Reply…"
@@ -84,14 +86,14 @@ function Reply({ threadId, onSent }) {
       />
       <div className="mail-reply-actions">
         <span className="empty-note"><kbd className="kbd">{MOD_LABEL}</kbd><kbd className="kbd">Enter</kbd> to send</span>
-        <button
+        <HouseButton
           type="button"
           className="btn btn--primary btn--small"
           disabled={busy || !body.trim()}
           onClick={send}
         >
           <Icon name="send" size={14} /> {busy ? 'Sending…' : 'Send'}
-        </button>
+        </HouseButton>
       </div>
     </div>
   )
@@ -179,6 +181,47 @@ function MailPanel({ thread, rows, account, compact }) {
 
       <ThreadLibrary thread={thread} />
     </SidePanel>
+  )
+}
+
+function MailRowSkeleton({ index = 0 }) {
+  const fromW = [110, 135, 95, 125, 105, 140][index % 6]
+  const subjectW = ['65%', '82%', '50%', '74%', '58%', '88%'][index % 6]
+  const snippetW = ['88%', '75%', '92%', '80%', '68%', '85%'][index % 6]
+  return (
+    <div className="server-row mail-row is-skeleton" aria-hidden="true" style={{ pointerEvents: 'none', userSelect: 'none' }}>
+      <div className="mail-open" style={{ pointerEvents: 'none' }}>
+        <div className="mail-line" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Skeleton w={fromW} h={13} r={4} />
+          <Skeleton w={44} h={10} r={3} />
+        </div>
+        <div className="server-name mail-subject" style={{ margin: '4px 0' }}>
+          <AsciiSkeleton variant="scan" lines={1} widths={[subjectW]} />
+        </div>
+        <div className="server-target mail-snippet">
+          <Skeleton w={snippetW} h={11} r={3} />
+        </div>
+      </div>
+      <div className="task-actions">
+        <span className="icon-btn task-star" style={{ opacity: 0.25, pointerEvents: 'none' }}>
+          <Icon name="star" size={14} />
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function MailThreadSkeleton() {
+  return (
+    <article className="mail-message is-skeleton" aria-hidden="true">
+      <div className="mail-line" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Skeleton w={140} h={13} r={4} />
+        <Skeleton w={50} h={10} r={3} />
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <AsciiSkeleton variant="scan" lines={3} widths={['94%', '82%', '65%']} />
+      </div>
+    </article>
   )
 }
 
@@ -309,9 +352,9 @@ export default function Mail() {
             </div>
           </div>
           <div className="vheader-actions">
-            <button type="button" className="btn btn--ghost" onClick={load}>
+            <HouseButton type="button" className="btn btn--ghost" onClick={load}>
               <Icon name="refresh" size={15} /> Refresh
-            </button>
+            </HouseButton>
           </div>
         </header>
 
@@ -327,7 +370,7 @@ export default function Mail() {
                 ? (labels.find((l) => l.id === 'INBOX')?.unread ?? 0)
                 : 0
               return (
-                <button
+                <HouseButton
                   key={entry.id}
                   type="button"
                   className={`task-rail-row${!search && box === entry.id ? ' is-on' : ''}`}
@@ -337,7 +380,7 @@ export default function Mail() {
                   <Icon name={entry.icon} size={15} />
                   <span className="task-rail-label">{entry.label}</span>
                   {unread > 0 && <span className="mail-unread-badge">{unread}</span>}
-                </button>
+                </HouseButton>
               )
             })}
           </nav>
@@ -359,7 +402,7 @@ export default function Mail() {
                   — and had no way to clear itself. */}
               <div className="inline-search mail-search">
                 <Icon name="search" size={13} />
-                <input
+                <HouseInput
                   value={search}
                   placeholder="Search mail — from:someone, subject:invoice"
                   aria-label="Search mail"
@@ -369,18 +412,24 @@ export default function Mail() {
                   }}
                 />
                 {search && (
-                  <button
+                  <HouseButton
                     type="button"
                     className="icon-btn"
                     aria-label="Clear the search"
                     onClick={() => { setSearch(''); setOpen(null) }}
                   >
                     <Icon name="x" size={13} />
-                  </button>
+                  </HouseButton>
                 )}
               </div>
 
-              {!loaded && <SkeletonRows rows={6} controls={2} />}
+              {!loaded && (
+                <div className="mail-list-skeleton" aria-hidden="true">
+                  {Array.from({ length: 6 }, (_, i) => (
+                    <MailRowSkeleton key={i} index={i} />
+                  ))}
+                </div>
+              )}
 
               {loaded && error && (
                 <div className="empty-state" style={{ padding: 18 }}>
@@ -388,13 +437,13 @@ export default function Mail() {
                   <div>
                     <div>{error}</div>
                     <div className="empty-actions">
-                      <button
+                      <HouseButton
                         type="button"
                         className="btn btn--small"
                         onClick={() => setView('capabilities')}
                       >
                         Open Connectors
-                      </button>
+                      </HouseButton>
                     </div>
                   </div>
                 </div>
@@ -412,7 +461,7 @@ export default function Mail() {
                 const isOpen = open === row.thread_id
                 return (
                   <div key={row.id} className={`server-row mail-row${row.unread ? ' mail-row--unread' : ''}`}>
-                    <button
+                    <HouseButton
                       type="button"
                       className="mail-open"
                       aria-expanded={isOpen}
@@ -424,7 +473,7 @@ export default function Mail() {
                       </div>
                       <div className="server-name mail-subject">{row.subject}</div>
                       <div className="server-target mail-snippet">{row.snippet}</div>
-                    </button>
+                    </HouseButton>
 
                     {/* Star/read/archive all call the same Gmail modify
                         scope Reply's send check guards two lines below --
@@ -432,7 +481,7 @@ export default function Mail() {
                         actually granted rather than assumed. */}
                     {account?.can_modify !== false && (
                       <div className="task-actions">
-                        <button
+                        <HouseButton
                           type="button"
                           className={`icon-btn task-star${row.starred ? ' is-on' : ''}`}
                           disabled={busyId === row.id}
@@ -446,9 +495,9 @@ export default function Mail() {
                           )}
                         >
                           <Icon name="star" size={14} />
-                        </button>
+                        </HouseButton>
                         {row.unread && (
-                          <button
+                          <HouseButton
                             type="button"
                             className="icon-btn"
                             disabled={busyId === row.id}
@@ -457,10 +506,10 @@ export default function Mail() {
                             onClick={() => act(row, { remove: ['UNREAD'] }, 'Marked read')}
                           >
                             <Icon name="check" size={14} />
-                          </button>
+                          </HouseButton>
                         )}
                         {row.labels?.includes('INBOX') && (
-                          <button
+                          <HouseButton
                             type="button"
                             className="icon-btn"
                             disabled={busyId === row.id}
@@ -469,14 +518,14 @@ export default function Mail() {
                             onClick={() => act(row, { remove: ['INBOX'] }, 'Archived')}
                           >
                             <Icon name="archive" size={14} />
-                          </button>
+                          </HouseButton>
                         )}
                       </div>
                     )}
 
                     {isOpen && (
                       <div className="mail-thread">
-                        {!thread && <SkeletonRows rows={2} controls={0} />}
+                        {!thread && <MailThreadSkeleton />}
                         {thread?.messages?.map((message) => (
                           <article key={message.id} className="mail-message">
                             <div className="mail-line">

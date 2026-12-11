@@ -1,0 +1,1740 @@
+/* ==========================================================================
+   AMETHYST SPOTLIGHT & DAEMON — IMPECCABLE NATIVE SYSTEM DESIGN
+   ========================================================================== */
+
+:root {
+  --damon-overlay-bg: rgba(15, 17, 23, 0.78);
+  --damon-bezel-bg: rgba(255, 255, 255, 0.65);
+  --damon-bezel-border: rgba(255, 255, 255, 0.8);
+  --damon-bezel-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.6) inset,
+    0 0 0 1px rgba(14, 15, 18, 0.07),
+    0 24px 64px -12px rgba(14, 15, 18, 0.28);
+  --damon-card-bg: #ffffff;
+  --damon-card-border: rgba(14, 15, 18, 0.08);
+  --damon-surface-subtle: #f8f8fa;
+  --damon-surface-card: #f5f5f3;
+  --damon-text: #0E0F12;
+  --damon-text-muted: #5B5F68;
+  --damon-text-faint: #64748b;
+  --damon-hairline: rgba(14, 15, 18, 0.07);
+  --damon-row-hover: rgba(14, 15, 18, 0.04);
+  --damon-row-selected: rgba(14, 15, 18, 0.08);
+  --damon-row-selected-icon-bg: rgba(37, 99, 235, 0.1);
+  --damon-row-selected-icon-color: #2563eb;
+  --damon-kbd-bg: #f1f2f4;
+  --damon-kbd-text: #27272a;
+  --damon-kbd-border: rgba(14, 15, 18, 0.14);
+  --damon-chip-bg: #f1f2f5;
+  --damon-chip-border: rgba(14, 15, 18, 0.12);
+  --damon-chip-hover: #e5e7eb;
+  --damon-icon-bg: #f3f4f6;
+  --damon-icon-color: #111827;
+  --damon-panel-right-bg: #ffffff;
+  --damon-btn-primary-bg: #0E0F12;
+  --damon-btn-primary-text: #ffffff;
+  --damon-btn-secondary-bg: #ffffff;
+  --damon-btn-secondary-text: #0E0F12;
+  --damon-btn-secondary-border: rgba(14, 15, 18, 0.15);
+}
+
+:root[data-theme-mode='dark'],
+:root[data-theme='graphite'],
+:root[data-theme='ink'],
+:root[data-theme='nocturne'],
+:root[data-theme='nvidia'],
+.dark,
+.dark-mode,
+:root:not([data-theme-mode='light']) {
+  --damon-overlay-bg: rgba(8, 9, 12, 0.90);
+  --damon-bezel-bg: rgba(26, 27, 32, 0.78);
+  --damon-bezel-border: rgba(255, 255, 255, 0.14);
+  --damon-bezel-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1) inset,
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 32px 80px -16px rgba(0, 0, 0, 0.85);
+  --damon-card-bg: #141519;
+  --damon-card-border: rgba(255, 255, 255, 0.08);
+  --damon-surface-subtle: #1c1d22;
+  --damon-surface-card: rgba(255, 255, 255, 0.05);
+  --damon-text: #f3f4f6;
+  --damon-text-muted: #9ca3af;
+  --damon-text-faint: #6b7280;
+  --damon-hairline: rgba(255, 255, 255, 0.08);
+  --damon-row-hover: rgba(255, 255, 255, 0.06);
+  --damon-row-selected: rgba(255, 255, 255, 0.12);
+  --damon-row-selected-icon-bg: rgba(37, 99, 235, 0.25);
+  --damon-row-selected-icon-color: #60a5fa;
+  --damon-kbd-bg: rgba(255, 255, 255, 0.08);
+  --damon-kbd-text: #d1d5db;
+  --damon-kbd-border: rgba(255, 255, 255, 0.12);
+  --damon-chip-bg: rgba(255, 255, 255, 0.06);
+  --damon-chip-border: rgba(255, 255, 255, 0.1);
+  --damon-chip-hover: rgba(255, 255, 255, 0.1);
+  --damon-icon-bg: rgba(255, 255, 255, 0.08);
+  --damon-icon-color: #f3f4f6;
+  --damon-panel-right-bg: #101114;
+  --damon-btn-primary-bg: #ededed;
+  --damon-btn-primary-text: #121316;
+  --damon-btn-secondary-bg: #18191e;
+  --damon-btn-secondary-text: #ededed;
+  --damon-btn-secondary-border: rgba(255, 255, 255, 0.14);
+}
+
+/* Fullscreen Overlay Backdrop */
+.damon-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 999999;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: clamp(56px, 13vh, 120px);
+  background: var(--damon-overlay-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  user-select: none;
+  animation: damon-fade-in 140ms ease-out forwards;
+}
+
+.damon-overlay.is-closing {
+  animation: damon-fade-out 90ms ease-in forwards;
+  pointer-events: none;
+}
+
+/* Standalone window (pywebview bare mode) */
+.damon-overlay--bare {
+  padding-top: 0 !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Spotlight-only mode (pure floating Spotlight, zero host app layout) */
+html.spotlight-only-mode,
+body.spotlight-only-mode {
+  background: transparent !important;
+  overflow: hidden !important;
+}
+
+html.spotlight-only-mode #root,
+body.spotlight-only-mode #root {
+  background: transparent !important;
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  padding-top: clamp(20px, 8vh, 60px) !important;
+  min-height: 100vh !important;
+  box-sizing: border-box !important;
+}
+
+/* The Spotlight Dialog Card — Single unified sleek surface */
+.palette.damon-spotlight {
+  width: min(860px, calc(100vw - 32px)) !important;
+  max-width: 860px !important;
+  max-height: min(620px, 84vh) !important;
+  margin: 0 auto !important;
+  padding: 0 !important;
+  border-radius: 18px !important;
+  border: 1px solid var(--damon-card-border) !important;
+  background: var(--damon-card-bg) !important;
+  backdrop-filter: blur(24px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.05),
+    0 24px 64px -12px rgba(0, 0, 0, 0.28) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+  animation: damon-spring-in 170ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  outline: none !important;
+  transition: max-height 0.2s cubic-bezier(0.16, 1, 0.3, 1), width 0.2s ease;
+}
+
+.palette.damon-spotlight.is-compact {
+  min-height: 0 !important;
+  height: auto !important;
+  max-height: 58px !important;
+  width: min(680px, calc(100vw - 32px)) !important;
+  border-radius: 16px !important;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.08),
+    0 20px 48px -10px rgba(0, 0, 0, 0.35) !important;
+}
+
+.palette.damon-spotlight.is-compact .damon-header {
+  border-bottom: none !important;
+}
+
+.damon-prefix-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: all 0.15s ease;
+}
+
+.palette.damon-spotlight.palette--bar {
+  margin: 6px !important;
+  width: calc(100% - 12px) !important;
+  max-height: calc(100vh - 12px) !important;
+}
+
+.palette.damon-spotlight.is-closing {
+  animation: damon-scale-out 90ms cubic-bezier(0.2, 0, 0.8, 1) forwards;
+  pointer-events: none;
+}
+
+:root:not([data-glass='full'])[data-theme-mode='dark'] .palette.damon-spotlight,
+:root:not([data-glass='full'])[data-theme='graphite'] .palette.damon-spotlight,
+:root:not([data-glass='full'])[data-theme='ink'] .palette.damon-spotlight,
+:root:not([data-glass='full'])[data-theme='nocturne'] .palette.damon-spotlight,
+:root:not([data-glass='full'])[data-theme='nvidia'] .palette.damon-spotlight,
+.dark:not([data-glass='full']) .palette.damon-spotlight,
+.dark-mode:not([data-glass='full']) .palette.damon-spotlight {
+  background: rgba(20, 21, 26, 0.94) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06) inset,
+    0 32px 80px -16px rgba(0, 0, 0, 0.85) !important;
+}
+
+:root:not([data-glass='full'])[data-theme-mode='light'] .palette.damon-spotlight,
+:root:not([data-glass='full'])[data-theme='paper'] .palette.damon-spotlight,
+:root:not([data-glass='full'])[data-theme='sand'] .palette.damon-spotlight {
+  background: rgba(255, 255, 255, 0.96) !important;
+  border: 1px solid rgba(0, 0, 0, 0.1) !important;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.8) inset,
+    0 24px 64px -12px rgba(14, 15, 18, 0.22) !important;
+}
+
+/* Inner Solid Card (seamless child container) */
+.damon-card {
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  border: none !important;
+  border-radius: inherit !important;
+  box-shadow: none !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ==========================================================================
+   HEADER SEARCH BAR (58px height — crisp Spotlight scale)
+   ========================================================================== */
+.damon-header {
+  height: 58px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 18px 0 20px;
+  border-bottom: 1px solid var(--damon-hairline);
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.damon-header-leading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.damon-search-icon {
+  color: var(--damon-text-muted);
+  flex-shrink: 0;
+}
+
+/* Ask Amethyst Pill in Input */
+.damon-ask-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #2563eb;
+  color: #ffffff;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+  cursor: pointer;
+  border: none;
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+}
+
+.damon-ask-pill:hover {
+  background: #1d4ed8;
+}
+
+.damon-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Geist", system-ui, sans-serif;
+  font-size: 17px;
+  font-weight: 450;
+  color: var(--damon-text);
+  letter-spacing: -0.012em;
+  padding: 0;
+  margin: 0;
+  line-height: 1.3;
+  caret-color: #2563eb;
+}
+
+.damon-input::placeholder {
+  color: var(--damon-text-faint);
+  font-weight: 400;
+}
+
+.damon-header-trailing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.damon-clear-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: var(--damon-chip-bg);
+  color: var(--damon-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.damon-clear-btn:hover {
+  background: var(--damon-chip-hover);
+  color: var(--damon-text);
+}
+
+.damon-hotkey-badge {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Geist Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--damon-kbd-text);
+  background: var(--damon-kbd-bg);
+  border: 1px solid var(--damon-kbd-border);
+  padding: 2.5px 7px;
+  border-radius: 6px;
+  letter-spacing: 0.02em;
+}
+
+.damon-compact-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--damon-chip-bg);
+  border: 1px solid var(--damon-chip-border);
+  color: var(--damon-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  user-select: none;
+}
+
+.damon-compact-toggle-btn:hover {
+  background: var(--damon-chip-hover);
+  color: var(--damon-text);
+  border-color: var(--damon-hairline);
+}
+
+.damon-compact-toggle-btn.is-active {
+  background: rgba(14, 165, 233, 0.12);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.3);
+}
+
+/* ==========================================================================
+   CATEGORY / SCOPE TABS (40px height)
+   ========================================================================== */
+.damon-tabs {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--damon-hairline);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  flex-shrink: 0;
+}
+
+.damon-tabs::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.damon-tab {
+  background: transparent;
+  border: none;
+  color: var(--damon-text-muted);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Geist", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  white-space: nowrap;
+  outline: none;
+}
+
+.damon-tab:hover {
+  color: var(--damon-text);
+  background: var(--damon-row-hover);
+}
+
+.damon-tab.is-active {
+  color: var(--damon-text);
+  background: var(--damon-row-selected);
+  font-weight: 600;
+}
+
+/* Chips Bar (Filter context in Split View) */
+.damon-chips-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--damon-hairline);
+  background: var(--damon-surface-subtle);
+  font-size: 12px;
+  color: var(--damon-text-muted);
+  flex-shrink: 0;
+}
+
+.damon-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: var(--damon-chip-bg);
+  border: 1px solid var(--damon-chip-border);
+  color: var(--damon-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.damon-filter-chip:hover {
+  background: var(--damon-chip-hover);
+}
+
+/* ==========================================================================
+   CONTENT SCROLL / CONTAINER
+   ========================================================================== */
+.damon-body {
+  max-height: 480px;
+  min-height: 200px;
+  overflow-y: auto;
+  overflow-x: hidden !important;
+  display: flex;
+  flex-direction: column;
+  scroll-behavior: smooth;
+}
+
+.damon-body:has(.damon-split-layout),
+.damon-body:has(.damon-split-container),
+.damon-body:has(.damon-library-split-root),
+.damon-body.is-split {
+  overflow: hidden !important;
+  max-height: 480px !important;
+  height: 480px !important;
+}
+
+.damon-body::-webkit-scrollbar {
+  width: 5px;
+}
+.damon-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.damon-body::-webkit-scrollbar-thumb {
+  background: var(--damon-chip-border);
+  border-radius: 999px;
+}
+
+/* Section Header */
+.damon-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px 6px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--damon-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.damon-section-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.damon-section-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--damon-chip-bg);
+  color: var(--damon-text-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.damon-section-action {
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.damon-section-action--clear {
+  color: #ef4444;
+}
+
+.damon-section-action--see-all {
+  color: var(--damon-text-muted);
+}
+.damon-section-action--see-all:hover {
+  color: var(--damon-text);
+}
+
+/* ==========================================================================
+   LIST ROWS (50px height — refined Spotlight list item)
+   ========================================================================== */
+.damon-list-container {
+  padding: 0 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.damon-row {
+  height: 50px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: background 0.08s ease;
+  outline: none;
+  border: none;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  color: var(--damon-text);
+}
+
+.damon-row:hover {
+  background: var(--damon-row-hover);
+}
+
+.damon-row.is-selected {
+  background: var(--damon-row-selected);
+}
+
+.damon-row-icon-wrap {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--damon-icon-bg);
+  color: var(--damon-icon-color);
+  overflow: hidden;
+}
+
+.damon-row.is-selected .damon-row-icon-wrap {
+  background: var(--damon-row-selected-icon-bg);
+  color: var(--damon-row-selected-icon-color);
+}
+
+.damon-row-img-icon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.damon-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+.damon-avatar--orange { background: #ea580c; }
+.damon-avatar--green  { background: #16a34a; }
+.damon-avatar--blue   { background: #2563eb; }
+.damon-avatar--purple { background: #7c3aed; }
+
+.damon-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.damon-row-title {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--damon-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.damon-row-subtitle {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif;
+  font-size: 12px;
+  color: var(--damon-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+
+.damon-row-trailing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  color: var(--damon-text-muted);
+}
+
+.damon-row-shortcut {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Geist Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--damon-kbd-text);
+  background: var(--damon-kbd-bg);
+  border: 1px solid var(--damon-kbd-border);
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.damon-row.is-selected .damon-row-shortcut {
+  background: var(--damon-row-selected-icon-bg);
+  color: var(--damon-row-selected-icon-color);
+  border-color: transparent;
+}
+
+/* ==========================================================================
+   CARDS GRID (Continue Where You Left Off & Library Cards)
+   ========================================================================== */
+.damon-cards-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)) !important;
+  gap: 12px !important;
+  padding: 0 20px 12px !important;
+  overflow: hidden !important;
+  overflow-x: hidden !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  max-width: 100% !important;
+}
+
+.damon-cards-grid::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+/* Prevent any accidental horizontal scrollbar in any child of the spotlight dialog */
+.palette.damon-spotlight,
+.palette.damon-spotlight .damon-card,
+.palette.damon-spotlight .damon-header,
+.palette.damon-spotlight .damon-tabs,
+.palette.damon-spotlight .damon-section-group,
+.palette.damon-spotlight .damon-footer {
+  overflow-x: hidden !important;
+}
+
+.damon-card-item {
+  width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  min-height: 74px;
+  padding: 12px 14px;
+  background: var(--damon-surface-card);
+  border: 1px solid var(--damon-chip-border);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.1s ease;
+  text-align: left;
+}
+
+.damon-card-item:hover {
+  background: var(--damon-chip-hover);
+  transform: translateY(-1px);
+}
+
+.damon-card-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.damon-card-icon-box {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--damon-icon-bg);
+  color: var(--damon-icon-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.damon-card-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 5px;
+}
+
+.damon-card-icon-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.damon-card-title {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--damon-text);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.damon-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--damon-text-muted);
+}
+
+.damon-tag {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
+.damon-tag--reel {
+  background: rgba(37, 99, 235, 0.12);
+  color: #3b82f6;
+}
+
+.damon-tag--note {
+  background: rgba(22, 163, 74, 0.12);
+  color: #22c55e;
+}
+
+.damon-tag--doc {
+  background: var(--damon-chip-bg);
+  color: var(--damon-text-muted);
+}
+
+.damon-tag--processing {
+  background: rgba(217, 119, 6, 0.12);
+  color: #f59e0b;
+}
+
+/* ==========================================================================
+   WEATHER WIDGET VIEW
+   ========================================================================== */
+.damon-weather-card {
+  margin: 12px 20px;
+  padding: 18px 20px;
+  background: var(--damon-surface-card);
+  border: 1px solid var(--damon-chip-border);
+  border-radius: 16px;
+  display: flex;
+  gap: 18px;
+}
+
+.damon-weather-left {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.damon-weather-loc-tag {
+  font-size: 11px;
+  color: var(--damon-text-muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 2px;
+}
+
+.damon-weather-headline {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.damon-weather-city {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--damon-text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.damon-weather-sub {
+  font-size: 12px;
+  color: var(--damon-text-muted);
+  margin-top: 1px;
+}
+
+.damon-weather-clock {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--damon-text);
+  line-height: 1;
+}
+
+.damon-weather-clock span {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--damon-text-muted);
+  margin-left: 3px;
+}
+
+.damon-weather-hourly {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--damon-hairline);
+}
+
+.damon-hourly-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--damon-text-muted);
+}
+
+.damon-hourly-temp {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--damon-text);
+}
+
+.damon-weather-right {
+  width: 120px;
+  border-radius: 14px;
+  background: var(--damon-panel-right-bg);
+  border: 1px solid var(--damon-chip-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px;
+  position: relative;
+  overflow: hidden;
+}
+
+.damon-radar-center {
+  width: 100%;
+  height: 70px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.damon-radar-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  background: rgba(37, 99, 235, 0.04);
+}
+.damon-radar-ring--1 { width: 32px; height: 32px; }
+.damon-radar-ring--2 { width: 56px; height: 56px; }
+
+.damon-radar-pin {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.3);
+  z-index: 2;
+}
+
+.damon-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--damon-text-muted);
+  background: var(--damon-chip-bg);
+  border: 1px solid var(--damon-chip-border);
+  cursor: pointer;
+}
+.damon-refresh-btn:hover {
+  background: var(--damon-chip-hover);
+  color: var(--damon-text);
+}
+
+/* ==========================================================================
+   SPLIT PANE FILE & LIBRARY PREVIEW
+   ========================================================================== */
+.damon-split-container {
+  display: flex;
+  flex-direction: column;
+  height: 480px;
+  max-height: 480px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.damon-split-layout {
+  display: flex;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.damon-split-left {
+  width: 380px;
+  min-width: 380px;
+  max-width: 380px;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-right: 1px solid var(--damon-hairline);
+  box-sizing: border-box;
+}
+
+.damon-split-right {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: var(--damon-panel-right-bg);
+  position: sticky;
+  top: 0;
+  box-sizing: border-box;
+}
+
+.damon-preview-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.damon-preview-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--damon-icon-bg);
+  color: var(--damon-icon-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.damon-preview-meta {
+  display: flex;
+  flex-direction: column;
+}
+
+.damon-preview-filename {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--damon-text);
+  word-break: break-all;
+}
+
+.damon-preview-sub {
+  font-size: 12px;
+  color: var(--damon-text-muted);
+  margin-top: 1px;
+}
+
+.damon-preview-content-card {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--damon-surface-card);
+  border: 1px solid var(--damon-chip-border);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--damon-text);
+  max-height: 150px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+.damon-preview-path {
+  font-size: 11.5px;
+  color: var(--damon-text-muted);
+  font-family: "Geist Mono", monospace;
+  margin-bottom: 12px;
+}
+
+.damon-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.damon-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: var(--damon-btn-primary-bg);
+  color: var(--damon-btn-primary-text);
+  font-size: 13px;
+  font-weight: 500;
+  border: none;
+  cursor: pointer;
+  transition: opacity 0.1s ease;
+}
+
+.damon-btn-primary:hover {
+  opacity: 0.9;
+}
+
+.damon-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--damon-btn-secondary-bg);
+  color: var(--damon-btn-secondary-text);
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid var(--damon-btn-secondary-border);
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.damon-btn-secondary:hover {
+  background: var(--damon-chip-hover);
+}
+
+/* ==========================================================================
+   ASK AMETHYST & STREAMING
+   ========================================================================== */
+.damon-ask-view {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.damon-agent-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.damon-agent-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: #2563eb;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.damon-agent-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--damon-text);
+}
+
+.damon-agent-sub {
+  font-size: 12px;
+  color: var(--damon-text-muted);
+}
+
+.damon-stepper {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.damon-step-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--damon-text);
+}
+
+.damon-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2563eb;
+  flex-shrink: 0;
+}
+
+.damon-step-dot--pending {
+  background: transparent;
+  border: 1.5px solid var(--damon-text-faint);
+}
+
+.damon-step-badge {
+  font-size: 10.5px;
+  font-weight: 500;
+  background: var(--damon-chip-bg);
+  color: var(--damon-text-muted);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.damon-answer-stream {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--damon-text);
+  white-space: pre-wrap;
+}
+
+.damon-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 15px;
+  background: #2563eb;
+  margin-left: 2px;
+  vertical-align: middle;
+  animation: damonBlink 0.9s infinite;
+}
+
+@keyframes damonBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.damon-followup-chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.damon-followup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--damon-chip-bg);
+  border: 1px solid var(--damon-chip-border);
+  color: var(--damon-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.damon-followup-chip:hover {
+  background: var(--damon-chip-hover);
+}
+
+/* ==========================================================================
+   APPROVAL GATE VIEW
+   ========================================================================== */
+.damon-approval-view {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.damon-approval-card {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--damon-surface-card);
+  border: 1px solid var(--damon-chip-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.damon-approval-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.damon-shield-icon-box {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--damon-icon-bg);
+  color: var(--damon-icon-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--damon-chip-border);
+  flex-shrink: 0;
+}
+
+.damon-approval-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--damon-text);
+}
+
+.damon-approval-desc {
+  font-size: 12px;
+  color: var(--damon-text-muted);
+  margin-top: 1px;
+}
+
+.damon-approval-items {
+  background: var(--damon-panel-right-bg);
+  border: 1px solid var(--damon-chip-border);
+  border-radius: 11px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.damon-approval-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  color: var(--damon-text);
+  border-bottom: 1px solid var(--damon-hairline);
+}
+.damon-approval-item-row:last-child {
+  border-bottom: none;
+}
+
+.damon-approval-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.damon-approval-item-right {
+  color: var(--damon-text-muted);
+  font-size: 12px;
+}
+
+.damon-approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.damon-btn-deny {
+  background: transparent;
+  border: none;
+  color: #ef4444;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+
+.damon-btn-deny:hover {
+  background: rgba(239, 68, 68, 0.08);
+}
+
+/* ==========================================================================
+   DOCKED FOOTER (44px height — spacious, balanced native bar)
+   ========================================================================== */
+.damon-footer {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  border-top: 1px solid var(--damon-hairline);
+  background: transparent;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.damon-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.damon-footer-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--damon-chip-bg);
+  border: 1px solid var(--damon-chip-border);
+  color: var(--damon-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Geist", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.damon-footer-action-btn:hover {
+  background: var(--damon-chip-hover);
+  color: var(--damon-text);
+}
+
+.damon-footer-hints {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--damon-text-muted);
+}
+
+.damon-footer-hint-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.damon-footer-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 19px;
+  min-width: 19px;
+  padding: 0 5px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Geist Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--damon-kbd-text);
+  background: var(--damon-kbd-bg);
+  border: 1px solid var(--damon-kbd-border);
+  border-radius: 4px;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05);
+}
+
+/* ==========================================================================
+   ANIMATIONS & THEMES
+   ========================================================================== */
+@keyframes damon-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes damon-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes damon-spring-in {
+  0% {
+    opacity: 0;
+    filter: blur(12px);
+    transform: scale(0.97) translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes damon-scale-out {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+}
+
+/* ==========================================================================
+   DEDICATED SCREENS: LIBRARY, APPS, WEB, ACTIONS
+   ========================================================================== */
+.damon-library-split-root,
+.damon-apps-split-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 480px;
+  max-height: 480px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.damon-web-view-root,
+.damon-actions-view-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.damon-library-preview-col,
+.damon-app-preview-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: sticky;
+  top: 0;
+  box-sizing: border-box;
+}
+
+.damon-library-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  justify-content: space-between;
+}
+
+/* Library View Styles */
+.damon-library-row-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--damon-surface-card);
+  border: 1px solid var(--damon-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.damon-library-row-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.damon-library-row-thumb-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--damon-icon-color);
+}
+
+.damon-lib-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--damon-surface-card);
+  border: 1px solid var(--damon-chip-border);
+  color: var(--damon-text-muted);
+}
+
+.damon-library-hero-thumb {
+  width: 100%;
+  height: 140px;
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 14px;
+  border: 1px solid var(--damon-hairline);
+  background: var(--damon-surface-card);
+}
+
+.damon-library-hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.damon-library-preview-title {
+  margin: 6px 0 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--damon-text-main);
+  line-height: 1.35;
+}
+
+.damon-library-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.damon-lib-site-tag,
+.damon-lib-date-tag {
+  color: var(--damon-text-muted);
+}
+
+.damon-library-excerpt-box {
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--damon-text-muted);
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.damon-library-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.damon-library-tag {
+  font-size: 11px;
+  color: #3b82f6;
+  background: rgba(59, 130, 246, 0.1);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+/* App View Styles */
+.damon-app-preview-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.damon-app-preview-hero-icon {
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+  background: var(--damon-surface-card);
+  border: 1px solid var(--damon-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.damon-app-hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 6px;
+}
+
+.damon-app-hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.damon-app-hero-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--damon-text-main);
+}
+
+.damon-app-hero-sub {
+  font-size: 12px;
+  color: var(--damon-text-muted);
+}
+
+.damon-app-meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.damon-app-meta-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--damon-text-muted);
+  letter-spacing: 0.05em;
+}
+
+.damon-app-meta-code {
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  color: var(--damon-text-main);
+  background: rgba(0, 0, 0, 0.2);
+  padding: 4px 8px;
+  border-radius: 6px;
+  word-break: break-all;
+}
+
+.damon-app-meta-val {
+  font-size: 12px;
+  color: var(--damon-text-main);
+  word-break: break-all;
+}
+
+/* Web View Styles */
+.damon-web-ask-hero {
+  margin: 0 16px 12px;
+  padding: 12px 14px;
+  background: linear-gradient(135deg, rgba(113, 50, 245, 0.15), rgba(59, 130, 246, 0.15));
+  border: 1px solid rgba(113, 50, 245, 0.3);
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.damon-web-ask-hero:hover {
+  border-color: rgba(113, 50, 245, 0.6);
+  transform: translateY(-1px);
+}
+
+.damon-web-ask-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: #7132f5;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.damon-web-ask-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.damon-web-ask-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--damon-text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.damon-web-ask-sub {
+  font-size: 11px;
+  color: var(--damon-text-muted);
+}
+
+/* ==========================================================================
+   ACCESSIBILITY & REDUCED MOTION (WCAG 2.2 AA & LAWS OF UX)
+   ========================================================================== */
+.damon-tab:focus-visible,
+.damon-footer-action-btn:focus-visible,
+.damon-filter-chip:focus-visible,
+.damon-card-item:focus-visible,
+.damon-compact-toggle-btn:focus-visible,
+.damon-btn-primary:focus-visible,
+.damon-btn-secondary:focus-visible,
+.damon-clear-btn:focus-visible {
+  outline: 2px solid #2563eb !important;
+  outline-offset: 2px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .palette.damon-spotlight,
+  .damon-overlay,
+  .damon-card-item,
+  .damon-row,
+  .damon-card-thumb-img,
+  .damon-tab,
+  .damon-badge-tag {
+    animation: none !important;
+    transition: none !important;
+  }
+}

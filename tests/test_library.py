@@ -618,7 +618,7 @@ async def test_a_library_scoped_search_is_not_starved_by_the_vault(db, workspace
     )
 
 
-async def test_youtube_capture_extracts_description_and_sets_text_source(db, monkeypatch):
+async def test_youtube_capture_extracts_description_and_sets_text_source(db, offline, monkeypatch):
     import backend.library.service as svc_mod
 
     monkeypatch.setattr(
@@ -645,7 +645,7 @@ async def test_youtube_capture_extracts_description_and_sets_text_source(db, mon
     assert "This is a detailed video description" in content
 
 
-async def test_pinterest_capture_fetches_oembed_and_tags_app(db, monkeypatch):
+async def test_pinterest_capture_fetches_oembed_and_tags_app(db, offline, monkeypatch):
     import backend.library.service as svc_mod
     import backend.web.reader as reader_mod
 
@@ -689,7 +689,7 @@ async def test_pinterest_capture_fetches_oembed_and_tags_app(db, monkeypatch):
     assert saved_thumbs[0][1] == "https://i.pinimg.com/736x/ab/cd/ef.jpg"
 
 
-async def test_general_website_captures_og_thumbnail_and_app_tag(db, monkeypatch):
+async def test_general_website_captures_og_thumbnail_and_app_tag(db, offline, monkeypatch):
     async def mock_fetch(url):
         return FetchedPage(
             url=url,
@@ -717,7 +717,7 @@ async def test_general_website_captures_og_thumbnail_and_app_tag(db, monkeypatch
     assert saved_thumbs[0][1] == "https://github.blog/wp-content/uploads/2026/header.png"
 
 
-async def test_mobile_share_sheet_url_extraction(db, monkeypatch):
+async def test_mobile_share_sheet_url_extraction(db, offline, monkeypatch):
     from backend.web.reader import is_pinterest
 
     # International domains
@@ -744,34 +744,6 @@ async def test_mobile_share_sheet_url_extraction(db, monkeypatch):
     assert captured.item["notes"] == "Spring Outfit Ideas"
 
 
-async def test_failed_relay_url_ingest_recovery(db):
-    from backend.instagram.relay import RelayPoller
-
-    captured_calls = []
-
-    class DummyLibrary:
-        async def capture_url(self, url, **kwargs):
-            captured_calls.append((url, kwargs))
-            return None
-
-    poller = RelayPoller(library=DummyLibrary())
-    failed_job = {
-        "id": "job_123",
-        "kind": "url_ingest",
-        "state": "failed",
-        "last_error": "refused: the source answered 403",
-        "params": {
-            "url": "https://pin.it/6O3mF4X",
-            "kind": "article",
-            "note": "Shared from iPhone",
-        },
-    }
-
-    result = await poller._collect(failed_job)
-    assert result is True
-    assert len(captured_calls) == 1
-    assert captured_calls[0][0] == "https://pin.it/6O3mF4X"
-    assert captured_calls[0][1]["notes"] == "Shared from iPhone"
 
 
 def test_music_kind_and_tag_detection():
@@ -845,10 +817,10 @@ async def test_reel_music_intent_vs_standard():
         video_path=None,
     )
 
-    # Standard reel capture: kind is "article" (or "video" when path exists)
+    # Standard reel capture: kind is "video"
     await rc._store(dummy_reel, notes=None, requested_kind=None, settings=MagicMock())
     args, kwargs = library.capture_media.call_args
-    assert kwargs["kind"] == "article"
+    assert kwargs["kind"] == "video"
     assert kwargs["category"] is None
 
     # Music intent reel capture: kind becomes "music", category is "music"
@@ -905,6 +877,299 @@ async def test_enrich_resets_status_on_failure(monkeypatch, db, offline, amethys
     row = svc.store.get(item_id)
     assert row["status"] == "ready"
     assert "LLM exploded" in (row["enrichment_note"] or "")
+
+
+@pytest.mark.asyncio
+async def test_threads_capture_and_app_tag(monkeypatch, db, offline, amethyst_home):
+    from backend.library.store import app_tag_for_url
+    from backend.web.reader import is_threads
+
+    assert app_tag_for_url("https://www.threads.net/@user/post/xyz") == "threads"
+    assert app_tag_for_url("https://threads.com/@user/post/xyz") == "threads"
+    assert is_threads("https://www.threads.net/@user/post/xyz")
+    assert is_threads("https://threads.com/@user/post/xyz")
+
+    async def mock_threads_oembed(url):
+        return {
+            "title": "Inspiring thread on AI agents",
+            "author": "tech_lead",
+            "site": "threads.net",
+            "text": "Here is why AI agents represent a major paradigm shift in systems design.",
+            "thumbnail_url": "https://example.com/avatar.jpg",
+        }
+
+    monkeypatch.setattr("backend.library.service.threads_oembed", mock_threads_oembed)
+
+    svc = service()
+    captured = await svc.capture_url("https://www.threads.net/@tech_lead/post/abc123xyz")
+    item = captured.item
+    assert item["app"] == "threads"
+    assert item["author"] == "tech_lead"
+    assert "Inspiring thread on AI agents" in item["title"]
+    assert "thread text" in item["text_source"]
+
+
+async def test_reel_carousel_slides_persisted_and_served(client, monkeypatch):
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+    from backend.library.reels import ReelCapture, Reel
+    from backend.library.store import slide_path, thumbnail_path
+
+    svc = service()
+    dummy_reel = Reel(
+        url="https://www.instagram.com/p/carousel123/",
+        title="Carousel Post Title",
+        caption="A post with multiple photos",
+        author="art_creator",
+        duration=None,
+        thumbnail_url=None,
+        video_path=None,
+        slide_urls=["https://fake-cdn.instagram.com/s1.jpg", "https://fake-cdn.instagram.com/s2.jpg"],
+    )
+
+    rc = ReelCapture(svc)
+    fake_img = b"\xff\xd8\xff\xe0\x00\x10JFIF" + (b"\x00" * 600)
+
+    class MockResp:
+        status_code = 200
+        content = fake_img
+
+    class MockClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, url, headers=None):
+            return MockResp()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: MockClient())
+    monkeypatch.setattr("backend.runtime.vision.extract_visual_text", AsyncMock(return_value="Slide 1 shows diagram"))
+
+    settings = MagicMock(keep_video=False, enrich=False)
+    captured = await rc._store(dummy_reel, notes=None, requested_kind=None, settings=settings)
+    item_id = captured.item["id"]
+
+    # Multi-slide post without video should be stored as "post"
+    item = svc.store.get(item_id)
+    assert item["kind"] == "post"
+
+    # Manually invoke _process_slides to test slide downloading and persistence
+    await rc._process_slides(item_id, dummy_reel)
+
+    # Check slide files exist on disk
+    s0 = slide_path(item_id, 0)
+    s1 = slide_path(item_id, 1)
+    assert s0.is_file()
+    assert s1.is_file()
+    assert s0.read_bytes() == fake_img
+
+    # Check resources in store
+    refreshed = svc.store.get(item_id)
+    resources = json.loads(refreshed["resources"])
+    slide_res = [r for r in resources if r.get("type") == "slide"]
+    assert len(slide_res) == 2
+    assert slide_res[0]["url"] == f"/api/library/{item_id}/slides/0"
+    assert slide_res[1]["url"] == f"/api/library/{item_id}/slides/1"
+
+    # Check GET /api/library/{item_id}/slides/0 returns 200
+    res0 = client.get(f"/api/library/{item_id}/slides/0")
+    assert res0.status_code == 200
+    assert res0.content == fake_img
+
+    # Check slide out of bounds returns 404
+    res_bad = client.get(f"/api/library/{item_id}/slides/99")
+    assert res_bad.status_code == 404
+
+
+async def test_enrich_sqlite_row_get_fix(monkeypatch):
+    from backend.library.enrich import Enrichment
+    from backend.library.store import LibraryStore
+
+    svc = service()
+    item_id = svc.store.create(
+        kind="article",
+        title="Test Threads Item",
+        url="https://www.threads.net/@user/post/123",
+        notes="A threads post to enrich",
+    )
+    # Store some initial text
+    await svc._store_text(item_id, "Test Threads Item", "This is an insightful thread about software systems.", "")
+
+    async def mock_enrich_text(*args, **kwargs):
+        return Enrichment(
+            summary="A deep dive into software systems design.",
+            tags=("software", "systems"),
+            resources=({"name": "Python", "type": "code", "url": "https://python.org", "detail": ""},),
+            note="",
+            provider="mock",
+            model="mock",
+        )
+
+    monkeypatch.setattr("backend.library.enrich.enrich_text", mock_enrich_text)
+
+    # Calling enrich should succeed without 'sqlite3.Row' object has no attribute 'get'
+    result = await svc.enrich(item_id)
+    assert result["summary"] == "A deep dive into software systems design."
+    assert "threads" in result["tags"]
+    assert "programming" in result["tags"]
+
+
+@pytest.mark.asyncio
+async def test_capture_url_updates_staged_skeleton_item():
+    async def fake_fetch(u):
+        return page(title="Fetched Page Title", text="Some real article body")
+
+    svc = service(fetcher=fake_fetch)
+    test_url = "https://example.com/staged-article"
+
+    # Stage a skeleton card like the relay does
+    staged_id = svc.store.create(kind="article", title=test_url, url=test_url)
+    svc.store.update(staged_id, status="received")
+
+    staged = svc.store.get(staged_id)
+    assert staged["status"] == "received"
+    assert staged["title"] == test_url
+
+    # Ingesting the real page should update the existing row in place
+    captured = await svc.capture_url(test_url)
+    assert captured.already_logged is False
+    assert captured.item["id"] == staged_id
+    assert captured.item["title"] == "Fetched Page Title"
+    assert captured.item["status"] in ("ready", "enriching")
+
+    updated = svc.store.get(staged_id)
+    assert updated["title"] == "Fetched Page Title"
+    assert updated["text_path"] is not None
+
+
+def test_normalize_url_strips_tracking_and_rewrites_instagram():
+    from backend.library.enrich import normalize_url
+
+    # Strips xtok and query
+    reel_url = "https://www.instagram.com/reel/DeWdjLTuV1A/?xtok=MWR4azJvb2l0M3lmbg=="
+    assert normalize_url(reel_url) == "https://www.instagram.com/reel/DeWdjLTuV1A/"
+
+    # Strips igsh and rewrites /share/p/ to /p/
+    share_url = "https://www.instagram.com/share/p/DeWdjLTuV1A/?igsh=xyz123"
+    assert normalize_url(share_url) == "https://www.instagram.com/p/DeWdjLTuV1A/"
+
+    # Rewrites /share/reel/ to /reel/
+    share_reel = "https://www.instagram.com/share/reel/DeWdjLTuV1A/"
+    assert normalize_url(share_reel) == "https://www.instagram.com/reel/DeWdjLTuV1A/"
+
+    # Supports instagr.am
+    short_domain = "https://instagr.am/p/DeWdjLTuV1A/?utm_source=ig_web_copy_link"
+    assert normalize_url(short_domain) == "https://instagr.am/p/DeWdjLTuV1A/"
+
+
+def test_is_reel_url_variants():
+    from backend.media.reel import is_reel_url
+
+    assert is_reel_url("https://www.instagram.com/reel/DeWdjLTuV1A/") is True
+    assert is_reel_url("https://instagr.am/p/DeWdjLTuV1A/") is True
+    assert is_reel_url("https://www.instagram.com/share/reel/DeWdjLTuV1A/") is True
+    assert is_reel_url("https://www.instagram.com/share/p/DeWdjLTuV1A/") is True
+    assert is_reel_url("https://example.com/not-a-reel") is False
+
+
+@pytest.mark.asyncio
+async def test_capture_media_updates_skeleton_item():
+    svc = service()
+    url = "https://www.instagram.com/reel/test_media_123/"
+    staged_id = svc.store.create(kind="video", title=url, url=url)
+    svc.store.update(staged_id, status="received")
+
+    captured = await svc.capture_media(
+        title="Real Media Title",
+        kind="video",
+        url=url,
+        text="Caption and visual content",
+        duration_seconds=30,
+        existing_id=staged_id,
+    )
+    assert captured.already_logged is False
+    assert captured.item["id"] == staged_id
+    assert captured.item["title"] == "Real Media Title"
+    assert captured.item["status"] == "ready"
+
+    row = svc.store.get(staged_id)
+    assert row["status"] == "ready"
+    assert row["duration_seconds"] == 30
+
+
+@pytest.mark.asyncio
+async def test_savetolist_library_features():
+    import json
+    from backend.api.main import app
+    from starlette.testclient import TestClient
+
+    svc = service()
+    item_id = svc.store.create(kind="book", title="Piranesi", author="Susanna Clarke")
+
+    client = TestClient(app)
+
+    # 1. Update progress to 'in_progress', pin item, set reminder, add private notes
+    patch_payload = {
+        "progress": "in_progress",
+        "is_pinned": True,
+        "remind_at": "2026-11-01 10:00:00",
+        "remind_action": "read",
+        "private_notes": "Read chapters 1 to 3, marvelous setting.",
+    }
+    res = client.patch(f"/api/library/{item_id}", json=patch_payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["progress"] == "in_progress"
+    assert data["is_pinned"] is True
+    assert data["remind_at"] == "2026-11-01 10:00:00"
+    assert data["remind_action"] == "read"
+    assert data["private_notes"] == "Read chapters 1 to 3, marvelous setting."
+
+    # 2. Verify sorting by is_pinned
+    unpinned_id = svc.store.create(kind="article", title="Regular Article")
+    listed = svc.store.list()
+    # Pinned item Piranesi should appear first before unpinned_id
+    ids = [r["id"] for r in listed]
+    assert ids.index(item_id) < ids.index(unpinned_id)
+
+    # 3. Add anything: place and idea kinds
+    place_id = svc.store.create(kind="place", title="Fushimi Inari", notes="Kyoto shrine trail")
+    svc.store.update(place_id, tags=json.dumps(["japan", "travel"]))
+    idea_id = svc.store.create(kind="idea", title="Local-First Sync Protocol", notes="CRDT state replication")
+    svc.store.update(idea_id, tags=json.dumps(["tech", "ideas"]))
+    assert svc.store.get(place_id)["kind"] == "place"
+    assert svc.store.get(idea_id)["kind"] == "idea"
+
+    # 4. Search everything: finding by private note, tag, or title
+    search_res = await svc.search("marvelous setting")
+    assert any(it["id"] == item_id for it in search_res)
+
+    search_place = await svc.search("Kyoto shrine")
+    assert any(it["id"] == place_id for it in search_place)
+
+    # 5. Arrange items / manual reordering
+    reorder_res = client.post("/api/library/reorder", json={"item_ids": [idea_id, place_id, unpinned_id, item_id]})
+    assert reorder_res.status_code == 200
+    manual_list = svc.store.list(order="manual")
+    # Pinned items still come first (item_id is pinned), then unpinned in custom position order (idea_id before place_id)
+    manual_ids = [r["id"] for r in manual_list]
+    assert manual_ids.index(idea_id) < manual_ids.index(place_id)
+
+    # 6. Merge lists: combining two tags into one
+    merge_res = client.post("/api/library/merge-lists", json={"source": "travel", "destination": "japan", "type": "tag"})
+    assert merge_res.status_code == 200
+    merged_data = merge_res.json()
+    assert merged_data["merged"] >= 1
+    updated_place = svc.store.get(place_id)
+    updated_tags = json.loads(updated_place["tags"])
+    assert "japan" in updated_tags
+    assert "travel" not in updated_tags
+
+
+
+
 
 
 

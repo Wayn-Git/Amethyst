@@ -1,3 +1,4 @@
+import { Button as HouseButton, Input as HouseInput } from '../components/ui/bento/index.jsx'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
 import BrandMark from '../components/BrandMark.jsx'
@@ -21,11 +22,16 @@ import EffortMenu from '../components/EffortMenu.jsx'
 import ContextPopover from '../components/ContextPopover.jsx'
 import GuardMenu from '../components/GuardMenu.jsx'
 import MatrixLoader from '../components/MatrixLoader.jsx'
+import { LoaderIcon } from '../components/LoaderIcon.jsx'
+import { ModelRateLimitCard } from '../components/ui/apple/ModelRateLimitCard.jsx'
+import { BlurredText } from '../components/arc/streaming-text/blurred-text'
 import { useApp } from '../store.jsx'
 import { api, copyText } from '../api.js'
 import { useDismiss } from '../hooks/useDismiss.js'
 import WidgetRenderer from '../components/widgets/WidgetRenderer.jsx'
-import { parseWidgetEnvelope } from '../components/widgets/envelope.js'
+import ComposioConnectCard, { extractComposioAuth } from '../components/ComposioConnectCard.jsx'
+import ConnectorWaitCard from '../components/ConnectorWaitCard.jsx'
+import { parseWidgetEnvelope, parseContentBlocks } from '../components/widgets/envelope.js'
 import DocumentCardsTray from '../components/DocumentCardsTray.jsx'
 import AiProviderIcon from '../components/AiProviderIcon.jsx'
 import TerminalDrawer from '../components/TerminalDrawer.jsx'
@@ -34,6 +40,22 @@ import { MOD_LABEL } from '../keys.js'
 import { motion } from 'framer-motion'
 import { Blobatar } from "@blobatar/react"
 import "blobatar/motion.css"
+import ClaudeActivity from '../components/agents/claude-activity/ClaudeActivity.jsx'
+import ToolApprovalCard from '../components/agents/ToolApprovalCard.jsx'
+import { ApprovalCard } from '../components/agents/approval-card/index.tsx'
+import {
+  MessageGroup,
+  Message,
+  MessageAvatar,
+  MessageContent,
+  MessageHeader,
+  MessageFooter,
+} from '../components/agents/message.tsx'
+import {
+  MessageBubble,
+  MessageBubbleContent,
+  MessageBubbleCollapsible,
+} from '../components/agents/message-bubble.tsx'
 
 /* The composer is the interface. Everything else — which skills are live, which
    connectors it may reach, what it remembers, where it may work — hangs off the
@@ -112,7 +134,10 @@ function buildRendered(items) {
   for (let i = 0; i < items.length; i++) {
     const it = items[i]
     if (it.kind !== 'assistant') { out.push(it); continue }
-    const toolCalls = (it.callsRaw || []).map((c) => ({
+    const toolCalls = (it.callsRaw || []).filter((c) => {
+      const n = c.function?.name ?? c.name
+      return n !== 'ask_user' && n !== 'ask_question'
+    }).map((c) => ({
       name: c.function?.name ?? c.name,
       arguments: c.function?.arguments ?? c.arguments,
       status: 'done',
@@ -120,6 +145,10 @@ function buildRendered(items) {
     let j = i + 1
     while (j < items.length && items[j].kind === 'tool') {
       const t = items[j]
+      if (t.name === 'ask_user' || t.name === 'ask_question') {
+        j++
+        continue
+      }
       const slot = toolCalls.find((c) => c.name === t.name && c.content === undefined)
       if (slot) {
         slot.content = t.content
@@ -147,6 +176,31 @@ function buildRendered(items) {
    So a run of machinery folds into a single item: every tool call the turn made
    in order, and how long it spent thinking along the way. The answer follows
    it, once. */
+export function extractXmlQuestions(text) {
+  if (!text || typeof text !== 'string') return null
+  if (!text.includes('<tool_call') && !text.includes('<function=ask_user') && !text.includes('<function=ask_question')) {
+    return null
+  }
+  const match = text.match(/<tool_call>[\s\S]*?<function=(?:ask_user|ask_question)[\s\S]*?<parameter=questions>([\s\S]*?)<\/parameter>[\s\S]*?<\/function>[\s\S]*?<\/tool_call>/i)
+    || text.match(/<function=(?:ask_user|ask_question)[\s\S]*?<parameter=questions>([\s\S]*?)<\/parameter>/i)
+  if (!match) return null
+
+  try {
+    const questionsRaw = JSON.parse(match[1].trim())
+    if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
+      const cleanText = text
+        .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '')
+        .replace(/<function=(?:ask_user|ask_question)[\s\S]*?<\/function>/gi, '')
+        .trim()
+      return {
+        questions: questionsRaw,
+        cleanText,
+      }
+    }
+  } catch {}
+  return null
+}
+
 function foldTraces(items) {
   /* `.trim()`, not just falsiness. A turn read back from the database has
      empty text on its tool-calling rows, but the same rows off the live stream
@@ -165,8 +219,9 @@ function foldTraces(items) {
   const isMachinery = (it) => (
     it.kind === 'reasoning'
     || it.kind === 'cost'
-    || it.kind === 'tool'
-    || (it.kind === 'assistant' && !it.text?.trim() && (it.toolCalls?.length ?? 0) > 0)
+    || (it.kind === 'tool' && it.name !== 'ask_user' && it.name !== 'ask_question')
+    || (it.kind === 'assistant' && ((it.toolCalls || []).filter((c) => c.name !== 'ask_user' && c.name !== 'ask_question').length > 0))
+    || (it.kind === 'assistant' && !it.text?.trim() && (!it.toolCalls || it.toolCalls.length === 0))
   )
   /* A note is not machinery, but it does not end a run of it either. The
      provider-fallback lines -- "groq failed, answering with nvidia instead" --
@@ -208,9 +263,16 @@ function foldTraces(items) {
         // stretches of reasoning we happened to see.
         ms = it.durationMs || ms
       } else if (it.kind === 'tool') {
-        events.push({ type: 'tool', call: { name: it.name, arguments: it.arguments, content: it.content, status: it.isError ? 'error' : 'done' } })
+        if (it.name !== 'ask_user' && it.name !== 'ask_question') {
+          events.push({ type: 'tool', call: { name: it.name, arguments: it.arguments, content: it.content, status: it.isError ? 'error' : 'done' } })
+        }
       } else {
-        for (const c of it.toolCalls) events.push({ type: 'tool', call: c })
+        if (it.text?.trim()) events.push({ type: 'thought', text: it.text.trim() })
+        for (const c of (it.toolCalls || [])) {
+          if (c.name !== 'ask_user' && c.name !== 'ask_question') {
+            events.push({ type: 'tool', call: c })
+          }
+        }
       }
       j += 1
     }
@@ -221,46 +283,139 @@ function foldTraces(items) {
        and the text that concludes the turn. Those calls belong to the trace;
        the text does not, so the row stays and only its calls are lifted. */
     const next = list[j]
-    if (next && next.kind === 'assistant' && next.text && next.toolCalls?.length) {
+    if (next && next.kind === 'assistant' && next.text) {
       list = list.slice()
-      list[j] = { ...next, toolCalls: [] }
-      for (const c of next.toolCalls) events.push({ type: 'tool', call: c })
-    }
-
-    for (const aside of asides) out.push(aside)
-    if (events.length) {
-      out.push({ kind: 'trace', id: `trace-${list[i].id}`, events, ms })
+      const extraCalls = []
+      for (const c of (next.toolCalls || [])) {
+        if (c.name !== 'ask_user' && c.name !== 'ask_question') {
+          extraCalls.push({ type: 'tool', call: c })
+        }
+      }
+      const allEvents = [...events, ...(next.traceEvents || []), ...extraCalls]
+      const seen = new Set()
+      const combinedEvents = []
+      for (const ev of allEvents) {
+        const callObj = ev.call || ev
+        const key = ev.type === 'thought'
+          ? `thought:${ev.text}`
+          : `tool:${callObj.name}:${JSON.stringify(callObj.arguments || {})}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          combinedEvents.push(ev)
+        }
+      }
+      list[j] = {
+        ...next,
+        toolCalls: [],
+        traceEvents: combinedEvents.length ? combinedEvents : undefined,
+        traceMs: ms || next.traceMs || next.ms,
+      }
+    } else if (events.length) {
+      const hasTools = events.some((e) => e.type === 'tool' || e.call)
+      if (hasTools) {
+        out.push({ kind: 'trace', id: `trace-${list[i].id}`, events, ms })
+      } else {
+        const thoughtTexts = events.filter((e) => e.type === 'thought').map((e) => e.text).filter(Boolean)
+        const uniqueThoughts = []
+        for (const t of thoughtTexts) {
+          const trimmed = t.trim()
+          if (!trimmed) continue
+          if (uniqueThoughts.some((u) => u === trimmed || u.includes(trimmed))) continue
+          const subIdx = uniqueThoughts.findIndex((u) => trimmed.includes(u))
+          if (subIdx !== -1) {
+            uniqueThoughts[subIdx] = trimmed
+          } else {
+            uniqueThoughts.push(trimmed)
+          }
+        }
+        const thoughtText = uniqueThoughts.join('\n\n')
+        if (thoughtText) {
+          out.push({ kind: 'reasoning', id: `reasoning-${list[i].id}`, text: thoughtText, ms })
+        }
+      }
     }
     i = j - 1
   }
-  return out
+
+  // Consolidate any adjacent reasoning blocks so no duplicate thinking appears
+  const consolidated = []
+  for (let k = 0; k < out.length; k++) {
+    const cur = out[k]
+    const prev = consolidated[consolidated.length - 1]
+    if (prev && prev.kind === 'reasoning' && cur.kind === 'reasoning') {
+      const mergedText = prev.text === cur.text || prev.text.includes(cur.text)
+        ? prev.text
+        : cur.text.includes(prev.text)
+          ? cur.text
+          : `${prev.text}\n\n${cur.text}`
+      consolidated[consolidated.length - 1] = {
+        ...prev,
+        text: mergedText,
+        ms: Math.max(prev.ms || 0, cur.ms || 0),
+      }
+    } else {
+      consolidated.push(cur)
+    }
+  }
+  return consolidated
 }
 
 function historyToItems(rows) {
-  return rows.map((m) => {
+  return rows.flatMap((m) => {
     // `rowId` is the database id, which is what a pin is written against.
     // Streamed items have none until the transcript is read back, which is why
     // pinning is offered on stored messages and not on one still arriving.
     if (m.role === 'user') {
-      return { id: nextId(), rowId: m.id, kind: 'user', text: m.content, pinned: Boolean(m.pinned) }
+      return [{ id: nextId(), rowId: m.id, kind: 'user', text: m.content, pinned: Boolean(m.pinned) }]
     }
     if (m.role === 'assistant') {
+      // Check if message content contains XML tool calls that leaked as text
+      const xmlAsk = extractXmlQuestions(m.content ?? '')
+      if (xmlAsk) {
+        const outItems = []
+        if (xmlAsk.cleanText) {
+          outItems.push({
+            id: nextId(),
+            rowId: m.id,
+            kind: 'assistant',
+            text: xmlAsk.cleanText,
+            pinned: Boolean(m.pinned),
+            callsRaw: [],
+          })
+        }
+        outItems.push({
+          id: nextId(),
+          rowId: m.id,
+          kind: 'question',
+          askId: `xml-${m.id}`,
+          questions: xmlAsk.questions,
+          settled: null,
+        })
+        return outItems
+      }
+
       // A widget was persisted as a fenced block in its own message, because
       // the message table has no column for one. This is what rebuilds it when
       // the conversation is reopened; `null` for every ordinary answer.
       const widget = parseWidgetEnvelope(m.content ?? '')
-      return {
+      const blocks = parseContentBlocks(m.content ?? '')
+      return [{
         id: nextId(),
         rowId: m.id,
         kind: 'assistant',
         text: widget ? '' : (m.content ?? ''),
         widget,
+        blocks,
         pinned: Boolean(m.pinned),
         callsRaw: Array.isArray(m.tool_calls) ? m.tool_calls : [],
-      }
+      }]
     }
+
     if (m.role === 'tool') {
-      return {
+      if (m.tool_name === 'ask_user' || m.tool_name === 'ask_question') {
+        return []
+      }
+      const toolItem = {
         id: nextId(),
         kind: 'tool',
         name: m.tool_name ?? 'tool',
@@ -268,16 +423,33 @@ function historyToItems(rows) {
         content: m.content ?? '',
         isError: Boolean(m.is_error),
       }
+      const blocks = parseContentBlocks(m.content ?? '')
+      const widgetBlock = blocks.find((b) => b.type === 'widget')
+      if (widgetBlock) {
+        return [
+          toolItem,
+          {
+            id: nextId(),
+            rowId: m.id,
+            kind: 'assistant',
+            text: '',
+            widget: widgetBlock.widget,
+            blocks: [widgetBlock],
+            callsRaw: [],
+          },
+        ]
+      }
+      return [toolItem]
     }
-    return null
-  }).filter(Boolean)
+    return []
+  })
 }
 
 function CopyButton({ text, label = 'Copy' }) {
   const [done, setDone] = useState(false)
   if (!text) return null
   return (
-    <button
+    <HouseButton
       type="button"
       className="msg-copy"
       title={label}
@@ -288,7 +460,7 @@ function CopyButton({ text, label = 'Copy' }) {
       }}
     >
       <Icon name={done === 'ok' ? 'check' : done === 'no' ? 'x' : 'copy'} size={13} />
-    </button>
+    </HouseButton>
   )
 }
 
@@ -302,45 +474,20 @@ function CopyButton({ text, label = 'Copy' }) {
    click from being read again. Opening or closing it by hand wins from then on:
    someone reading the thinking does not want it shutting on them. */
 function Reasoning({ text, live, ms }) {
-  const [manual, setManual] = useState(null)
-  const bodyRef = useRef(null)
-  const open = manual === null ? Boolean(live) : manual
-
-  useEffect(() => {
-    const el = bodyRef.current
-    if (live && el) el.scrollTop = el.scrollHeight
-  }, [text, live, open])
-
   if (!text) return null
-
-  const label = live
-    ? 'Thinking'
-    : ms
-      ? `Thought for ${Math.max(1, Math.round(ms / 1000))}s`
-      : 'Thought for a moment'
-
   return (
-    <div className={`reasoning${open ? ' open' : ''}${live ? ' live' : ''}`}>
-      <button
-        type="button"
-        className="reasoning-head"
-        onClick={() => setManual(!open)}
-        aria-expanded={open}
-      >
-        <Icon name="chevron" size={11} className="reasoning-caret" />
-        <span>{label}</span>
-      </button>
-      {open && (
-        <div className={`reasoning-body${live ? ' is-live' : ''}`} ref={bodyRef}>{text}</div>
-      )}
-    </div>
+    <ClaudeActivity
+      events={[{ type: 'thought', text }]}
+      running={Boolean(live)}
+      ms={ms}
+    />
   )
 }
 
 function PinButton({ item, onPin }) {
   if (!item.rowId) return null
   return (
-    <button
+    <HouseButton
       type="button"
       className={`msg-pin${item.pinned ? ' is-pinned' : ''}`}
       title={item.pinned ? 'Unpin' : 'Pin this message'}
@@ -349,7 +496,7 @@ function PinButton({ item, onPin }) {
       onClick={() => onPin(item, !item.pinned)}
     >
       <Icon name="pin" size={13} weight={item.pinned ? 'fill' : 'regular'} />
-    </button>
+    </HouseButton>
   )
 }
 
@@ -367,6 +514,7 @@ const STATUS_LABELS = {
   tool: 'Running',
   connector: 'Using',
   retrying: 'Continuing',
+  reconnecting: 'Reconnecting...',
   // The stream carrying an answer died and the same provider is being asked to
   // finish the sentence. Named for what the reader sees -- the answer they are
   // already reading, picking up again -- not for the failure behind it.
@@ -375,10 +523,25 @@ const STATUS_LABELS = {
   completed: 'Finishing',
   cancelled: 'Stopping',
   failed: 'Failed',
+  // Suspended, not stalled. These are what the turn reports while it holds a
+  // future on the far end of a gate or a question -- the one kind of silence
+  // the reader can actually shorten, and so the one kind worth naming rather
+  // than letting play as "Thinking".
+  awaiting_approval: 'Waiting for your approval',
+  awaiting_input: 'Waiting for your answer',
+  awaiting_connection: 'Waiting on a connection',
 }
 
 function statusLabel(status) {
   if (!status) return 'Thinking'
+  if (status.state === 'retrying') {
+    if (status.provider) return `Retrying ${status.provider}...`
+    if (status.message) return status.message
+    return 'Retrying...'
+  }
+  if (status.state === 'switching') {
+    return status.provider ? `Switching to ${status.provider}...` : 'Switching provider'
+  }
   const base = STATUS_LABELS[status.state] || status.state
   if (status.state === 'connector' && status.server) return `${base} ${status.server}`
   if (status.state === 'tool' && status.tool) return `${base} ${status.tool}`
@@ -438,275 +601,76 @@ const OTHER = '\u0000other'
    The turn is suspended while this is open. Answering resumes it with
    everything it had already read still in context, which is why this is a card
    in the transcript and not a new message the user has to compose. */
-function QuestionCard({ item, onAnswer, disabled }) {
-  const questions = item.questions ?? []
-  const [index, setIndex] = useState(0)
-  // One entry per question. A multi-select question holds a list; a
-  // single-select holds one label or the sentinel for "Something else".
-  const [picked, setPicked] = useState(() => questions.map((q) => (q.multi_select ? [] : '')))
-  const [other, setOther] = useState(() => questions.map(() => ''))
-  const [cursor, setCursor] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const boxRef = useRef(null)
-
-  const current = questions[index]
-  const total = questions.length
-  const last = index >= total - 1
-
-  const rows = useMemo(
-    () => [...(current?.options ?? []).map((o) => o.label), OTHER],
-    [current],
-  )
-
-  // Focus follows the question, so the keys below work the moment it appears
-  // and again on every step.
-  useEffect(() => {
-    if (!item.settled) boxRef.current?.focus()
-    setCursor(0)
-  }, [index, item.settled])
-
-  if (!current) return null
-
-  const multi = Boolean(current.multi_select)
-  const choice = picked[index]
-  const chose = (label) => (multi ? (choice ?? []).includes(label) : choice === label)
-  const wantsOther = multi ? (choice ?? []).includes(OTHER) : choice === OTHER
-  const answered = wantsOther
-    ? Boolean(other[index].trim()) || (multi && (choice ?? []).length > 1)
-    : multi
-      ? (choice ?? []).length > 0
-      : Boolean(choice)
-
-  const pick = (label) => setPicked((prev) => prev.map((value, i) => {
-    if (i !== index) return value
-    if (!multi) return label
-    const list = value ?? []
-    return list.includes(label) ? list.filter((x) => x !== label) : [...list, label]
-  }))
-
-  /* What the model reads back. A multi-select answer is joined rather than sent
-     as a list because the tool result is prose the model parses by reading, and
-     "A, B" says what a JSON array would say with none of the ceremony. */
-  const resolve = () => picked.map((value, i) => {
-    const written = other[i].trim()
-    if (!multi && value === OTHER) return written
-    const list = Array.isArray(value) ? value : [value]
-    return list.map((x) => (x === OTHER ? written : x)).filter(Boolean).join(', ')
-  })
-
-  const advance = () => {
-    if (!answered) return
-    if (last) settle()
-    else setIndex(index + 1)
-  }
-
-  const settle = async () => {
-    setBusy(true)
-    try {
-      await onAnswer(item.askId, resolve())
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const onKeyDown = (e) => {
-    if (disabled || busy) return
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      const step = e.key === 'ArrowDown' ? 1 : -1
-      setCursor((c) => (c + step + rows.length) % rows.length)
-      return
-    }
-    if (e.key === ' ' || (e.key === 'Enter' && !answered)) {
-      e.preventDefault()
-      pick(rows[cursor])
-      return
-    }
-    if (e.key === 'Enter') { e.preventDefault(); advance(); return }
-    const digit = Number(e.key)
-    if (digit >= 1 && digit <= rows.length) { e.preventDefault(); pick(rows[digit - 1]) }
-  }
-
-  if (item.settled) {
-    return (
-      <div className="plan-card question-card is-settled">
-        <div className="plan-head">
-          <Icon name="check" size={13} />
-          <span>Answered</span>
-        </div>
-        {questions.map((q, i) => (
-          <p className="question-recap" key={i}>
-            <span className="question-recap-q">{q.header || q.question}</span>
-            <span className="question-recap-a">{item.settled[i] || '—'}</span>
-          </p>
-        ))}
-      </div>
-    )
-  }
-
-  return (
-    <div
-      className="plan-card question-card"
-      ref={boxRef}
-      tabIndex={-1}
-      onKeyDown={onKeyDown}
-      role="group"
-      aria-label={current.question}
-    >
-      <div className="plan-head">
-        {current.header
-          ? <span className="question-chip">{current.header}</span>
-          : <><Icon name="info" size={13} /><span>A quick question</span></>}
-        {total > 1 && <span className="plan-count">{index + 1} of {total}</span>}
-      </div>
-
-      <p className="question-text">{current.question}</p>
-      {multi && <p className="question-note">Pick as many as apply.</p>}
-
-      <div className="question-options" role={multi ? 'group' : 'radiogroup'}>
-        {rows.map((label, n) => {
-          const option = (current.options ?? []).find((o) => o.label === label)
-          return (
-            <button
-              type="button"
-              key={label}
-              className={`question-option${chose(label) ? ' is-picked' : ''}${cursor === n ? ' is-cursor' : ''}`}
-              onClick={() => { setCursor(n); pick(label) }}
-              onMouseEnter={() => setCursor(n)}
-              disabled={disabled || busy}
-              role={multi ? 'checkbox' : 'radio'}
-              aria-checked={chose(label)}
-            >
-              <span className={`question-mark${multi ? ' is-box' : ''}`} aria-hidden="true" />
-              <span className="question-option-body">
-                <span className="question-option-label">
-                  {label === OTHER ? 'Something else' : label}
-                </span>
-                {option?.description && (
-                  <span className="question-option-hint">{option.description}</span>
-                )}
-              </span>
-              <span className="question-key" aria-hidden="true">{n + 1}</span>
-            </button>
-          )
-        })}
-      </div>
-
-      {wantsOther && (
-        <input
-          className="question-other"
-          autoFocus
-          placeholder="In your own words"
-          value={other[index]}
-          disabled={disabled || busy}
-          onChange={(e) => setOther((prev) => prev.map((o, i) => (i === index ? e.target.value : o)))}
-          onKeyDown={(e) => {
-            e.stopPropagation()
-            if (e.key !== 'Enter' || !answered) return
-            e.preventDefault()
-            advance()
-          }}
-        />
-      )}
-
-      <div className="plan-actions">
-        {index > 0 && (
-          <button
-            type="button"
-            className="btn btn--ghost btn--small"
-            onClick={() => setIndex(index - 1)}
-            disabled={disabled || busy}
-          >
-            Back
-          </button>
-        )}
-        <button
-          type="button"
-          className="btn btn--primary btn--small"
-          onClick={advance}
-          disabled={disabled || busy || !answered}
-        >
-          {last ? 'Send answer' : 'Next'}
-        </button>
-        <span className="plan-hint">
-          <kbd className="kbd">1</kbd>–<kbd className="kbd">{rows.length}</kbd> to pick,{' '}
-          <kbd className="kbd">↵</kbd> to {last ? 'send' : 'continue'}. The turn is waiting.
-        </span>
-      </div>
-    </div>
-  )
-}
-
-function PlanCard({ item, onApprove, onDiscard, onEditStep, disabled }) {
-  return (
-    <div className="plan-card">
-      <div className="plan-head">
-        <Icon name="check" size={14} />
-        <span>Plan</span>
-        <span className="plan-count">{item.steps.length} steps</span>
-      </div>
-      {item.summary && <p className="plan-summary">{item.summary}</p>}
-      <ol className="plan-steps">
-        {item.steps.map((step, i) => (
-          <li key={`${item.id}-${i}`} className={stepClass(item, i)}>
-            {/* Editable in place. The spec asked for approve, edit or discard,
-                and an edited plan travels with the approval -- the model's
-                original is already in the transcript, so approving without
-                sending the edit would approve the wrong thing. */}
-            {item.settled ? (
-              <span className="plan-step-title">{step.title}</span>
-            ) : (
-              <input
-                className="plan-step-input"
-                value={step.title}
-                aria-label={`Step ${i + 1}`}
-                onChange={(e) => onEditStep?.(item.id, i, e.target.value)}
-              />
-            )}
-            {step.detail && <span className="plan-step-detail">{step.detail}</span>}
-            {step.tools?.length > 0 && (
-              <span className="plan-step-tools">{step.tools.join(' · ')}</span>
-            )}
-          </li>
-        ))}
-      </ol>
-      {item.settled ? (
-        <p className="plan-settled">{item.settled === 'approved' ? 'Approved.' : 'Discarded.'}</p>
-      ) : (
-        <div className="plan-actions">
-          <button type="button" className="btn btn--primary btn--small" disabled={disabled} onClick={onApprove}>
-            Approve and run
-          </button>
-          <button type="button" className="btn btn--ghost btn--small" disabled={disabled} onClick={onDiscard}>
-            Discard
-          </button>
-          <span className="plan-hint">Nothing has run yet. Edit the request and plan again to change it.</span>
-        </div>
-      )}
-    </div>
-  )
-}
-
 const Msg = memo(function Msg({
-  item, onPin, onApprovePlan, onDiscardPlan, onEditPlanStep, onAnswerQuestion, busy, onOpenArtifact,
-  onResume, setInput, textareaRef,
+  item, onPin, onApprovePlan, onDiscardPlan, onEditPlanStep, onAnswerQuestion, onDismissQuestion, onSettleConnection, busy, onOpenArtifact,
+  onResume, setInput, textareaRef, minimalToolbar = false,
   conversationId, isEditing, onStartEdit, onCancelEdit, onSaveEdit, onOpenFullScreen, onRegenerate, onExportDocx, onBranchInNewChat, onViewSources,
+  onRefer, onAskQuote,
 }) {
   const msgRef = useRef(null)
   const role = item.kind
 
   if (role === 'question') {
-    return <QuestionCard item={item} onAnswer={onAnswerQuestion} disabled={busy && !item.askId} />
+    const questionInputs = (item.questions ?? []).map((q, idx) => ({
+      id: q.id || `q-${idx}`,
+      type: q.multi_select ? 'multiple' : 'single',
+      prompt: q.question,
+      header: q.header,
+      required: q.required ?? true,
+      options: (q.options || []).map((o, oIdx) => ({
+        value: o.value || o.label || `opt-${oIdx}`,
+        label: o.label,
+        description: o.description,
+      })),
+    }))
+
+    return (
+      <div className="w-full my-2 flex justify-start">
+        <ApprovalCard
+          mode="questions"
+          questions={questionInputs}
+          settledAnswers={item.settled}
+          disabled={busy && !item.askId}
+          onSubmitQuestions={async (answersList) => {
+            await onAnswerQuestion(item.askId, answersList)
+          }}
+          onDismissQuestions={() => onDismissQuestion?.(item.askId)}
+        />
+      </div>
+    )
+  }
+  if (role === 'connection') {
+    return (
+      <div className="w-full my-2 flex justify-start">
+        <ConnectorWaitCard
+          waitId={item.waitId}
+          toolkit={item.toolkit}
+          service={item.service}
+          settled={item.settled}
+          /* The card owns the resolve POST; these callbacks are the transcript
+             learning the outcome, so the live card can become its settled row. */
+          onResolve={() => onSettleConnection?.(item.waitId, 'connected')}
+          onDismiss={() => onSettleConnection?.(item.waitId, 'skipped')}
+        />
+      </div>
+    )
   }
   if (role === 'plan') {
     return (
-      <PlanCard
-        item={item}
-        disabled={busy}
-        onApprove={() => onApprovePlan?.(item.id)}
-        onDiscard={() => onDiscardPlan?.(item.id)}
-        onEditStep={onEditPlanStep}
-      />
+      <div className="w-full my-2 flex justify-start">
+        <ApprovalCard
+          mode="plan"
+          planId={item.id}
+          title="Plan"
+          summary={item.summary}
+          steps={item.steps}
+          settledStatus={item.settled}
+          disabled={busy}
+          onApprovePlan={() => onApprovePlan?.(item.id)}
+          onDiscardPlan={() => onDiscardPlan?.(item.id)}
+          onEditPlanStep={(stepIdx, val) => onEditPlanStep?.(item.id, stepIdx, val)}
+        />
+      </div>
     )
   }
   if (role === 'cost') {
@@ -718,25 +682,51 @@ const Msg = memo(function Msg({
   }
 
   if (role === 'note') {
+    const isRateLimit = item.tone === 'error' && (
+      item.rateLimit ||
+      item.text?.includes('429') ||
+      item.text?.toLowerCase().includes('rate limit') ||
+      item.text?.toLowerCase().includes('overloaded')
+    )
+    if (isRateLimit) {
+      return (
+        <ModelRateLimitCard
+          model={item.model || ''}
+          error={item.text}
+          retryAfter={item.retryAfter || 24}
+          fallbackModel="groq/llama-3.3-70b-versatile"
+          onRetry={() => onRegenerate?.(item)}
+          onSwitchFallback={(fallback) => onRegenerate?.(item, fallback)}
+        />
+      )
+    }
+
     const cls = item.tone === 'guard'
       ? 'msg-note--guard'
       : item.tone === 'error' ? 'msg-note--error' : 'msg-note--warning'
     return (
       <div className={`msg-note ${cls}`}>
         <Icon name={item.tone === 'error' ? 'x' : 'info'} size={14} />
-        <span>{item.text}</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, minWidth: 0 }}>
+          <span>{item.text}</span>
+          {item.providerMessage && item.providerMessage !== item.text && (
+            <span style={{ fontSize: 'var(--text-caption, 12.5px)', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', wordBreak: 'break-word' }}>
+              {item.statusCode ? `[${item.statusCode}] ` : ''}{item.providerMessage}
+            </span>
+          )}
+        </div>
         {/* Half an answer is already above this card, and the model can finish
             it from the transcript -- which is exactly what typing "continue"
             did. One button, in the place the failure is being read. */}
         {item.resumable && (
-          <button
+          <HouseButton
             type="button"
             className="btn btn--small msg-note-action"
             disabled={busy}
             onClick={() => onResume?.()}
           >
-            Continue the answer
-          </button>
+            {item.hasPartial ? 'Continue the answer' : 'Retry'}
+          </HouseButton>
         )}
       </div>
     )
@@ -754,65 +744,143 @@ const Msg = memo(function Msg({
   // A tool call that never got folded into an assistant turn -- a turn that was
   // stopped, or history whose assistant row is missing. Still a line, not a card.
   if (role === 'tool') {
-    return <TurnTrace events={[{ type: 'tool', call: { name: item.name, arguments: item.arguments, content: item.content, status: item.isError ? 'error' : 'done' } }]} />
-  }
-  if (role === 'assistant') {
-    if (!item.text && item.toolCalls?.length) {
-      return <TurnTrace events={item.toolCalls.map((call) => ({ type: 'tool', call }))} onOpenArtifact={onOpenArtifact} />
-    }
-
+    const auth = extractComposioAuth(item.content, item.name)
     return (
-      <div className={`msg msg-assistant${item.pinned ? ' is-pinned' : ''}`}>
-        {item.toolCalls?.length > 0 && (
-          <TurnTrace
-            events={item.toolCalls.map((call) => ({ type: 'tool', call }))}
-            ms={item.ms}
-            onOpenArtifact={onOpenArtifact}
-          />
-        )}
-        {item.widget && <div className="msg-body"><WidgetRenderer widget={item.widget} /></div>}
-        {!item.widget && item.text && (
-          <ResponseArtifactBox
-            text={item.text}
-            item={item}
-            conversationId={conversationId}
-            isEditing={isEditing}
-            onStartEdit={onStartEdit}
-            onCancelEdit={onCancelEdit}
-            onSaveEdit={onSaveEdit}
-            onOpenFullScreen={onOpenFullScreen}
-            onRegenerate={onRegenerate}
-            onPin={onPin}
-            onExportDocx={onExportDocx}
-          />
-        )}
-        {!item.widget && item.text && (
-          <ResponseMessageActions
-            text={item.text}
-            item={item}
-            onRegenerate={onRegenerate}
-            onPin={onPin}
-            onExportDocx={onExportDocx}
-            onViewSources={() => onViewSources?.(item)}
-            onBranchInNewChat={onBranchInNewChat}
-          />
-        )}
+      <div className="msg-tool-wrap">
+        {auth && <ComposioConnectCard url={auth.url} app={auth.app} />}
+        <TurnTrace events={[{ type: 'tool', call: { name: item.name, arguments: item.arguments, content: item.content, status: item.isError ? 'error' : 'done' } }]} />
       </div>
     )
+  }
+  if (role === 'assistant') {
+    let auth = null
+    if (item.toolCalls?.length) {
+      for (const tc of item.toolCalls) {
+        const found = extractComposioAuth(tc.content || tc.output || tc.result, tc.name)
+        if (found) { auth = found; break }
+      }
+    }
+    if (!auth && item.text) {
+      auth = extractComposioAuth(item.text)
+    }
+
+    if (!item.text && item.toolCalls?.length) {
+      return (
+        <Message from="assistant" className={`msg msg-assistant${item.pinned ? ' is-pinned' : ''}`}>
+          <MessageContent className="w-full max-w-full">
+            {auth && <ComposioConnectCard url={auth.url} app={auth.app} />}
+            <TurnTrace events={item.toolCalls.map((call) => ({ type: 'tool', call }))} onOpenArtifact={onOpenArtifact} />
+          </MessageContent>
+        </Message>
+      )
+    }
+
+    const xmlAsk = extractXmlQuestions(item.text)
+    if (xmlAsk) {
+      const questionInputs = (xmlAsk.questions || []).map((q, idx) => ({
+        id: q.id || `q-${idx}`,
+        type: q.multi_select ? 'multiple' : 'single',
+        prompt: q.question,
+        header: q.header,
+        required: q.required ?? true,
+        options: (q.options || []).map((o, oIdx) => ({
+          value: o.value || o.label || `opt-${oIdx}`,
+          label: o.label,
+          description: o.description,
+        })),
+      }))
+
+      return (
+        <Message from="assistant" className={`msg msg-assistant${item.pinned ? ' is-pinned' : ''}`}>
+          <MessageContent className="w-full max-w-full">
+            {auth && <ComposioConnectCard url={auth.url} app={auth.app} />}
+            {xmlAsk.cleanText && (
+              <div className="msg-body mb-3">
+                <Markdown text={xmlAsk.cleanText} />
+              </div>
+            )}
+            <div className="w-full my-2 flex justify-start">
+              <ApprovalCard
+                mode="questions"
+                questions={questionInputs}
+                disabled={busy}
+                onSubmitQuestions={async (answersList) => {
+                  onAnswerQuestion?.(`xml-${item.id || item.rowId || 'direct'}`, answersList)
+                }}
+              />
+            </div>
+          </MessageContent>
+        </Message>
+      )
+    }
+
+    const blocks = item.blocks || (item.text ? parseContentBlocks(item.text) : [])
+    const hasWidgetBlock = blocks.some((b) => b.type === 'widget')
+
+    return (
+      <Message from="assistant" className={`msg msg-assistant${item.pinned ? ' is-pinned' : ''}`}>
+        <MessageContent className="w-full max-w-full">
+          {auth && <ComposioConnectCard url={auth.url} app={auth.app} />}
+          {(() => {
+            const traceEvents = item.traceEvents || (item.toolCalls?.length ? item.toolCalls.map((call) => ({ type: 'tool', call })) : [])
+            const hasTrace = traceEvents.length > 0 || Boolean(item.reasoning) || Boolean(item.traceReasoning)
+            return hasTrace ? (
+              <TurnTrace
+                events={traceEvents}
+                reasoning={item.reasoning || item.traceReasoning}
+                ms={item.traceMs || item.ms}
+                onOpenArtifact={onOpenArtifact}
+              />
+            ) : null
+          })()}
+          <MessageBubble variant="ghost" className="w-full">
+            <ResponseArtifactBox
+              text={item.text}
+              widget={item.widget}
+              blocks={hasWidgetBlock ? blocks : null}
+              item={item}
+              minimalToolbar={minimalToolbar}
+              conversationId={conversationId}
+              isEditing={isEditing}
+              onStartEdit={onStartEdit}
+              onCancelEdit={onCancelEdit}
+              onSaveEdit={onSaveEdit}
+              onOpenFullScreen={onOpenFullScreen}
+              onRegenerate={onRegenerate}
+              onPin={onPin}
+              onExportDocx={onExportDocx}
+              onViewSources={() => onViewSources?.(item)}
+              onBranchInNewChat={onBranchInNewChat}
+              onFollowUp={(followUpText) => {
+                setInput(followUpText)
+                textareaRef.current?.focus()
+              }}
+              onRefer={onRefer}
+              onAskQuote={onAskQuote}
+            />
+          </MessageBubble>
+        </MessageContent>
+      </Message>
+    )
+
   }
   const timeStr = item.created_at || item.timestamp
     ? new Date(item.created_at || item.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : null
 
   return (
-    <div className={`msg msg-user${item.pinned ? ' is-pinned' : ''}`}>
+    <Message from="user" className={`msg msg-user${item.pinned ? ' is-pinned' : ''}`}>
       <div className="msg-user-row">
-        <div className="msg-user-content">
-          <div className="msg-body msg-body--plain">{item.text}</div>
+        <MessageContent className="msg-user-content">
+          <MessageBubble variant="solid" animateIn={true}>
+            <MessageBubbleContent className="msg-body--plain">
+              {item.text}
+            </MessageBubbleContent>
+          </MessageBubble>
           <div className="msg-user-meta">
             {timeStr && <span className="msg-time">{timeStr}</span>}
             <CopyButton text={item.text} label="Copy" />
-            <button
+            <HouseButton
               type="button"
               className="msg-action-btn"
               title="Edit message"
@@ -820,15 +888,15 @@ const Msg = memo(function Msg({
               onClick={() => { setInput(item.text); textareaRef.current?.focus() }}
             >
               <Icon name="edit" size={12} />
-            </button>
+            </HouseButton>
             <PinButton item={item} onPin={onPin} />
           </div>
-        </div>
-        <div className="msg-user-avatar" title="That's you!">
+        </MessageContent>
+        <MessageAvatar className="msg-user-avatar" title="That's you!">
           <Blobatar name="alain00" animate="hover" />
-        </div>
+        </MessageAvatar>
       </div>
-    </div>
+    </Message>
   )
 })
 
@@ -929,7 +997,7 @@ export function resolveModelContextWindow(modelId = '', provider = '') {
 export default function Chat() {
   const {
     health, refreshHealth, setView, setOverlay, toast, registerChat,
-    conversations, refreshConvs, activeId, setActiveId, setRenaming,
+    conversations, refreshConvs, updateConversationOptimistic, activeId, setActiveId, setRenaming,
     caps, setCapEnabled, refreshCaps, setCapabilitiesTab,
     workspace, setWorkspace, notify,
     panel, setPanel, compact, view,
@@ -951,9 +1019,10 @@ export default function Chat() {
   const [liveReasoning, setLiveReasoning] = useState('')
   const [pending, setPending] = useState([])
   const [elsewhere, setElsewhere] = useState([])
-  const [input, setInput] = useState('')
   const [activeTag, setActiveTag] = useState(null)
   const [uploadingCount, setUploadingCount] = useState(0)
+  const [input, setInput] = useState('')
+  const [quotedReference, setQuotedReference] = useState(null)
 
   const greeting = useMemo(() => {
     const hour = new Date().getHours()
@@ -1122,7 +1191,7 @@ export default function Chat() {
   const textareaRef = useRef(null)
   const fileRef = useRef(null)
   const acTimerRef = useRef(null)
-  const liveRef = useRef({ buffer: '', reasoning: '', reasoningStart: 0, tool: null, status: null })
+  const liveRef = useRef({ buffer: '', reasoning: '', reasoningStart: 0, tool: null, status: null, turnEvents: [], completedReasoning: '', completedReasoningMs: 0 })
   // One counter per turn. The stream outlives the answer -- memory extraction
   // runs after `done` -- so a turn that has already been superseded must not be
   // allowed to reset the composer when its stream finally closes.
@@ -1178,13 +1247,17 @@ export default function Chat() {
          terminal frame. The run row is the source of truth for both. */
       const run = await api.runState(cid).catch(() => null)
       if (run?.resumable) {
+        let errText = run.phase === 'interrupted'
+          ? 'This turn stopped when AMETHYST did. The answer above is unfinished.'
+          : run.error || 'This turn ended before it finished answering.'
+        if (typeof errText === 'string' && errText.toLowerCase().includes('input stream')) {
+          errText = 'The model stream was interrupted by the provider. Please try again.'
+        }
         rows.push({
           id: nextId(),
           kind: 'note',
           tone: 'error',
-          text: run.phase === 'interrupted'
-            ? 'This turn stopped when AMETHYST did. The answer above is unfinished.'
-            : run.error || 'This turn ended before it finished answering.',
+          text: errText,
           resumable: true,
         })
       }
@@ -1277,8 +1350,18 @@ export default function Chat() {
 
   const leaveTurn = useCallback(() => {
     if (turnState === 'idle') return
-    stopRef.current?.()
-  }, [turnState])
+    const cid = runningRef.current || activeId
+    if (cid) {
+      api.stopTurn(cid).catch(() => {})
+    }
+    abortRef.current?.abort()
+    runningRef.current = null
+    settledRef.current = true
+    setTurnState('idle')
+    setStopping(false)
+    setTool(null)
+    setStatus(null)
+  }, [turnState, activeId, setTool, setStatus])
 
   const selectConversation = useCallback((cid) => {
     if (cid === activeId) return
@@ -1308,17 +1391,42 @@ export default function Chat() {
   }, [variantInfo, effort, activeId, active?.model])
 
   const pushAssistant = useCallback(() => {
-    const { buffer, reasoning, reasoningStart } = liveRef.current
-    if (reasoning) {
-      const ms = reasoningStart ? Date.now() - reasoningStart : 0
-      setItems((prev) => [...prev, { id: nextId(), kind: 'reasoning', text: reasoning, ms }])
-      setReasoning('')
-      liveRef.current.reasoningStart = 0
+    const { buffer, reasoning, reasoningStart, turnEvents = [], completedReasoning, completedReasoningMs } = liveRef.current
+    const r = reasoning || completedReasoning || ''
+    const rMs = reasoningStart ? (Date.now() - reasoningStart) : (completedReasoningMs || 0)
+
+    const events = turnEvents && turnEvents.length ? [...turnEvents] : []
+    if (r && !events.some((e) => e.type === 'thought' && e.text === r)) {
+      events.unshift({ type: 'thought', text: r, ms: rMs })
     }
+
     if (buffer) {
-      setItems((prev) => [...prev, { id: nextId(), kind: 'assistant', text: buffer, callsRaw: [] }])
+      setItems((prev) => [...prev, {
+        id: nextId(),
+        kind: 'assistant',
+        text: buffer,
+        callsRaw: [],
+        traceEvents: events.length ? events : undefined,
+        traceReasoning: r || undefined,
+        traceMs: rMs || undefined,
+      }])
+      liveRef.current.buffer = ''
       setBuffer('')
+    } else if (events.length) {
+      const hasTools = events.some((e) => e.type === 'tool' || e.call)
+      if (hasTools) {
+        setItems((prev) => [...prev, { id: nextId(), kind: 'trace', events, ms: rMs }])
+      } else if (r) {
+        setItems((prev) => [...prev, { id: nextId(), kind: 'reasoning', text: r, ms: rMs }])
+      }
     }
+
+    liveRef.current.reasoning = ''
+    liveRef.current.reasoningStart = 0
+    liveRef.current.turnEvents = []
+    liveRef.current.completedReasoning = ''
+    liveRef.current.completedReasoningMs = 0
+    setReasoning('')
   }, [setBuffer, setReasoning])
 
   const pushNote = useCallback((tone, text, extras) => {
@@ -1380,8 +1488,22 @@ export default function Chat() {
   }, [notify, conversations, selectConversation])
 
   const onEvent = useCallback((evt) => {
+    liveRef.current.lastEventAt = Date.now()
     switch (evt.type) {
       case 'assistant_delta':
+        if (liveRef.current.reasoning) {
+          const r = liveRef.current.reasoning
+          const rMs = liveRef.current.reasoningStart ? Date.now() - liveRef.current.reasoningStart : 0
+          liveRef.current.completedReasoning = r
+          liveRef.current.completedReasoningMs = rMs
+          if (!liveRef.current.turnEvents) liveRef.current.turnEvents = []
+          if (!liveRef.current.turnEvents.some((e) => e.type === 'thought' && e.text === r)) {
+            liveRef.current.turnEvents.unshift({ type: 'thought', text: r, ms: rMs })
+          }
+          liveRef.current.reasoning = ''
+          liveRef.current.reasoningStart = 0
+          setReasoning('')
+        }
         liveRef.current.buffer += evt.text ?? ''
         setBuffer(liveRef.current.buffer)
         break
@@ -1396,30 +1518,60 @@ export default function Chat() {
       // The turn answered with UI instead of prose. It streamed no deltas, so
       // there is nothing in the buffer to flush into -- the item is pushed
       // whole, the way a tool result is.
-      case 'widget':
+      case 'widget': {
         pushAssistant()
+        const textContent = evt.text || ''
+        const blocks = textContent ? parseContentBlocks(textContent) : []
         setItems((prev) => [...prev, {
           id: nextId(),
           kind: 'assistant',
-          text: '',
+          text: textContent,
           widget: evt.widget,
+          blocks: blocks.length > 0 ? blocks : undefined,
           callsRaw: [],
         }])
         break
+      }
       case 'tool_call':
-        pushAssistant()
-        setTool({ name: evt.name, arguments: evt.arguments ?? {}, status: 'running' })
+        if (liveRef.current.buffer) {
+          pushAssistant()
+        }
+        if (evt.name !== 'ask_user' && evt.name !== 'ask_question') {
+          setTool({ name: evt.name, arguments: evt.arguments ?? {}, status: 'running' })
+        }
         break
       case 'tool_result': {
         const t = liveRef.current.tool
-        setItems((prev) => [...prev, {
-          id: nextId(),
-          kind: 'tool',
-          name: t?.name ?? evt.name,
-          arguments: t?.arguments ?? {},
-          content: evt.content ?? '',
-          isError: Boolean(evt.is_error),
-        }])
+        if (evt.name !== 'ask_user' && evt.name !== 'ask_question' && t?.name !== 'ask_user' && t?.name !== 'ask_question') {
+          const toolName = t?.name ?? evt.name
+          const toolArgs = t?.arguments ?? {}
+          const isError = Boolean(evt.is_error)
+          const toolContent = evt.content ?? ''
+
+          if (!liveRef.current.turnEvents) liveRef.current.turnEvents = []
+          liveRef.current.turnEvents.push({
+            type: 'tool',
+            call: {
+              name: toolName,
+              arguments: toolArgs,
+              content: toolContent,
+              status: isError ? 'error' : 'done',
+            },
+            status: isError ? 'error' : 'done',
+          })
+
+          const auth = extractComposioAuth(toolContent, toolName)
+          if (auth) {
+            setItems((prev) => [...prev, {
+              id: nextId(),
+              kind: 'tool',
+              name: toolName,
+              arguments: toolArgs,
+              content: toolContent,
+              isError,
+            }])
+          }
+        }
         setTool(null)
         break
       }
@@ -1428,6 +1580,10 @@ export default function Chat() {
       // can resume it.
       case 'question_required':
         pushAssistant()
+        // The turn is now parked on this card. Say so in the status line from
+        // the first moment rather than at the next heartbeat: everything that
+        // follows is silence, and silence alone reads as a turn still working.
+        setStatus({ state: 'awaiting_input' })
         setItems((prev) => (prev.some((it) => it.askId === evt.id) ? prev : [...prev, {
           id: nextId(),
           kind: 'question',
@@ -1441,13 +1597,18 @@ export default function Chat() {
       // future nothing is holding.
       case 'question_settled':
         setItems((prev) => prev.map((it) => (
-          it.askId === evt.id && !it.settled ? { ...it, settled: it.answers ?? [] } : it
+          it.askId === evt.id && !it.settled ? { ...it, settled: (evt.answers && evt.answers.length > 0) ? evt.answers : (it.settled || []) } : it
         )))
+        // Suspended no more. The loop's own `status` frame overwrites this as
+        // soon as it has one; until then the line should not still be claiming
+        // an answer is owed.
+        setStatus(null)
         break
       case 'confirmation_required':
         // The turn is suspended until this is answered. The frame carries the
         // request id, which polling cannot supply unambiguously when two calls
         // to the same tool are pending.
+        setStatus({ state: 'awaiting_approval' })
         setPending((p) => (p.some((x) => x.id === evt.request_id) ? p : [...p, {
           id: evt.request_id,
           tool_name: evt.tool_name,
@@ -1455,6 +1616,20 @@ export default function Chat() {
           risk: evt.risk,
           reason: evt.reason,
           arguments: evt.arguments ?? {},
+        }]))
+        break
+      case 'connection_required':
+        // A call failed for want of a connected app and the turn parked on it.
+        // The card is the resume; the status line says so from the first
+        // moment, for the same reason the question card does.
+        setStatus({ state: 'awaiting_connection' })
+        setItems((prev) => (prev.some((it) => it.waitId === evt.wait_id) ? prev : [...prev, {
+          id: nextId(),
+          kind: 'connection',
+          waitId: evt.wait_id,
+          toolkit: evt.toolkit,
+          service: evt.service,
+          settled: null,
         }]))
         break
       case 'memory': {
@@ -1483,7 +1658,7 @@ export default function Chat() {
       // "Thinking" from the moment a turn opened until the first token, whether
       // the wait was retrieval, a cold connector or a provider retry.
       case 'status':
-        setStatus(evt.state ? { state: evt.state, tool: evt.tool, server: evt.server } : null)
+        setStatus(evt.state ? { state: evt.state, tool: evt.tool, server: evt.server, provider: evt.provider, message: evt.message } : null)
         break
       // Progress through an approved plan, as the model reported it. Applied to
       // the last plan card, which is the one that was approved.
@@ -1498,6 +1673,24 @@ export default function Chat() {
         })))
         break
       case 'done':
+        if (evt.text) {
+          setItems((prev) => {
+            const last = prev[prev.length - 1]
+            if (last && last.kind === 'assistant' && (!last.text || !last.blocks?.length)) {
+              const blocks = parseContentBlocks(evt.text)
+              return [
+                ...prev.slice(0, -1),
+                {
+                  ...last,
+                  text: evt.text,
+                  blocks: blocks.length > 0 ? blocks : last.blocks,
+                  widget: last.widget || parseWidgetEnvelope(evt.text),
+                },
+              ]
+            }
+            return prev
+          })
+        }
         // `execution_logs.duration_ms` has held this since logging shipped and
         // nothing ever read it. Asked immediately or not at all.
         if (evt.duration_ms != null) {
@@ -1520,21 +1713,47 @@ export default function Chat() {
         settle()
         break
       case 'guard': pushNote('guard', evt.reason); notifyDone('Turn stopped', evt.reason); settle(); break
-      case 'error':
-        // `resumable` means half an answer is in the transcript, so the card
-        // offers to finish it rather than leaving the reader to type
-        // "continue" -- which is what they were doing, several times a session.
-        pushNote('error', evt.message, { resumable: Boolean(evt.resumable) })
-        notifyDone('Turn failed', evt.message)
+      case 'error': {
+        const errMessage = evt.message || 'The model connection was interrupted. Please try again.'
+        pushNote('error', errMessage, {
+          resumable: Boolean(evt.resumable),
+          hasPartial: Boolean(evt.has_partial),
+          statusCode: evt.status_code,
+          provider: evt.provider,
+          providerMessage: evt.provider_message,
+        })
+        notifyDone('Turn failed', errMessage)
         settle()
         break
+      }
       // Not terminal: the loop is continuing a turn that came back empty or
       // truncated, and the composer stays disabled while it does.
       case 'warning': pushNote('warning', evt.message); break
       // A keepalive during a long tool call. Nothing to render -- its whole job
       // is done by having arrived: the `beat()` wrapping onEvent has already
       // reset the silence watchdog, and the byte kept the socket alive.
-      case 'ping': break
+      //
+      // Except when it says what the silence is for. A turn parked on the gate
+      // or on a question goes quiet for exactly the reason a turn buried in a
+      // long tool call does, and only one of those is the reader's to unblock,
+      // so the tag is what turns a spinner into an ask. The reverse matters as
+      // much: a heartbeat with no tag after an answer means the turn moved on,
+      // and leaving "Waiting for your answer" up would be the interface asking
+      // again for something it already has.
+      case 'ping': {
+        const held = evt.waiting_on
+          ? {
+              state:
+                evt.waiting_on === 'approval' ? 'awaiting_approval'
+                  : evt.waiting_on === 'connection' ? 'awaiting_connection'
+                    : 'awaiting_input',
+            }
+          : null
+        const now = liveRef.current.status
+        if (held) setStatus(held)
+        else if (now && (now.state === 'awaiting_approval' || now.state === 'awaiting_input' || now.state === 'awaiting_connection')) setStatus(null)
+        break
+      }
 
       /* The document, as it is written. `artifact_open` arrives before the
          tool runs, so the panel shows a file that may still be refused at the
@@ -1587,11 +1806,15 @@ export default function Chat() {
                 ...a,
                 bytes: evt.bytes ?? (a.text ?? '').length,
                 version: evt.version || a.version,
-                error: evt.is_error ? (evt.message || 'the file was not written') : null,
+                error: evt.is_error ? (evt.message || 'The file was not written') : null,
+                is_error: Boolean(evt.is_error),
               }
             : a
         )))
         setStreamingArtifact((id) => (id === evt.id ? null : id))
+        if (evt.is_error) {
+          setFreshArtifact((id) => (id === evt.id ? null : id))
+        }
         break
 
       default:
@@ -1605,8 +1828,25 @@ export default function Chat() {
 
   const openTurn = useCallback(async (cid, message, mode = 'chat', files = [], opts = {}) => {
     const token = ++turnTokenRef.current
+    /* The one signal the rest of the interface needs before it is allowed to
+       throw the page away: view chunk loads fail in rebuild windows, and the
+       auto-reload that recovers them would kill this turn's own SSE fetch
+       with it -- logged server-side as a client disconnect and then blamed on
+       a provider that never failed. Set while a turn owns the page; the
+       chunk-retry reload in views/registry.js defers until it clears. */
+    window.__AMETHYST_TURN_ACTIVE = true
     runningRef.current = cid
     settledRef.current = false
+    liveRef.current.turnEvents = []
+    liveRef.current.completedReasoning = ''
+    liveRef.current.completedReasoningMs = 0
+    liveRef.current.reasoning = ''
+    liveRef.current.reasoningStart = 0
+    liveRef.current.buffer = ''
+    liveRef.current.tool = null
+    setBuffer('')
+    setReasoning('')
+    setTool(null)
     setItems((prev) => [...prev, { id: nextId(), kind: 'user', text: message }])
     setTurnState('running')
     setAtBottom(true)
@@ -1623,11 +1863,15 @@ export default function Chat() {
        while it does. It fires only when the connection has gone quiet
        entirely, which is the one case the server can no longer report. */
     let watchdog = null
-    const beat = () => {
+    const beat = (evt) => {
       clearTimeout(watchdog)
+      const now = liveRef.current.status
+      if (now?.state === 'awaiting_approval' || now?.state === 'awaiting_input' || now?.state === 'awaiting_connection' || evt?.waiting_on) {
+        return
+      }
       watchdog = setTimeout(() => {
         if (turnTokenRef.current !== token || settledRef.current) return
-        pushNote('error', `No response from the server for ${SILENCE_LIMIT_MS / 1000}s. The turn may still be running; reload to reconnect.`)
+        pushNote('error', `No response from the server for ${SILENCE_LIMIT_MS / 1000}s. The connection is closed and the turn stops with it; reload to see where it got.`)
         settledRef.current = true
         setTurnState('idle')
         setStopping(false)
@@ -1647,14 +1891,40 @@ export default function Chat() {
         effort: opts.effort,
         variant: opts.variant,
         model: opts.model,
-        onEvent: (evt) => { beat(); onEvent(evt) },
+        onEvent: (evt) => { beat(evt); onEvent(evt) },
         signal: controller.signal,
       })
     } catch (err) {
+      if (turnTokenRef.current !== token) return
       // An abort after the answer landed is this interface letting go of a
       // stream it no longer needs, not a turn someone interrupted.
-      if (err.name === 'AbortError') { if (!settledRef.current) pushNote('warning', 'Stopped.') }
-      else pushNote('error', err.message)
+      if (err.name === 'AbortError') {
+        if (!settledRef.current) pushNote('warning', 'Stopped.')
+      } else {
+        let errMsg = err.message || ''
+        const low = typeof errMsg === 'string' ? errMsg.toLowerCase() : ''
+        if (low.includes('input stream')) {
+          // Words the backend only ever reports for a provider transport
+          // failure -- the model stream itself died mid-chunk.
+          errMsg = 'The model stream was interrupted by the provider. Please try again.'
+          pushNote('error', errMsg, {
+            resumable: true,
+            hasPartial: Boolean(liveRef.current.buffer || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0)),
+          })
+        } else if (low.includes('network error') || low.includes('networkerror')) {
+          // The fetch died, not the model. Since the turn now runs detached
+          // from the socket (backend/api/main.py), this is almost always this
+          // page's own connection dropping -- and the turn finishes server-side
+          // either way, so "the provider failed" would be a lie, and "try
+          // again" would restart a turn that never stopped.
+          errMsg = 'The connection to the server was lost. The turn keeps running — reopen this conversation in a moment to see how it ended.'
+          pushNote('warning', errMsg, {
+            hasPartial: Boolean(liveRef.current.buffer || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0)),
+          })
+        } else {
+          pushNote('error', errMsg || 'Something went wrong with this turn.')
+        }
+      }
       /* Whatever went wrong has now been said once. Without this the `finally`
          below added "The turn ended without a result" underneath it, so a
          single dropped connection printed two red rows that described the same
@@ -1663,6 +1933,11 @@ export default function Chat() {
       settledRef.current = true
     } finally {
       clearTimeout(watchdog)
+      window.__AMETHYST_TURN_ACTIVE = false
+      // The chunk-retry reload parked on this exact signal reads the turn as
+      // over only when the page itself has ownership clear -- otherwise a
+      // fast follow-up turn races the pending reload into the same trap.
+      window.dispatchEvent(new Event('amethyst:turn-settled'))
       if (turnTokenRef.current === token) {
         /* A clean close with no terminal frame used to push nothing at all:
            the composer re-enabled, the thinking indicator vanished, and if
@@ -1732,12 +2007,12 @@ export default function Chat() {
     if (turnState !== 'idle' || !activeId) return
     try {
       abortRef.current?.abort()
-      await openTurn(activeId, 'continue', 'chat')
+      await openTurn(activeId, 'continue', mode)
     } catch (err) {
       toast(err.message, 'bad')
       setTurnState('idle')
     }
-  }, [turnState, activeId, openTurn, toast])
+  }, [turnState, activeId, openTurn, toast, mode])
 
   const editPlanStep = useCallback((itemId, index, title) => {
     setItems((prev) => prev.map((it) => (
@@ -1747,36 +2022,6 @@ export default function Chat() {
     )))
   }, [])
 
-  /* Resume a turn that is suspended on a question.
-
-     Nothing is re-sent: the turn is still open, holding a future, with
-     everything it had already read still in its context. That is the whole
-     reason this is a card rather than a new message -- answering in the
-     composer would end one turn and start another, and the model would have to
-     reconstruct what it already knew. */
-  const answerQuestion = useCallback(async (askId, answers) => {
-    try {
-      await api.answerQuestion(askId, answers)
-      setItems((prev) => prev.map((it) => (
-        it.askId === askId ? { ...it, settled: answers } : it
-      )))
-    } catch (err) {
-      // The commonest failure is a turn that stopped waiting -- it timed out
-      // and carried on, or the user pressed Stop. Say so and settle the card,
-      // rather than leaving a button that will never work.
-      toast(err.message, 'bad')
-      setItems((prev) => prev.map((it) => (
-        it.askId === askId ? { ...it, settled: answers } : it
-      )))
-    }
-  }, [toast])
-
-  const discardPlan = useCallback((itemId) => {
-    // Local only. Nothing ran, so there is nothing to undo on the server, and
-    // the plan stays in the transcript because the model said it.
-    setItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, settled: 'discarded' } : it)))
-  }, [])
-
   const send = useCallback(async (overrideText, overrideFiles) => {
     const raw = overrideText !== undefined ? overrideText : input
     let typed = (raw || '').trim()
@@ -1784,7 +2029,8 @@ export default function Chat() {
       typed = `@${activeTag.name} ${typed}`.trim()
     }
     const sending = overrideFiles !== undefined ? overrideFiles : attachments
-    if ((!typed && sending.length === 0) || turnState !== 'idle') return
+    const hasQuote = Boolean(quotedReference?.text)
+    if ((!typed && sending.length === 0 && !hasQuote) || turnState !== 'idle') return
     // A new turn: whatever the last one wrote is no longer new.
     setFreshArtifact(null)
     /* Only the files the model cannot be shown. An image now travels as a
@@ -1797,6 +2043,16 @@ export default function Chat() {
     const attached = unviewable.length
       ? `\n\nAttached files (read them with view_file):\n${unviewable.map((f) => `- ${f.path}`).join('\n')}`
       : ''
+
+    let promptWithQuote = typed
+    if (quotedReference?.text) {
+      const qBlock = `> ${quotedReference.text.trim().split('\n').join('\n> ')}`
+      if (quotedReference.isQuestion) {
+        promptWithQuote = `Regarding this excerpt:\n${qBlock}\n\n${typed || 'Can you explain this in detail?'}`
+      } else {
+        promptWithQuote = `${qBlock}\n\n${typed}`
+      }
+    }
 
     // Auto-enable mentioned plugins
     if (caps.connectors) {
@@ -1824,15 +2080,16 @@ export default function Chat() {
       }
     }
 
-    const message = `${typed}${attached}`
+    const message = `${promptWithQuote}${attached}`
     if (!message.trim()) return
     if (overrideText === undefined) {
       setInput('')
       setActiveTag(null)
       setAttachments([])
+      setQuotedReference(null)
       if (textareaRef.current) textareaRef.current.style.height = 'auto'
     }
-    setLastSent(typed)
+    setLastSent(typed || promptWithQuote)
     setAcItems([])
     let cid = activeId
     try {
@@ -1855,8 +2112,80 @@ export default function Chat() {
     }
   }, [
     input, attachments, mode, turnState, activeId, draftProvider, draftModel,
-    guard, effort, refreshConvs, openTurn, toast, setActiveId, caps.connectors, setCapEnabled, activeTag,
+    guard, effort, refreshConvs, openTurn, toast, setActiveId, caps.connectors, setCapEnabled, activeTag, quotedReference,
   ])
+
+  /* Resume a turn that is suspended on a question.
+
+     Nothing is re-sent: the turn is still open, holding a future, with
+     everything it had already read still in its context. That is the whole
+     reason this is a card rather than a new message -- answering in the
+     composer would end one turn and start another, and the model would have to
+     reconstruct what it already knew. */
+  const answerQuestion = useCallback(async (askId, answers) => {
+    if (String(askId).startsWith('xml-')) {
+      const answersText = (answers || []).map((a, i) => {
+        const val = Array.isArray(a.selectedValues) ? a.selectedValues.join(', ') : a.selectedValue || a.customText || ''
+        return val ? `Question ${i + 1}: ${val}` : ''
+      }).filter(Boolean).join('\n')
+      setItems((prev) => prev.map((it) => (
+        it.askId === askId ? { ...it, settled: answers } : it
+      )))
+      if (answersText) {
+        setTimeout(() => send(answersText), 50)
+      }
+      return
+    }
+    try {
+      await api.answerQuestion(askId, answers)
+      setItems((prev) => prev.map((it) => (
+        it.askId === askId ? { ...it, settled: answers } : it
+      )))
+    } catch (err) {
+      // The commonest failure is a turn that stopped waiting -- it timed out
+      // and carried on, or the user pressed Stop. Say so and settle the card,
+      // rather than leaving a button that will never work.
+      toast(err.message, 'bad')
+      setItems((prev) => prev.map((it) => (
+        it.askId === askId ? { ...it, settled: answers } : it
+      )))
+    }
+  }, [toast, send])
+
+  /* Declining a question. The turn is still holding the future, so the card is
+     settled here exactly as an answer would be -- what differs is what the
+     model is told, which is that the question was dismissed and it should pick
+     an assumption and name it. The failure path settles for the same reason the
+     answer's does: a card whose turn has stopped waiting will never work, and
+     leaving it live is how a question gets "answered" into nothing. */
+  const dismissQuestion = useCallback(async (askId) => {
+    try {
+      await api.dismissQuestion(askId)
+    } catch (err) {
+      toast(err.message, 'bad')
+    }
+    setItems((prev) => prev.map((it) => (
+      it.askId === askId ? { ...it, settled: [] } : it
+    )))
+  }, [toast])
+
+  /* What the connection card reports back. `settled` alone clears the status
+     line -- the turn resumes the moment the resolve lands, and its own next
+     status frame overwrites whatever the card's resolution left behind. The
+     card stays in the transcript as the record of what unblocked the answer;
+     a re-render turns the live card into its settled row. */
+  const settleConnection = useCallback((waitId, settled = 'connected') => {
+    setItems((prev) => prev.map((it) => (
+      it.waitId === waitId ? { ...it, settled } : it
+    )))
+    setStatus(null)
+  }, [])
+
+  const discardPlan = useCallback((itemId) => {
+    // Local only. Nothing ran, so there is nothing to undo on the server, and
+    // the plan stays in the transcript because the model said it.
+    setItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, settled: 'discarded' } : it)))
+  }, [])
 
   const handleSaveMessageEdit = useCallback(async (msgItem, newText) => {
     if (!activeId || !newText || newText === msgItem.text) {
@@ -1903,6 +2232,50 @@ export default function Chat() {
     }
   }, [toast])
 
+  const handleQuoteRefer = useCallback((text) => {
+    if (!text) return
+    setQuotedReference({ text: text.trim(), isQuestion: false })
+    textareaRef.current?.focus()
+  }, [])
+
+  const handleAskQuote = useCallback((text) => {
+    if (!text) return
+    setQuotedReference({ text: text.trim(), isQuestion: true })
+    textareaRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    const handleReferQuoteEvent = (e) => {
+      const text = e.detail?.text
+      if (!text) return
+      if (e.detail?.isQuestion) {
+        handleAskQuote(text)
+      } else {
+        handleQuoteRefer(text)
+      }
+    }
+    window.addEventListener('amethyst-refer-quote', handleReferQuoteEvent)
+    return () => window.removeEventListener('amethyst-refer-quote', handleReferQuoteEvent)
+  }, [handleQuoteRefer, handleAskQuote])
+
+  useEffect(() => {
+    const handleSendPromptEvent = (e) => {
+      const text = e.detail?.text
+      if (!text) return
+      if (e.detail?.submit) {
+        send(text)
+      } else {
+        setInput(text)
+        if (textareaRef.current) {
+          textareaRef.current.focus()
+          textareaRef.current.style.height = 'auto'
+        }
+      }
+    }
+    window.addEventListener('amethyst-send-prompt', handleSendPromptEvent)
+    return () => window.removeEventListener('amethyst-send-prompt', handleSendPromptEvent)
+  }, [send])
+
   // Queue context/messages while a turn is actively executing (matches Queue ↵ in screenshot)
   const handleQueue = useCallback(() => {
     const typed = input.trim()
@@ -1926,21 +2299,34 @@ export default function Chat() {
   }, [turnState, queuedMessages, send])
 
   const stop = useCallback(async () => {
-    if (!activeId) { abortRef.current?.abort(); return }
+    if (!activeId) {
+      abortRef.current?.abort()
+      finish()
+      return
+    }
+    if (stopping) {
+      abortRef.current?.abort()
+      finish()
+      return
+    }
     setStopping(true)
+    const fallbackTimer = setTimeout(() => {
+      abortRef.current?.abort()
+      finish()
+    }, 1500)
     try {
-      // The server stops the loop; the stream then ends with a guard frame of
-      // its own accord. Aborting the read here would leave it running.
       await api.stopTurn(activeId)
     } catch (err) {
+      clearTimeout(fallbackTimer)
       toast(err.message, 'bad')
       abortRef.current?.abort()
+      finish()
     }
-  }, [activeId, toast])
+  }, [activeId, stopping, finish, toast])
 
   useEffect(() => { stopRef.current = stop }, [stop])
 
-  const applyModel = useCallback(async (patch) => {
+  const applyModel = useCallback((patch) => {
     const caps = patch.capabilities || {}
     if (patch.context_length) caps.context_length = patch.context_length
     setModelCaps(caps)
@@ -1948,28 +2334,34 @@ export default function Chat() {
     // Clear old variant info immediately to prevent stale levels showing
     setVariantInfo(null)
     
-    // Fetch per-model variant info (saved effort, supported levels, default)
-    const modelId = patch.model || ''
-    if (modelId && caps.supports_effort !== false) {
-      try {
-        const info = await api.getVariant(modelId, activeId)
-        setVariantInfo(info)
-        setEffort(info.resolved || 'high')
-      } catch {
-        setVariantInfo(null)
-      }
-    }
-    
     // Create db_patch by picking out only provider and model
     const db_patch = { provider: patch.provider, model: patch.model }
     
-    if (!activeId) { setDraft((d) => ({ ...d, ...db_patch })) }
-    else {
+    // Instant optimistic update: update local draft and active conversation synchronously
+    setDraft((d) => ({ ...d, ...db_patch }))
+    if (activeId) {
+      updateConversationOptimistic?.(activeId, db_patch)
       api.updateConversation(activeId, db_patch).catch((err) => {
         toast(err.message, 'bad')
       })
     }
-  }, [activeId, toast])
+    
+    // Fetch per-model variant info in background (saved effort, supported levels, default)
+    const modelId = patch.model || ''
+    if (modelId && caps.supports_effort !== false) {
+      api.getVariant(modelId, activeId).then((info) => {
+        setVariantInfo(info)
+        if (info?.resolved) setEffort(info.resolved)
+      }).catch(() => {
+        setVariantInfo(null)
+      })
+    }
+
+    // Eagerly warm up the selected provider/model so the first user message is instant
+    if (patch.provider) {
+      api.warmupProvider(patch.provider, patch.model).catch(() => {})
+    }
+  }, [activeId, toast, updateConversationOptimistic])
 
   /* Ask something without typing it here.
 
@@ -2068,7 +2460,61 @@ export default function Chat() {
     } catch {
       /* the prompt still arrives on the stream; this is only the recovery path */
     }
-  }, [activeId])
+    if (!activeId) return
+    // The same recovery for questions, which was never built: the card asking
+    // was state in this component, so a reload took it and left the turn
+    // suspended against a card nobody could see -- waiting out the full
+    // timeout with no way to answer. The prompt itself lives on the server for
+    // exactly this.
+    //
+    // Merged rather than appended, because the stream may already have put this
+    // card back while the fetch was in flight, and a second one for the same
+    // question would be a second thing to answer for the one turn waiting.
+    try {
+      const asks = await api.questions(activeId)
+      if (!asks.length) return
+      setItems((prev) => {
+        const known = new Set(prev.map((it) => it.askId).filter(Boolean))
+        const missing = asks.filter((a) => !known.has(a.id))
+        if (!missing.length) return prev
+        return [...prev, ...missing.map((a) => ({
+          id: nextId(),
+          kind: 'question',
+          askId: a.id,
+          questions: a.questions ?? [],
+          settled: null,
+        }))]
+      })
+      // Every row here is one the turn is still holding a future on -- the
+      // endpoint returns nothing else -- so any of them is a turn to say so for.
+      setStatus({ state: 'awaiting_input' })
+    } catch {
+      /* as with the prompts: this is recovery, not the delivery path */
+    }
+    // The same recovery for connection cards. A reload during one leaves a turn
+    // parked on a card that existed only as an event frame, which the stream
+    // took with it -- exactly the hole the question recovery closed.
+    try {
+      const waits = (await api.connectorWaits()).filter((w) => !w.conversation_id || w.conversation_id === activeId)
+      if (!waits.length) return
+      setItems((prev) => {
+        const known = new Set(prev.map((it) => it.waitId).filter(Boolean))
+        const missing = waits.filter((w) => !known.has(w.id))
+        if (!missing.length) return prev
+        return [...prev, ...missing.map((w) => ({
+          id: nextId(),
+          kind: 'connection',
+          waitId: w.id,
+          toolkit: w.toolkit,
+          service: w.service,
+          settled: null,
+        }))]
+      })
+      setStatus({ state: 'awaiting_connection' })
+    } catch {
+      /* the card still arrives on the stream; this is only the recovery path */
+    }
+  }, [activeId, setStatus])
 
   useEffect(() => {
     // Only between turns: mid-turn the stream is the authority, and a fetch
@@ -2093,10 +2539,20 @@ export default function Chat() {
       }, 160)
     } else if (prefix === '@') {
       const available = caps.connectors || []
-      const matches = available.filter((c) => 
+      const pluginMatches = available.filter((c) => 
         (c.name.toLowerCase().includes(query) || (c.title && c.title.toLowerCase().includes(query)))
-      )
-      setAcItems(matches.slice(0, 6).map(it => ({ ...it, acType: 'plugin' })))
+      ).map(it => ({ ...it, acType: 'plugin' }))
+      const toolMatches = [
+        {
+          name: 'images',
+          title: 'images',
+          description: 'Search & display inline image gallery',
+          acType: 'tool',
+          icon: 'image',
+        },
+      ].filter(t => t.name.toLowerCase().includes(query) || t.title.toLowerCase().includes(query))
+      const allMatches = [...toolMatches, ...pluginMatches]
+      setAcItems(allMatches.slice(0, 6))
       setAcIndex(0)
     }
   }, [caps.connectors])
@@ -2114,7 +2570,16 @@ export default function Chat() {
     textareaRef.current?.focus()
   }, [input])
 
-  const onDecide = useCallback((id) => setPending((p) => p.filter((x) => x.id !== id)), [])
+  const onDecide = useCallback(async (id, decision) => {
+    if (decision && typeof decision === 'object') {
+      try {
+        await api.decideConfirmation(id, decision)
+      } catch (err) {
+        console.error('Failed to decide confirmation:', err)
+      }
+    }
+    setPending((p) => p.filter((x) => x.id !== id))
+  }, [])
 
   /* Turns animate in as they arrive, but a conversation opened from the rail is
      forty of them arriving at once -- which is a page that shudders rather than
@@ -2127,15 +2592,32 @@ export default function Chat() {
     return () => cancelAnimationFrame(id)
   }, [activeId])
 
-  // Opening a document from the conversation: show the panel, and select the
-  // one the card names if it is still on screen.
-  const openArtifacts = useCallback((path) => {
+  const openArtifacts = useCallback((path, fallbackObj) => {
     setPanelMode('artifacts')
     setPanel(true)
     if (path) {
       setArtifacts((prev) => {
-        const match = prev.find((a) => a.path === path)
-        if (match) setActiveArtifact(match.id)
+        const match = prev.find((a) => a.path === path || a.title === path)
+        if (match) {
+          setActiveArtifact(match.id)
+          return prev
+        }
+        if (fallbackObj) {
+          const fallbackItem = {
+            id: fallbackObj.id || `art-${Date.now()}`,
+            path,
+            title: fallbackObj.title || String(path).split('/').pop(),
+            text: fallbackObj.content || '',
+            media_type: fallbackObj.media_type || 'text/markdown',
+            language: fallbackObj.language || 'markdown',
+            error: fallbackObj.error,
+            is_error: Boolean(fallbackObj.is_error),
+            bytes: (fallbackObj.content || '').length,
+            version: 0,
+          }
+          setActiveArtifact(fallbackItem.id)
+          return [...prev, fallbackItem]
+        }
         return prev
       })
     }
@@ -2154,7 +2636,32 @@ export default function Chat() {
      all. The panel is for the documents themselves now, and only those. */
   const transcript = useMemo(() => foldTraces(rendered), [rendered])
 
-  const handleRegenerateAnswer = useCallback((msgItem) => {
+  // Identify the terminal assistant message per turn so intermediate tool steps
+  // do not clutter the chat with duplicate full action toolbars.
+  const lastAssistantIndices = useMemo(() => {
+    const lastSet = new Set()
+    let lastAssistantIdx = -1
+    for (let i = 0; i < transcript.length; i += 1) {
+      const it = transcript[i]
+      if (it.kind === 'user') {
+        if (lastAssistantIdx !== -1) {
+          lastSet.add(lastAssistantIdx)
+          lastAssistantIdx = -1
+        }
+      } else if (it.kind === 'assistant' && it.text?.trim()) {
+        lastAssistantIdx = i
+      }
+    }
+    if (lastAssistantIdx !== -1) {
+      lastSet.add(lastAssistantIdx)
+    }
+    return lastSet
+  }, [transcript])
+
+  const handleRegenerateAnswer = useCallback((msgItem, overrideModel) => {
+    if (overrideModel && typeof setDraft === 'function') {
+      setDraft((d) => ({ ...d, model: overrideModel }))
+    }
     const idx = transcript.findIndex((it) => it.id === msgItem.id || (it.rowId && it.rowId === msgItem.rowId))
     if (idx < 0) return
     const prevUser = transcript.slice(0, idx).reverse().find((it) => it.kind === 'user')
@@ -2163,7 +2670,7 @@ export default function Chat() {
     } else {
       send('Please regenerate your previous response with more detail.')
     }
-  }, [transcript, send])
+  }, [transcript, send, setDraft])
 
   const handleBranchInNewChat = useCallback(async (msgItem) => {
     const idx = transcript.findIndex((it) => it.id === msgItem.id || (it.rowId && it.rowId === msgItem.rowId))
@@ -2255,14 +2762,20 @@ export default function Chat() {
      exactly this. The banner showed both in the same red sentence, which made
      an ordinary un-signed-in Gmail look like a crash and made a real crash
      look ordinary. Split, and each gets the sentence it deserves. */
-  const awaitingSignIn = health?.connectors_awaiting_sign_in ?? []
-  const connectorErrors = Object.entries(health?.connector_errors ?? {})
-    .filter(([name]) => !awaitingSignIn.includes(name))
-  // A banner's signature is its content: dismissing "gmail: refused" hides that
-  // exact sentence, and a later "gmail: timed out" is a new one that shows.
-  const errorSig = `err:${connectorErrors.map(([n, e]) => `${n}=${e}`).join('|')}`
-  const signInSig = `signin:${[...awaitingSignIn].sort().join(',')}`
-  const shownModel = (active?.model ?? draftModel ?? '').split('/').pop() || 'Auto'
+  const awaitingSignIn = useMemo(
+    () => health?.connectors_awaiting_sign_in ?? [],
+    [health?.connectors_awaiting_sign_in],
+  )
+  const connectorErrors = useMemo(
+    () => Object.entries(health?.connector_errors ?? {}).filter(([name]) => !awaitingSignIn.includes(name)),
+    [health?.connector_errors, awaitingSignIn],
+  )
+
+  const rawActiveModel = active?.model ?? draftModel ?? ''
+  const safeModelStr = typeof rawActiveModel === 'object' && rawActiveModel !== null
+    ? (rawActiveModel.model || rawActiveModel.provider || JSON.stringify(rawActiveModel))
+    : String(rawActiveModel)
+  const shownModel = safeModelStr.split('/').pop() || 'Auto'
     // How many connectors are actually switched on for the next message. Rides on
   // the + chip in place of the dock that used to spell the same fact out.
   const liveTools = useMemo(
@@ -2357,11 +2870,16 @@ export default function Chat() {
       {plusOpen && (
         <PlusMenu
           placement={isEmpty ? 'down' : 'up'}
+          isHero={isEmpty}
           conversationId={activeId}
           workspace={workspace}
           onWorkspace={setWorkspace}
           onNavigate={setView}
           onAttach={(file) => setAttachments((list) => [...list, file])}
+          onSelectSkill={(skillName) => {
+            setInput((prev) => (prev ? prev.trim() + ' ' : '') + '/' + skillName + ' ')
+            textareaRef.current?.focus()
+          }}
           onClose={() => { setPlusOpen(false); refreshCaps() }}
         />
       )}
@@ -2369,17 +2887,21 @@ export default function Chat() {
       {acItems.length > 0 && (
         <div className="ac-menu">
           {acItems.map((item, i) => (
-            <button
+            <HouseButton
               key={item.name}
               type="button"
               className={`ac-item${i === acIndex ? ' active' : ''}`}
               onMouseEnter={() => setAcIndex(i)}
               onClick={() => acceptAc(item)}
             >
-              {item.acType === 'plugin' ? (
+              {item.acType === 'plugin' || item.acType === 'tool' ? (
                  <>
                    <span className="ac-name">
-                     <ServiceIcon name={item.name} size={14} style={{ marginRight: 6, verticalAlign: 'middle' }} />
+                     {item.acType === 'tool' ? (
+                       <Icon name={item.icon || 'image'} size={14} style={{ marginRight: 6, verticalAlign: 'middle' }} />
+                     ) : (
+                       <ServiceIcon name={item.name} size={14} style={{ marginRight: 6, verticalAlign: 'middle' }} />
+                     )}
                      @{item.title || item.name}
                    </span>
                    <span className="ac-desc">{item.description}</span>
@@ -2390,7 +2912,7 @@ export default function Chat() {
                    <span className="ac-desc">{item.description}</span>
                  </>
               )}
-            </button>
+            </HouseButton>
           ))}
         </div>
       )}
@@ -2426,7 +2948,11 @@ export default function Chat() {
                 </div>
                 <div className="inspect-metric-row">
                   <span className="inspect-metric-label">
-                    <MatrixLoader phase="thinking" />
+                    {agentLoader && agentLoader !== 'matrix' ? (
+                      <LoaderIcon type={agentLoader} />
+                    ) : (
+                      <MatrixLoader phase="thinking" />
+                    )}
                     Completion
                   </span>
                   <span className="inspect-metric-val">{elapsedSec}s</span>
@@ -2453,9 +2979,13 @@ export default function Chat() {
           <div className="chat-thinking-bar">
             <div className="thinking-bar-left">
               <span className="thinking-grid-icon">
-                <MatrixLoader phase={turnPhase} />
+                {agentLoader && agentLoader !== 'matrix' ? (
+                  <LoaderIcon type={agentLoader} />
+                ) : (
+                  <MatrixLoader phase={turnPhase} />
+                )}
               </span>
-              <button
+              <HouseButton
                 type="button"
                 className={`thinking-trigger-btn thinking-trigger-btn--${turnPhase}${inspectOpen ? ' is-open' : ''}`}
                 onClick={() => setInspectOpen((o) => !o)}
@@ -2466,20 +2996,20 @@ export default function Chat() {
                 {turnPhase !== 'writing' && (
                   <Icon name="chevron" size={10} className={`thinking-chevron${inspectOpen ? ' is-open' : ''}`} />
                 )}
-              </button>
+              </HouseButton>
               <span className="thinking-status-text">
                 {turnPhase === 'writing' ? (
                   ''
                 ) : turnPhase === 'executing' ? (
                   liveTool?.name ? `Running ${liveTool.name}...` : 'Executing tool...'
                 ) : (
-                  liveThinkingSnippet
+                  liveStatus ? statusLabel(liveStatus) : ''
                 )}
               </span>
             </div>
             <div className="thinking-bar-right">
               <span className="thinking-timer">{elapsedSec}s</span>
-              <button
+              <HouseButton
                 type="button"
                 className="thinking-pause-btn"
                 onClick={stop}
@@ -2491,7 +3021,7 @@ export default function Chat() {
                   <span />
                   <span />
                 </span>
-              </button>
+              </HouseButton>
             </div>
           </div>
         </div>
@@ -2502,14 +3032,14 @@ export default function Chat() {
         <div className="composer-queue-preview">
           <span className="queue-badge">{queuedMessages.length} queued</span>
           <span className="queue-text">"{queuedMessages[0].text}"</span>
-          <button
+          <HouseButton
             type="button"
             className="queue-cancel-btn"
             onClick={() => setQueuedMessages([])}
             title="Cancel queue"
           >
             <Icon name="x" size={12} />
-          </button>
+          </HouseButton>
         </div>
       )}
 
@@ -2521,11 +3051,35 @@ export default function Chat() {
           onRemove={(file) => setAttachments((list) => list.filter((f) => f.path !== file.path))}
         />
 
+        {quotedReference && (
+          <div className="composer-quote-banner" role="region" aria-label="Quoted text">
+            <div className="composer-quote-main">
+              <div className="composer-quote-header">
+                <Icon name={quotedReference.isQuestion ? 'info' : 'quote'} size={12} className="composer-quote-icon" />
+                <span>{quotedReference.isQuestion ? 'Explain snippet' : 'Quoted selection'}</span>
+              </div>
+              <div className="composer-quote-snippet">
+                &ldquo;{quotedReference.text}&rdquo;
+              </div>
+            </div>
+            <HouseButton
+              type="button"
+              className="composer-quote-remove"
+              onClick={() => setQuotedReference(null)}
+              title="Remove quote"
+              aria-label="Remove quote"
+            >
+              <Icon name="x" size={13} />
+            </HouseButton>
+          </div>
+        )}
+
         {isEmpty ? (
           <div className="hero-composer-single-row">
             {/* Left + Button */}
-            <button
+            <HouseButton
               type="button"
+              data-plus-trigger="true"
               className={`hero-plus-btn${plusOpen ? ' is-active' : ''}`}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => { setPlusOpen((o) => !o); setModelOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
@@ -2534,7 +3088,7 @@ export default function Chat() {
             >
               <Icon name="plus" size={18} />
               {attachments.length > 0 && <span className="composer-tool-count">{attachments.length}</span>}
-            </button>
+            </HouseButton>
 
             {/* Input Wrap */}
             <div className="hero-composer-input-wrap">
@@ -2546,14 +3100,14 @@ export default function Chat() {
                     <Icon name="grid" size={12} />
                   )}
                   <span className="composer-active-tag-label">{activeTag.label}</span>
-                  <button
+                  <HouseButton
                     type="button"
                     className="composer-active-tag-remove"
                     onClick={() => setActiveTag(null)}
                     aria-label={`Remove ${activeTag.label}`}
                   >
                     <Icon name="x" size={10} />
-                  </button>
+                  </HouseButton>
                 </span>
               )}
               <SmoothTextarea
@@ -2614,8 +3168,9 @@ export default function Chat() {
             <div className="hero-composer-actions">
               {/* Model selector pill */}
               <div className="composer-model-pill-wrap">
-                <button
+                <HouseButton
                   type="button"
+                  data-model-trigger="true"
                   className="composer-model-pill hero-composer-model-pill"
                   onClick={() => { setModelOpen((o) => !o); setPlusOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
                   title="Provider and model"
@@ -2628,7 +3183,7 @@ export default function Chat() {
                   />
                   <span className="composer-model-name">{shownModel}</span>
                   <Icon name="chevron" size={8} className="composer-model-chevron" />
-                </button>
+                </HouseButton>
                 {modelOpen && (
                   <ModelMenu
                     placement="down"
@@ -2644,7 +3199,7 @@ export default function Chat() {
               {/* Action Button */}
               {turnState === 'running' ? (
                 <>
-                  <button
+                  <HouseButton
                     type="button"
                     className="hero-composer-send-btn is-stop"
                     onClick={stop}
@@ -2653,8 +3208,8 @@ export default function Chat() {
                     aria-label="Stop"
                   >
                     <span className="composer-stop-square" />
-                  </button>
-                  <button
+                  </HouseButton>
+                  <HouseButton
                     type="button"
                     className="composer-queue-btn"
                     onClick={handleQueue}
@@ -2663,19 +3218,19 @@ export default function Chat() {
                   >
                     <span>Queue</span>
                     <span className="composer-queue-symbol">↵</span>
-                  </button>
+                  </HouseButton>
                 </>
               ) : (
-                <button
+                <HouseButton
                   type="button"
-                  className={`hero-composer-send-btn${input.trim() || attachments.length > 0 ? ' is-active' : ' is-idle'}`}
+                  className={`hero-composer-send-btn${input.trim() || attachments.length > 0 || quotedReference ? ' is-active' : ' is-idle'}`}
                   onClick={() => send()}
-                  disabled={!input.trim() && attachments.length === 0}
+                  disabled={!input.trim() && attachments.length === 0 && !quotedReference}
                   title="Send — Enter"
                   aria-label="Send"
                 >
                   <Icon name="arrow-up" size={17} weight="bold" />
-                </button>
+                </HouseButton>
               )}
             </div>
           </div>
@@ -2691,14 +3246,14 @@ export default function Chat() {
                     <Icon name="grid" size={12} />
                   )}
                   <span className="composer-active-tag-label">{activeTag.label}</span>
-                  <button
+                  <HouseButton
                     type="button"
                     className="composer-active-tag-remove"
                     onClick={() => setActiveTag(null)}
                     aria-label={`Remove ${activeTag.label}`}
                   >
                     <Icon name="x" size={10} />
-                  </button>
+                  </HouseButton>
                 </span>
               )}
               <SmoothTextarea
@@ -2758,8 +3313,9 @@ export default function Chat() {
             {/* Bottom Tools & Actions Row (Matching Image 1) */}
             <div className="composer-card-bottom-bar">
               <div className="composer-card-tools-left">
-                <button
+                <HouseButton
                   type="button"
+                  data-plus-trigger="true"
                   className={`composer-tool-btn${plusOpen ? ' is-active' : ''}`}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => { setPlusOpen((o) => !o); setModelOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
@@ -2768,9 +3324,9 @@ export default function Chat() {
                 >
                   <Icon name="plus" size={16} />
                   {attachments.length > 0 && <span className="composer-tool-count">{attachments.length}</span>}
-                </button>
+                </HouseButton>
 
-                <button
+                <HouseButton
                   type="button"
                   className="composer-tool-btn"
                   onClick={() => fileRef.current?.click()}
@@ -2778,9 +3334,9 @@ export default function Chat() {
                   aria-label="Attach documents"
                 >
                   <Icon name="paperclip" size={16} />
-                </button>
+                </HouseButton>
 
-                <button
+                <HouseButton
                   type="button"
                   className="composer-tool-btn"
                   onClick={() => {
@@ -2791,9 +3347,9 @@ export default function Chat() {
                   aria-label="Web search"
                 >
                   <Icon name="globe" size={16} />
-                </button>
+                </HouseButton>
 
-                <button
+                <HouseButton
                   type="button"
                   className={`composer-tool-btn${terminalOpen ? ' is-active' : ''}`}
                   onClick={toggleTerminal}
@@ -2801,14 +3357,15 @@ export default function Chat() {
                   aria-label="Toggle terminal"
                 >
                   <Icon name="term" size={16} />
-                </button>
+                </HouseButton>
               </div>
 
               <div className="composer-card-tools-right">
                 {/* Model selector pill (Image 4) with real model/provider logo */}
                 <div className="composer-model-pill-wrap">
-                  <button
+                  <HouseButton
                     type="button"
+                    data-model-trigger="true"
                     className="composer-model-pill"
                     onClick={() => { setModelOpen((o) => !o); setPlusOpen(false); setGuardOpen(false); setEffortOpen(false); setContextOpen(false) }}
                     title="Provider and model"
@@ -2821,7 +3378,7 @@ export default function Chat() {
                     />
                     <span className="composer-model-name">{shownModel}</span>
                     <Icon name="chevron" size={9} className="composer-model-chevron" />
-                  </button>
+                  </HouseButton>
                   {modelOpen && (
                     <ModelMenu
                       placement={isEmpty ? 'down' : 'up'}
@@ -2837,7 +3394,7 @@ export default function Chat() {
                 {/* Send / Stop button */}
                 {turnState === 'running' ? (
                   <>
-                    <button
+                    <HouseButton
                       type="button"
                       className="composer-send-circle is-stop"
                       onClick={stop}
@@ -2846,8 +3403,8 @@ export default function Chat() {
                       aria-label="Stop"
                     >
                       <span className="composer-stop-square" />
-                    </button>
-                    <button
+                    </HouseButton>
+                    <HouseButton
                       type="button"
                       className="composer-queue-btn"
                       onClick={handleQueue}
@@ -2856,19 +3413,19 @@ export default function Chat() {
                     >
                       <span>Queue</span>
                       <span className="composer-queue-symbol">↵</span>
-                    </button>
+                    </HouseButton>
                   </>
                 ) : (
-                  <button
+                  <HouseButton
                     type="button"
                     className="composer-send-circle"
                     onClick={() => send()}
-                    disabled={!input.trim() && attachments.length === 0}
+                    disabled={!input.trim() && attachments.length === 0 && !quotedReference}
                     title="Send — Enter"
                     aria-label="Send"
                   >
                     <Icon name="arrow-up" size={14} />
-                  </button>
+                  </HouseButton>
                 )}
               </div>
             </div>
@@ -2882,7 +3439,7 @@ export default function Chat() {
           {/* Left Cluster */}
           <div className="composer-footer-left">
             {/* Workspace chip */}
-            <button
+            <HouseButton
               type="button"
               className="composer-footer-chip composer-footer-chip--workspace"
               onPointerDown={(e) => e.stopPropagation()} onClick={() => { setPlusOpen(true); setGuardOpen(false); setEffortOpen(false); setModelOpen(false); setContextOpen(false) }}
@@ -2890,11 +3447,11 @@ export default function Chat() {
             >
               <Icon name="folder" size={13} />
               <span>{workspace ? (workspace.charAt(0).toUpperCase() + workspace.slice(1)) : 'Amethyst'}</span>
-            </button>
+            </HouseButton>
 
             {/* Guard mode chip */}
             <div className="composer-footer-chip-wrap">
-              <button
+              <HouseButton
                 type="button"
                 className={`composer-footer-chip composer-footer-chip--guard${guard === 'full-access' || guard === 'full' ? ' is-full-access' : ''}${guardOpen ? ' is-active' : ''}`}
                 onPointerDown={(e) => e.stopPropagation()} onClick={() => { setGuardOpen((o) => !o); setEffortOpen(false); setModelOpen(false); setPlusOpen(false); setContextOpen(false) }}
@@ -2903,7 +3460,7 @@ export default function Chat() {
                 <Icon name={guard === 'full-access' || guard === 'full' ? 'shield-check' : 'shield'} size={13} className="guard-status-icon" />
                 <span>{guard === 'guard' ? 'Guard' : guardLabel}</span>
                 <Icon name="chevron" size={10} className="composer-footer-chevron" />
-              </button>
+              </HouseButton>
               {guardOpen && (
                 <GuardMenu
                   guard={guard}
@@ -2916,7 +3473,7 @@ export default function Chat() {
 
             {/* Reasoning effort chip */}
             <div className="composer-footer-chip-wrap">
-              <button
+              <HouseButton
                 type="button"
                 className={`composer-footer-chip composer-footer-chip--effort${effortOpen ? ' is-active' : ''}`}
                 style={{ opacity: (modelCaps && modelCaps.supports_effort === false) ? 0.5 : 1, cursor: (modelCaps && modelCaps.supports_effort === false) ? 'not-allowed' : 'pointer' }}
@@ -2936,7 +3493,7 @@ export default function Chat() {
                 <Icon name="lightning" size={13} className="effort-lightning-icon" />
                 <span>{(modelCaps && modelCaps.supports_effort === false) ? "None" : effortLabel}</span>
                 {(!modelCaps || modelCaps.supports_effort !== false) && <Icon name="chevron" size={10} className="composer-footer-chevron" />}
-              </button>
+              </HouseButton>
               {effortOpen && (!modelCaps || modelCaps.supports_effort !== false) && (
                 <EffortMenu
                   effort={effort}
@@ -2957,7 +3514,7 @@ export default function Chat() {
           <div className="composer-footer-right">
             {/* Context ring meter */}
             <div className="composer-footer-chip-wrap">
-              <button
+              <HouseButton
                 type="button"
                 className={`composer-footer-context${contextOpen ? ' is-active' : ''}`}
                 title={`Context memory usage: ${contextStats.displayPct} (${contextStats.usedTokens.toLocaleString()} / ${contextStats.maxTokens.toLocaleString()} tokens)`}
@@ -2982,7 +3539,7 @@ export default function Chat() {
                   />
                 </svg>
                 <span>Context {contextStats.displayPct}</span>
-              </button>
+              </HouseButton>
               {contextOpen && (
                 <ContextPopover
                   pct={contextStats.pct}
@@ -3003,7 +3560,7 @@ export default function Chat() {
 
   return (
     <div className="view view--flush">
-      <input
+      <HouseInput
         ref={fileRef}
         type="file"
         multiple
@@ -3012,81 +3569,6 @@ export default function Chat() {
       />
 
       <div className="chat-main">
-        {!isEmpty && elsewhere.length > 0 && (
-          <div className="chat-banner msg-note msg-note--guard">
-            <Icon name="key" size={14} />
-            <span>
-              {elsewhere.length === 1
-                ? 'A tool call in another conversation is waiting for an answer.'
-                : `${elsewhere.length} tool calls in other conversations are waiting for an answer.`}
-              {' '}That turn stays suspended until it is answered.
-            </span>
-            <button
-              type="button"
-              className="btn btn--small"
-              style={{ marginLeft: 'auto' }}
-              onClick={() => selectConversation(elsewhere[0].conversation_id)}
-            >
-              Open it
-            </button>
-          </div>
-        )}
-
-        {!isEmpty && connectorErrors.length > 0 && !dismissedBanners.has(errorSig) && (
-          <div className="chat-banner msg-note msg-note--error">
-            <Icon name="plug" size={14} />
-            <span>
-              {connectorErrors.map(([name, err]) => `${name}: ${String(err).slice(0, 90)}`).join(' · ')}
-              {' '}— its tools are not reaching the agent.
-            </span>
-            <button
-              type="button"
-              className="btn btn--small"
-              style={{ marginLeft: 'auto' }}
-              onClick={() => { setCapabilitiesTab('connectors'); setView('capabilities') }}
-            >
-              Open connectors
-            </button>
-            <button
-              type="button"
-              className="chat-banner-dismiss"
-              title="Dismiss until this changes"
-              aria-label="Dismiss"
-              onClick={() => dismissBanner(errorSig)}
-            >
-              <Icon name="x" size={13} />
-            </button>
-          </div>
-        )}
-
-        {!isEmpty && awaitingSignIn.length > 0 && !dismissedBanners.has(signInSig) && (
-          <div className="chat-banner msg-note msg-note--guard">
-            <Icon name="key" size={14} />
-            <span>
-              {awaitingSignIn.length === 1
-                ? `${awaitingSignIn[0]} is switched on but not signed in.`
-                : `${awaitingSignIn.join(', ')} are switched on but not signed in.`}
-              {' '}Their tools stay out of reach until they are.
-            </span>
-            <button
-              type="button"
-              className="btn btn--small"
-              style={{ marginLeft: 'auto' }}
-              onClick={() => { setCapabilitiesTab('connectors'); setView('capabilities') }}
-            >
-              Sign in
-            </button>
-            <button
-              type="button"
-              className="chat-banner-dismiss"
-              title="Dismiss until this changes"
-              aria-label="Dismiss"
-              onClick={() => dismissBanner(signInSig)}
-            >
-              <Icon name="x" size={13} />
-            </button>
-          </div>
-        )}
 
         {isEmpty ? (
           <motion.div
@@ -3144,7 +3626,7 @@ export default function Chat() {
                 }}
               >
                 {suggestedActions.map((item) => (
-                  <button
+                  <HouseButton
                     key={item.id}
                     type="button"
                     className="hero-suggestion-row"
@@ -3154,7 +3636,7 @@ export default function Chat() {
                       <Icon name={item.icon} size={18} />
                     </span>
                     <span className="hero-suggestion-label">{item.label}</span>
-                  </button>
+                  </HouseButton>
                 ))}
               </motion.div>
             </div>
@@ -3163,7 +3645,7 @@ export default function Chat() {
           <>
             {pins.length > 0 && (
               <div className={`pin-strip${pinsOpen ? ' open' : ''}`}>
-                <button
+                <HouseButton
                   type="button"
                   className="pin-strip-head"
                   onClick={() => setPinsOpen((o) => !o)}
@@ -3172,11 +3654,11 @@ export default function Chat() {
                   <Icon name="pin" size={12} weight="fill" />
                   <span>{pins.length} pinned</span>
                   <Icon name="chevron" size={11} className="pin-strip-caret" />
-                </button>
+                </HouseButton>
                 {pinsOpen && (
                   <div className="pin-strip-list">
                     {pins.map((item) => (
-                      <button
+                      <HouseButton
                         key={item.id}
                         type="button"
                         className="pin-chip"
@@ -3195,7 +3677,7 @@ export default function Chat() {
                         >
                           <Icon name="x" size={11} />
                         </span>
-                      </button>
+                      </HouseButton>
                     ))}
                   </div>
                 )}
@@ -3210,13 +3692,13 @@ export default function Chat() {
                   <div className="chat-note chat-note--bad" role="status">
                     <Icon name="alert" size={14} />
                     <span>This conversation&rsquo;s messages could not be loaded. {loadError}</span>
-                    <button
+                    <HouseButton
                       type="button"
                       className="btn btn--small"
                       onClick={() => loadMessages(activeId)}
                     >
                       Try again
-                    </button>
+                    </HouseButton>
                   </div>
                 )}
                 {openedEmpty && (
@@ -3228,40 +3710,53 @@ export default function Chat() {
                     </span>
                   </div>
                 )}
-                {transcript.map((item) => (
-                  <div key={item.id} data-item={item.id} className="stream-item">
-                    <Msg
-                      item={item}
-                      onOpenArtifact={openArtifacts}
-                      onPin={onPin}
-                      busy={turnState !== 'idle'}
-                      onApprovePlan={approvePlan}
-                      onAnswerQuestion={answerQuestion}
-                      onDiscardPlan={discardPlan}
-                      onEditPlanStep={editPlanStep}
-                      onResume={resumeAnswer}
-                      setInput={setInput}
-                      textareaRef={textareaRef}
-                      conversationId={activeId}
-                      isEditing={editingMessageId === item.rowId || (item.id && editingMessageId === item.id)}
-                      onStartEdit={() => setEditingMessageId(item.rowId || item.id)}
-                      onCancelEdit={() => setEditingMessageId(null)}
-                      onSaveEdit={handleSaveMessageEdit}
-                      onOpenFullScreen={() => setFullScreenMessage(item)}
-                      onRegenerate={() => handleRegenerateAnswer(item)}
-                      onExportDocx={handleExportDocx}
-                      onBranchInNewChat={handleBranchInNewChat}
-                      onViewSources={handleViewSources}
-                    />
-                  </div>
-                ))}
-                {turnState === 'running' && (liveTool || liveBuffer) && (
+                <MessageGroup spacing="default" className="chat-message-group">
+                  {transcript.map((item, idx) => (
+                    <div key={item.id} data-item={item.id} className="stream-item">
+                      <Msg
+                        item={item}
+                        minimalToolbar={item.kind === 'assistant' && !lastAssistantIndices.has(idx)}
+                        onOpenArtifact={openArtifacts}
+                        onPin={onPin}
+                        busy={turnState !== 'idle'}
+                        onApprovePlan={approvePlan}
+                        onAnswerQuestion={answerQuestion}
+                        onDismissQuestion={dismissQuestion}
+                        onSettleConnection={settleConnection}
+                        onDiscardPlan={discardPlan}
+                        onEditPlanStep={editPlanStep}
+                        onResume={resumeAnswer}
+                        setInput={setInput}
+                        textareaRef={textareaRef}
+                        conversationId={activeId}
+                        isEditing={editingMessageId === item.rowId || (item.id && editingMessageId === item.id)}
+                        onStartEdit={() => setEditingMessageId(item.rowId || item.id)}
+                        onCancelEdit={() => setEditingMessageId(null)}
+                        onSaveEdit={handleSaveMessageEdit}
+                        onOpenFullScreen={() => setFullScreenMessage(item)}
+                        onRegenerate={(targetItem, fallback) => handleRegenerateAnswer(targetItem || item, fallback)}
+                        onExportDocx={handleExportDocx}
+                        onBranchInNewChat={handleBranchInNewChat}
+                        onViewSources={handleViewSources}
+                        onRefer={handleQuoteRefer}
+                        onAskQuote={handleAskQuote}
+                      />
+                    </div>
+                  ))}
+                </MessageGroup>
+                {turnState === 'running' && (liveTool || liveBuffer || liveReasoning || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0)) && (
                   <div className="msg msg-assistant is-live">
-                    {liveTool && (
+                    {(liveTool || liveReasoning || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0) || liveRef.current.completedReasoning) && (
                       <TurnTrace
-                        events={[]}
+                        events={liveRef.current.turnEvents || []}
                         live={liveTool}
-                        running
+                        liveBuffer={liveBuffer}
+                        reasoning={liveReasoning || liveRef.current.completedReasoning}
+                        running={Boolean(liveTool || liveReasoning || !liveBuffer)}
+                        status={liveStatus}
+                        lastEventAt={liveRef.current.lastEventAt || Date.now()}
+                        ms={liveRef.current.reasoningStart ? Date.now() - liveRef.current.reasoningStart : (liveRef.current.completedReasoningMs || 0)}
+                        onOpenArtifact={openArtifacts}
                       />
                     )}
                     {liveBuffer && (
@@ -3270,6 +3765,17 @@ export default function Chat() {
                         <span className="tele-cursor" />
                       </div>
                     )}
+                  </div>
+                )}
+                {pending.length > 0 && (
+                  <div className="w-full my-3 flex flex-col gap-2 justify-start">
+                    {pending.map((p) => (
+                      <ToolApprovalCard
+                        key={p.id}
+                        item={p}
+                        onDecide={onDecide}
+                      />
+                    ))}
                   </div>
                 )}
               </div>
@@ -3289,13 +3795,13 @@ export default function Chat() {
             />
 
             {!atBottom && (
-              <button
+              <HouseButton
                 type="button"
                 className="jump-latest"
                 onClick={() => { setAtBottom(true); const el = scrollRef.current; el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) }}
               >
                 <Icon name="down" size={13} /> latest
-              </button>
+              </HouseButton>
             )}
             {composer}
           </>
@@ -3325,7 +3831,7 @@ export default function Chat() {
         )
       )}
 
-      <ConfirmModal pending={pending} onDecide={onDecide} />
+      {/* Inline ToolApprovalCard renders inside the stream per Craftwork / beUI spec */}
       {fullScreenMessage && (
         <div className="modal-overlay response-editor-modal-overlay" onClick={() => setFullScreenMessage(null)}>
           <div className="response-editor-modal-window" onClick={(e) => e.stopPropagation()}>

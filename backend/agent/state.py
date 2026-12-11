@@ -45,6 +45,7 @@ PHASES = (
     "acting",             # dispatching the tools the model asked for
     "awaiting_approval",  # suspended on the permission gate
     "awaiting_input",     # suspended on a clarifying question
+    "awaiting_connection",  # suspended on an app the call needs but is not connected
     "completed",          # the turn answered
     "stopped",            # a guard ended it: time, iterations, or tool calls
     "cancelled",          # the user pressed Stop
@@ -72,6 +73,7 @@ TRANSITIONS: dict[str, frozenset[str]] = {
             "reasoning",
             "awaiting_approval",
             "awaiting_input",
+            "awaiting_connection",
             "completed",
             "stopped",
             "cancelled",
@@ -81,6 +83,7 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     "awaiting_approval": frozenset({"acting", "stopped", "cancelled", "failed", "interrupted"}),
     "awaiting_input": frozenset({"acting", "stopped", "cancelled", "failed", "interrupted"}),
+    "awaiting_connection": frozenset({"acting", "stopped", "cancelled", "failed", "interrupted"}),
     "completed": frozenset(),
     "stopped": frozenset(),
     "cancelled": frozenset(),
@@ -143,7 +146,15 @@ class AgentState:
     carried: str = ""
     # An instruction about how to continue, not part of what was said.
     nudge: str | None = None
+    #: Visual presentation steer from TypeSafe Jev (chart, calculator, diagram, simulation, etc.)
+    presentation_steer: str | None = None
+    #: Generative sandboxed UI envelope produced during this turn
+    sandboxed_ui_envelope: str | None = None
     call_fingerprints: dict[str, int] = field(default_factory=dict)
+    #: In-turn tool call deduplication cache keyed by normalized (tool_name, sorted_json_args)
+    execution_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Idempotency cache for mutating operations keyed by idempotency_key (turn_id:call_id:args_hash)
+    idempotency_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
     warned_about_tools: bool = False
     warned_about_cap: bool = False
     #: Logged once per turn when tool selection narrowed what the model was shown.
@@ -202,6 +213,19 @@ class AgentState:
     continuations: int = 0
     resumes: int = 0
     budget_spent: int = 0
+    #: What this turn cost, summed from the provider's own reported counts and
+    #: written to `agent_runs` when the turn ends. Kept on the state rather than
+    #: only in the JSONL trace because the trace can be switched off and the
+    #: usage row must not disappear with it.
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    duration_ms: float = 0.0
+    #: Names of the tools this turn actually dispatched, in order. The learning
+    #: review reads them to tell "did something" from "answered a question"; a
+    #: count alone cannot say whether the work was a procedure.
+    tools_used: list[str] = field(default_factory=list)
     #: Incremented on every write. A turn that is making progress has a rising
     #: checkpoint; one that is wedged does not, which is the only way to tell
     #: those apart from outside the process.
@@ -264,7 +288,10 @@ class AgentState:
     # ---- serialization
 
     def to_json(self) -> dict[str, Any]:
-        return {"version": STATE_VERSION, **asdict(self)}
+        data = asdict(self)
+        data.pop("execution_cache", None)
+        data.pop("idempotency_cache", None)
+        return {"version": STATE_VERSION, **data}
 
     @classmethod
     def from_json(cls, payload: dict[str, Any]) -> AgentState:

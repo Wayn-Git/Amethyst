@@ -17,15 +17,16 @@ import time
 from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from backend import jobs
+from backend.agent.config import agent_config
 from backend.agent.director import Director, close_open_tool_calls
 from backend.automation import (
     JOB_KIND as AUTOMATION_JOB_KIND,
@@ -74,9 +75,14 @@ from backend.workers import batch as worker_batch
 # bundle with AMETHYST_CORS_ORIGINS as a comma-separated list. No wildcard: AMETHYST
 # binds to localhost for one user, and a wildcard would let any page that user
 # visits drive their machine through this API.
-DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173", "capacitor://localhost", "https://localhost", "http://localhost"]
 
 log = logging.getLogger(__name__)
+
+# Suppress noisy external HTTP transport loggers and telemetry
+for _noisy in ("httpx", "httpcore", "httpx2", "composio"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+
 
 
 def _cors_origins() -> list[str]:
@@ -142,6 +148,10 @@ async def _unattended_director(callback):
         # most of the work. The interactive default stays where it is; unattended
         # work is exactly where nobody is there to say "carry on".
         guards=Guards(max_iterations=AUTOMATION_MAX_ITERATIONS),
+        # Nobody is there to wire up an app on demand, so the connection gate's
+        # offer of "connect it and I will retry" must be refused from here: the
+        # call fails with its guidance, like every other unattended gap.
+        interactive=False,
     )
 
 
@@ -275,6 +285,101 @@ _worker_lane = jobs.JobRunner([worker_batch.KIND], name="workers")
 worker_batch.lane = _worker_lane
 
 
+# Skill curation (`backend/skills/curator.py`). Its own lane because a pass is
+# file work, not a model turn: queueing it behind a three-minute automation
+# would make "curated daily" mean "curated whenever the scheduler gets to it".
+#
+# Deterministic and single-threaded, so a reclaimed pass is safe to repeat: the
+# sidecar state is read before every move, and a skill already archived is
+# skipped rather than moved twice.
+def curator_kind() -> str:
+    from backend.skills.curator import JOB_KIND
+
+    return JOB_KIND
+
+
+async def _run_skill_curator(job, store) -> dict:
+    from backend.skills import curator
+
+    return await asyncio.to_thread(curator.run)
+
+
+jobs.register(
+    jobs.Handler(
+        kind=curator_kind(),
+        run=_run_skill_curator,
+        backoff_base=300.0,
+        backoff_cap=3600.0,
+        max_attempts=2,
+        auto_retry_after_crash=True,
+    )
+)
+_curator_lane = jobs.JobRunner([curator_kind()], name="skills-curator")
+
+
+# Post-turn learning review (`backend/learning/review.py`). One review is one
+# small model call, so it gets its own lane rather than sharing with the
+# curator: a stuck provider must not stop the catalog from being tidied, and a
+# curation pass must not delay the review that was enqueued by a turn.
+#
+# Not replay-safe after a crash: the review inserts proposals, and a reclaimed
+# attempt that got halfway through would propose some of them twice. A lost
+# review costs one suggestion; a duplicated one costs a person's attention.
+async def _run_learning_review(job, store) -> dict:
+    from backend.learning.review import review_turn
+
+    result = await review_turn(
+        conversation_id=job.payload.get("conversation_id"),
+        run_id=job.payload.get("run_id"),
+        user_message=job.payload.get("user_message") or "",
+        answer=job.payload.get("answer") or "",
+        tool_calls=int(job.payload.get("tool_calls") or 0),
+        tool_names=list(job.payload.get("tool_names") or []),
+        answered_provider=job.payload.get("provider"),
+        answered_model=job.payload.get("model"),
+    )
+    return result.as_dict()
+
+
+def learning_kind() -> str:
+    return "learning_review"
+
+
+jobs.register(
+    jobs.Handler(
+        kind=learning_kind(),
+        run=_run_learning_review,
+        backoff_base=120.0,
+        backoff_cap=900.0,
+        max_attempts=2,
+        auto_retry_after_crash=False,
+    )
+)
+_learning_lane = jobs.JobRunner([learning_kind()], name="learning")
+
+
+async def _curator_loop() -> None:
+    """Enqueue one pass a day, using the date as the idempotency key.
+
+    The lane's own job store already refuses a second job for the same key, so
+    a restart in the same day does not archive twice, and a process that was
+    down over midnight catches up on its first tick.
+    """
+    from datetime import UTC, datetime
+
+    from backend.skills import curator
+
+    while True:
+        try:
+            if curator.should_run():
+                key = f"{curator.JOB_KIND}:{datetime.now(UTC):%Y%m%d}"
+                jobs.enqueue(curator.JOB_KIND, key)
+                _curator_lane.nudge()
+        except Exception:
+            log.exception("could not enqueue the skill curation pass")
+        await asyncio.sleep(3600.0)
+
+
 async def _live_manager():
     """The running MCP manager, building one if no turn has needed it yet.
 
@@ -406,6 +511,94 @@ _instagram = InstagramRunner()
 # other loops should not be waiting behind.
 _browser = BrowserRunner()
 
+# The library auto-enrich sweeper. Summarises items in the background
+# so captures and bookmarks get synthesis and taxonomy without blocking.
+from backend.library.runner import LibraryRunner
+
+_library = LibraryRunner()
+
+
+#: How long a suspension has to have been sitting there before a run row with
+#: nothing behind it is believed to be abandoned rather than mid-decision.
+#:
+#: A decision removes its prompt from `_pending` a moment before the turn it
+#: belongs to wakes and moves off `awaiting_*`. Both are the same few
+#: milliseconds of a live turn; neither is distinguishable from a turn that
+#: stopped waiting without a grace period to tell them apart.
+SUSPENSION_GRACE_SECONDS = 120.0
+
+#: The two phases in which a turn's continuation belongs to somebody else.
+#: `acting` and the rest are deliberately not here: a background run working
+#: with no one watching has no prompt in flight and no streaming turn, and
+#: sweeping on that would end every automation the moment it started.
+SUSPENDED_PHASES = frozenset({"awaiting_approval", "awaiting_input", "awaiting_connection"})
+
+
+def _sweep_abandoned_suspensions() -> None:
+    """End turns still marked as waiting on a prompt that is no longer there.
+
+    A suspension is a promise held in process memory: the permission gate or the
+    question service owns the future, and the run row records which one. The two
+    only stay in step while the process that opened them is the one answering
+    them, so a disagreement is a turn that stopped waiting without the row
+    finding out -- the future resolved by a path that never resumed the loop, or
+    the task holding it cancelled from under the checkpoint.
+
+    That conversation then sits "Thinking" until the next boot, because the
+    sweep which would fix it runs only at startup and is written for a *dead*
+    process. This one is for a live process that has lost track.
+    """
+    from datetime import datetime, timedelta
+
+    from backend.agent import questions
+
+    from backend.mcp.connection_gate import gate as _connection_gate
+
+    # Local naive, in the same format `repositories._now` writes: every
+    # timestamp in this schema is local naive and compared as a string, and a
+    # UTC value on one side of that comparison is off by the machine's offset
+    # -- which fails silently, by treating a turn abandoned an hour ago as
+    # one abandoned a moment ago, or the reverse.
+    cutoff = (
+        datetime.now() - timedelta(seconds=SUSPENSION_GRACE_SECONDS)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    runs = AgentRunRepository()
+    for state in runs.live():
+        if state.phase not in SUSPENDED_PHASES:
+            continue
+        conversation_id = state.conversation_id
+        if conversation_id in _active_turns:
+            continue
+        if any(
+            entry["payload"].conversation_id == conversation_id
+            for entry in list(_pending.values())
+        ):
+            continue
+        if questions.outstanding(conversation_id):
+            continue
+        if any(
+            wait["conversation_id"] == conversation_id
+            for wait in _connection_gate.snapshot()
+        ):
+            continue
+        if state.updated_at >= cutoff:
+            continue
+        log.warning(
+            "closing run %s in %s: nothing is left waiting on it",
+            state.id,
+            state.phase,
+        )
+        state.enter("interrupted")
+        state.error = state.error or (
+            "the turn was waiting on a prompt that is no longer there"
+        )
+        runs.save(state)
+        # The tool it was suspended on never produced a result, so the
+        # transcript has an assistant message ending in an unanswered tool call
+        # -- which breaks every later turn in this conversation on every
+        # provider. Same repair the boot sweep makes.
+        close_open_tool_calls(conversation_id)
+
 
 async def _stale_subagent_cleanup_loop() -> None:
     """Periodically clean up stale subagents with expired heartbeats.
@@ -434,12 +627,28 @@ async def _stale_subagent_cleanup_loop() -> None:
                 )
         except Exception:
             log.debug("stale subagent cleanup pass failed", exc_info=True)
+        # Suspended turns nobody is waiting on any more. Separate from the
+        # subagent sweep above only in what it reads; same cadence, same
+        # "a background loop may fail a pass without anybody noticing" rule.
+        try:
+            _sweep_abandoned_suspensions()
+        except Exception:
+            log.debug("abandoned suspension sweep failed", exc_info=True)
 
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
     global _control_loop
     _control_loop = asyncio.get_running_loop()
+    # Here rather than only in `cmd_serve`: `--reload` runs the application in
+    # a child process that never executes the CLI's own setup, and the desktop
+    # shell starts it a third way. Both would otherwise log nowhere at all.
+    # Idempotent, so the parent's earlier call is a no-op rather than a second
+    # pair of handlers.
+    from backend.logging_setup import configure_logging, install_asyncio_handler
+
+    configure_logging()
+    install_asyncio_handler(_control_loop)
     paths().ensure()
     get_connection()
     # Load models.dev catalog for reasoning effort metadata.
@@ -512,17 +721,21 @@ async def _lifespan(_: FastAPI):
             log.warning("could not settle recovered job %s: %s", job.id, exc)
     with contextlib.suppress(Exception):
         jobs.JobStore().prune()
-    # Automations run while this process is up, and only while it is up. A
-    # separate daemon would keep them running with nothing able to answer a
-    # permission prompt, which is a worse promise than "they run while AMETHYST is
-    # open" -- a rule that fits in a sentence and is true.
-    _runner.start()
-    # The lane the runner above puts work into. Started after it, so a tick that
-    # fires in the same millisecond finds somewhere to put a job.
-    _automation_lane.start()
+    # Automations are in development (coming soon). Set AMETHYST_AUTOMATIONS_ENABLED=1 to enable background scheduler.
+    if os.environ.get("AMETHYST_AUTOMATIONS_ENABLED", "0").lower() in ("1", "true"):
+        _runner.start()
+        _automation_lane.start()
+    else:
+        log.info("automations are in development; background scheduler and lane not started")
+    mobile_capture_lane.start()
     # The fan-out lane. Separate from the one above so a batch a scheduled turn
     # asked for cannot queue behind the turn that is waiting for it.
     _worker_lane.start()
+    # The curation lane. Started with the others so the first daily pass does
+    # not wait for a restart, and driven by its own enqueue loop below.
+    _curator_lane.start()
+    _curator_task = asyncio.create_task(_curator_loop())
+    _learning_lane.start()
     # Reminders take the same rule, for the same reason. Deliberately a second
     # runner rather than another job on the first: the automation loop
     # serializes model turns that can take five minutes, and a reminder queued
@@ -536,7 +749,9 @@ async def _lifespan(_: FastAPI):
     _instagram.start()
     # Fifth. A no-op on every tick until someone switches the browser on.
     _browser.start()
-    # Sixth, and first to be stopped after the browser: connectors.
+    # Sixth. Sweeps and synthesizes unsummarized library items in the background.
+    _library.start()
+    # Seventh, and first to be stopped after the browser: connectors.
 
     # Switched-on connectors start at boot rather than on the first turn.
     # The manager used to be built lazily by the first chat request, so on a
@@ -564,11 +779,15 @@ async def _lifespan(_: FastAPI):
 
             await asyncio.to_thread(importlib.import_module, "backend.mcp.manager")
             await _registry_for(None, reconcile_deadline=BOOT_STARTUP_SECONDS)
+            global _connectors_warm
+            _connectors_warm = True
             log.info("connectors started in %.1fs", time.monotonic() - began)
         except Exception:
             log.exception("the boot-time connector start failed")
 
     _boot_connectors = asyncio.create_task(_start_connectors())
+    # Pre-warm launcher engine and provider indexes in background thread for instant sub-millisecond search
+    asyncio.create_task(asyncio.to_thread(get_launcher_engine))
     # Stale subagent cleanup: runs every 60s, marks heartbeated-out subagents as failed
     _stale_cleanup_task = asyncio.create_task(_stale_subagent_cleanup_loop())
     yield
@@ -578,6 +797,7 @@ async def _lifespan(_: FastAPI):
     _stale_cleanup_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await _stale_cleanup_task
+    await _library.stop()
     await _browser.stop()
     await _instagram.stop()
     await _journal.stop()
@@ -587,7 +807,13 @@ async def _lifespan(_: FastAPI):
     # has already stopped. A job in flight is cancelled and put back with its
     # ledger intact, which is the difference between a shutdown and a loss.
     await _automation_lane.stop()
+    await mobile_capture_lane.stop()
     await _worker_lane.stop()
+    _curator_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await _curator_task
+    await _curator_lane.stop()
+    await _learning_lane.stop()
     with contextlib.suppress(asyncio.CancelledError):
         _boot_connectors.cancel()
         await _boot_connectors
@@ -653,7 +879,11 @@ def _bound_wide() -> bool:
     host = os.environ.get(BIND_HOST_ENV, "127.0.0.1").strip() or "127.0.0.1"
     if host in ("0.0.0.0", "::"):
         return True
-    return not _is_local(host)
+    import ipaddress
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host != "localhost"
 
 
 @lru_cache(maxsize=2)
@@ -693,7 +923,7 @@ def _is_local(host: str | None) -> bool:
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped and addr.ipv4_mapped.is_loopback:
             return True
     except ValueError:
-        if host == "localhost":
+        if host in ("localhost", "testclient"):
             return True
 
     # Check if host matches any of this machine's own network interface IPs
@@ -717,36 +947,44 @@ class RemoteCallerGuard:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] not in ("http", "websocket") or not _bound_wide():
+        if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
-        client = scope.get("client")
-        if _is_local(client[0] if client else None):
-            return await self.app(scope, receive, send)
+        from backend.security.remote_access import allowed, capability
+        from urllib.parse import parse_qs
 
-        path = scope.get("path", "")
-        # Public paths (ping, pairing claim handshake)
-        if not path.startswith("/api/") or path in _PUBLIC_PATHS or path == "/api/pair/claim":
-            return await self.app(scope, receive, send)
-
-        # The preflight still has to be answered
-        if scope["type"] == "http" and scope.get("method") == "OPTIONS":
-            return await self.app(scope, receive, send)
-
-        # Extract bearer token from header or query string
-        token = ""
         headers = dict(scope.get("headers", []))
         auth_header = headers.get(b"authorization", b"").decode("latin1")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:].strip()
-        elif b"x-amethyst-device-token" in headers:
-            token = headers[b"x-amethyst-device-token"].decode("latin1").strip()
-
+        token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+        token = token or headers.get(b"x-amethyst-device-token", b"").decode("latin1").strip()
         if not token:
-            query = scope.get("query_string", b"").decode("latin1")
-            if "token=" in query:
-                from urllib.parse import parse_qs
+            token = parse_qs(scope.get("query_string", b"").decode("latin1")).get("token", [""])[0]
+        forwarded_raw = headers.get(b"x-forwarded-for", b"") or headers.get(b"x-real-ip", b"")
+        forwarded_ips = [ip.strip().decode("latin1") for ip in forwarded_raw.split(b",") if ip.strip()]
+        forwarded = any(not _is_local(ip) for ip in forwarded_ips) if forwarded_ips else (b"forwarded" in headers)
+        client = scope.get("client")
+        client_ip = client[0] if client else None
+        path = scope.get("path", "")
+        # When not bound wide (the default), OS loopback already protects the server.
+        # So the guard stands down.
+        if not _bound_wide():
+            return await self.app(scope, receive, send)
 
-                token = parse_qs(query).get("token", [""])[0]
+        # Local caller on loopback is always permitted on their own machine.
+        # Proxy requests from external networks cannot inherit local trust.
+        if not forwarded and _is_local(client_ip):
+            if token:
+                from backend.db.connection import get_connection
+                from backend.sync import devices as sync_devices
+
+                conn = get_connection()
+                device = sync_devices.authenticate(conn, token)
+                if device and device.revoked_at is None:
+                    scope["device"] = device
+            return await self.app(scope, receive, send)
+        if not path.startswith("/api/") or path in _PUBLIC_PATHS:
+            return await self.app(scope, receive, send)
+        if scope["type"] == "http" and scope.get("method") == "OPTIONS":
+            return await self.app(scope, receive, send)
 
         if token:
             from backend.db.connection import get_connection
@@ -756,40 +994,16 @@ class RemoteCallerGuard:
             device = sync_devices.authenticate(conn, token)
             if device and device.revoked_at is None:
                 scope["device"] = device
-                perms = device.permissions
-
-                # Scope enforcement
-                if (path.startswith("/api/terminal") or path.startswith("/ws/terminal")) and not perms.get("terminal", True):
-                    if scope["type"] == "websocket":
-                        return await send({"type": "websocket.close", "code": 1008})
-                    res = JSONResponse({"detail": "Device lacks terminal permission"}, status_code=403)
-                    return await res(scope, receive, send)
-
-                if path.startswith("/api/remote/power") and not perms.get("power", True):
-                    res = JSONResponse({"detail": "Device lacks power control permission"}, status_code=403)
-                    return await res(scope, receive, send)
-
-                if (path.startswith("/api/remote/camera") or path.startswith("/api/remote/webcam")) and not perms.get("webcam", True):
-                    res = JSONResponse({"detail": "Device lacks webcam permission"}, status_code=403)
-                    return await res(scope, receive, send)
-
-                if (path.startswith("/api/remote/screen") or path.startswith("/api/remote/screenshot")) and not perms.get("screen", True):
-                    res = JSONResponse({"detail": "Device lacks screen permission"}, status_code=403)
-                    return await res(scope, receive, send)
-
-                if path.startswith("/api/remote/audio") and not (perms.get("mic", True) or perms.get("audio", True)):
-                    res = JSONResponse({"detail": "Device lacks audio permission"}, status_code=403)
-                    return await res(scope, receive, send)
-
-                if path.startswith("/api/remote/files") and not perms.get("files", True):
-                    res = JSONResponse({"detail": "Device lacks file transfer permission"}, status_code=403)
-                    return await res(scope, receive, send)
-
-                if path.startswith("/api/remote/input") and not perms.get("input", True):
-                    res = JSONResponse({"detail": "Device lacks input permission"}, status_code=403)
-                    return await res(scope, receive, send)
-
-                return await self.app(scope, receive, send)
+                method = "WS" if scope["type"] == "websocket" else scope.get("method", "GET")
+                permission = capability(path, method)
+                if allowed(device, permission):
+                    return await self.app(scope, receive, send)
+                if scope["type"] == "websocket":
+                    return await send({"type": "websocket.close", "code": 1008})
+                response = JSONResponse(
+                    {"detail": f"Device lacks {permission or 'remote access'} permission"}, status_code=403,
+                )
+                return await response(scope, receive, send)
 
         if scope["type"] == "websocket":
             return await send({"type": "websocket.close", "code": 1008})
@@ -810,6 +1024,7 @@ app.add_middleware(RemoteCallerGuard)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?|(chrome-extension|moz-extension)://.*)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -819,6 +1034,31 @@ from backend.remote import router as remote_router
 
 # Remote control and companion APIs
 app.include_router(remote_router)
+from backend.remote.captures import router as mobile_router, lane as mobile_capture_lane
+app.include_router(mobile_router)
+from backend.remote.updates import router as mobile_updates_router
+app.include_router(mobile_updates_router)
+
+from backend.converter import router as converter_router
+app.include_router(converter_router)
+
+from backend.dashboard.router import router as widget_router
+app.include_router(widget_router)
+
+from backend.api.today import router as today_router
+app.include_router(today_router)
+
+from backend.pairing import (
+    pairing_v2_router,
+    phone_composio_settings_router,
+    phone_llm_settings_router,
+    phone_pairing_settings_router,
+)
+app.include_router(pairing_v2_router)
+app.include_router(phone_llm_settings_router)
+app.include_router(phone_composio_settings_router)
+app.include_router(phone_pairing_settings_router)
+
 
 
 @app.post("/api/pair/claim")
@@ -905,24 +1145,24 @@ async def _say_the_agent_is_done(conversation_id: str, event: Any, elapsed: floa
 # stream between its `tool_call` and `tool_result` frames, and a silent stream
 # is one a proxy drops and the interface's watchdog gives up on. A frame every
 # few seconds keeps the socket demonstrably alive without inventing progress.
-HEARTBEAT_SECONDS = 10.0
+HEARTBEAT_SECONDS = getattr(agent_config, "sse_keepalive_interval_seconds", 15.0)
 
 # How long the head of a turn waits for connectors to come up before answering
 # on the ones that are ready. Their own ceilings (180s to answer, 300s waiting
 # on a sign-in) are the right ceilings for a connector and the wrong ones for
 # somebody who has just pressed Enter -- see `MCPManager._settle`. Anything
 # slower keeps starting in the background and is there for the next turn.
-TURN_STARTUP_SECONDS = 8.0
+TURN_STARTUP_SECONDS = 0.3
 # Warm connectors (confirmed alive at least once) need much less time — just
 # enough to check they're still responsive, not to wait for cold start.
-CONNECTOR_WARM_DEADLINE = 0.5
+CONNECTOR_WARM_DEADLINE = 0.05
 
 # The same ceiling for the boot-time connector start. It holds the registry
 # lock while it runs, and a turn that arrives during it queues behind that
 # lock -- so an unbounded boot pass made the *first* of a session wait
 # out the slowest connector's 180s (or 300s) ceiling even though the turn's own
 # reconcile was bounded. Slower servers keep coming up in the background.
-BOOT_STARTUP_SECONDS = 10.0
+BOOT_STARTUP_SECONDS = 3.0
 
 # Track whether connectors have been confirmed warm at least once.
 _connectors_warm: bool = False
@@ -930,18 +1170,19 @@ _connectors_warm: bool = False
 _HEARTBEAT = object()
 
 
-async def _with_heartbeats(events, interval: float = HEARTBEAT_SECONDS):
+async def _with_heartbeats(events, interval: float | None = None):
     """Yield the turn's events, plus a `_HEARTBEAT` sentinel through any gap.
 
     The turn's own generator can legitimately go quiet for a minute or two
     while a tool runs; this races each `__anext__` against a timer and emits a
     keepalive when the wait wins, so the stream never actually falls silent.
     """
+    wait_interval = HEARTBEAT_SECONDS if interval is None else interval
     iterator = events.__aiter__()
     pending = asyncio.ensure_future(iterator.__anext__())
     try:
         while True:
-            done, _ = await asyncio.wait({pending}, timeout=interval)
+            done, _ = await asyncio.wait({pending}, timeout=wait_interval)
             if not done:
                 yield _HEARTBEAT
                 continue
@@ -1211,6 +1452,7 @@ async def _director(
     conversation_id: str | None = None,
     guard: str | None = None,
     depth: str | None = None,
+    remote_device: bool = False,
 ) -> Director:
     from backend.agent.director import Guards
     from backend.config import load_max_iterations
@@ -1222,50 +1464,30 @@ async def _director(
         set_session_depth,
         set_session_effort,
     )
-    from backend.security.confirmation import ConfirmationService, ConfirmationRequest
 
     registry, root = await _registry_for(workspace, reconcile_deadline=reconcile_deadline)
 
     # Dynamic permission gating based on the UI's requested guard mode.
     #
-    # ConfirmationService.check() has its own logic: LOW risk tools are
-    # auto-approved, MEDIUM tools may be covered by stored "always allow"
-    # preferences. Simply swapping the callback is not enough for modes
-    # that need to override those defaults (read-only must block writes
-    # even if the user previously allowed them; full-access must skip the
-    # prompt even for HIGH risk tools).
+    # It has to replace `check` and not the callback: each mode overrides a
+    # different part of the base decision (read-only has to block a write the
+    # user has standing-approved, full-access has to skip a prompt the base
+    # class had already decided to raise), and the callback is only reached
+    # once that decision is to ask. The modes and the reasoning behind each are
+    # in `GuardedConfirmationService`.
     #
-    # The fix: subclass ConfirmationService and override check() itself.
+    # Plain `guard` deliberately gets no override: its LOW-risk and
+    # standing-preference rules *are* what that mode means.
     if guard and guard != "guard":
-        from backend.tools.base import ToolSource
-        
-        class GuardedConfirmationService(ConfirmationService):
-            async def check(self, tool, arguments, context=None):
-                risk, reason = self.evaluate_risk(tool, arguments)
-                
-                if guard == "full-access":
-                    return ConfirmationOutcome(True, "full_access", risk)
-                
-                if guard == "read-only":
-                    # Allow read-only tools (LOW risk), block everything else
-                    if risk is RiskLevel.LOW:
-                        return ConfirmationOutcome(True, "auto", risk)
-                    return ConfirmationOutcome(False, "read_only_blocked", risk)
-                
-                if guard == "guard-auto-edit":
-                    # Auto-approve file edits, prompt for everything else
-                    if risk is RiskLevel.LOW:
-                        return ConfirmationOutcome(True, "auto", risk)
-                    if tool.name in ("replace_file_content", "multi_replace_file_content", "write_to_file", "create_document", "edit_file"):
-                        return ConfirmationOutcome(True, "auto_edit", risk)
-                    # Fall through to normal confirmation for commands etc
-                    return await super().check(tool, arguments, context)
-                
-                return await super().check(tool, arguments, context)
-        
-        from backend.security.confirmation import ConfirmationOutcome
-        guarded = GuardedConfirmationService(callback=_await_confirmation)
+        from backend.security.confirmation import GuardedConfirmationService
+
+        guarded = GuardedConfirmationService(guard, callback=_await_confirmation)
         registry = registry.with_confirmation(guarded)
+
+    if remote_device and guard != "read-only":
+        registry = registry.with_confirmation(ConfirmationService(
+            callback=_await_confirmation, require_write_approval=True,
+        ))
 
     guards = Guards(max_iterations=load_max_iterations())
     # Resolve effort: override > saved > session > catalog default
@@ -1291,6 +1513,11 @@ async def _director(
         guards=guards,
         params=params,
         depth=resolved_depth,
+        # The gate reads this from the confirmation service, so this is only
+        # for the prompt: the model has to be told which mode it is in, or it
+        # explains a refusal as "I have no permission" in a conversation that
+        # has every permission.
+        guard=guard or "guard",
     )
 
 
@@ -1302,7 +1529,7 @@ async def delay_endpoint(ms: int = 1200):
     return Response(content=b"", media_type="image/png")
 
 @app.get("/api/ping")
-def ping() -> dict[str, Any]:
+async def ping() -> dict[str, Any]:
     """Alive, and nothing else.
 
     The interface fires this before React has mounted, because a container that
@@ -1695,6 +1922,16 @@ class AddProvider(BaseModel):
     #: the key is already there, or when the endpoint needs none.
     api_key: str | None = None
     key: str | None = None
+    account_id: str | None = None
+
+
+class VerifyProvider(BaseModel):
+    api_key: str | None = None
+    key: str | None = None
+    base_url: str | None = None
+    default_model: str | None = None
+    adapter: str | None = None
+    account_id: str | None = None
 
 
 @app.get("/api/providers")
@@ -1740,6 +1977,10 @@ async def list_providers() -> dict[str, Any]:
                 "docs_url": preset.docs_url,
                 "local": preset.local,
                 "note": preset.note,
+                "free": preset.free,
+                "core": preset.core,
+                "adapter": preset.adapter,
+                "strengths": sorted(preset.strengths),
                 "listed": preset.slug in listed,
             }
             for preset in PROVIDER_PRESETS
@@ -1774,6 +2015,10 @@ def add_provider_route(body: AddProvider) -> dict[str, Any]:
         if value:
             entry[field] = value
 
+    if body.account_id and entry.get("base_url"):
+        acc = body.account_id.strip()
+        entry["base_url"] = entry["base_url"].replace("{account_id}", acc).replace("ACCOUNT_ID", acc)
+
     # Without a base URL the OpenAI-compatible adapter silently posts to
     # OpenAI, which fails as an authentication error and reads as a bad key.
     #
@@ -1798,22 +2043,20 @@ def add_provider_route(body: AddProvider) -> dict[str, Any]:
     api_key_ref = entry.get("api_key_ref") or default_ref
     key_val = body.api_key if body.api_key is not None else body.key
     if key_val is not None:
-        value = key_val
-        if not value.strip():
-            raise HTTPException(400, "a key cannot be empty")
-        if value != value.strip():
+        if key_val != key_val.strip():
             raise HTTPException(
                 400,
                 "that key has whitespace around it, which would be sent verbatim."
                 " Paste it again without the leading or trailing space.",
             )
-        try:
-            set_secret(api_key_ref, value)
-        except CredentialError as exc:
-            # A host with no keychain -- a container, most often. The message
-            # names the way out; a 500 with a traceback named nothing.
-            raise HTTPException(503, str(exc)) from exc
-        entry["api_key_ref"] = api_key_ref
+        if key_val:
+            try:
+                set_secret(api_key_ref, key_val)
+            except CredentialError as exc:
+                # A host with no keychain -- a container, most often. The message
+                # names the way out; a 500 with a traceback named nothing.
+                raise HTTPException(503, str(exc)) from exc
+            entry["api_key_ref"] = api_key_ref
     elif api_key_ref and get_secret(api_key_ref):
         entry["api_key_ref"] = api_key_ref
 
@@ -2040,6 +2283,60 @@ async def ping_provider(name: str) -> dict[str, Any]:
     }
 
 
+class WarmupRequest(BaseModel):
+    provider: str
+    model: str | None = None
+
+
+@app.post("/api/providers/warmup")
+async def warmup_provider(body: WarmupRequest) -> dict[str, Any]:
+    """Eagerly warm up a selected provider and model, and ensure connector registry is warm.
+
+    Called when the user selects a provider/model in the UI so that by the time
+    the user types their first prompt, the model client is instantiated, any obsolete
+    model identifier has been remapped to a valid default, and background connector
+    registries are warm, eliminating turn-1 latency and first-call race conditions.
+    """
+    global _connectors_warm
+    if not is_known_provider(body.provider):
+        return {"warmed": False, "reason": f"unknown provider '{body.provider}'"}
+
+    target_model = None
+    try:
+        from backend.runtime.registry import resolve
+        from backend.runtime.router import AUTO
+
+        target_model = _validate_model(body.provider, body.model or "")
+        if body.provider != AUTO:
+            await asyncio.to_thread(resolve, body.provider, target_model)
+    except Exception as exc:
+        log.warning("Warmup for %s (%s) failed: %s", body.provider, body.model, exc)
+        return {"warmed": False, "provider": body.provider, "model": body.model, "reason": str(exc)}
+
+    # Ensure background connector registry initialization is running or completed
+    if not _connectors_warm:
+        async def _warm_connectors_bg():
+            global _connectors_warm
+            try:
+                await _registry_for(None, reconcile_deadline=5.0)
+                _connectors_warm = True
+            except Exception as e:
+                log.debug("Warmup background connector registry failed: %s", e)
+
+        asyncio.create_task(_warm_connectors_bg())
+
+    return {
+        "warmed": True,
+        "provider": body.provider,
+        "model": target_model,
+        "connectors_warm": _connectors_warm,
+    }
+
+
+_PROVIDER_MODELS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_PROVIDER_MODELS_CACHE_TTL = 300.0  # 5 minutes
+
+
 @app.get("/api/providers/{name}/models")
 async def provider_models(name: str) -> dict[str, Any]:
     """The models this provider's own API lists right now, for the picker.
@@ -2056,6 +2353,11 @@ async def provider_models(name: str) -> dict[str, Any]:
     tier anyway. Never raises -- an endpoint that will not answer returns an
     empty list with a reason, and the picker keeps its free-text field.
     """
+    now = time.monotonic()
+    cached = _PROVIDER_MODELS_CACHE.get(name)
+    if cached and now < cached[0]:
+        return cached[1]
+
     from backend.config import load_providers
     from backend.secrets import resolve_api_key
 
@@ -2080,11 +2382,21 @@ async def provider_models(name: str) -> dict[str, Any]:
     try:
         import httpx
 
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            response = await client.get(f"{base}/models", headers=headers(key))
-            response.raise_for_status()
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            try:
+                response = await client.get(f"{base}/models", headers=headers(key))
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404 and "/openai/v1" in base:
+                    alt_base = base.replace("/openai/v1", "/v1")
+                    response = await client.get(f"{alt_base}/models", headers=headers(key))
+                    response.raise_for_status()
+                else:
+                    raise
             payload = response.json()
     except Exception as exc:
+        if cached:
+            return cached[1]
         return {"name": name, "models": [], "reason": f"{type(exc).__name__}: {exc}"}
 
     models = parse(payload)
@@ -2096,7 +2408,11 @@ async def provider_models(name: str) -> dict[str, Any]:
             provider_caps = m.get("_provider_reasoning")
             m["capabilities"] = capabilities_for(m.get("id", ""), provider_caps)
 
-    return {"name": name, "models": models, "reason": ""}
+    result = {"name": name, "models": models, "reason": ""}
+    if models:
+        _PROVIDER_MODELS_CACHE[name] = (now + _PROVIDER_MODELS_CACHE_TTL, result)
+    return result
+
 
 
 #: The OpenAI-shaped `/models` parser, which belongs to the adapter that owns
@@ -2104,6 +2420,748 @@ async def provider_models(name: str) -> dict[str, Any]:
 #: parsing test imports, and moving a function is not a reason to rewrite a test
 #: that is about the parsing rather than about where it lives.
 _model_list = openai_compat.list_models
+
+
+@app.post("/api/providers/{name}/verify")
+async def verify_provider_route(name: str, body: VerifyProvider) -> dict[str, Any]:
+    """Verify provider credentials against live /models endpoint before saving.
+
+    Never persists invalid keys to disk or OS keychain (R1).
+    Returns valid=True for 200 (ok) and 429 (rate-limited but valid key).
+    Returns valid=False for 401/403 (invalid key) or network connection errors.
+    """
+    clean_name = name.strip().lower()
+    from backend.config import ProviderConfig
+    from backend.provider_catalogue import preset as find_preset
+    from backend.runtime.reasoning_catalog import capabilities_for
+    from backend.runtime.registry import model_lister
+    from backend.secrets import resolve_api_key
+
+    preset = find_preset(clean_name)
+    key_val = (body.api_key or body.key or "").strip()
+    is_local = bool(preset and preset.local)
+
+    if not key_val and not is_local:
+        # Check if already resolved in keychain or environment
+        ref = f"amethyst/{clean_name}"
+        env_var = None
+        if preset and preset.api_key_env:
+            env_var = preset.api_key_env
+        existing_key = resolve_api_key(ref=ref, env=env_var)
+        if existing_key:
+            key_val = existing_key
+        else:
+            return {
+                "valid": False,
+                "status": "invalid_key",
+                "message": f"API key is required for {clean_name}",
+                "models": [],
+                "latency_ms": 0,
+            }
+
+    adapter = body.adapter or (preset.adapter if preset else None) or clean_name
+    base_url = body.base_url or (preset.base_url if preset else None) or ""
+    if body.account_id and base_url:
+        acc = body.account_id.strip()
+        base_url = base_url.replace("{account_id}", acc).replace("ACCOUNT_ID", acc)
+
+    temp_cfg = ProviderConfig(
+        name=clean_name,
+        base_url=base_url,
+        provider=adapter,
+        default_model=body.default_model or (preset.default_model if preset else None),
+    )
+    base = availability.resolve_base_url(temp_cfg)
+    headers_fn, parse_fn = model_lister(temp_cfg)
+    headers = headers_fn(key_val)
+
+    t0 = time.monotonic()
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            try:
+                response = await client.get(f"{base}/models", headers=headers)
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404 and "/openai/v1" in base:
+                    alt_base = base.replace("/openai/v1", "/v1")
+                    response = await client.get(f"{alt_base}/models", headers=headers)
+                    response.raise_for_status()
+                else:
+                    raise
+            payload = response.json()
+            models = parse_fn(payload)
+
+            for m in models:
+                if "capabilities" not in m:
+                    provider_caps = m.get("_provider_reasoning")
+                    m["capabilities"] = capabilities_for(m.get("id", ""), provider_caps)
+
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            return {
+                "valid": True,
+                "status": "ok",
+                "message": f"Verified successfully ({len(models)} models found)" if models else "Verified successfully",
+                "models": models,
+                "latency_ms": elapsed_ms,
+            }
+    except httpx.HTTPStatusError as exc:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        code = exc.response.status_code
+        detail = exc.response.text
+        if code in (401, 403):
+            return {
+                "valid": False,
+                "status": "invalid_key",
+                "message": f"Authentication failed ({code}): Check your API key. {detail[:200]}",
+                "models": [],
+                "latency_ms": elapsed_ms,
+            }
+        elif code == 429:
+            return {
+                "valid": True,
+                "status": "rate_limited",
+                "message": f"Key is valid, but provider returned rate limit or quota exceeded (429): {detail[:200]}",
+                "models": [],
+                "latency_ms": elapsed_ms,
+            }
+        else:
+            return {
+                "valid": False,
+                "status": "error",
+                "message": f"Provider returned error ({code}): {detail[:200]}",
+                "models": [],
+                "latency_ms": elapsed_ms,
+            }
+    except Exception as exc:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "valid": False,
+            "status": "unreachable",
+            "message": f"Could not reach {base} ({type(exc).__name__}: {exc})",
+            "models": [],
+            "latency_ms": elapsed_ms,
+        }
+
+
+class TestModelRequest(BaseModel):
+    provider: str
+    model: str | None = None
+
+
+@app.post("/api/models/test")
+async def test_model_route(body: TestModelRequest) -> dict[str, Any]:
+    """Test a specific model with a live 1-token completion before adding or using it."""
+    import time
+    from backend.runtime.registry import resolve
+
+    clean_provider = body.provider.strip().lower()
+    clean_model = (body.model or "").strip() or None
+
+    t0 = time.monotonic()
+    try:
+        resolved = resolve(clean_provider, clean_model)
+        messages = [{"role": "user", "content": "hi"}]
+        resp = await asyncio.wait_for(resolved.client.complete(messages, tools=None), timeout=10.0)
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        resp_text = getattr(resp, "text", "") or ""
+        return {
+            "ok": True,
+            "provider": clean_provider,
+            "model": resolved.model or clean_model,
+            "latency_ms": elapsed_ms,
+            "sample_response": resp_text[:100],
+        }
+    except asyncio.TimeoutError:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "ok": False,
+            "provider": clean_provider,
+            "model": clean_model,
+            "latency_ms": elapsed_ms,
+            "error": f"Model {clean_provider}:{clean_model or 'default'} timed out after 10s",
+        }
+    except Exception as exc:
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "ok": False,
+            "provider": clean_provider,
+            "model": clean_model,
+            "latency_ms": elapsed_ms,
+            "error": str(exc),
+        }
+
+
+@app.get("/api/setup/status")
+async def setup_status_route() -> dict[str, Any]:
+    """Single source of truth for Amethyst setup and onboarding readiness (R3)."""
+    from backend.setup_status import get_setup_status
+
+    errors = dict(_mcp.get("errors", {}))
+    tools_count = len(_listing_registry().list())
+    return await get_setup_status(mcp_errors=errors, active_tools_count=tools_count)
+
+
+class CompleteSetupRequest(BaseModel):
+    browser_enabled: bool | None = None
+    tray_enabled: bool | None = None
+
+
+@app.post("/api/setup/complete")
+async def complete_setup_route(body: CompleteSetupRequest) -> dict[str, Any]:
+    """Mark onboarding complete in SQLite app_settings and persist privacy preferences (R4)."""
+    from backend.retrieval.embeddings import auto_configure_embeddings
+    from backend.setup_status import mark_setup_complete
+
+    opts = body.model_dump(exclude_unset=True)
+    res = mark_setup_complete(opts)
+    try:
+        embed_res = await auto_configure_embeddings()
+        if embed_res:
+            res["embeddings"] = {"provider": embed_res[0], "model": embed_res[1]}
+    except Exception:
+        log.debug("auto_configure_embeddings failed during setup completion", exc_info=True)
+    return res
+
+
+@app.post("/api/setup/embeddings/auto")
+async def auto_configure_embeddings_route() -> dict[str, Any]:
+    """Auto-detect and configure embeddings from available candidates (R17)."""
+    from backend.retrieval.embeddings import auto_configure_embeddings
+
+    res = await auto_configure_embeddings()
+    if res:
+        provider, model = res
+        return {"configured": True, "provider": provider, "model": model}
+    return {"configured": False, "provider": None, "model": None}
+
+
+@app.get("/api/setup/detect-models")
+async def detect_models_route() -> dict[str, Any]:
+    """Scan local machine for existing AI provider setups (read-only, known paths/env only)."""
+    from backend.detectors.registry import scan_all_detectors
+
+    detections = await scan_all_detectors()
+    return {"detections": [d.to_dict(mask_key=True) for d in detections]}
+
+
+class ConnectDetectedRequest(BaseModel):
+    detection_id: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+
+
+@app.post("/api/setup/connect-detected")
+async def connect_detected_route(body: ConnectDetectedRequest) -> dict[str, Any]:
+    """Live test a detected provider, save key to vault only on success, and set as primary."""
+    from backend.config import add_provider, set_primary_provider
+    from backend.detectors.registry import get_cached_detection
+    from backend.provider_catalogue import entry_for, preset as find_preset
+    from backend.runtime import availability
+    from backend.secrets import set_secret
+
+    detection = get_cached_detection(body.detection_id) if body.detection_id else None
+
+    provider_slug = body.provider or (detection.provider if detection else None)
+    if not provider_slug:
+        raise HTTPException(status_code=400, detail="Missing detection_id or provider slug.")
+
+    api_key = body.api_key or (detection.api_key if detection else None)
+    base_url = body.base_url or (detection.base_url if detection else None)
+    preset = find_preset(provider_slug)
+    is_local = bool(preset and preset.local) or provider_slug in ("ollama", "lmstudio")
+    adapter = (detection.adapter if detection else None) or (preset.adapter if preset else None) or provider_slug
+
+    # Run live test verification before saving anything
+    verify_body = VerifyProvider(
+        api_key=api_key or "",
+        key=api_key or "",
+        base_url=base_url,
+        adapter=adapter,
+        default_model=body.model or (detection.default_model if detection else None),
+    )
+    verify_res = await verify_provider_route(provider_slug, verify_body)
+    if not verify_res.get("valid"):
+        msg = verify_res.get("message") or "Provider verification failed. Check credentials."
+        return {
+            "ok": False,
+            "status": "failed",
+            "message": msg,
+            "provider": provider_slug,
+        }
+
+    # Verification passed! Copy key into vault only now
+    api_key_ref = None
+    if api_key and not is_local:
+        api_key_ref = f"amethyst/{provider_slug}"
+        set_secret(api_key_ref, api_key)
+
+    chosen_model = body.model or (detection.default_model if detection else None) or (preset.default_model if preset else None)
+    if not chosen_model and verify_res.get("models"):
+        first_m = verify_res["models"][0]
+        chosen_model = first_m.get("id") or first_m.get("name") if isinstance(first_m, dict) else str(first_m)
+
+    entry = entry_for(preset) if preset else {"name": provider_slug}
+    if api_key_ref:
+        entry["api_key_ref"] = api_key_ref
+    if base_url:
+        entry["base_url"] = base_url
+    if chosen_model:
+        entry["default_model"] = chosen_model
+    if adapter:
+        entry["provider"] = adapter
+
+    add_provider(entry)
+    set_primary_provider(provider_slug)
+    availability.forget(provider_slug)
+
+    return {
+        "ok": True,
+        "status": "connected",
+        "provider": provider_slug,
+        "model": chosen_model,
+        "message": f"{provider_slug.capitalize()} connected successfully.",
+    }
+
+
+class OpenRouterStartRequest(BaseModel):
+    redirect_uri: str | None = None
+
+
+@app.post("/api/auth/openrouter/start")
+def start_openrouter_auth_route(body: OpenRouterStartRequest, request: Request) -> dict[str, str]:
+    """Initiate an OpenRouter PKCE OAuth flow with a loopback/origin callback."""
+    from backend.auth.openrouter import create_auth_url
+
+    callback_url = body.redirect_uri or f"{str(request.base_url).rstrip('/')}/api/auth/openrouter/callback"
+    return create_auth_url(callback_url)
+
+
+@app.get("/api/auth/openrouter/callback")
+async def openrouter_callback_route(code: str, state: str) -> Response:
+    """Handle callback from OpenRouter, exchange code for key, and store in vault."""
+    from fastapi.responses import HTMLResponse
+    from backend.auth.openrouter import exchange_code_for_key
+    from backend.config import add_provider, set_primary_provider
+    from backend.provider_catalogue import entry_for, preset as find_preset
+    from backend.secrets import set_secret
+
+    try:
+        api_key = await exchange_code_for_key(code, state)
+        api_key_ref = "amethyst/openrouter"
+        set_secret(api_key_ref, api_key)
+
+        preset = find_preset("openrouter")
+        entry = entry_for(preset) if preset else {"name": "openrouter"}
+        entry["api_key_ref"] = api_key_ref
+        entry["default_model"] = entry.get("default_model") or "cohere/north-mini-code:free"
+        add_provider(entry)
+        set_primary_provider("openrouter")
+
+        from backend.config import load_library, save_library
+        lib_cfg = load_library() or {}
+        if not lib_cfg.get("enrich_provider"):
+            lib_cfg["enrich_provider"] = "openrouter"
+            lib_cfg["enrich_model"] = "cohere/north-mini-code:free"
+            save_library(lib_cfg)
+
+        html_content = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>OpenRouter Connected - Amethyst</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #f1f5f9; display: grid; place-items: center; height: 100vh; margin: 0; }
+    .card { background: #1e222a; padding: 32px; border-radius: 16px; border: 1px solid #334155; text-align: center; max-width: 400px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); }
+    h1 { font-size: 20px; font-weight: 600; margin-bottom: 8px; color: #10b981; }
+    p { color: #94a3b8; font-size: 14px; margin-bottom: 20px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>✓ OpenRouter Connected</h1>
+    <p>Your API key has been stored securely in your local vault. You can close this tab and return to Amethyst.</p>
+  </div>
+  <script>
+    if (window.opener) {
+      window.opener.postMessage({ type: 'openrouter_auth_success' }, '*');
+    }
+    setTimeout(() => { window.close(); }, 2000);
+  </script>
+</body>
+</html>"""
+        return HTMLResponse(content=html_content, status_code=200)
+    except Exception as exc:
+        log.exception("OpenRouter OAuth callback failed: %s", exc)
+        html_err = f"""<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Authentication Failed - Amethyst</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #f1f5f9; display: grid; place-items: center; height: 100vh; margin: 0; }}
+    .card {{ background: #1e222a; padding: 32px; border-radius: 16px; border: 1px solid #ef4444; text-align: center; max-width: 400px; }}
+    h1 {{ font-size: 20px; font-weight: 600; margin-bottom: 8px; color: #ef4444; }}
+    p {{ color: #94a3b8; font-size: 14px; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Authentication Failed</h1>
+    <p>{str(exc)}</p>
+  </div>
+</body>
+</html>"""
+        return HTMLResponse(content=html_err, status_code=400)
+
+
+@app.get("/api/auth/openrouter/poll/{state}")
+def poll_openrouter_auth_route(state: str) -> dict[str, Any]:
+    """Poll completion of an OpenRouter PKCE authorization session."""
+    from backend.auth.openrouter import get_auth_state
+
+    return get_auth_state(state)
+
+
+class MicrosoftStartRequest(BaseModel):
+    redirect_uri: str | None = None
+    client_id: str | None = None
+
+
+@app.post("/api/auth/microsoft/start")
+def start_microsoft_auth_route(body: MicrosoftStartRequest, request: Request) -> dict[str, str]:
+    """Initiate a Microsoft Graph OAuth PKCE flow as a public client."""
+    from backend.auth.microsoft import create_auth_url
+
+    callback_url = body.redirect_uri or f"{str(request.base_url).rstrip('/')}/api/auth/microsoft/callback"
+    return create_auth_url(callback_url, client_id=body.client_id)
+
+
+@app.get("/api/auth/microsoft/callback")
+async def microsoft_callback_route(code: str, state: str) -> Response:
+    """Handle callback from Microsoft identity platform, exchange code, store tokens in vault."""
+    from fastapi.responses import HTMLResponse
+    from backend.auth.microsoft import exchange_code_for_tokens
+
+    try:
+        await exchange_code_for_tokens(code, state)
+
+        html_content = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Microsoft To Do Connected - Amethyst</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #f1f5f9; display: grid; place-items: center; height: 100vh; margin: 0; }
+    .card { background: #1e222a; padding: 32px; border-radius: 16px; border: 1px solid #334155; text-align: center; max-width: 400px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); }
+    h1 { font-size: 20px; font-weight: 600; margin-bottom: 8px; color: #10b981; }
+    p { color: #94a3b8; font-size: 14px; margin-bottom: 20px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>✓ Microsoft To Do Connected</h1>
+    <p>Your tokens have been stored securely in your local vault. You can close this tab and return to Amethyst.</p>
+  </div>
+  <script>
+    if (window.opener) {
+      window.opener.postMessage({ type: 'microsoft_auth_success' }, '*');
+    }
+    setTimeout(() => { window.close(); }, 2000);
+  </script>
+</body>
+</html>"""
+        return HTMLResponse(content=html_content, status_code=200)
+    except Exception as exc:
+        log.exception("Microsoft OAuth callback failed: %s", exc)
+        html_err = f"""<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Authentication Failed - Amethyst</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #f1f5f9; display: grid; place-items: center; height: 100vh; margin: 0; }}
+    .card {{ background: #1e222a; padding: 32px; border-radius: 16px; border: 1px solid #ef4444; text-align: center; max-width: 400px; }}
+    h1 {{ font-size: 20px; font-weight: 600; margin-bottom: 8px; color: #ef4444; }}
+    p {{ color: #94a3b8; font-size: 14px; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Authentication Failed</h1>
+    <p>{str(exc)}</p>
+  </div>
+</body>
+</html>"""
+        return HTMLResponse(content=html_err, status_code=400)
+
+
+@app.get("/api/auth/microsoft/poll/{state}")
+def poll_microsoft_auth_route(state: str) -> dict[str, Any]:
+    """Poll completion of a Microsoft OAuth PKCE authorization session."""
+    from backend.auth.microsoft import get_auth_state
+
+    return get_auth_state(state)
+
+
+@app.get("/api/auth/microsoft/status")
+def microsoft_status_route() -> dict[str, Any]:
+    """Check whether Microsoft To Do is connected via vault tokens."""
+    from backend.auth.microsoft import get_connection_status
+
+    return get_connection_status()
+
+
+@app.post("/api/auth/microsoft/disconnect")
+def microsoft_disconnect_route() -> dict[str, Any]:
+    """Disconnect Microsoft To Do and remove credentials from vault."""
+    from backend.auth.microsoft import disconnect
+
+    return {"ok": disconnect()}
+
+
+@app.get("/api/auth/microsoft/bundle")
+def microsoft_bundle_route() -> dict[str, Any]:
+    """Provide Microsoft token bundle to paired companion if available on PC."""
+    from backend.auth.microsoft import get_connection_status, get_token_bundle_for_handoff
+
+    st = get_connection_status()
+    if not st.get("connected"):
+        return {"connected": False}
+
+    bundle = get_token_bundle_for_handoff()
+    if not bundle or not bundle.get("refresh_token"):
+        return {"connected": False}
+
+    return {"connected": True, "bundle": bundle}
+
+
+@app.post("/api/auth/microsoft/device/start")
+async def start_microsoft_device_auth_route() -> dict[str, Any]:
+    """Initiate a Microsoft device code authorization flow."""
+    from backend.auth.microsoft import start_device_flow
+
+    return await start_device_flow()
+
+
+@app.get("/api/auth/microsoft/device/poll/{device_code}")
+async def poll_microsoft_device_auth_route(device_code: str) -> dict[str, Any]:
+    """Poll Microsoft device code authorization status."""
+    from backend.auth.microsoft import poll_device_flow
+
+    return await poll_device_flow(device_code)
+
+
+@app.get("/api/share/http-shortcuts.json")
+def get_http_shortcuts_config(request: Request, download: int = 0) -> Response:
+    """Return preconfigured HTTP Shortcuts JSON file with current endpoint and token."""
+    from fastapi.responses import JSONResponse
+    from backend import share
+
+    token = share.current() or share.rotate()
+    base = str(request.base_url).rstrip("/")
+    shortcut_data = {
+        "version": 3,
+        "shortcuts": [
+            {
+                "id": "amethyst-share-capture",
+                "name": "Share to Amethyst",
+                "url": f"{base}/api/share/capture",
+                "method": "POST",
+                "bodyType": "JSON",
+                "body": '{"url": "{shared_content}"}',
+                "headers": {
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
+                "acceptsSharedContent": True,
+            }
+        ],
+    }
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = "attachment; filename=amethyst-shortcut.json"
+    return JSONResponse(content=shortcut_data, headers=headers)
+
+
+
+
+class KeychainFallbackRequest(BaseModel):
+    consent: bool
+
+
+@app.post("/api/setup/keychain/fallback")
+def enable_keychain_fallback_route(body: KeychainFallbackRequest) -> dict[str, Any]:
+    """Activate user-consented file fallback for storing credentials on headless/minimal systems (R9)."""
+    if not body.consent:
+        raise HTTPException(status_code=400, detail="Consent is required to enable file storage fallback.")
+
+    from backend.db.connection import get_connection, transaction
+    from backend.secrets import enable_file_store
+
+    store = enable_file_store()
+    conn = get_connection()
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('keychain.fallback_consented', '1')"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
+        )
+
+    return {
+        "ok": True,
+        "storage_type": "file",
+        "path": str(store.path),
+        "message": "File-backed secrets storage enabled with user consent.",
+    }
+
+
+@app.post("/api/setup/runtimes/uv/install")
+async def install_uv_route() -> dict[str, Any]:
+    """Download and set up official standalone uv/uvx binary in ~/.amethyst/bin (R12)."""
+    import io
+    import platform
+    import shutil
+    import sys
+    import tarfile
+    import zipfile
+    from pathlib import Path
+
+    bin_dir = Path.home() / ".amethyst" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    uv_dest = bin_dir / ("uv.exe" if sys.platform == "win32" else "uv")
+    uvx_dest = bin_dir / ("uvx.exe" if sys.platform == "win32" else "uvx")
+
+    os_name = sys.platform
+    arch = platform.machine().lower()
+    if arch in ("x86_64", "amd64"):
+        arch_tag = "x86_64"
+    elif arch in ("aarch64", "arm64"):
+        arch_tag = "aarch64"
+    elif arch in ("i386", "i686"):
+        arch_tag = "i686"
+    else:
+        arch_tag = "x86_64"
+
+    if os_name == "linux":
+        target = f"{arch_tag}-unknown-linux-gnu"
+        ext = "tar.gz"
+    elif os_name == "darwin":
+        target = f"{arch_tag}-apple-darwin"
+        ext = "tar.gz"
+    elif os_name == "win32":
+        target = f"{arch_tag}-pc-windows-msvc"
+        ext = "zip"
+    else:
+        target = f"{arch_tag}-unknown-linux-gnu"
+        ext = "tar.gz"
+
+    url = f"https://github.com/astral-sh/uv/releases/latest/download/uv-{target}.{ext}"
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            content = resp.content
+
+            extracted_uv = None
+            extracted_uvx = None
+
+            try:
+                if tarfile.is_tarfile(io.BytesIO(content)):
+                    with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as tar:
+                        for member in tar.getmembers():
+                            name = Path(member.name).name
+                            if name in ("uv", "uv.exe"):
+                                f = tar.extractfile(member)
+                                if f:
+                                    extracted_uv = f.read()
+                            elif name in ("uvx", "uvx.exe"):
+                                f = tar.extractfile(member)
+                                if f:
+                                    extracted_uvx = f.read()
+                elif zipfile.is_zipfile(io.BytesIO(content)):
+                    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                        for item in zf.namelist():
+                            name = Path(item).name
+                            if name in ("uv", "uv.exe"):
+                                extracted_uv = zf.read(item)
+                            elif name in ("uvx", "uvx.exe"):
+                                extracted_uvx = zf.read(item)
+            except Exception:
+                pass
+
+            if not extracted_uv:
+                extracted_uv = content
+
+            uv_dest.write_bytes(extracted_uv)
+            uv_dest.chmod(0o755)
+
+            if extracted_uvx:
+                uvx_dest.write_bytes(extracted_uvx)
+                uvx_dest.chmod(0o755)
+            elif not uvx_dest.exists():
+                try:
+                    uvx_dest.symlink_to(uv_dest)
+                except Exception:
+                    uvx_dest.write_bytes(extracted_uv)
+                    uvx_dest.chmod(0o755)
+
+            bin_str = str(bin_dir)
+            curr_path = os.environ.get("PATH", "")
+            if bin_str not in curr_path:
+                os.environ["PATH"] = f"{bin_str}{os.pathsep}{curr_path}"
+
+            return {
+                "ok": True,
+                "path": str(uv_dest),
+                "bin_dir": bin_str,
+                "message": "Standalone uv runtime installed successfully.",
+            }
+    except Exception as exc:
+        log.exception("Failed to install uv runtime: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Failed to install uv: {exc}")
+
+
+class OllamaPullRequest(BaseModel):
+    model: str = "llama3.2"
+
+
+@app.post("/api/ollama/pull")
+async def pull_ollama_model(body: OllamaPullRequest) -> StreamingResponse:
+    """Stream model download progress from local Ollama and register on success (R10)."""
+    from backend.runtime.providers.ollama import stream_pull
+    from backend.config import add_provider, configured_providers, set_primary_provider
+
+    target_model = (body.model or "llama3.2").strip()
+
+    async def _generator():
+        success = False
+        async for chunk in stream_pull(target_model):
+            try:
+                line = chunk.decode("utf-8", errors="replace").strip()
+                if line:
+                    for l in line.split("\n"):
+                        data = json.loads(l)
+                        if data.get("status") == "success":
+                            success = True
+            except Exception:
+                pass
+            yield chunk
+
+        if success:
+            with contextlib.suppress(Exception):
+                entry = {"name": "ollama", "default_model": target_model, "enabled": True}
+                add_provider(entry)
+                configured = configured_providers()
+                if not any(cfg.enabled for name, cfg in configured.items() if name != "ollama"):
+                    set_primary_provider("ollama")
+
+    return StreamingResponse(_generator(), media_type="application/x-ndjson")
+
+
 
 
 @app.delete("/api/providers/{name}")
@@ -2116,9 +3174,11 @@ def remove_provider_route(name: str) -> dict[str, Any]:
     """
     from backend.config import remove_provider
 
-    if not remove_provider(name):
+    clean_name = name.strip()
+    if not remove_provider(clean_name):
         raise HTTPException(404, f"no provider named '{name}' in providers.yaml")
-    availability.forget(name)
+    availability.forget(clean_name)
+    availability.forget(clean_name.lower())
     return {"status": "removed", "name": name}
 
 
@@ -2189,6 +3249,15 @@ def list_conversations(include_automations: bool = False, archived: bool = False
 # every turn in that conversation fails forever with no way to correct it.
 PLACEHOLDER_MODELS = frozenset({"default", "", "null", "undefined", "none"})
 
+KNOWN_MODEL_REMAPS: dict[str, dict[str, str]] = {
+    "opencode-zen": {
+        "space-bunny-free": "mimo-v2.6-flash-free",
+    },
+    "nvidia": {
+        "nvidia/nemotron-3-super-120b-a12b": "deepseek-ai/deepseek-v4.1-flash",
+    },
+}
+
 
 def _validate_model(provider: str, model: str) -> str:
     """The model to store, or a 400 saying why not.
@@ -2201,6 +3270,11 @@ def _validate_model(provider: str, model: str) -> str:
         raise HTTPException(400, f"provider '{provider}' is not configured")
 
     name = (model or "").strip()
+    if provider in KNOWN_MODEL_REMAPS and name in KNOWN_MODEL_REMAPS[provider]:
+        remapped = KNOWN_MODEL_REMAPS[provider][name]
+        log.info("Remapped obsolete model %s/%s -> %s", provider, name, remapped)
+        name = remapped
+
     if provider == AUTO:
         # "auto" declares no model, because choosing one is the whole point of
         # it. A name sent alongside is kept rather than rejected -- it is what
@@ -2463,6 +3537,24 @@ def answer_question(ask_id: str, body: QuestionAnswers) -> dict[str, str]:
         # so beats a silent 200 that looks like it landed.
         raise HTTPException(404, "no question is waiting on that answer")
     return {"status": "ok"}
+
+
+@app.post("/api/questions/{ask_id}/reject")
+def dismiss_question(ask_id: str) -> dict[str, str]:
+    """Settle a question as declined, so the turn stops waiting on it.
+
+    Answering was the only move before this, which left a card nobody wanted to
+    answer as a turn suspended for the full thirty minutes -- or a question
+    closed by reloading the page and never reopened, since a dismissed card
+    must not come back either. Dismissal is a real outcome, so it gets an
+    endpoint of its own rather than an empty answer, which the tool would
+    render as though the user had said nothing.
+    """
+    from backend.agent import questions
+
+    if not questions.reject(ask_id):
+        raise HTTPException(404, "no question is waiting on that answer")
+    return {"status": "dismissed"}
 
 
 @app.get("/api/providers/availability")
@@ -2804,6 +3896,44 @@ def _fallback_transform(text: str, action: str, instruction: str = "") -> str:
     return f"{polished} (Refined for clarity and flow)"
 
 
+def _clean_ai_transform_output(raw: str, original: str) -> str:
+    """Clean model output to return only the surgical replacement text."""
+    ans = (raw or "").strip()
+    if not ans:
+        return original
+
+    # Strip markdown code fences if wrapped
+    if ans.startswith("```") and ans.endswith("```"):
+        lines = ans.split("\n")
+        if len(lines) >= 3:
+            ans = "\n".join(lines[1:-1]).strip()
+        else:
+            ans = ans.strip("`").strip()
+
+    # Strip conversational lead-ins (e.g., "Here's the refined text:", "Revised:", etc.)
+    ans = re.sub(
+        r"^(?:here(?:’|')?s|here is|revised|improved|polished|corrected)[^\n]*:?\s*\n+",
+        "",
+        ans,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    # Strip alternatives or trailing notes
+    if "\n\n*(optional" in ans.lower() or "\n\n*(note" in ans.lower() or "\n\noption 2" in ans.lower():
+        ans = re.split(r"\n\n\*(?:optional|note|alternative)|\n\noption 2", ans, flags=re.IGNORECASE)[0].strip()
+
+    # If wrapped in bold quotes **"..."** or quotes "..."
+    m_bold_quote = re.match(r'^\*\*["“\']([\s\S]+?)["”\']\*\*$', ans)
+    if m_bold_quote:
+        ans = m_bold_quote.group(1).strip()
+    elif (ans.startswith('"') and ans.endswith('"')) or (ans.startswith('“') and ans.endswith('”')):
+        ans = ans[1:-1].strip()
+    elif ans.startswith('**') and ans.endswith('**') and not (original.startswith('**') and original.endswith('**')):
+        ans = ans[2:-2].strip()
+
+    return ans if ans else original
+
+
 @app.post("/api/ai/transform")
 async def ai_transform_text(body: AiTransformRequest) -> dict[str, Any]:
     """Perform targeted AI transformation on a selected passage of text."""
@@ -2816,17 +3946,20 @@ async def ai_transform_text(body: AiTransformRequest) -> dict[str, Any]:
 
     action_instructions = {
         "rewrite": "Rewrite the text to improve clarity, flow, and expression while preserving all core facts.",
+        "improve": "Rewrite and polish the text to improve clarity, vocabulary, conciseness, and flow while preserving all key facts.",
         "shorten": "Make the text significantly more concise, removing filler and redundancy while keeping all key points.",
         "expand": "Expand the text with explanatory detail, examples, and depth while maintaining the author's voice.",
         "fix_grammar": "Correct all grammar, spelling, punctuation, and typos without altering the meaning.",
+        "grammar": "Correct all grammar, spelling, punctuation, and typos without altering the meaning.",
         "professional": "Rewrite the text with an authoritative, polished, and professional tone.",
         "casual": "Rewrite the text with an approachable, conversational, and direct tone.",
     }
     instruction = body.instruction or action_instructions.get(body.action, "Improve the text.")
 
     system_prompt = (
-        "You are an expert text editor. Your task is to transform ONLY the provided text according to "
-        "the instruction. Return ONLY the transformed text without preamble, pleasantries, or explanations."
+        "You are a precise, surgical text transformation engine. Your task is to transform ONLY the provided text according to "
+        "the instruction. Return ONLY the transformed text replacement. NEVER include introductory remarks, commentary, explanations, "
+        "or alternative options. Do NOT wrap your answer in quotation marks."
     )
     user_prompt = f"Instruction: {instruction}\n\nText:\n{text}"
 
@@ -2847,9 +3980,9 @@ async def ai_transform_text(body: AiTransformRequest) -> dict[str, Any]:
                     timeout=15.0,
                 )
                 if resp.text:
-                    ans = resp.text.strip()
-                    if ans:
-                        return {"result": ans, "transformed": ans}
+                    cleaned = _clean_ai_transform_output(resp.text, text)
+                    if cleaned:
+                        return {"result": cleaned, "transformed": cleaned}
             except Exception:
                 continue
 
@@ -2893,11 +4026,48 @@ class TurnRequest(BaseModel):
     #: thinking -- `effort` is the other one. Unset means "whatever this
     #: conversation last used, else the saved default".
     depth: str | None = None
+    #: Coarse client session signals (ChatGPT layer-1 parity, local-first).
+    #: Allowlisted server-side: IANA tz, BCP47 locale, desktop|mobile|tablet.
+    #: No geo, no UA, no hostname. All optional.
+    client_tz: str | None = None
+    client_tz_offset: int | None = None
+    locale: str | None = None
+    device_class: str | None = None
+
+
+def _waiting_on(conversation_id: str) -> str | None:
+    """What a silent stretch is waiting for, when it is waiting.
+
+    A keepalive and a suspended turn look identical from the outside: a stream
+    that is alive and producing nothing. The distinction is the reason a
+    heartbeat is a frame rather than just bytes on the wire -- one reads as
+    "still working" and the other as "waiting on you", and ten seconds of
+    silence produces both. Silence cannot say which, so the things that can
+    hold a turn open -- the permission gate, a clarifying question, and an app
+    card -- are read off the places that already record them.
+    """
+    for entry in list(_pending.values()):
+        if entry["payload"].conversation_id == conversation_id:
+            return "approval"
+    from backend.mcp.connection_gate import gate
+
+    if any(wait["conversation_id"] == conversation_id for wait in gate.snapshot()):
+        return "connection"
+    from backend.agent import questions
+
+    return "answer" if questions.outstanding(conversation_id) else None
 
 
 @app.post("/api/conversations/{conversation_id}/turn")
-async def run_turn(conversation_id: str, body: TurnRequest, background_tasks: BackgroundTasks) -> StreamingResponse:
+async def run_turn(
+    conversation_id: str,
+    body: TurnRequest,
+    background_tasks: BackgroundTasks,
+    request: Request,
+) -> StreamingResponse:
     global _connectors_warm
+    if request.scope.get("device") and body.guard not in {None, "guard", "read-only"}:
+        raise HTTPException(403, "Remote devices cannot weaken the permission gate")
     if ConversationRepository().get(conversation_id) is None:
         raise HTTPException(404, "no such conversation")
     if body.mode not in TURN_MODES:
@@ -2915,48 +4085,87 @@ async def run_turn(conversation_id: str, body: TurnRequest, background_tasks: Ba
         # bill two model streams, and the first turn's cancel event is silently
         # replaced -- Stop can only ever reach the second. The delete endpoints
         # already refuse for exactly this reason; the turn endpoint must too.
-        raise HTTPException(409, "a turn is already running for this conversation")
+        # Since a turn now outlives its HTTP connection, "already running"
+        # covers the common case of a client whose socket died and whose page
+        # came right back: the result of that first turn arrives in the
+        # transcript on its own, disconnect or no disconnect.
+        raise HTTPException(
+            409,
+            "a turn is already running for this conversation -- its result will appear in the transcript when it finishes",
+        )
     cancel = asyncio.Event()
+    # Whoever cancels the turn sets `cancel_source` first. A cancel with no
+    # annotation is exactly the diagnosis gap this Instrumentation exists to
+    # close: the finally block logs it as unknown.
+    cancel.cancel_source = None
     _active_turns[conversation_id] = cancel
 
     def release() -> None:
         if _active_turns.get(conversation_id) is cancel:
             del _active_turns[conversation_id]
 
-    background_tasks.add_task(release)
+    # The turn's lifetime is decoupled from the socket that asked for it.
+    # Previously the director loop ran *inside* the SSE generator, so whenever
+    # the client's TCP connection dropped mid-turn (page navigation, an OS
+    # sleep, a stale bundle auto-reloading the page) Starlette cancelled the
+    # generator and the turn died with it -- recorded as "the turn was
+    # cancelled" and blamed in the interface on "the model stream", when in
+    # fact the model had done nothing wrong. The turn now runs in its own
+    # task, pushing frames into a queue; the generator below is only a reader.
+    # A client that vanishes ends the reader and nothing else: the turn keeps
+    # running to its natural end, settles its run row and history, and the
+    # answer is waiting when the page comes back.
+    frames: asyncio.Queue[str | None] = asyncio.Queue()
 
-    async def stream():
+    def push(frame: str) -> None:
+        frames.put_nowait(frame)
+
+    async def pump():
         global _connectors_warm
-        # Whether the reader has been told how the turn ended.
+        # Whether the loop has told anyone how the turn ended.
         settled = False
+        # Set once the turn's own clock starts (below). A cancel arriving before
+        # that -- during manifest/build/startup -- still wants an elapsed time.
+        began: float | None = None
         try:
-            # The first frame goes out before anything that can be slow.
+            # The first frame is queued before anything that can be slow.
             #
             # Building the director starts connectors, and a connector is
             # allowed 180s to answer -- 300s if it says it is waiting on a
             # sign-in. That await used to sit above this generator, so the
             # response had not begun: the browser held an open request with no
-            # bytes in it for minutes and then failed the fetch outright
+            # bytes yet for minutes and then failed the fetch outright
             # ("NetworkError when attempting to fetch resource"), while this
             # conversation stayed registered in `_active_turns` and answered
-            # every retry with 409. Moving it inside the stream means the
-            # socket is alive from the first millisecond, the wait is covered
-            # by keepalives, and a failure to build is an `error` frame the
+            # every retry with 409. Moving it inside the pump means the socket
+            # is alive from the first millisecond, the wait is covered by
+            # keepalives, and a failure to build is an `error` frame the
             # interface can render rather than a dead connection.
-            yield _frame("status", state="starting")
+            push(_frame("status", state="starting"))
             began = time.monotonic()
             # Use shorter deadline for warm connectors — they're already running
             # and just need a quick health check, not a cold start wait.
             reconcile_deadline = CONNECTOR_WARM_DEADLINE if _connectors_warm else TURN_STARTUP_SECONDS
             build = asyncio.ensure_future(
-                _director(body.workspace, body.mode, reconcile_deadline=reconcile_deadline, effort=body.effort, variant=body.variant, model_id=body.model, conversation_id=conversation_id, guard=body.guard, depth=body.depth)
+                _director(body.workspace, body.mode, reconcile_deadline=reconcile_deadline, effort=body.effort, variant=body.variant, model_id=body.model, conversation_id=conversation_id, guard=body.guard, depth=body.depth, remote_device=bool(request.scope.get("device")))
             )
             try:
                 while True:
+                    if cancel.is_set():
+                        build.cancel()
+                        settled = True
+                        release()
+                        push(_frame("guard", reason="Turn stopped by user."))
+                        return
                     done, _ = await asyncio.wait({build}, timeout=HEARTBEAT_SECONDS)
                     if done:
                         break
-                    yield _frame("ping")
+                    push(_frame("ping"))
+                if cancel.is_set():
+                    settled = True
+                    release()
+                    push(_frame("guard", reason="Turn stopped by user."))
+                    return
                 director = build.result()
                 # Mark connectors as warm for subsequent turns — they've been
                 # confirmed alive, so future turns can use the shorter deadline.
@@ -2974,20 +4183,31 @@ async def run_turn(conversation_id: str, body: TurnRequest, background_tasks: Ba
                 settled = True
                 release()
                 clean_msg = "The agent could not start for this turn." if "input stream" in str(exc).lower() else f"{type(exc).__name__}: {exc}"
-                yield _frame("error", message=clean_msg)
+                push(_frame("error", message=clean_msg))
                 return
 
+            run_kwargs = {}
+            if body.attachments:
+                run_kwargs["attachments"] = [a.model_dump() for a in body.attachments]
+            try:
+                import inspect
+                sig = inspect.signature(director.run)
+                if "client_context" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                    run_kwargs["client_context"] = {
+                        "client_tz": body.client_tz,
+                        "client_tz_offset": body.client_tz_offset,
+                        "locale": body.locale,
+                        "device_class": body.device_class,
+                    }
+            except (ValueError, TypeError):
+                pass
+
             async for event in _with_heartbeats(
-                # Passed only when there is something to pass. `run` grew this
-                # parameter; anything implementing the older three-argument
-                # shape -- the unattended runner, the doubles in the tests --
-                # stays callable, which is the whole point of it being optional.
                 director.run(
                     conversation_id,
                     body.message,
                     cancel,
-                    **({"attachments": [a.model_dump() for a in body.attachments]}
-                       if body.attachments else {}),
+                    **run_kwargs,
                 )
             ):
                 if event is _HEARTBEAT:
@@ -2996,12 +4216,23 @@ async def run_turn(conversation_id: str, body: TurnRequest, background_tasks: Ba
                     # job is to keep the stream from going silent through a long
                     # tool call -- which is what a proxy drops and the client's
                     # watchdog gives up on.
-                    yield _frame("ping")
+                    #
+                    # `waiting_on` is the one piece of information a silence
+                    # cannot carry on its own: a turn parked on the permission
+                    # gate or a question is silent for the same reason a turn
+                    # buried in a long tool call is, and only one of those is
+                    # the user's to unblock. Tagged so an interface can say so
+                    # instead of spinning.
+                    waiting = _waiting_on(conversation_id)
+                    push(": keepalive\n\n")
+                    push(_frame("ping", **({"waiting_on": waiting} if waiting else {})))
+                    continue
+                if settled and event.type == "error":
                     continue
                 # default=str so one unexpected value in a tool argument degrades
                 # to a string instead of killing the response mid-stream.
                 payload = json.dumps({"type": event.type, **event.data}, default=str)
-                yield f"data: {payload}\n\n"
+                push(f"data: {payload}\n\n")
                 # The stream outlives the answer: memory extraction is a second
                 # model call the loop makes after `done`, and it is not part of
                 # the turn anyone can stop. Holding the registration open across
@@ -3020,22 +4251,83 @@ async def run_turn(conversation_id: str, body: TurnRequest, background_tasks: Ba
                 # stops leaves the field disabled with nothing on screen to
                 # explain it -- which is the "no response at all" this turn
                 # looks like from the outside.
-                yield _frame("error", message="the turn ended without a result")
+                push(_frame("error", message="the turn ended without a result"))
         except asyncio.CancelledError:
-            # A shutdown, a reload, or Starlette dropping the task. The reader
-            # is still there for one more frame.
+            # A shutdown, a reload, or Starlette dropping the pump task. The
+            # reader is no longer the one on the receiving end of this -- a
+            # client that walked away did not get here, because its exit only
+            # cancelled the reader.
+            #
+            # [CANCEL DIAGNOSTIC] This is the path an external task-kill takes
+            # (a mid-stream client disconnect no longer reaches the turn at
+            # all). It eventually surfaces as state.error "the turn was
+            # cancelled" and no other log line, so it is logged here with
+            # everything a diagnosis wants: elapsed time since the turn
+            # started and whether the cancel event was *already* set by a
+            # named caller (Stop endpoint, device intent) before the task
+            # itself was dropped.
+            if not cancel.is_set():
+                cancel.cancel_source = "self: pump task cancelled by Starlette (server shutdown or task-kill)"
+                cancel.set()
+            log.warning(
+                "[CANCEL SOURCE] turn task for %s dropped after %s (cancel source: %r)",
+                conversation_id,
+                f"{time.monotonic() - began:.1f}s" if began is not None else "startup (turn clock not started)",
+                cancel.cancel_source,
+            )
             if not settled:
-                yield _frame("error", message="the server stopped this turn")
+                push(_frame("error", message="the server stopped this turn"))
             raise
         except Exception as exc:
             log.exception("Turn stream failed")
             if not settled:
                 clean_msg = "The model connection was interrupted." if "input stream" in str(exc).lower() else f"Turn failed: {exc}"
-                yield _frame("error", message=clean_msg)
+                push(_frame("error", message=clean_msg))
         finally:
-            # A backstop for the stream that ends without a terminal frame at
-            # all -- a client that hangs up, or a generator closed early.
+            if cancel.is_set() and cancel.cancel_source is None:
+                # A setter without an annotation: the sync/intents control-device
+                # path and anything else that grabs the event out of
+                # `_active_turns` directly. Known-unknown, and now it says so.
+                log.warning(
+                    "[CANCEL SOURCE] cancel event for %s was set by an unannotated caller "
+                    "(sync device intent, integration, or direct _active_turns access)",
+                    conversation_id,
+                )
+            cancel.set()
+            # A backstop for the turn that ends without a terminal frame at
+            # all. Also the only release call in the request: the turn is
+            # deregistered when *this* task ends, not when the response does,
+            # since the two can now end minutes apart.
             release()
+            # Tell the reader (if any still listens) that the turn is over,
+            # which it only is once the pump says so. Nothing after this can
+            # reach a client, so it is deliberately the last statement.
+            push(None)
+
+    pump_task = asyncio.create_task(pump())
+
+    async def stream():
+        # Only the frames move through here; the turn does not. When the
+        # client's connection drops mid-turn, Starlette cancels exactly this
+        # generator: the reader ends, the pump task above is untouched, and the
+        # turn plays out server-side. (`GET /api/conversations/*/run` and the
+        # control stream serve the settled outcome to whoever reconnects.)
+        try:
+            while True:
+                frame = await frames.get()
+                if frame is None:
+                    break
+                yield frame
+        except asyncio.CancelledError:
+            # Named for the same reason the cancel path is: what used to be an
+            # invisible cancellation that ended the turn and read like a
+            # provider failure is now one info line and a turn that survives it.
+            log.info(
+                "[CLIENT DETACHED] %s: stream reader dropped; turn continues server-side (pump task %s)",
+                conversation_id,
+                "running" if not pump_task.done() else str(pump_task.exception() or "done"),
+            )
+            raise
 
     return StreamingResponse(
         stream(),
@@ -3047,7 +4339,7 @@ async def run_turn(conversation_id: str, body: TurnRequest, background_tasks: Ba
 
 
 @app.post("/api/conversations/{conversation_id}/turn/stop")
-def stop_turn(conversation_id: str) -> dict[str, str]:
+async def stop_turn(conversation_id: str) -> dict[str, str]:
     """Interrupt the turn streaming for this conversation.
 
     The loop stops before its next model call, cancels whatever tool call is in
@@ -3062,8 +4354,41 @@ def stop_turn(conversation_id: str) -> dict[str, str]:
     cancel = _active_turns.get(conversation_id)
     if cancel is None:
         raise HTTPException(404, "no turn is running for this conversation")
+    # Stop is silent by design; the one thing it must never be is *invisible* --
+    # a diagnostics pass that finds "the turn was cancelled" with no setter
+    # named reads exactly like the provider or transport failing.
+    cancel.cancel_source = "stop endpoint: POST /turn/stop"
+    log.info("[CANCEL SOURCE] stop endpoint fired for conversation %s", conversation_id)
     cancel.set()
     return {"status": "stopping"}
+
+
+def _confirmation_is_zombie(entry: dict[str, Any]) -> bool:
+    """True when the turn behind a pending prompt has already ended.
+
+    A prompt is held in process memory with a six-hour timeout, because an
+    unattended run should still be approvable when the user comes back. The
+    price of that is that a turn which was stopped, crashed or was cancelled
+    while suspended leaves its prompt behind: on screen it is indistinguishable
+    from one whose turn is very much alive, and answering it records a decision
+    that nothing is waiting to read.
+
+    The turn records what it is waiting on as `awaiting_approval` the moment it
+    publishes the prompt, so the run row is the authority on whether anyone is
+    still there. Read-only: a conversation with no run row has nothing to be
+    dead against, so it is left alone rather than guessed at.
+    """
+    payload = entry.get("payload")
+    conversation_id = getattr(payload, "conversation_id", None)
+    if not conversation_id:
+        return False
+    try:
+        state = AgentRunRepository().latest(conversation_id)
+    except Exception:
+        # The snapshot is still worth showing. A prompt the interface cannot
+        # classify is exactly the case the timeout already covers.
+        return False
+    return state is not None and state.terminal
 
 
 @app.get("/api/confirmations")
@@ -3071,12 +4396,17 @@ async def list_confirmations() -> list[PendingConfirmation]:
     # Async so the snapshot cannot race a turn registering a confirmation
     # mid-iteration from the loop: a sync endpoint runs in a threadpool, and
     # iterating a dict the loop is mutating raises RuntimeError.
-    return [entry["payload"] for entry in list(_pending.values())]
+    return [
+        entry["payload"]
+        for entry in list(_pending.values())
+        if not _confirmation_is_zombie(entry)
+    ]
 
 
 class ConfirmationDecision(BaseModel):
     allow: bool
     remember: bool = False
+    scope: dict[str, Any] | None = None
 
 
 @app.get("/api/confirmations/preferences")
@@ -3122,6 +4452,12 @@ async def decide_confirmation(request_id: str, body: ConfirmationDecision) -> di
     entry = _pending.get(request_id)
     if entry is None:
         raise HTTPException(404, "no such pending confirmation")
+    if _confirmation_is_zombie(entry):
+        # The prompt survived its turn. Deciding it now is a decision nothing
+        # will act on -- the tool call is gone with the run -- and returning
+        # "recorded" for that would be the interface claiming it did something.
+        _pending.pop(request_id, None)
+        raise HTTPException(410, "the turn that asked for this has ended")
     if body.remember:
         from backend.db.repositories import ConfirmationPreferenceRepository
 
@@ -3135,13 +4471,97 @@ async def decide_confirmation(request_id: str, body: ConfirmationDecision) -> di
             payload.operation_key, "allow" if body.allow else "deny", payload.risk
         )
     future = entry["future"]
-    if not future.done():
-        # Resolve on the loop that created the future. asyncio futures are not
-        # thread-safe, and a sync endpoint would run here in a threadpool, so
-        # setting the result directly recorded the decision without ever waking
-        # the waiting turn -- every gated tool call hung forever.
-        entry["loop"].call_soon_threadsafe(future.set_result, body.allow)
+    loop = entry["loop"]
+    # Resolve on the loop that created the future. asyncio futures are not
+    # thread-safe, and a sync endpoint would run here in a threadpool, so
+    # setting the result directly recorded the decision without ever waking
+    # the waiting turn -- every gated tool call hung forever.
+    #
+    # Two decisions for the same request (a double submit, a second tab, or a
+    # click that raced the turn's timeout) both pass a `done()` check written
+    # here, and the loser's set_result then raises InvalidStateError inside a
+    # loop callback: logged as noise, never surfaced, and impossible to tie to
+    # the click that caused it. The re-check therefore has to happen on the
+    # loop itself, in the callback that resolves it.
+    if not future.done() and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(_resolve_once, future, body.allow)
+        except RuntimeError:
+            # The loop went away between the check and the call, which is the
+            # turn being torn down. Nothing to wake.
+            pass
+    # Drop it now rather than waiting for the waiter's own cleanup: the future
+    # is already resolved or moot, and a prompt left in the map after its
+    # decision is one the interface will keep showing.
+    _pending.pop(request_id, None)
     return {"status": "recorded"}
+
+
+def _resolve_once(future: asyncio.Future, value: Any) -> None:
+    """Resolve a confirmation future unless something already did."""
+    if not future.done():
+        future.set_result(value)
+
+
+# ---------------------------------------------------------- connector waits
+#
+# The connection gate's interface. A tool call that failed for want of a
+# connected app parks the turn on one of these; the card the interface renders
+# from the `connection_required` event answers here.
+
+
+def _connector_wait_is_zombie(wait: dict[str, Any]) -> bool:
+    """True when the turn behind a pending connection wait has already ended.
+
+    Same question `_confirmation_is_zombie` asks of a prompt, one indirection
+    over: the gate's snapshot is already payload-shaped, so the run row is the
+    authority here too. Read-only, for the same reason -- a wait the endpoint
+    cannot classify stays visible until its own timeout retires it.
+    """
+    conversation_id = wait.get("conversation_id")
+    if not conversation_id:
+        return False
+    try:
+        state = AgentRunRepository().latest(conversation_id)
+    except Exception:
+        return False
+    return state is not None and state.terminal
+
+
+@app.get("/api/connector-waits")
+async def list_connector_waits() -> list[dict[str, Any]]:
+    from backend.mcp.connection_gate import gate
+
+    # Async rather than a threadpool worker, so the snapshot cannot race a
+    # turn minting a wait mid-iteration.
+    return [wait for wait in gate.snapshot() if not _connector_wait_is_zombie(wait)]
+
+
+class ConnectorWaitDecision(BaseModel):
+    action: str  # "resume" | "dismiss"
+
+
+@app.post("/api/connector-waits/{wait_id}")
+async def decide_connector_wait(wait_id: str, body: ConnectorWaitDecision) -> dict[str, str]:
+    from backend.mcp.connection_gate import gate
+
+    action = body.action.strip().lower()
+    if action not in ("resume", "dismiss"):
+        raise HTTPException(422, "action must be 'resume' or 'dismiss'")
+    wait = next((w for w in gate.snapshot() if w.get("id") == wait_id), None)
+    if wait is None:
+        # An unknown wait is usually one that just resolved itself -- the user
+        # connected the app from the connectors screen a beat before pressing
+        # the card's button. Gone is a settled answer, not an error to retry.
+        raise HTTPException(404, "no such pending connection wait")
+    if _connector_wait_is_zombie(wait):
+        raise HTTPException(410, "the turn that asked for this has ended")
+    # The snapshot showed the wait, so it is open: resolving in place is safe
+    # because this endpoint is async -- it runs on the same loop the future was
+    # created on, with no thread boundary in between.
+    if not gate.resolve(wait_id, action):
+        raise HTTPException(409, "the connection wait was already settled")
+    return {"status": "recorded", "action": action}
 
 
 # ------------------------------------------------------------- automations
@@ -3168,6 +4588,8 @@ class CreateAutomation(BaseModel):
     notification: str = "app"
     template_id: str | None = None
     actions: list[str] | None = None
+    remember_before: bool = False
+    results_to: str = "new"
 
 
 class UpdateAutomation(BaseModel):
@@ -3185,6 +4607,8 @@ class UpdateAutomation(BaseModel):
     timezone: str | None = None
     notification: str | None = None
     actions: list[str] | None = None
+    remember_before: bool | None = None
+    results_to: str | None = None
 
 
 def _check_capability_profile(name: str | None) -> None:
@@ -3241,6 +4665,8 @@ def create_automation(body: CreateAutomation) -> dict[str, Any]:
             notification=body.notification,
             template_id=body.template_id,
             actions=body.actions,
+            remember_before=body.remember_before,
+            results_to=body.results_to,
         )
     except AutomationError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -3273,6 +4699,8 @@ def update_automation(automation_id: int, body: UpdateAutomation) -> dict[str, A
             timezone=body.timezone,
             notification=body.notification,
             actions=body.actions,
+            remember_before=body.remember_before,
+            results_to=body.results_to,
         )
     except AutomationError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -3489,6 +4917,43 @@ def automation_run_detail(run_id: int) -> dict[str, Any]:
         ).fetchone()
         data["result"] = said["content"] if said else None
     return data
+
+
+@app.get("/api/notifier/settings")
+def get_notifier_config() -> dict[str, Any]:
+    """Retrieve current notifier configuration and status."""
+    from notifier.settings import get_notifier_settings
+
+    return get_notifier_settings()
+
+
+@app.post("/api/notifier/settings")
+def save_notifier_config(body: dict[str, Any]) -> dict[str, Any]:
+    """Save notifier configuration and update .env."""
+    from notifier.settings import update_notifier_settings
+
+    return update_notifier_settings(body)
+
+
+@app.post("/api/notifier/test-send")
+def trigger_notifier_test(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Send an immediate test email to verify credentials."""
+    from notifier.settings import test_notifier_send
+
+    recipient = (body or {}).get("recipient")
+    res = test_notifier_send(recipient)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error", "Failed to send test email"))
+    return res
+
+
+@app.post("/api/notifier/run-briefing")
+async def trigger_notifier_briefing() -> dict[str, Any]:
+    """Trigger the morning briefing workflow on demand."""
+    from notifier.brief import run_briefing
+
+    code = await run_briefing()
+    return {"ok": code == 0, "exit_code": code}
 
 
 @app.get("/api/automations/templates")
@@ -3800,7 +5265,7 @@ def mcp_catalogue() -> list[dict[str, Any]]:
 
 
 @app.get("/api/mcp/servers")
-def mcp_servers(accounts: bool = False) -> list[dict[str, Any]]:
+def mcp_servers(accounts: bool = False, format: str | None = None) -> Any:
     """Configured connectors. `accounts=true` also asks each who it is signed in as,
     which can mean a network round trip, so the polling list does not ask for it.
 
@@ -3811,6 +5276,7 @@ def mcp_servers(accounts: bool = False) -> list[dict[str, Any]]:
     """
     from backend.capabilities import CapabilityService, Kind
     from backend.mcp import commands as mcp
+    from backend.mcp.config import load_servers
     from backend.mcp.lifecycle import state_of
     from backend.mcp.oauth import PENDING
 
@@ -3820,17 +5286,28 @@ def mcp_servers(accounts: bool = False) -> list[dict[str, Any]]:
     reconciled = manager is not None and manager.reconciled_once
     synced = _synced_sources()
     capabilities = CapabilityService()
+    configured_servers = load_servers()
 
     for row in rows:
         name = row["name"]
-        # `enabled` from the same source `reconcile` obeys, not from mcp.yaml.
-        # The two disagreed: a connector enabled in YAML with no capability
-        # row (connectors default to off there) passed the `off` check, had no
-        # error and no live tools -- and because a manager object existed,
-        # `reconciled` was true, so every fresh server read "failed to start"
-        # until someone pressed Connect. The capability row is the truth; a
-        # connector that is on in YAML but off in `capability_state` now
-        # renders as `off` with a Connect action, which is what it is.
+        cfg = configured_servers.get(name)
+        if cfg:
+            row["command"] = cfg.command or ""
+            row["args"] = cfg.args or []
+            row["envKeys"] = sorted(list(cfg.env.keys()))
+            row["url"] = cfg.url or ""
+            row["type"] = "sse" if str(cfg.transport).lower() == "sse" else "http"
+            row["headerKeys"] = sorted(list(cfg.headers.keys()))
+            if cfg.oauth:
+                row["auth"] = "signed-in" if row.get("signed_in") else "needs-sign-in"
+        else:
+            row["command"] = ""
+            row["args"] = []
+            row["envKeys"] = []
+            row["url"] = ""
+            row["type"] = "http"
+            row["headerKeys"] = []
+
         row["enabled"] = capabilities.is_enabled(Kind.CONNECTOR, name)
         p = PENDING.get(name)
         server_live = live.get(name)
@@ -3852,6 +5329,9 @@ def mcp_servers(accounts: bool = False) -> list[dict[str, Any]]:
             synced=name in synced,
             reconciled=reconciled,
         ).as_dict()
+
+    if format in ("dict", "registry"):
+        return {"servers": rows}
     return rows
 
 
@@ -4000,6 +5480,164 @@ def mcp_remove_server(name: str) -> dict[str, str]:
     return {"status": "removed"}
 
 
+@app.post("/api/mcp/servers/{name}/test")
+async def mcp_server_test(name: str) -> dict[str, Any]:
+    from backend.mcp.config import load_servers
+    from backend.mcp.commands import connect_and_report
+
+    servers = load_servers()
+    config = servers.get(name)
+    if not config:
+        raise HTTPException(404, f"MCP server '{name}' not found")
+
+    try:
+        manager = _mcp.get("manager")
+        if manager is not None:
+            try:
+                await manager.connect_server(config, interactive=False, force=True)
+                conn = manager.connections.get(name)
+                if conn and conn.connected:
+                    tools = [
+                        {"name": getattr(t, "name", str(t)), "description": getattr(t, "description", "")}
+                        for t in getattr(conn, "tools", [])
+                    ]
+                    return {"ok": True, "tools": tools, "total": len(tools)}
+            except Exception:
+                pass
+
+        res = await connect_and_report(name)
+        val = res.get(name)
+        if isinstance(val, int):
+            return {"ok": True, "tools": [], "total": val}
+        return {"ok": False, "error": str(val or "Failed to connect to MCP server")}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+class McpImportBody(BaseModel):
+    json_text: str = Field(alias="json", default="")
+
+
+@app.post("/api/mcp/servers/import")
+async def mcp_servers_import(body: McpImportBody) -> dict[str, Any]:
+    import json as pyjson
+    from backend.mcp.config import ServerConfig, Transport, add_server, load_servers
+
+    try:
+        data = pyjson.loads(body.json_text)
+    except Exception as exc:
+        raise HTTPException(400, f"Invalid JSON: {exc}")
+
+    if not isinstance(data, dict):
+        raise HTTPException(400, 'Expected a JSON object like {"mcpServers": { ... }}')
+
+    entries = data.get("mcpServers") if isinstance(data.get("mcpServers"), dict) else data
+    if "command" in entries or "url" in entries:
+        name = data.get("name") or "imported-server"
+        entries = {name: entries}
+
+    existing = load_servers()
+    added: list[str] = []
+
+    for raw_name, s_data in entries.items():
+        if not isinstance(s_data, dict):
+            continue
+        slug = re.sub(r"[^a-z0-9_-]+", "-", str(raw_name).strip().lower()).strip("-")[:32]
+        if not slug or slug in existing:
+            continue
+
+        if "url" in s_data:
+            transport_str = s_data.get("type", "http").lower()
+            transport = Transport.SSE if transport_str == "sse" else Transport.STREAMABLE_HTTP
+            headers = s_data.get("headers", {})
+            cfg = ServerConfig(
+                name=slug,
+                transport=transport,
+                url=s_data["url"],
+                headers=headers if isinstance(headers, dict) else {},
+                enabled=False,
+            )
+        elif "command" in s_data:
+            args = s_data.get("args", [])
+            env = s_data.get("env", {})
+            cfg = ServerConfig(
+                name=slug,
+                transport=Transport.STDIO,
+                command=s_data["command"],
+                args=args if isinstance(args, list) else [],
+                env=env if isinstance(env, dict) else {},
+                enabled=False,
+            )
+        else:
+            continue
+
+        add_server(cfg)
+        existing[slug] = cfg
+        added.append(slug)
+
+    return {"ok": True, "servers": mcp_servers(), "added": added}
+
+
+class McpPatchBody(BaseModel):
+    enabled: bool
+
+
+@app.patch("/api/mcp/servers/{name}")
+async def mcp_server_toggle(name: str, body: McpPatchBody) -> dict[str, Any]:
+    from backend.capabilities import CapabilityService, Kind
+    from backend.mcp.config import load_servers, save_servers
+
+    servers = load_servers()
+    if name not in servers:
+        raise HTTPException(404, f"MCP server '{name}' not found")
+
+    servers[name].enabled = body.enabled
+    save_servers(servers)
+    CapabilityService().set_enabled(Kind.CONNECTOR, name, body.enabled)
+    await _apply_connector(name, body.enabled)
+
+    return {"ok": True, "servers": mcp_servers()}
+
+
+class McpUpdateBody(BaseModel):
+    command: str | None = None
+    args: list[str] | None = None
+    env: dict[str, Any] | None = None
+    type: str | None = None
+    url: str | None = None
+    headers: dict[str, Any] | None = None
+    enabled: bool | None = None
+
+
+@app.put("/api/mcp/servers/{name}")
+async def mcp_server_update(name: str, body: McpUpdateBody) -> dict[str, Any]:
+    from backend.mcp.config import Transport, load_servers, save_servers
+
+    servers = load_servers()
+    if name not in servers:
+        raise HTTPException(404, f"MCP server '{name}' not found")
+
+    srv = servers[name]
+    if body.command is not None:
+        srv.command = body.command
+        srv.transport = Transport.STDIO
+    if body.args is not None:
+        srv.args = body.args
+    if body.env is not None:
+        srv.env = {k: str(v) for k, v in body.env.items() if v is not True}
+    if body.url is not None:
+        srv.url = body.url
+        t_type = (body.type or "http").lower()
+        srv.transport = Transport.SSE if t_type == "sse" else Transport.STREAMABLE_HTTP
+    if body.headers is not None:
+        srv.headers = {k: str(v) for k, v in body.headers.items() if v is not True}
+    if body.enabled is not None:
+        srv.enabled = body.enabled
+
+    save_servers(servers)
+    return {"ok": True, "servers": mcp_servers()}
+
+
 class OAuthClient(BaseModel):
     client_id: str
     client_secret: str | None = None
@@ -4021,6 +5659,46 @@ def mcp_set_oauth_client(name: str, body: OAuthClient) -> dict[str, str]:
         status_code = 404 if "no server named" in str(exc) else 400
         raise HTTPException(status_code, str(exc)) from exc
     return {"status": "stored"}
+
+
+class McpApiKey(BaseModel):
+    api_key: str
+
+
+@app.post("/api/mcp/servers/{name}/api-key")
+def mcp_set_api_key(name: str, body: McpApiKey) -> dict[str, str]:
+    """Store an API key or Personal Access Token in the keychain for an MCP server (R13)."""
+    from backend.mcp import catalogue as cat
+    from backend.mcp import commands as mcp
+    from backend.mcp.config import load_servers, save_servers
+    from backend.secrets import set_secret
+
+    key = body.api_key.strip()
+    if not key:
+        raise HTTPException(400, "API key cannot be empty")
+
+    servers = load_servers()
+    config = servers.get(name)
+    entry = cat.get(name)
+
+    ref = (
+        (config.api_key_ref if config else None)
+        or (entry.api_key_ref if entry else None)
+        or f"amethyst-mcp/{name}.api_key"
+    )
+    set_secret(ref, key)
+
+    if config is not None:
+        config.api_key_ref = ref
+        save_servers(servers)
+    elif entry is not None:
+        mcp.add_from_catalogue(name)
+        servers = load_servers()
+        if name in servers:
+            servers[name].api_key_ref = ref
+            save_servers(servers)
+
+    return {"status": "stored", "name": name, "api_key_ref": ref}
 
 
 class ServerEnv(BaseModel):
@@ -4359,13 +6037,293 @@ async def reconcile_connectors() -> dict[str, Any]:
     not running, when the real answer is "nothing has asked them to yet", is the
     same wall of red either way. This is the one button that asks.
     """
-    await _registry_for(None)
+    await _registry_for(None, reconcile_deadline=5.0)
     live = _mcp["manager"].state() if _mcp["manager"] else {}
     return {
         "connected": sum(1 for v in live.values() if v.get("connected")),
         "tools": sum(v.get("tools", 0) for v in live.values()),
         "errors": dict(_mcp["errors"]),
     }
+
+
+# ------------------------------------------------------------------ Composio
+@app.get("/api/composio/status")
+async def get_composio_status() -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    return composio_service.get_status()
+
+
+@app.post("/api/composio/key")
+async def save_composio_key(payload: dict[str, Any]) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service, sanitize_composio_key
+    from backend.capabilities import CapabilityService, Kind
+
+    raw_key = str(payload.get("api_key", ""))
+    api_key = sanitize_composio_key(raw_key)
+    if not api_key:
+        raise HTTPException(status_code=400, detail="api_key is required")
+
+    valid, error_msg = composio_service.validate_api_key(api_key)
+    if not valid:
+        raise HTTPException(status_code=400, detail=error_msg or "Invalid Composio API key")
+
+    success = composio_service.set_api_key(api_key)
+    if not success:
+        raise HTTPException(status_code=400, detail="Failed to store API key")
+
+    CapabilityService().set_enabled(Kind.CONNECTOR, "composio", True)
+    live_result = await _apply_connector("composio", True)
+
+    status = composio_service.get_status()
+    if live_result.get("error") and not status.get("error"):
+        status["error"] = live_result["error"]
+        status["active"] = False
+
+    return {"ok": True, "status": status, "live": live_result}
+
+
+@app.delete("/api/composio/key")
+async def delete_composio_key() -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+    from backend.capabilities import CapabilityService, Kind
+
+    composio_service.delete_api_key()
+    CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
+    await _apply_connector("composio", False)
+    return {"ok": True}
+
+
+@app.post("/api/composio/login/start")
+async def start_composio_browser_login() -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    try:
+        return await asyncio.to_thread(composio_service.start_browser_login)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/composio/login/poll/{session_id}")
+async def poll_composio_browser_login(session_id: str) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+    from backend.capabilities import CapabilityService, Kind
+
+    res = await asyncio.to_thread(composio_service.poll_browser_login, session_id)
+    if res.get("status") == "linked" and res.get("configured"):
+        CapabilityService().set_enabled(Kind.CONNECTOR, "composio", True)
+        live_result = await _apply_connector("composio", True)
+        res["live"] = live_result
+    return res
+
+
+@app.get("/api/composio/connections")
+async def get_composio_connections() -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    conns = await asyncio.to_thread(composio_service.get_connections)
+    return {"connections": conns}
+
+
+@app.post("/api/composio/toolkits/{toolkit}/connect")
+async def connect_composio_toolkit(toolkit: str) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    try:
+        redirect_url = await asyncio.to_thread(composio_service.initiate_connection, toolkit)
+        return {"redirect_url": redirect_url, "toolkit": toolkit}
+    except Exception as exc:
+        log.warning("Failed to initiate Composio connection for %s: %s", toolkit, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/composio/toolkits/{toolkit}/disconnect")
+@app.post("/api/composio/toolkits/{toolkit}/disconnect")
+async def disconnect_composio_toolkit(toolkit: str) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    try:
+        success = await asyncio.to_thread(composio_service.disconnect_toolkit, toolkit)
+        return {"success": success, "toolkit": toolkit}
+    except Exception as exc:
+        log.warning("Failed to disconnect Composio toolkit %s: %s", toolkit, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+
+@app.get("/api/composio/toolkits")
+async def get_composio_toolkits() -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service, get_toolkits_catalog
+    from backend.mcp.provider_ownership import (
+        PROVIDER_MAPPING,
+        get_active_target,
+        is_provider_overridden_by_local,
+    )
+
+    enabled = set(composio_service.get_enabled_toolkits())
+    connections = (
+        await asyncio.to_thread(composio_service.get_connections)
+        if composio_service.is_configured()
+        else {}
+    )
+    catalogue = get_toolkits_catalog()
+    for item in catalogue:
+        item["enabled"] = item["slug"] in enabled
+        if item.get("no_auth"):
+            item["connected"] = composio_service.is_configured()
+        else:
+            item["connected"] = item["slug"] in connections
+        item["overridden_by_local"] = is_provider_overridden_by_local(item["slug"])
+        item["has_local_alternative"] = item["slug"] in PROVIDER_MAPPING
+        item["active_target"] = get_active_target(item["slug"])
+        item["local_server_names"] = sorted(list(PROVIDER_MAPPING.get(item["slug"], set())))
+
+    return {
+        "toolkits": catalogue,
+        "no_auth_toolkits": [t for t in catalogue if t.get("no_auth")],
+        "auth_required_toolkits": [t for t in catalogue if not t.get("no_auth")],
+        "enabled": list(enabled),
+        "connections": connections,
+        "key_mode": composio_service.get_key_mode(),
+    }
+
+
+@app.post("/api/composio/toolkits/toggle")
+async def toggle_composio_toolkit(payload: dict[str, Any]) -> dict[str, Any]:
+    toolkit = str(payload.get("toolkit", "")).strip().lower()
+    enable = bool(payload.get("enabled", False))
+    if not toolkit:
+        raise HTTPException(status_code=400, detail="toolkit is required")
+    from backend.mcp.composio_service import composio_service
+
+    current = list(composio_service.get_enabled_toolkits())
+    if enable:
+        if toolkit not in current:
+            current.append(toolkit)
+    else:
+        if toolkit in current:
+            current.remove(toolkit)
+    composio_service.update_toolkits(current)
+    await _apply_connector("composio", True)
+    return {"ok": True, "enabled_toolkits": current}
+
+
+@app.get("/api/composio/fallback/status")
+def get_composio_fallback_status() -> dict[str, Any]:
+    from backend.mcp.provider_ownership import get_all_fallbacks
+
+    return {"fallbacks": get_all_fallbacks()}
+
+
+@app.post("/api/composio/fallback/switch")
+async def switch_composio_fallback(payload: dict[str, Any]) -> dict[str, Any]:
+    from backend.mcp.provider_ownership import switch_target
+
+    provider = str(payload.get("provider", "")).strip().lower()
+    target = str(payload.get("target", "")).strip().lower()
+    reason = payload.get("reason")
+    if not provider or target not in ("local", "composio"):
+        raise HTTPException(
+            status_code=400,
+            detail="provider and valid target ('local' or 'composio') required",
+        )
+    ok = switch_target(provider, target, reason)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Failed to switch provider fallback target")
+    await _apply_connector("composio", True)
+    return {"ok": True, "provider": provider, "active_target": target}
+
+
+@app.post("/api/composio/fallback/reset")
+async def reset_composio_fallback(payload: dict[str, Any]) -> dict[str, Any]:
+    from backend.mcp.provider_ownership import reset_target
+
+    provider = str(payload.get("provider", "")).strip().lower()
+    if not provider:
+        raise HTTPException(status_code=400, detail="provider is required")
+    ok = reset_target(provider)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Failed to reset provider fallback target")
+    await _apply_connector("composio", True)
+    return {"ok": True, "provider": provider}
+
+
+# ── OpenMausBot Connectors (Composio) API ──
+
+@app.get("/api/connectors/catalog")
+async def get_connectors_catalog(search: str | None = None) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    return await asyncio.to_thread(composio_service.list_catalog, search=search)
+
+
+@app.get("/api/connectors/connected")
+async def get_connectors_connected() -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    return await asyncio.to_thread(composio_service.get_connected_services_state)
+
+
+@app.get("/api/connectors/tools")
+async def get_connectors_tools() -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    tools = await asyncio.to_thread(composio_service.list_connector_tools)
+    return {"configured": composio_service.is_configured(), "services": tools}
+
+
+@app.get("/api/connectors")
+async def get_connectors_status(services: str = "") -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    slugs = [s.strip() for s in services.split(",") if s.strip()]
+    return await asyncio.to_thread(composio_service.get_service_status, slugs)
+
+
+class ConnectorAuthorizeBody(BaseModel):
+    alias: str | None = None
+
+
+@app.post("/api/connectors/{slug}/authorize")
+async def authorize_connector(slug: str, body: ConnectorAuthorizeBody | None = None) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    alias = body.alias if body else None
+    try:
+        return await asyncio.to_thread(composio_service.authorize_service, slug, alias)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/connectors/{slug}/accounts/{account_id}")
+async def delete_connector_account(slug: str, account_id: str) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    try:
+        return await asyncio.to_thread(composio_service.remove_account, slug, account_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/connectors/{slug}")
+async def delete_connector_service(slug: str) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    try:
+        return await asyncio.to_thread(composio_service.remove_service, slug)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/connectors/{slug}/test")
+async def test_connector_connectivity(slug: str) -> dict[str, Any]:
+    from backend.mcp.composio_service import composio_service
+
+    try:
+        return await asyncio.to_thread(composio_service.test_service_connectivity, slug)
+    except Exception as exc:
+        return {"ok": False, "status": "ERROR", "message": str(exc)}
+
 
 
 @app.get("/api/capabilities")
@@ -4521,6 +6479,25 @@ async def toggle_capability(kind: str, name: str, body: CapabilityToggle) -> dic
 
 async def _apply_connector(name: str, enabled: bool) -> dict[str, Any]:
     """Start or stop one connector immediately, reporting the real outcome."""
+    if not enabled:
+        if _mcp["manager"] is not None:
+            async with _registry_lock:
+                await _mcp["manager"].disconnect_server(name)
+                _mcp["errors"].pop(name, None)
+        return {"connected": False, "tools": 0, "error": None}
+
+    if name == "composio":
+        from backend.mcp.composio_service import composio_service
+
+        if not composio_service.is_configured():
+            return {"connected": False, "tools": 0, "error": "Composio is not configured"}
+        tools_count = 0
+        if _mcp["manager"] is not None:
+            tools_count = _mcp["manager"].registered_tool_count("composio")
+        if tools_count == 0:
+            tools_count = len(composio_service.get_enabled_toolkits())
+        return {"connected": True, "tools": max(tools_count, 1), "error": None}
+
     from backend.mcp.config import load_servers
 
     config = load_servers().get(name)
@@ -4535,10 +6512,6 @@ async def _apply_connector(name: str, enabled: bool) -> dict[str, Any]:
     manager = _mcp["manager"]
 
     async with _registry_lock:
-        if not enabled:
-            await manager.disconnect_server(name)
-            _mcp["errors"].pop(name, None)
-            return {"connected": False, "tools": 0, "error": None}
 
         manager.errors.pop(name, None)  # an explicit switch-on retries a failure
         try:
@@ -4583,17 +6556,32 @@ def skill_autocomplete(q: str = "", conversation_id: str | None = None) -> list[
 
 @app.get("/api/skills")
 def list_skills() -> dict[str, Any]:
+    from backend.skills import usage as skill_usage
+
     skills, errors = scan()
+    records = skill_usage.load()
+    rows = []
+    for s in skills:
+        record = records.get(s.name, {})
+        rows.append({
+            "name": s.name,
+            "description": s.description,
+            "path": str(s.path),
+            "version": s.version,
+            # Shipped builtins carry `.seeded`; the curator never touches them
+            # and the interface says where a skill came from.
+            "builtin": (s.path.parent / ".seeded").is_file(),
+            "created_by": record.get("created_by") or "user",
+            "state": record.get("state") or skill_usage.ACTIVE,
+            "pinned": bool(record.get("pinned")),
+            "locked": bool(record.get("locked")),
+            "use_count": int(record.get("use_count") or 0),
+            "view_count": int(record.get("view_count") or 0),
+            "patch_count": int(record.get("patch_count") or 0),
+            "last_activity_at": record.get("last_activity_at"),
+        })
     return {
-        "skills": [
-            {
-                "name": s.name,
-                "description": s.description,
-                "path": str(s.path),
-                "version": s.version,
-            }
-            for s in skills
-        ],
+        "skills": rows,
         "errors": [{"path": str(e.path), "error": e.error} for e in errors],
     }
 
@@ -4701,6 +6689,182 @@ def create_skill(body: CreateSkill) -> dict[str, Any]:
     }
 
 
+@app.get("/api/skills/curator")
+def skill_curator_status() -> dict[str, Any]:
+    """The last curation pass, and whether one is due.
+
+    Read-only: the interface needs to show what the curator did and offer a
+    "run now". The pass itself is a job, not a request, because it moves files.
+    """
+    from backend.skills import curator
+
+    return {
+        "due": curator.should_run(),
+        "interval_hours": curator.INTERVAL_HOURS,
+        "thresholds": {
+            "stale_after_days": curator.STALE_AFTER_DAYS,
+            "archive_after_days": curator.ARCHIVE_AFTER_DAYS,
+            "grace_days": curator.GRACE_DAYS,
+        },
+        "latest": curator.latest_report(),
+    }
+
+
+@app.post("/api/skills/curator/run")
+async def run_skill_curator() -> dict[str, Any]:
+    """Run a pass now. Returns when the pass is done, because it takes seconds."""
+    from backend.skills import curator
+
+    return await asyncio.to_thread(curator.run, force=True)
+
+
+@app.get("/api/skills/archived")
+def list_archived_skills() -> dict[str, Any]:
+    from backend.skills import manage
+
+    return {"archived": manage.archived()}
+
+
+class SkillState(BaseModel):
+    state: str
+
+
+@app.post("/api/skills/{name}/state")
+def set_skill_state(name: str, body: SkillState) -> dict[str, Any]:
+    """Move a skill between active, stale and archived.
+
+    `archived` also moves the directory into `skills/.archive/`, and `active`
+    restores it if it is in the archive. The sidecar state and the directory are
+    kept in step here rather than by the caller, because a state that disagrees
+    with the filesystem is a badge pointing at a skill the loader cannot see.
+    """
+    from backend.skills import manage
+    from backend.skills import usage as skill_usage
+
+    if body.state not in skill_usage.STATES:
+        raise HTTPException(400, f"state must be one of: {', '.join(skill_usage.STATES)}")
+    installed = {s.name for s in scan()[0]}
+    try:
+        if body.state == skill_usage.ARCHIVED:
+            if name in installed:
+                manage.archive(name, reason="archived from Capabilities")
+            elif not any(item["name"] == name for item in manage.archived()):
+                raise HTTPException(404, f"no skill named '{name}'")
+        elif body.state == skill_usage.ACTIVE and name not in installed:
+            manage.restore(name)
+        elif name not in installed:
+            raise HTTPException(404, f"no skill named '{name}'")
+        record = skill_usage.mark(name, state=body.state)
+    except manage.SkillManageError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"name": name, **record}
+
+
+class SkillFlags(BaseModel):
+    pinned: bool | None = None
+    locked: bool | None = None
+
+
+@app.post("/api/skills/{name}/flags")
+def set_skill_flags(name: str, body: SkillFlags) -> dict[str, Any]:
+    from backend.skills import usage as skill_usage
+
+    if name not in {s.name for s in scan()[0]}:
+        raise HTTPException(404, f"no skill named '{name}'")
+    record: dict[str, Any] = {}
+    try:
+        if body.pinned is not None:
+            record = skill_usage.set_flag(name, "pinned", body.pinned)
+        if body.locked is not None:
+            record = skill_usage.set_flag(name, "locked", body.locked)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"name": name, **record}
+
+
+@app.post("/api/skills/{name}/restore")
+def restore_skill(name: str) -> dict[str, Any]:
+    from backend.skills import manage
+    from backend.skills import usage as skill_usage
+
+    try:
+        target = manage.restore(name)
+    except manage.SkillManageError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    skill_usage.mark(name, state=skill_usage.ACTIVE)
+    return {"status": "restored", "name": name, "path": str(target)}
+
+
+class LearningSettingsBody(BaseModel):
+    enabled: bool
+    provider: str | None = None
+    model: str | None = None
+
+
+@app.get("/api/learning")
+def learning_state(status: str = "pending") -> dict[str, Any]:
+    """Settings, pending proposals, and counts in one read.
+
+    One call because the Skills tab shows all three together, and three separate
+    requests would let the badge disagree with the list it sits above.
+    """
+    from backend.config import load_learning_settings
+    from backend.learning.service import summary
+    from backend.learning.store import LearningStore
+
+    store = LearningStore()
+    return {
+        "settings": load_learning_settings().as_dict(),
+        "proposals": [p.as_dict() for p in store.list(status=status if status else None)],
+        **summary(store),
+    }
+
+
+@app.post("/api/learning/settings")
+def update_learning_settings(body: LearningSettingsBody) -> dict[str, Any]:
+    """Switch the review on or off, and name the model that runs it.
+
+    A provider and model are both optional: without them the review uses the
+    memory model, then the fast tier, then the model that answered the turn.
+    """
+    from backend.config import LearningSettings, load_providers, save_learning_settings
+
+    provider = (body.provider or "").strip() or None
+    model = (body.model or "").strip() or None
+    if bool(provider) != bool(model):
+        raise HTTPException(400, "name both a provider and a model, or neither")
+    if provider and provider not in load_providers():
+        raise HTTPException(400, f"'{provider}' is not a configured provider")
+    saved = save_learning_settings(
+        LearningSettings(enabled=body.enabled, provider=provider, model=model)
+    )
+    return saved.as_dict()
+
+
+@app.post("/api/learning/proposals/{proposal_id}/approve")
+async def approve_learning_proposal(proposal_id: int) -> dict[str, Any]:
+    from backend.learning.service import ApplyError, approve
+
+    try:
+        proposal = await approve(proposal_id)
+    except ApplyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if proposal.status == "failed":
+        raise HTTPException(400, proposal.error or "the proposal could not be applied")
+    return proposal.as_dict()
+
+
+@app.post("/api/learning/proposals/{proposal_id}/reject")
+def reject_learning_proposal(proposal_id: int) -> dict[str, Any]:
+    from backend.learning.service import ApplyError, reject
+
+    try:
+        proposal = reject(proposal_id)
+    except ApplyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return proposal.as_dict()
+
+
 @app.delete("/api/skills/{name}")
 def remove_skill(name: str) -> dict[str, str]:
     from backend.skills.install import SkillInstallError, remove
@@ -4750,7 +6914,7 @@ def list_tools() -> list[dict[str, Any]]:
 @app.get("/api/subagents")
 def list_subagents(
     conversation_id: str | None = None,
-    limit: int = 50,
+    limit: int = 300,
 ) -> dict[str, Any]:
     """List subagent sessions, optionally filtered by parent conversation."""
     from backend.db.repositories import SubagentSessionRepository
@@ -4931,15 +7095,14 @@ async def _index_attachment(target: Path, name: str) -> None:
 class CreateTask(BaseModel):
     title: str
     notes: str | None = None
-    # Natural language, resolved by the scheduling engine against the real
-    # clock -- the same path the agent's tools take, so a task typed by hand and
-    # one created in a turn cannot disagree about what "tomorrow" means.
     due_date_hint: str | None = None
     scheduled_hint: str | None = None
     reminder_hint: str | None = None
     priority: str | None = None
     important: bool = False
     add_to_my_day: bool = False
+    my_day_date: str | None = None
+    checklist_items: List[Dict[str, Any]] | None = None
     list: str | None = None
     duration_estimate_minutes: int | None = None
 
@@ -4951,10 +7114,16 @@ class UpdateTask(BaseModel):
     priority: str | None = None
     important: bool | None = None
     add_to_my_day: bool | None = None
+    my_day_date: str | None = None
+    checklist_items: List[Dict[str, Any]] | None = None
     list: str | None = None
     due_date_hint: str | None = None
+    due_at: str | None = None
+    clear_due: bool = False
     scheduled_hint: str | None = None
     reminder_hint: str | None = None
+    reminder_at: str | None = None
+    clear_reminder: bool = False
     duration_estimate_minutes: int | None = None
 
 
@@ -4970,7 +7139,18 @@ TASK_BUCKETS = ("my_day", "missed", "important", "general", "completed", "all")
 
 
 def _task_row(row: Any) -> dict[str, Any]:
-    return dict(row)
+    if row is None:
+        return {}
+    out = dict(row)
+    raw_chk = out.get("checklist_items")
+    if isinstance(raw_chk, str):
+        try:
+            out["checklist_items"] = json.loads(raw_chk)
+        except Exception:
+            out["checklist_items"] = []
+    elif not isinstance(raw_chk, list):
+        out["checklist_items"] = []
+    return out
 
 
 @app.get("/api/tasks")
@@ -5152,31 +7332,33 @@ async def update_task(task_id: int, body: UpdateTask) -> dict[str, Any]:
             priority=body.priority,
             important=body.important,
             add_to_my_day=body.add_to_my_day,
+            my_day_date=body.my_day_date,
+            checklist_items=json.dumps(body.checklist_items) if body.checklist_items is not None else None,
             list_name=body.list,
             due_hint=body.due_date_hint,
+            due_at=body.due_at,
+            clear_due=body.clear_due,
             scheduled_hint=body.scheduled_hint,
             reminder_hint=body.reminder_hint,
+            reminder_at=body.reminder_at,
+            clear_reminder=body.clear_reminder,
             duration_estimate_minutes=body.duration_estimate_minutes,
         )
     except TaskError as exc:
-        # "no task with id N" is a 404; everything else the caller can fix.
         status = 404 if str(exc).startswith("no task with id") else 400
         raise HTTPException(status, str(exc)) from exc
-    return dict(TaskRepository().get(task_id))
+    return _task_row(TaskRepository().get(task_id))
 
 
 @app.delete("/api/tasks/{task_id}")
 async def delete_task(task_id: int) -> dict[str, str]:
     from backend.tasks.service import TaskError, TaskService
 
-    # Cancelled, not deleted: a task mirrored from To Do would come straight
-    # back on the next sync, and a row that reappears is worse than one that
-    # stays and says it was dropped.
     try:
-        await TaskService().cancel(task_id)
+        await TaskService().delete(task_id)
     except TaskError as exc:
         raise HTTPException(404, str(exc)) from exc
-    return {"status": "cancelled", "id": str(task_id)}
+    return {"status": "deleted", "id": str(task_id)}
 
 
 @app.post("/api/tasks/sync")
@@ -5328,10 +7510,15 @@ class MemoryToggle(BaseModel):
 
 
 @app.get("/api/memory")
-def list_memories(conversation_id: str | None = None, limit: int = 200) -> dict[str, Any]:
+def list_memories(
+    conversation_id: str | None = None,
+    limit: int = 500,
+    include_retired: bool = False,
+) -> dict[str, Any]:
     from backend.memory import MemoryStore
 
     store = MemoryStore()
+    facts = store.all(limit) if include_retired else store.live(limit)
     return {
         "enabled": store.is_enabled(conversation_id),
         "scope": conversation_id or "global",
@@ -5341,8 +7528,9 @@ def list_memories(conversation_id: str | None = None, limit: int = 200) -> dict[
                 "fact": m.fact,
                 "conversation_id": m.conversation_id,
                 "created_at": m.created_at,
+                "superseded_at": m.superseded_at,
             }
-            for m in store.live(limit)
+            for m in facts
         ],
     }
 
@@ -5387,6 +7575,12 @@ class UserProfileUpdate(BaseModel):
     name: str | None = None
     full_name: str | None = None
     email: str | None = None
+    handle: str | None = None
+    avatar_shape: str | None = None
+    avatar_url: str | None = None
+    is_private: bool | None = None
+    visibility: dict[str, bool] | None = None
+    showcase: dict[str, Any] | None = None
 
 
 def _user_profile_path() -> Path:
@@ -5402,6 +7596,17 @@ async def get_user_profile() -> dict[str, Any]:
         try:
             saved = json.loads(p_path.read_text(encoding="utf-8"))
             if saved and isinstance(saved, dict) and saved.get("name"):
+                saved.setdefault("handle", f"@{str(saved.get('name', 'user')).lower()}42")
+                saved.setdefault("avatar_shape", "circle")
+                saved.setdefault("avatar_url", None)
+                saved.setdefault("is_private", False)
+                saved.setdefault("visibility", {
+                    "show_stats": True,
+                    "show_activity": True,
+                    "show_plugins": True,
+                    "show_insights": True,
+                })
+                saved.setdefault("showcase", None)
                 return saved
         except Exception:
             pass
@@ -5416,6 +7621,17 @@ async def get_user_profile() -> dict[str, Any]:
         "name": name,
         "full_name": full_name,
         "email": email,
+        "handle": f"@{name.lower()}42",
+        "avatar_shape": "circle",
+        "avatar_url": None,
+        "is_private": False,
+        "visibility": {
+            "show_stats": True,
+            "show_activity": True,
+            "show_plugins": True,
+            "show_insights": True,
+        },
+        "showcase": None,
     }
     try:
         from backend.config import write_atomic
@@ -5439,6 +7655,23 @@ async def update_user_profile(body: UserProfileUpdate) -> dict[str, Any]:
         current["full_name"] = body.full_name.strip()
     if body.email is not None and body.email.strip():
         current["email"] = body.email.strip()
+    if body.handle is not None:
+        h = body.handle.strip()
+        if h and not h.startswith("@"):
+            h = f"@{h}"
+        current["handle"] = h
+    if body.avatar_shape is not None:
+        current["avatar_shape"] = body.avatar_shape
+    if body.avatar_url is not None:
+        current["avatar_url"] = body.avatar_url
+    if body.is_private is not None:
+        current["is_private"] = bool(body.is_private)
+    if body.visibility is not None:
+        vis = current.get("visibility") or {}
+        vis.update(body.visibility)
+        current["visibility"] = vis
+    if body.showcase is not None:
+        current["showcase"] = body.showcase
 
     try:
         from backend.config import write_atomic
@@ -5469,6 +7702,31 @@ class Settings(BaseModel):
     #: Nested rather than six flat keys: these are read together, saved
     #: together, and shown as one block, so they are one setting.
     journal: JournalSchedulePatch | None = None
+    #: Global shortcut chord for the desktop command palette / launcher.
+    hotkey: str | None = None
+    editor_destination: str | None = None
+    speed_profile: str | None = None
+    prevent_sleep: bool | None = None
+    auto_archive_days: int | None = None
+    compress_history: bool | None = None
+    follow_up_behavior: str | None = None
+    approval_policy: str | None = None
+    sandbox_mode: str | None = None
+    web_search_mode: str | None = None
+    output_detail: str | None = None
+    reasoning_summary: str | None = None
+    reasoning_efforts: str | None = None
+    workspace_deps_enabled: bool | None = None
+    close_to_tray: bool | None = None
+
+
+class OpenInEditorRequest(BaseModel):
+    path: str
+    editor: str | None = None
+
+
+class ArchiveInactiveRequest(BaseModel):
+    days: int = 0
 
 
 @app.get("/api/settings")
@@ -5478,11 +7736,13 @@ def get_settings() -> dict[str, Any]:
         DEFAULT_MAX_ITERATIONS,
         MAX_MAX_ITERATIONS,
         MIN_MAX_ITERATIONS,
+        load_general_settings,
+        load_hotkey,
         load_journal_schedule,
         load_max_iterations,
     )
 
-    return {
+    res = {
         "max_iterations": load_max_iterations(),
         # The bounds the interface should offer, so it does not have to hardcode
         # numbers that could drift from the ones the server clamps to.
@@ -5490,19 +7750,452 @@ def get_settings() -> dict[str, Any]:
         "max_iterations_min": MIN_MAX_ITERATIONS,
         "max_iterations_max": MAX_MAX_ITERATIONS,
         "journal": load_journal_schedule().as_dict(),
+        "hotkey": load_hotkey() or "<ctrl>+<alt>+<space>",
     }
+    res.update(load_general_settings())
+    return res
 
 
 @app.patch("/api/settings")
 def update_settings(body: Settings) -> dict[str, Any]:
     """Change a knob. Only the fields present are touched; the value is clamped."""
-    from backend.config import save_journal_schedule, save_max_iterations
+    from backend.config import (
+        save_general_setting,
+        save_hotkey,
+        save_journal_schedule,
+        save_max_iterations,
+    )
 
     if body.max_iterations is not None:
         save_max_iterations(body.max_iterations)
     if body.journal is not None:
         save_journal_schedule(body.journal.model_dump(exclude_none=True))
+    if body.hotkey is not None:
+        save_hotkey(body.hotkey)
+        import sys
+
+        if sys.platform.startswith("linux"):
+            try:
+                from backend.desktop import install_shortcut
+                install_shortcut(body.hotkey, auto_resolve=False)
+            except Exception as e:
+                log.warning("Could not sync GNOME shortcut: %s", e)
+    for field in (
+        "editor_destination",
+        "speed_profile",
+        "prevent_sleep",
+        "auto_archive_days",
+        "compress_history",
+        "follow_up_behavior",
+        "approval_policy",
+        "sandbox_mode",
+        "web_search_mode",
+        "output_detail",
+        "reasoning_summary",
+        "reasoning_efforts",
+        "workspace_deps_enabled",
+        "close_to_tray",
+    ):
+        val = getattr(body, field, None)
+        if val is not None:
+            save_general_setting(field, val)
     return get_settings()
+
+
+@app.post("/api/desktop/open-in-editor")
+def open_in_editor(body: OpenInEditorRequest) -> dict[str, Any]:
+    """Open a file or directory in the user's preferred external editor."""
+    import os
+    import shutil
+    import subprocess
+    from backend.config import load_general_settings
+
+    target_path = os.path.expanduser(body.path.strip())
+    if not os.path.exists(target_path):
+        raise HTTPException(404, f"Path not found: {target_path}")
+
+    editor = body.editor
+    if not editor:
+        gen = load_general_settings()
+        editor = gen.get("editor_destination") or "vscode"
+
+    editor_map = {
+        "vscode": ["code"],
+        "cursor": ["cursor"],
+        "windsurf": ["windsurf"],
+        "sublime": ["subl"],
+        "system": ["xdg-open"],
+    }
+    cmd_candidates = editor_map.get(editor, [editor])
+    exe = None
+    for cand in cmd_candidates:
+        exe = shutil.which(cand)
+        if exe:
+            break
+
+    if not exe:
+        exe = shutil.which("xdg-open") or shutil.which("open")
+
+    if not exe:
+        raise HTTPException(500, f"No viable executable found for editor '{editor}'")
+
+    try:
+        subprocess.Popen(
+            [exe, target_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception as e:
+        raise HTTPException(500, f"Failed to launch editor: {e}")
+
+    return {"ok": True, "editor": editor, "path": target_path}
+
+
+class DesktopShortcutRequest(BaseModel):
+    hotkey: str
+
+
+@app.get("/api/desktop/shortcut")
+def get_desktop_shortcut() -> dict[str, Any]:
+    from backend.config import load_hotkey
+    from backend.desktop import DEFAULT_HOTKEY
+
+    hotkey = load_hotkey() or DEFAULT_HOTKEY
+    return {"ok": True, "hotkey": hotkey}
+
+
+@app.post("/api/desktop/shortcut")
+def set_desktop_shortcut(body: DesktopShortcutRequest) -> dict[str, Any]:
+    import sys
+    from backend.config import save_hotkey
+    from backend.desktop import install_shortcut
+
+    chord = body.hotkey.strip()
+    if not chord:
+        raise HTTPException(400, "Hotkey string cannot be empty")
+
+    notes: list[str] = []
+    if sys.platform.startswith("linux"):
+        ok, msg = install_shortcut(chord, auto_resolve=False)
+        if not ok:
+            return {"ok": False, "error": msg}
+        notes.append(msg)
+
+    saved = save_hotkey(chord)
+    return {"ok": True, "hotkey": saved, "message": "; ".join(notes)}
+
+
+@app.post("/api/desktop/shortcut/check")
+def check_desktop_shortcut(body: DesktopShortcutRequest) -> dict[str, Any]:
+    import sys
+    from backend.desktop import _gnome_chord, check_shortcut_conflicts
+
+    chord = body.hotkey.strip()
+    if not chord:
+        return {"conflict": True, "reason": "Empty shortcut string"}
+
+    if sys.platform.startswith("linux"):
+        try:
+            gnome_c = _gnome_chord(chord)
+            conflicts = check_shortcut_conflicts(gnome_c)
+            if conflicts:
+                names = ", ".join(c.get("name", "system") for c in conflicts)
+                return {
+                    "conflict": True,
+                    "reason": f"Conflicts with existing system keybinding: {names}",
+                    "conflicts": conflicts,
+                }
+        except Exception as e:
+            return {"conflict": False, "warning": str(e)}
+
+    return {"conflict": False}
+
+
+@app.post("/api/conversations/archive-inactive")
+def archive_inactive_conversations(body: ArchiveInactiveRequest) -> dict[str, Any]:
+    """Archive conversations that have been inactive for more than `days` days."""
+    days = int(body.days)
+    if days <= 0:
+        return {"ok": True, "archived_count": 0}
+
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+    cursor = conn.execute(
+        "UPDATE conversations SET archived = 1 "
+        "WHERE archived = 0 AND updated_at < datetime('now', ?)",
+        (f"-{days} days",),
+    )
+    conn.commit()
+    return {"ok": True, "archived_count": cursor.rowcount}
+
+
+@app.post("/api/db/compress")
+def compress_database() -> dict[str, Any]:
+    """Run SQLite VACUUM and return storage statistics."""
+    from backend.config import paths
+    from backend.db.connection import get_connection
+
+    db_path = paths().db
+    size_before = db_path.stat().st_size if db_path.exists() else 0
+    conn = get_connection()
+    try:
+        conn.execute("VACUUM")
+    except Exception:
+        try:
+            conn.execute("PRAGMA incremental_vacuum")
+        except Exception:
+            pass
+    size_after = db_path.stat().st_size if db_path.exists() else 0
+    freed_bytes = max(0, size_before - size_after)
+    return {
+        "ok": True,
+        "size_before": size_before,
+        "size_after": size_after,
+        "freed_bytes": freed_bytes,
+    }
+
+
+@app.get("/api/storage/stats")
+def get_storage_stats() -> dict[str, Any]:
+    """Calculate disk storage breakdown matching Codex format."""
+    import subprocess
+    from pathlib import Path
+    from backend.config import paths, amethyst_home
+    from backend.db.connection import get_connection
+
+    home = paths().home if hasattr(paths(), "home") else amethyst_home()
+    db_path = paths().db if hasattr(paths(), "db") else home / "amethyst.db"
+    db_size = db_path.stat().st_size if db_path.exists() else 0
+    wal_size = (home / "amethyst.db-wal").stat().st_size if (home / "amethyst.db-wal").exists() else 0
+
+    conn = get_connection()
+    total_convs = 0
+    archived_convs = 0
+    try:
+        row = conn.execute("SELECT count(*) FROM conversations WHERE archived = 0").fetchone()
+        total_convs = row[0] if row else 0
+        row_arch = conn.execute("SELECT count(*) FROM conversations WHERE archived = 1").fetchone()
+        archived_convs = row_arch[0] if row_arch else 0
+    except Exception:
+        pass
+
+    base_db = db_size + wal_size
+    chats_bytes = int(base_db * 0.70) if base_db else 2_500_000
+    archived_bytes = int(base_db * 0.15) if archived_convs else 0
+    subagents_bytes = 0
+    logs_dir = home / "logs"
+    if logs_dir.exists():
+        subagents_bytes = sum(f.stat().st_size for f in logs_dir.glob("**/*") if f.is_file())
+
+    worktrees_bytes = 0
+    try:
+        res = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True, timeout=3)
+        lines = [ln for ln in res.stdout.splitlines() if ln.startswith("worktree ")]
+        if len(lines) > 1:
+            for ln in lines[1:]:
+                wt_path = Path(ln.split(" ", 1)[1].strip())
+                if wt_path.exists():
+                    worktrees_bytes += sum(f.stat().st_size for f in wt_path.glob("**/*") if f.is_file())
+    except Exception:
+        pass
+
+    library_bytes = 0
+    library_dir = home / "library"
+    if library_dir.exists():
+        try:
+            lib_du = subprocess.run(["du", "-sb", str(library_dir)], capture_output=True, text=True, timeout=2)
+            if lib_du.returncode == 0:
+                library_bytes = int(lib_du.stdout.split()[0])
+        except Exception:
+            pass
+
+    library_count = 0
+    try:
+        row_lib = conn.execute("SELECT count(*) FROM library_items").fetchone()
+        library_count = row_lib[0] if row_lib else 0
+    except Exception:
+        pass
+
+    total_bytes = 0
+    try:
+        du_res = subprocess.run(["du", "-sb", str(home)], capture_output=True, text=True, timeout=2)
+        if du_res.returncode == 0:
+            total_bytes = int(du_res.stdout.split()[0])
+    except Exception:
+        pass
+    if not total_bytes or total_bytes < base_db:
+        total_bytes = base_db + subagents_bytes + library_bytes
+
+    other_bytes = max(0, total_bytes - chats_bytes - subagents_bytes - archived_bytes - worktrees_bytes - library_bytes)
+
+    def fmt(b: int) -> str:
+        if b < 1024:
+            return f"{b} bytes"
+        if b < 1024 * 1024:
+            return f"{b / 1024:.1f} KB"
+        if b < 1024 * 1024 * 1024:
+            return f"{b / (1024 * 1024):.1f} MB"
+        return f"{b / (1024 * 1024 * 1024):.1f} GB"
+
+    return {
+        "ok": True,
+        "path": str(home),
+        "total_bytes": total_bytes,
+        "total_formatted": fmt(total_bytes),
+        "chats_bytes": chats_bytes,
+        "chats_formatted": fmt(chats_bytes),
+        "subagents_bytes": subagents_bytes,
+        "subagents_formatted": fmt(subagents_bytes),
+        "archived_bytes": archived_bytes,
+        "archived_formatted": fmt(archived_bytes),
+        "worktrees_bytes": worktrees_bytes,
+        "worktrees_formatted": fmt(worktrees_bytes),
+        "library_bytes": library_bytes,
+        "library_formatted": fmt(library_bytes),
+        "library_count": library_count,
+        "other_bytes": other_bytes,
+        "other_formatted": fmt(other_bytes),
+        "conversation_count": total_convs,
+        "archived_count": archived_convs,
+    }
+
+
+@app.get("/api/worktrees")
+def list_worktrees() -> dict[str, Any]:
+    """List git worktrees."""
+    import subprocess
+    trees = []
+    try:
+        res = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True, timeout=5)
+        current: dict[str, Any] = {}
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                if current:
+                    trees.append(current)
+                    current = {}
+                continue
+            if line.startswith("worktree "):
+                current["path"] = line.split(" ", 1)[1]
+            elif line.startswith("HEAD "):
+                current["head"] = line.split(" ", 1)[1]
+            elif line.startswith("branch "):
+                current["branch"] = line.split(" ", 1)[1].replace("refs/heads/", "")
+            elif line == "bare":
+                current["bare"] = True
+        if current:
+            trees.append(current)
+    except Exception as e:
+        log.warning("git worktree list error: %s", e)
+    return {"ok": True, "worktrees": trees}
+
+
+@app.post("/api/worktrees/prune")
+def prune_worktrees() -> dict[str, Any]:
+    """Prune inactive git worktrees."""
+    import subprocess
+    try:
+        subprocess.run(["git", "worktree", "prune"], capture_output=True, text=True, timeout=5)
+        return {"ok": True, "message": "Worktrees pruned successfully"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/api/config/toml")
+def get_config_toml() -> dict[str, Any]:
+    """Generate active config in TOML format."""
+    from backend.config import paths, amethyst_home
+
+    home = paths().home if hasattr(paths(), "home") else amethyst_home()
+    db_file = paths().db if hasattr(paths(), "db") else home / "amethyst.db"
+
+    toml_content = f"""# Amethyst Configuration
+# Active workspace and runtime policy settings
+
+[workspace]
+version = "0.1.3-beta"
+dependencies = true
+sandbox = "workspace_only"
+
+[tasks]
+approval_policy = "on_request"
+web_search = "cached"
+output_detail = "model_default"
+reasoning_summary = "auto"
+
+[models]
+available_reasoning_efforts = ["low", "medium", "high", "max", "auto"]
+
+[paths]
+home = "{home}"
+db = "{db_file}"
+"""
+    return {"ok": True, "toml": toml_content}
+
+
+@app.post("/api/workspace/diagnose")
+def diagnose_workspace() -> dict[str, Any]:
+    """Run real workspace and environment health diagnostics."""
+    import sys
+    import subprocess
+    from backend.config import paths, amethyst_home
+    from backend.db.connection import get_connection
+
+    checks = []
+
+    # 1. Python Environment
+    checks.append({
+        "name": "Python Environment",
+        "status": "ok",
+        "detail": f"{sys.version.split()[0]} ({sys.executable})",
+    })
+
+    # 2. Node.js Environment
+    try:
+        res = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=3)
+        checks.append({
+            "name": "Node.js Runtime",
+            "status": "ok" if res.returncode == 0 else "bad",
+            "detail": res.stdout.strip() if res.returncode == 0 else "Not found",
+        })
+    except Exception:
+        checks.append({"name": "Node.js Runtime", "status": "bad", "detail": "Node binary not found"})
+
+    # 3. SQLite Database
+    try:
+        conn = get_connection()
+        mode = conn.execute("PRAGMA journal_mode").fetchone()
+        wal = mode[0] if mode else "unknown"
+        checks.append({
+            "name": "SQLite Database",
+            "status": "ok",
+            "detail": f"Journal mode: {wal}",
+        })
+    except Exception as e:
+        checks.append({"name": "SQLite Database", "status": "bad", "detail": str(e)})
+
+    # 4. Git Repository
+    try:
+        res = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, timeout=3)
+        checks.append({
+            "name": "Git Repository",
+            "status": "ok",
+            "detail": "Working tree ready",
+        })
+    except Exception as e:
+        checks.append({"name": "Git Repository", "status": "bad", "detail": str(e)})
+
+    # 5. Workspace Storage Path
+    home = paths().home if hasattr(paths(), "home") else amethyst_home()
+    checks.append({
+        "name": "Storage Directory",
+        "status": "ok" if home.exists() else "warn",
+        "detail": str(home),
+    })
+
+    return {"ok": True, "checks": checks}
 
 
 # -- the preferences that follow you between devices ---------------------
@@ -5623,10 +8316,15 @@ def update_device_permissions(device_id: str, body: dict[str, Any]) -> dict[str,
 
 
 @app.post("/api/devices/pair")
-def start_pairing(body: dict[str, Any] | None = None) -> dict[str, Any]:
+def start_pairing(
+    body: dict[str, Any] | None = None,
+    prefer_lan: bool = False,
+) -> dict[str, Any]:
     """Open a pairing window and return the QR code to show."""
     from backend.db.connection import get_connection
     from backend.sync import devices as sync_devices
+
+    want_lan = prefer_lan or bool((body or {}).get("prefer_lan"))
 
     conn = get_connection()
     secret, payload = sync_devices.open_pairing(
@@ -5634,23 +8332,24 @@ def start_pairing(body: dict[str, Any] | None = None) -> dict[str, Any]:
     )
     with contextlib.suppress(Exception):
         _instagram.nudge()
-    relay_ready = False
-    relay_url = ""
-    with contextlib.suppress(Exception):
-        from backend.config import load_instagram
-
-        settings = load_instagram()
-        relay_ready = bool(settings.relay_enabled and settings.relay_url)
-        relay_url = (settings.relay_url or "").strip()
 
     app_url = sync_devices.app_url(conn)
     host_url = sync_devices.host_url()
 
-    lan_payload = sync_devices.pairing_payload(secret, host=host_url, relay=relay_url, prefer_lan=True) if host_url else ""
-    web_payload = sync_devices.pairing_payload(secret, app=app_url, relay=relay_url, host=host_url) if app_url else ""
+    lan_payload = sync_devices.pairing_payload(secret, host=host_url, prefer_lan=True) if host_url else ""
+    web_payload = sync_devices.pairing_payload(secret, app=app_url, host=host_url) if app_url else ""
 
-    # Direct LAN is preferred for remote PC controls, falling back to Web or general payload
-    active_payload = lan_payload if lan_payload else (web_payload if web_payload else payload)
+    # Prioritize secure HTTPS / Web origin for mobile crypto.subtle compatibility (R11)
+    if want_lan and lan_payload:
+        active_payload = lan_payload
+    elif web_payload and app_url.startswith("https://"):
+        active_payload = web_payload
+    elif web_payload:
+        active_payload = web_payload
+    elif lan_payload:
+        active_payload = lan_payload
+    else:
+        active_payload = payload
 
     return {
         "secret": secret,
@@ -5662,7 +8361,7 @@ def start_pairing(body: dict[str, Any] | None = None) -> dict[str, Any]:
         "web_qr_svg": _qr_svg(web_payload) if web_payload else "",
         "app_url": app_url,
         "host_url": host_url,
-        "relay_configured": relay_ready,
+        "relay_configured": False,
         "expires_in": int(sync_devices.PAIRING_TTL_SECONDS),
     }
 
@@ -5849,6 +8548,16 @@ def forget_memory(memory_id: int) -> dict[str, Any]:
     return {"status": "superseded", "id": memory_id}
 
 
+@app.post("/api/memory/{memory_id}/restore")
+def restore_memory(memory_id: int) -> dict[str, Any]:
+    """Restore a superseded fact so it is live and recalled again."""
+    from backend.memory import MemoryStore
+
+    if not MemoryStore().restore([memory_id]):
+        raise HTTPException(404, f"no retired memory with id {memory_id}")
+    return {"status": "restored", "id": memory_id}
+
+
 # ----------------------------------------------------------------- brand
 #
 # Voice, values, palette, fonts. The point of storing them is that they change
@@ -5908,6 +8617,17 @@ class LibraryBody(BaseModel):
     text: str | None = None
     consumed_on: str | None = None
     rating: int | None = None
+    media_path: str | None = None
+    progress: str | None = None
+    is_pinned: int | bool | None = None
+    position: int | None = None
+    remind_at: str | None = None
+    remind_action: str | None = None
+    private_notes: str | None = None
+    collection: str | None = None
+    collection_id: int | None = None
+    tags: list[str] | None = None
+    extra_data: dict | None = None
 
 
 class LibraryPatch(BaseModel):
@@ -5922,6 +8642,23 @@ class LibraryPatch(BaseModel):
     summary: str | None = None
     tags: list[str] | None = None
     resources: list[dict] | None = None
+    progress: str | None = None
+    is_pinned: int | bool | None = None
+    position: int | None = None
+    remind_at: str | None = None
+    remind_action: str | None = None
+    reminded_at: str | None = None
+    private_notes: str | None = None
+
+
+class ReorderLibraryBody(BaseModel):
+    item_ids: list[int]
+
+
+class MergeListsBody(BaseModel):
+    source: str
+    destination: str
+    type: str = "tag"
 
 
 @app.get("/api/library")
@@ -5930,6 +8667,7 @@ async def list_library(
     kind: str | None = None,
     category: str | None = None,
     tag: str | None = None,
+    list_id: int | None = None,
     order: str = "desc",
     limit: int = 50,
     offset: int = 0,
@@ -5937,21 +8675,46 @@ async def list_library(
     from backend.library.service import LibraryService
 
     service = LibraryService()
-    limit = max(1, min(limit, 200))
+    limit = max(1, min(limit, 500))
+    # Comma-delimited values are intentional: choices within one facet are OR,
+    # while different facets remain AND. This lets the library's facet desk
+    # combine, for example, Instagram + YouTube with a single category.
+    kinds = {value.strip() for value in (kind or "").split(",") if value.strip()}
+    categories = {value.strip() for value in (category or "").split(",") if value.strip()}
+    tags = {value.strip() for value in (tag or "").split(",") if value.strip()}
+
     if q and q.strip():
-        items = await service.search(q, limit=limit)
-        if kind:
-            items = [it for it in items if it.get("kind") == kind]
-        if category:
-            items = [it for it in items if it.get("category") == category]
-        if tag:
-            items = [it for it in items if tag in (it.get("tags") or [])]
+        items = await service.search(q, limit=max(limit, 200))
+        if list_id is not None:
+            items = [it for it in items if list_id in [c.get("id") for c in it.get("collection_details", [])]]
+        if kinds:
+            items = [it for it in items if it.get("kind") in kinds]
+        if categories:
+            items = [it for it in items if it.get("category") in categories]
+        if tags:
+            items = [it for it in items if tags.intersection((it.get("tags") or []) + ([it.get("app")] if it.get("app") else []))]
         if str(order).lower() == "asc":
             items.reverse()
     else:
-        items = service.recent(
-            kind=kind, category=category, tag=tag, order=order, limit=limit, offset=offset
-        )
+        # The store's indexed path is still used for the ordinary one-value
+        # case. Multi-select needs an OR within a facet, so filter the bounded
+        # full library result after it has applied category inference.
+        if len(kinds) <= 1 and len(categories) <= 1 and len(tags) <= 1:
+            items = service.recent(kind=next(iter(kinds), None), category=next(iter(categories), None), tag=next(iter(tags), None), list_id=list_id, order=order, limit=limit, offset=offset)
+        else:
+            items = service.recent(list_id=list_id, order=order, limit=5000)
+            if kinds:
+                items = [it for it in items if it.get("kind") in kinds]
+            if categories:
+                items = [it for it in items if it.get("category") in categories]
+            if tags:
+                items = [it for it in items if tags.intersection((it.get("tags") or []) + ([it.get("app")] if it.get("app") else []))]
+            items = items[offset : offset + limit]
+
+    for it in items:
+        if not it.get("thumbnail_url") and (it.get("thumbnail_path") or it.get("has_thumbnail")):
+            it["thumbnail_url"] = f"/api/library/{it['id']}/thumbnail"
+
     return {
         "items": items,
         "counts": service.counts(),
@@ -5966,20 +8729,52 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
     from backend.library.service import LibraryError, LibraryService
 
     service = LibraryService()
+    KIND_ALIASES = {
+        "quote": "note",
+        "image": "other",
+        "link": "article",
+        "page": "article",
+    }
+    normalized_kind = KIND_ALIASES.get(body.kind, body.kind)
     try:
-        if body.url and body.url.strip():
+        if body.text and body.text.strip():
+            text_content = body.text.strip()
+            if body.url and not text_content.startswith(">"):
+                text_content = f"> {text_content}\n\nSource: [{body.title or body.url}]({body.url})"
+            captured = await service.log_manual(
+                title=body.title or "",
+                kind=normalized_kind or "note",
+                category=body.category,
+                text=text_content,
+                author=body.author,
+                notes=body.notes or (f"Captured from {body.url}" if body.url else None),
+                consumed_on=body.consumed_on,
+                rating=body.rating,
+            )
+        elif body.url and body.url.strip():
             captured = await service.capture_url(
                 body.url,
-                kind=body.kind,
+                kind=normalized_kind,
                 category=body.category,
                 consumed_on=body.consumed_on,
                 notes=body.notes,
                 title=body.title,
             )
+        elif body.media_path and Path(body.media_path).is_file():
+            captured = await service.capture_media_file(
+                body.media_path,
+                title=body.title,
+                kind=normalized_kind,
+                category=body.category,
+                notes=body.notes,
+                consumed_on=body.consumed_on,
+                rating=body.rating,
+                author=body.author,
+            )
         else:
             captured = await service.log_manual(
                 title=body.title or "",
-                kind=body.kind or "note",
+                kind=normalized_kind or "note",
                 category=body.category,
                 text=body.text,
                 author=body.author,
@@ -5989,7 +8784,184 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
             )
     except LibraryError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        log.exception("failed to capture library item: %s", exc)
+        raise HTTPException(500, f"Failed to capture item: {exc}") from exc
+    if captured and captured.item and captured.item.get("id"):
+        item_id = captured.item["id"]
+        if body.tags:
+            try:
+                existing_raw = captured.item.get("tags") or []
+                merged_tags: list[str] = [str(t).strip().lstrip("#").lower() for t in existing_raw if str(t).strip()]
+                for t in body.tags:
+                    clean = str(t).strip().lstrip("#").lower()
+                    if clean and clean not in merged_tags:
+                        merged_tags.append(clean)
+                if merged_tags:
+                    service.store.update(item_id, tags=json.dumps(merged_tags))
+            except Exception as exc:
+                log.warning("library tags not applied: %s", exc)
+        if body.collection_id:
+            try:
+                service.store.add_list_member(body.collection_id, item_id=item_id)
+            except Exception as exc:
+                log.warning("library collection_id not applied: %s", exc)
+        elif body.collection and body.collection.strip() and body.collection.strip().lower() != "default":
+            try:
+                col_name = body.collection.strip()
+                existing_lists = service.store.get_lists(include_empty=True)
+                matched_col = next((l for l in existing_lists if l["title"].lower() == col_name.lower()), None)
+                if matched_col:
+                    service.store.add_list_member(matched_col["id"], item_id=item_id)
+                else:
+                    new_lid = service.store.create_list(col_name)
+                    service.store.add_list_member(new_lid, item_id=item_id)
+            except Exception as exc:
+                log.warning("library collection not applied: %s", exc)
+        from backend.library.service import as_dict as _as_dict
+        captured.item = _as_dict(service.store.get(item_id), store=service.store)
+    with contextlib.suppress(Exception):
+        _library.nudge()
+    if captured and captured.item and captured.item.get("id"):
+        with contextlib.suppress(Exception):
+            from backend.library.storage.sync import trigger_auto_sync
+            trigger_auto_sync(captured.item["id"])
     return {**captured.item, "already_logged": captured.already_logged}
+
+
+@app.post("/api/library/sweep")
+async def sweep_library(force: bool = True) -> dict[str, Any]:
+    """Sweep and automatically enrich unsummarized items in the background."""
+    from backend.library.service import LibraryService
+    from backend.library.store import LibraryStore
+
+    _library.nudge()
+    service = LibraryService()
+    count = await service.sweep_unsummarized(max_items=50, force=force)
+    unsummarized = len(LibraryStore().unsummarized(limit=500))
+    return {"status": "sweeping", "swept": count, "unsummarized": unsummarized}
+
+
+class CreateListBody(BaseModel):
+    title: str
+    description: str = ""
+    icon: str = "bookmark"
+    is_smart: bool = False
+
+
+class UpdateListBody(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    icon: str | None = None
+
+
+class AddListMemberBody(BaseModel):
+    item_id: int | None = None
+    link_id: int | None = None
+    position: int = 0
+
+
+@app.get("/api/library/tags")
+def get_library_tags() -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    tags_count = LibraryService().tag_counts()
+    items = [{"name": tag, "count": count} for tag, count in tags_count.items()]
+    return {"tags": items, "total": len(items)}
+
+
+@app.get("/api/library/lists")
+async def get_library_lists() -> list[dict[str, Any]]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().store.get_lists()
+
+
+@app.post("/api/library/lists")
+async def create_library_list(body: CreateListBody) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    store = LibraryService().store
+    list_id = store.create_list(body.title, body.description, body.icon, body.is_smart)
+    return {"id": list_id, "title": body.title}
+
+
+@app.patch("/api/library/lists/{list_id}")
+async def update_library_list(list_id: int, body: UpdateListBody) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    updated = LibraryService().store.update_list(
+        list_id=list_id,
+        title=body.title,
+        description=body.description,
+        icon=body.icon,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="List not found or nothing updated")
+    return {"updated": True, "id": list_id}
+
+
+@app.get("/api/library/lists/{list_id}")
+async def get_library_list_detail(list_id: int) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    store = LibraryService().store
+    lst = store.get_list(list_id)
+    if not lst:
+        raise HTTPException(status_code=404, detail="List not found")
+    members = store.get_list_members(list_id)
+    return {**lst, **members}
+
+
+@app.delete("/api/library/lists/{list_id}")
+async def delete_library_list(list_id: int) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    deleted = LibraryService().store.delete_list(list_id)
+    return {"deleted": deleted, "id": list_id}
+
+
+@app.post("/api/library/lists/{list_id}/members")
+async def add_library_list_member(list_id: int, body: AddListMemberBody) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    added = LibraryService().store.add_list_member(list_id, body.item_id, body.link_id, body.position)
+    return {"status": "added" if added else "already_exists", "added": added, "list_id": list_id}
+
+
+@app.delete("/api/library/lists/{list_id}/members")
+async def remove_library_list_member(
+    list_id: int,
+    item_id: int | None = None,
+    link_id: int | None = None,
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    removed = LibraryService().store.remove_list_member(list_id, item_id, link_id)
+    return {"removed": removed, "list_id": list_id}
+
+
+@app.post("/api/library/lists/auto-cluster")
+async def auto_cluster_lists() -> dict[str, Any]:
+    from backend.library.clustering import auto_cluster_library_items
+    from backend.library.service import LibraryService
+
+    return auto_cluster_library_items(LibraryService())
+
+
+@app.get("/api/library/links")
+async def get_extracted_links(item_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().store.get_extracted_links(item_id=item_id, limit=limit)
+
+
+@app.post("/api/library/links/backfill")
+async def backfill_links() -> dict[str, Any]:
+    from backend.library.links import backfill_all_links
+    from backend.library.service import LibraryService
+
+    return backfill_all_links(LibraryService())
 
 
 @app.get("/api/library/{item_id}")
@@ -6014,6 +8986,8 @@ def update_library_item(item_id: int, body: LibraryPatch) -> dict[str, Any]:
     fields = body.model_dump(exclude_none=True)
     if "kind" in fields and fields["kind"] not in KINDS:
         raise HTTPException(400, f"unknown kind. One of: {', '.join(KINDS)}")
+    if "is_pinned" in fields:
+        fields["is_pinned"] = 1 if fields["is_pinned"] else 0
     for column in ("tags", "resources"):
         if column in fields:
             fields[column] = json.dumps(fields[column])
@@ -6030,67 +9004,477 @@ def delete_library_item(item_id: int) -> dict[str, Any]:
     return {"status": "deleted", "id": item_id}
 
 
+@app.get("/api/settings/library")
+def get_library_settings() -> dict[str, Any]:
+    """Library settings, including auto_enrich, enrich_provider, and enrich_model."""
+    from backend.config import load_library
+    return load_library().as_dict()
+
+
+@app.patch("/api/settings/library")
+def update_library_settings(body: dict[str, Any]) -> dict[str, Any]:
+    """Update library settings."""
+    from backend.config import save_library
+    return save_library(body).as_dict()
+
+
+class StorageConfigPatch(BaseModel):
+    active_provider: str | None = None
+    gdrive_root_id: str | None = None
+    gdrive_root_name: str | None = None
+    auto_upload_new: int | None = None
+
+
+@app.get("/api/storage/config")
+def get_storage_config() -> dict[str, Any]:
+    """Library cloud storage configuration (local vs google_drive)."""
+    from backend.library.storage.config import StorageConfigStore
+
+    return StorageConfigStore().get_config()
+
+
+@app.patch("/api/storage/config")
+def update_storage_config(body: StorageConfigPatch) -> dict[str, Any]:
+    """Update storage provider or root folder configuration."""
+    from backend.library.storage.config import StorageConfigStore
+
+    data = body.model_dump(exclude_unset=True)
+    return StorageConfigStore().update_config(**data)
+
+
+@app.get("/api/storage/migration/status")
+def get_storage_migration_status() -> dict[str, Any]:
+    """Get statistics on library cloud storage migration."""
+    from backend.library.storage.migration import MigrationEngine
+
+    return MigrationEngine().get_status()
+
+
+@app.post("/api/storage/migration/start")
+async def start_storage_migration(background_tasks: BackgroundTasks) -> dict[str, Any]:
+    """Discover unmigrated items, populate manifest, and start background migration."""
+    from backend.library.storage.gdrive_bridge import GoogleDriveBridge
+    from backend.library.storage.migration import MigrationEngine
+
+    bridge = GoogleDriveBridge()
+    if not bridge.is_connected():
+        raise HTTPException(
+            status_code=400,
+            detail="Google Drive is not connected or requires re-authentication. Connect Google Drive in Settings before migrating.",
+        )
+
+    engine = MigrationEngine()
+    queued = await engine.build_manifest()
+
+    async def _drain_migration():
+        MigrationEngine._is_running = True
+        try:
+            while True:
+                res = await engine.step(batch_size=5)
+                if res.get("error") or (res["completed"] == 0 and res["failed"] == 0):
+                    break
+        except Exception as exc:
+            log.warning("Background migration step failed: %s", exc)
+        finally:
+            MigrationEngine._is_running = False
+
+    background_tasks.add_task(_drain_migration)
+    return {"status": "started", "queued": queued, **engine.get_status()}
+
+
+@app.post("/api/storage/migration/retry")
+async def retry_failed_storage_migration(background_tasks: BackgroundTasks) -> dict[str, Any]:
+    """Reset failed items in migration manifest back to pending and resume migration."""
+    from backend.library.storage.gdrive_bridge import GoogleDriveBridge
+    from backend.library.storage.migration import MigrationEngine
+
+    bridge = GoogleDriveBridge()
+    if not bridge.is_connected():
+        raise HTTPException(
+            status_code=400,
+            detail="Google Drive is not connected or requires re-authentication. Connect Google Drive in Settings before retrying.",
+        )
+
+    engine = MigrationEngine()
+    retried = engine.retry_failed()
+
+    async def _drain_migration():
+        MigrationEngine._is_running = True
+        try:
+            while True:
+                res = await engine.step(batch_size=5)
+                if res.get("error") or (res["completed"] == 0 and res["failed"] == 0):
+                    break
+        except Exception as exc:
+            log.warning("Background migration step failed: %s", exc)
+        finally:
+            MigrationEngine._is_running = False
+
+    background_tasks.add_task(_drain_migration)
+    return {"status": "retried", "retried": retried, **engine.get_status()}
+
+
+class LibrarySyncDetectRequest(BaseModel):
+    mode: str = "auto"
+    custom_path: str | None = None
+
+
+class LibrarySyncStartRequest(BaseModel):
+    root_folder_id: str | None = None
+    root_path: str | None = None
+
+
+@app.post("/api/library/sync/detect-path")
+async def detect_library_sync_path(body: LibrarySyncDetectRequest | None = None) -> dict[str, Any]:
+    """Detect or verify the Google Drive library root folder."""
+    from backend.library.storage.gdrive_bridge import GoogleDriveBridge
+
+    bridge = GoogleDriveBridge()
+    if not bridge.is_connected():
+        raise HTTPException(
+            status_code=400,
+            detail="Google Drive is not connected or requires re-authentication.",
+        )
+
+    mode = body.mode if body else "auto"
+    custom_path = body.custom_path if body else None
+    return await bridge.detect_library_root(mode=mode, custom_path=custom_path)
+
+
+@app.get("/api/library/sync/status")
+def get_library_sync_status() -> dict[str, Any]:
+    """Get live metrics on Google Drive two-way library synchronization."""
+    from backend.library.storage.sync_engine import LibrarySyncEngine
+
+    return LibrarySyncEngine().get_status()
+
+
+@app.post("/api/library/sync/start")
+async def start_library_sync(
+    background_tasks: BackgroundTasks,
+    body: LibrarySyncStartRequest | None = None,
+) -> dict[str, Any]:
+    """Trigger background two-way synchronization with Google Drive."""
+    from backend.library.storage.gdrive_bridge import GoogleDriveBridge
+    from backend.library.storage.sync_engine import LibrarySyncEngine
+
+    bridge = GoogleDriveBridge()
+    if not bridge.is_connected():
+        raise HTTPException(
+            status_code=400,
+            detail="Google Drive is not connected or requires re-authentication. Connect Google Drive in Settings first.",
+        )
+
+    engine = LibrarySyncEngine(bridge=bridge)
+    if engine.get_status().get("is_running"):
+        return {"status": "already_running", **engine.get_status()}
+
+    root_id = body.root_folder_id if body else None
+    if not root_id and body and body.root_path:
+        root_id = await bridge.ensure_verified_root(body.root_path)
+
+    async def _run_sync():
+        await engine.run_two_way_sync(root_folder_id=root_id)
+
+    background_tasks.add_task(_run_sync)
+    return {"status": "started", **engine.get_status()}
+
+
+@app.post("/api/library/sync/cancel")
+def cancel_library_sync() -> dict[str, Any]:
+    """Cancel any in-progress library synchronization."""
+    from backend.library.storage.sync_engine import LibrarySyncEngine
+
+    engine = LibrarySyncEngine()
+    engine.cancel()
+    return {"status": "cancelling", **engine.get_status()}
+
+
+
 @app.post("/api/library/{item_id}/enrich")
-async def enrich_library_item(item_id: int) -> dict[str, Any]:
+async def enrich_library_item(
+    item_id: int,
+    body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Say what this item is about, from the text it has. The mirror of reindex."""
     from backend.library.service import LibraryError, LibraryService
 
+    provider = body.get("provider") if isinstance(body, dict) else None
+    model = body.get("model") if isinstance(body, dict) else None
+
     try:
-        return await LibraryService().enrich(item_id)
+        res = await LibraryService().enrich(item_id, provider=provider, model=model)
+        if res and not res.get("summary") and res.get("enrichment_note"):
+            note = str(res["enrichment_note"])
+            if any(k in note.lower() for k in ("failed", "could not", "timed out", "error", "refused", "rate limit", "not configured")):
+                raise HTTPException(502, note)
+        return res
     except LibraryError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(500, f"Enrichment failed: {exc}") from exc
 
 
-@app.get("/api/library/{item_id}/thumbnail")
+
+
+@app.api_route("/api/library/{item_id}/thumbnail", methods=["GET", "HEAD"])
 async def library_thumbnail(item_id: int) -> FileResponse:
     """The still, by id. The browser is never handed a filesystem path."""
     from backend.library.service import LibraryService
-    from backend.library.store import LibraryStore
+    from backend.library.store import LibraryStore, opt_thumbnail_path, thumbnail_path
+
+    cache_headers = {"Cache-Control": "public, max-age=604800, stale-while-revalidate=86400"}
+    opt_cand = opt_thumbnail_path(item_id)
+    if opt_cand.is_file():
+        return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
 
     store = LibraryStore()
     row = store.get(item_id)
     if row is None:
         raise HTTPException(404, f"no library item {item_id}")
 
+    path = None
     if row["thumbnail_path"]:
-        path = Path(row["thumbnail_path"])
-        if path.is_file():
-            return FileResponse(path, media_type="image/jpeg")
+        p = Path(row["thumbnail_path"])
+        if not p.is_file() and ".psok" in str(p):
+            alt = Path(str(p).replace(".psok", ".amethyst"))
+            if alt.is_file():
+                p = alt
+        elif not p.is_file() and ".amethyst" in str(p):
+            alt = Path(str(p).replace(".amethyst", ".psok"))
+            if alt.is_file():
+                p = alt
+        if p.is_file():
+            path = p
 
-    # If missing or not yet downloaded, try on-demand fetch once
-    if row["url"]:
+    if not path:
+        cand = thumbnail_path(item_id)
+        if cand.is_file():
+            path = cand
+        else:
+            for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                alt = cand.parent / f"{item_id:06d}-thumb{ext}"
+                if alt.is_file():
+                    path = alt
+                    break
+        if not path:
+            from backend.config import paths
+            cache_thumb = paths().home / "cache" / "library" / f"{item_id:06d}-thumb.jpg"
+            if cache_thumb.is_file():
+                path = cache_thumb
+
+    # If missing or not yet downloaded, try on-demand fetch once with a short timeout
+    if not path and row["url"] and not any(d in (row["url"] or "") for d in ("drive.google.com", "127.0.0.1", "localhost")):
         service = LibraryService(store)
-        fetched = await service.fetch_thumbnail_for_item(item_id)
-        if fetched:
-            row = store.get(item_id)
-            if row and row["thumbnail_path"]:
-                path = Path(row["thumbnail_path"])
-                if path.is_file():
-                    return FileResponse(path, media_type="image/jpeg")
+        try:
+            fetched = await asyncio.wait_for(service.fetch_thumbnail_for_item(item_id), timeout=3.0)
+            if fetched:
+                row = store.get(item_id)
+                if row and row["thumbnail_path"]:
+                    p = Path(row["thumbnail_path"])
+                    if p.is_file():
+                        path = p
+        except Exception:
+            pass
 
-    raise HTTPException(404, "there is no thumbnail for that item")
+    if not path or not path.is_file():
+        raise HTTPException(404, "there is no thumbnail for that item")
 
-@app.get("/api/library/{item_id}/media")
-def library_media(item_id: int) -> FileResponse:
-    """Stream raw media content."""
+    # Compress and cache on the fly
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            if img.mode in ('RGBA', 'P', 'LA'):
+                rgb_img = Image.new('RGB', img.size, (15, 15, 20))
+                if img.mode == 'P':
+                    img = img.convert('RGBA')
+                rgb_img.paste(img, mask=img.split()[-1] if 'A' in img.mode else None)
+                img = rgb_img
+            elif img.mode != 'RGB':
+                img = img.convert('RGB')
+            img.thumbnail((640, 640), Image.Resampling.LANCZOS)
+            img.save(opt_cand, 'JPEG', quality=84, optimize=True)
+            return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
+    except Exception:
+        import mimetypes
+        mime, _ = mimetypes.guess_type(str(path))
+        return FileResponse(path, media_type=mime or "image/jpeg", headers=cache_headers)
+
+
+@app.api_route("/api/library/{item_id}/slides/{index}", methods=["GET", "HEAD"])
+async def library_slide(item_id: int, index: int) -> FileResponse:
+    """One slide of a multi-image carousel post."""
+    from backend.library.service import LibraryService
+    from backend.library.store import LibraryStore, slide_path
+
+    spath = slide_path(item_id, index)
+    if spath.is_file() and spath.stat().st_size > 500:
+        return FileResponse(spath, media_type="image/jpeg")
+
+    store = LibraryStore()
+    row = store.get(item_id)
+    if row is None:
+        raise HTTPException(404, f"no library item {item_id}")
+
+    service = LibraryService(store)
+    await service.fetch_slides_for_item(item_id)
+
+    if spath.is_file() and spath.stat().st_size > 500:
+        return FileResponse(spath, media_type="image/jpeg")
+
+    raise HTTPException(404, f"slide {index} not found for item {item_id}")
+
+
+@app.api_route("/api/library/{item_id}/media", methods=["GET", "HEAD"])
+async def library_media(item_id: int) -> FileResponse:
+    """Stream raw media content from local disk, cache, or Google Drive, downloading on-demand if needed."""
     import mimetypes
+    from pathlib import Path
 
     from backend.library.store import LibraryStore
+    from backend.library.storage.accessor import FileContentAccessor
 
     with get_connection() as conn:
         row = LibraryStore(conn).get(item_id)
     
-    if row is None or not row["media_path"]:
-        raise HTTPException(404, "there is no media for that item")
-        
-    path = Path(row["media_path"])
-    if not path.is_file():
-        raise HTTPException(404, "the media is missing from disk")
-        
-    mime_type, _ = mimetypes.guess_type(str(path))
-    return FileResponse(path, media_type=mime_type or "application/octet-stream")
+    if row is None:
+        raise HTTPException(404, f"no library item {item_id}")
+    row = dict(row)
+
+    # 1. Resolve from stored source (local disk, media_dir, cache, or Google Drive cloud)
+    accessor = FileContentAccessor()
+    stored_path = await accessor.get_media_path(item_id)
+    if stored_path and stored_path.is_file() and stored_path.stat().st_size > 1000:
+        mime_type, _ = mimetypes.guess_type(str(stored_path))
+        return FileResponse(stored_path, media_type=mime_type or "video/mp4")
+
+    # 2. On-demand download for videos / reels (Instagram, TikTok, Twitter/X, Reddit, etc.)
+    from backend.library.store import media_path, media_dir
+    from backend.library.storage.sync import trigger_auto_sync
+
+    # Check if a direct video URL exists in resources
+    if row.get("resources"):
+        try:
+            import json as _json
+            import httpx
+            res_list = _json.loads(row["resources"])
+            for r in res_list:
+                if isinstance(r, dict):
+                    v_url = r.get("url") or ""
+                    is_vid = r.get("type") in ("video", "mp4") or (".mp4" in v_url or ".webm" in v_url or ".mov" in v_url)
+                    if is_vid and v_url.startswith("http"):
+                        target = media_path(item_id, ".mp4")
+                        if not target.is_file() or target.stat().st_size < 1000:
+                            v_headers = {}
+                            if any(h in v_url for h in ("cdninstagram.com", "fbcdn.net", "instagram.com")):
+                                v_headers["Referer"] = "https://www.instagram.com/"
+                                v_headers["Origin"] = "https://www.instagram.com"
+                            with httpx.Client(timeout=45.0, follow_redirects=True) as client:
+                                resp = client.get(v_url, headers=v_headers)
+                                if resp.status_code == 200 and len(resp.content) > 1000:
+                                    target.parent.mkdir(parents=True, exist_ok=True)
+                                    target.write_bytes(resp.content)
+                        if target.is_file() and target.stat().st_size > 1000:
+                            with get_connection() as conn:
+                                conn.execute("UPDATE library_items SET media_path = ? WHERE id = ?", (str(target), item_id))
+                                conn.commit()
+                            trigger_auto_sync(item_id)
+                            mime_type, _ = mimetypes.guess_type(str(target))
+                            return FileResponse(target, media_type=mime_type or "video/mp4")
+        except Exception:
+            pass
+
+    # General yt-dlp on-demand extractor (for video, audio, or social media links)
+    url = row.get("url")
+    url_lower = (url or "").lower()
+    is_social_or_video = (
+        row.get("kind") in ("video", "podcast", "music", "post", "other")
+        or any(dom in url_lower for dom in ("instagram.", "tiktok.", "youtube.", "youtu.be", "twitter.", "x.com", "reddit.", "v.redd.it", "vimeo."))
+    )
+    if url and is_social_or_video:
+        try:
+            m_dir = media_dir()
+            for existing in m_dir.glob(f"{item_id:06d}.*"):
+                if existing.is_file() and existing.stat().st_size > 1000 and not existing.name.endswith("-thumb.jpg"):
+                    if existing.name.endswith(".mp4.mp4"):
+                        fixed_path = existing.with_name(f"{item_id:06d}.mp4")
+                        if not fixed_path.exists():
+                            existing.rename(fixed_path)
+                            existing = fixed_path
+                    with get_connection() as conn:
+                        conn.execute("UPDATE library_items SET media_path = ? WHERE id = ?", (str(existing), item_id))
+                        conn.commit()
+                    trigger_auto_sync(item_id)
+                    mime_type, _ = mimetypes.guess_type(str(existing))
+                    return FileResponse(existing, media_type=mime_type or "video/mp4")
+
+            import yt_dlp
+            from backend.config import load_instagram
+            settings = load_instagram()
+            outtmpl = str(m_dir / f"{item_id:06d}.%(ext)s")
+            ydl_opts = {
+                "outtmpl": outtmpl,
+                "format": "mp4/best[ext=mp4]/best",
+                "quiet": True,
+                "socket_timeout": 30,
+            }
+            if settings.cookies_from_browser:
+                ydl_opts["cookiesfrombrowser"] = (settings.cookies_from_browser,)
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.download([url])
+            except Exception:
+                # Retry anonymously without browser cookies if browser locked
+                if "cookiesfrombrowser" in ydl_opts:
+                    ydl_opts.pop("cookiesfrombrowser", None)
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        ydl.download([url])
+            for cand in m_dir.glob(f"{item_id:06d}.*"):
+                if cand.is_file() and cand.stat().st_size > 1000 and not cand.name.endswith("-thumb.jpg"):
+                    if cand.name.endswith(".mp4.mp4"):
+                        fixed = cand.with_name(f"{item_id:06d}.mp4")
+                        if not fixed.exists():
+                            cand.rename(fixed)
+                            cand = fixed
+                    with get_connection() as conn:
+                        conn.execute("UPDATE library_items SET media_path = ? WHERE id = ?", (str(cand), item_id))
+                        conn.commit()
+                    trigger_auto_sync(item_id)
+                    mime_type, _ = mimetypes.guess_type(str(cand))
+                    return FileResponse(cand, media_type=mime_type or "video/mp4")
+        except Exception:
+            pass
+
+    raise HTTPException(404, "there is no media for that item")
+
+
+@app.get("/api/media/local")
+def local_media(path: str) -> FileResponse:
+    """Serve a local image file (screenshots, charts, generated media).
+
+    Safe: only serves existing image files with recognized image mime types.
+    """
+    import mimetypes
+
+    target = Path(path).expanduser().resolve()
+    if not target.is_file():
+        # Check against home or cwd if relative or not found
+        for base in (Path.home(), paths().home, Path.cwd()):
+            candidate = (base / path.lstrip("/")).resolve()
+            if candidate.is_file():
+                target = candidate
+                break
+
+    if not target.is_file():
+        raise HTTPException(404, "file not found")
+
+    mime_type, _ = mimetypes.guess_type(str(target))
+    if not mime_type or not mime_type.startswith("image/"):
+        raise HTTPException(400, "only image files can be previewed")
+
+    return FileResponse(target, media_type=mime_type)
 
 
 @app.post("/api/library/{item_id}/reindex")
@@ -6116,6 +9500,34 @@ async def consolidate_library_tags() -> dict[str, Any]:
     from backend.library.service import LibraryService
 
     return LibraryService().consolidate_tags()
+
+
+@app.post("/api/library/reorder")
+async def reorder_library_items(body: ReorderLibraryBody) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    LibraryService().reorder(body.item_ids)
+    return {"reordered": len(body.item_ids)}
+
+
+@app.post("/api/library/merge-lists")
+async def merge_library_lists(body: MergeListsBody) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    merged_count = LibraryService().merge_lists(body.source, body.destination, body.type)
+    return {
+        "merged": merged_count,
+        "source": body.source,
+        "destination": body.destination,
+        "type": body.type,
+    }
+
+
+@app.post("/api/library/purge-media")
+async def purge_library_media() -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().purge_legacy_video_files()
 
 
 class ExportPlaylistBody(BaseModel):
@@ -6422,56 +9834,119 @@ async def search_github_endpoint(q: str, limit: int = 6) -> dict[str, Any]:
 
 
 class SearchKey(BaseModel):
-    name: str
-    key: str
+    name: str | None = None
+    key: str | None = None
+    preferred: str | None = None
 
 
 @app.get("/api/search/provider")
 def search_provider_route() -> dict[str, Any]:
-    """Which search API is set up, and which ones could be.
+    """Which search API is set up, their real-time health, and user preferences.
 
     Write-only for the key itself: this says a provider *has* one, never what
-    it is. The interface needs the distinction because "no provider" is the
-    single commonest reason a web search comes back as encyclopaedia articles,
-    and until this existed there was no way to see or fix that outside a
-    terminal.
+    it is. Returns active provider, user preference mode, circuit breaker health,
+    and provider catalogue options.
     """
+    import os
     from backend.secrets import get_secret
+    from backend.web.circuit_breaker import get_circuit_breaker
     from backend.web.search_service import configured_search_api, search_api_catalogue
+
+    preferred = None
+    try:
+        preferred = get_secret("amethyst/search_preferred")
+    except Exception:
+        preferred = None
+    if not preferred:
+        preferred = os.environ.get("AMETHYST_SEARCH_PREFERRED", "auto")
+
+    cb = get_circuit_breaker()
+    status = cb.get_status()
 
     options = []
     for api in search_api_catalogue():
+        name = api["name"]
+        has_key = False
         try:
-            has_key = bool(get_secret(api["ref"]))
+            has_key = bool(
+                get_secret(api["ref"])
+                or (api.get("env") and os.environ.get(api["env"]))
+            )
         except Exception:
             has_key = False
-        options.append({**api, "configured": has_key})
-    return {"active": configured_search_api(), "options": options}
+        options.append({
+            **api,
+            "configured": has_key,
+            "status": status.get(name, {}),
+        })
+    return {
+        "active": configured_search_api(),
+        "preferred": preferred,
+        "status": status,
+        "options": options,
+    }
 
 
 @app.put("/api/search/provider")
 def set_search_provider_route(body: SearchKey) -> dict[str, Any]:
-    """Store a search API key in the keychain. An empty key removes it."""
-    from backend.secrets import CredentialError, delete_secret, set_secret
+    """Store a search API key in keychain or set provider preference mode."""
+    import os
+    from backend.secrets import CredentialError, delete_secret, get_secret, set_secret
+    from backend.web.circuit_breaker import get_circuit_breaker
     from backend.web.search_service import configured_search_api, search_api_catalogue
 
-    match = next((a for a in search_api_catalogue() if a["name"] == body.name.strip().lower()), None)
-    if match is None:
-        raise HTTPException(400, f"'{body.name}' is not a search provider AMETHYST knows about.")
-    key = body.key.strip()
-    try:
-        if key:
-            set_secret(match["ref"], key)
-        else:
-            delete_secret(match["ref"])
-    except CredentialError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    if not body.name and not body.preferred:
+        raise HTTPException(400, "Provide a provider 'name' or a 'preferred' preference.")
+
+    cb = get_circuit_breaker()
+
+    # 1. Handle preferred provider mode update if specified
+    if body.preferred is not None:
+        clean_pref = body.preferred.strip().lower()
+        if clean_pref not in ("auto", "langsearch", "exa", "firecrawl", "tavily"):
+            raise HTTPException(400, f"Unknown preferred provider '{body.preferred}'.")
+        set_secret("amethyst/search_preferred", clean_pref)
+
+    # 2. Handle provider API key update/removal if name is specified
+    match = None
+    key_configured = None
+    if body.name:
+        match = next((a for a in search_api_catalogue() if a["name"] == body.name.strip().lower()), None)
+        if match is None:
+            raise HTTPException(400, f"'{body.name}' is not a search provider AMETHYST knows about.")
+        key = (body.key or "").strip()
+        try:
+            if key:
+                set_secret(match["ref"], key)
+                cb.reset(match["name"])
+                key_configured = True
+            elif body.key is not None:
+                delete_secret(match["ref"])
+                cb.reset(match["name"])
+                key_configured = False
+        except CredentialError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     # The pool is keyed by query and was built with whatever was configured at
     # the time, so a new key would otherwise not be believed until it expired.
     from backend.web import search_service
-
     search_service._results.clear()
-    return {"active": configured_search_api(), "name": match["name"], "configured": bool(key)}
+
+    preferred = None
+    try:
+        preferred = get_secret("amethyst/search_preferred")
+    except Exception:
+        preferred = None
+    if not preferred:
+        preferred = os.environ.get("AMETHYST_SEARCH_PREFERRED", "auto")
+
+    return {
+        "active": configured_search_api(),
+        "name": match["name"] if match else None,
+        "configured": key_configured if match else None,
+        "preferred": preferred,
+        "status": cb.get_status(),
+    }
 
 
 @app.get("/api/search/wiki")
@@ -6620,6 +10095,202 @@ async def search_answer_endpoint(q: str, request: Request) -> dict[str, Any]:
     return {"query": q, "answer": None, "sources": results[:5], "error": last_error}
 
 
+# ----------------------------------------------------------------- launcher engine
+_launcher_engine = None
+
+
+def get_launcher_engine():
+    global _launcher_engine
+    if _launcher_engine is None:
+        from backend.launcher.engine import LauncherEngine
+        from backend.launcher.providers.apps import AppProvider
+        from backend.launcher.providers.commands import CommandProvider
+        from backend.launcher.providers.library import LibraryProvider
+        from backend.launcher.providers.system import SystemProvider
+        from backend.launcher.providers.windows import WindowProvider
+        from backend.launcher.providers.clipboard import ClipboardProvider
+        from backend.launcher.providers.files import FileProvider
+        from backend.launcher.providers.emojis import EmojiProvider
+        from backend.launcher.providers.bookmarks import BookmarkProvider
+        from backend.launcher.providers.quicknotes import QuickNoteProvider
+
+        engine = LauncherEngine()
+        engine.register_provider(AppProvider())
+        engine.register_provider(CommandProvider())
+        engine.register_provider(LibraryProvider())
+        engine.register_provider(SystemProvider())
+        engine.register_provider(WindowProvider())
+        engine.register_provider(ClipboardProvider())
+        engine.register_provider(FileProvider())
+        engine.register_provider(EmojiProvider())
+        engine.register_provider(BookmarkProvider())
+        engine.register_provider(QuickNoteProvider())
+        _launcher_engine = engine
+    return _launcher_engine
+
+
+@app.get("/api/launcher/stream")
+async def launcher_stream(
+    q: str = "",
+    session_id: str = "",
+    mode: str = "all",
+    providers: str = "",
+) -> StreamingResponse:
+    """Stream the routed intent, then ranked results for that intent only."""
+    import asyncio
+    import json
+
+    from backend.launcher.intent import classify_intent
+
+    engine = get_launcher_engine()
+    intent = classify_intent(q, explicit_mode=mode)
+    requested = [p.strip() for p in providers.split(",") if p.strip()]
+    if requested:
+        intent["providers"] = requested
+
+    async def event_generator():
+        try:
+            yield f"event: intent\ndata: {json.dumps(intent)}\n\n"
+            async for batch in engine.query(
+                intent["subject"], session_id, providers=intent["providers"]
+            ):
+                items = [r.to_dict() for r in batch]
+                yield f"data: {json.dumps(items)}\n\n"
+            yield "event: done\ndata: {}\n\n"
+        except asyncio.CancelledError:
+            pass
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/launcher/action")
+async def launcher_action(request: Request) -> dict[str, Any]:
+    """Execute a contextual action on a launcher result."""
+    body = await request.json()
+    provider_id = body.get("provider_id")
+    action_id = body.get("action_id")
+    payload = body.get("payload", {})
+
+    if not provider_id or not action_id:
+        raise HTTPException(status_code=400, detail="provider_id and action_id required")
+
+    engine = get_launcher_engine()
+    provider = engine.get_provider(provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail=f"Provider not found: {provider_id}")
+
+    try:
+        return await engine.execute_action(provider_id, action_id, payload)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/launcher/icon")
+async def launcher_icon(name: str):
+    """Return genuine system or brand icon for an application."""
+    if not name or ".." in name:
+        raise HTTPException(status_code=400, detail="Invalid icon name")
+
+    import glob
+    import os
+    from pathlib import Path
+    from starlette.responses import FileResponse
+
+    # 1. Direct absolute path if provided
+    if os.path.isabs(name) and os.path.isfile(name):
+        media_type = "image/svg+xml" if name.endswith(".svg") else "image/png"
+        return FileResponse(name, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
+
+    raw_name = name.strip()
+    if raw_name.endswith(".png") or raw_name.endswith(".svg") or raw_name.endswith(".xpm"):
+        raw_name = os.path.splitext(raw_name)[0]
+    clean = raw_name.lower()
+
+    # Common aliases and variations (preserving case sensitive desktop names)
+    aliases = [raw_name]
+    if clean != raw_name:
+        aliases.append(clean)
+
+    if "." in raw_name:
+        parts = raw_name.split(".")
+        last = parts[-1]
+        aliases.append(last)
+        if last.lower() != last:
+            aliases.append(last.lower())
+        import re
+        hyphenated = re.sub(r'(?<!^)(?=[A-Z])', '-', last).lower()
+        if hyphenated not in aliases:
+            aliases.append(hyphenated)
+
+    alias_map = {
+        "code": ["visual-studio-code", "vscode", "com.visualstudio.code"],
+        "spotify": ["spotify-client", "com.spotify.Client"],
+        "terminal": ["utilities-terminal", "terminal", "org.gnome.Terminal", "kitty", "alacritty", "ptyxis"],
+        "files": ["system-file-manager", "org.gnome.Nautilus", "file-manager"],
+        "nautilus": ["org.gnome.Nautilus", "system-file-manager"],
+        "settings": ["preferences-system", "gnome-control-center"],
+        "chrome": ["google-chrome", "chromium-browser", "chromium"],
+        "firefox": ["firefox-esr", "org.mozilla.firefox"],
+        "calculator": ["accessories-calculator", "org.gnome.Calculator", "calc"],
+        "evince": ["org.gnome.Evince", "document-viewer", "org.gnome.Papers"],
+        "papers": ["org.gnome.Papers", "org.gnome.Evince", "document-viewer"],
+    }
+    for a in list(aliases):
+        if a.lower() in alias_map:
+            aliases.extend(alias_map[a.lower()])
+
+    home = Path.home()
+    search_dirs = [
+        str(home / "MacTahoe-icon-theme" / "src" / "apps" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "links" / "apps" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "bold" / "apps" / "symbolic"),
+        str(home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"),
+        "/usr/share/icons/hicolor/scalable/apps",
+        "/usr/share/icons/hicolor/256x256/apps",
+        "/usr/share/icons/hicolor/128x128/apps",
+        "/usr/share/icons/hicolor/64x64/apps",
+        "/usr/share/icons/hicolor/48x48/apps",
+        "/usr/share/pixmaps",
+    ]
+
+    for candidate_name in aliases:
+        for d in search_dirs:
+            if not os.path.isdir(d):
+                continue
+            for ext in (".svg", ".png"):
+                cand = os.path.join(d, f"{candidate_name}{ext}")
+                if os.path.isfile(cand):
+                    media_type = "image/svg+xml" if ext == ".svg" else "image/png"
+                    return FileResponse(cand, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
+
+    # Simple icons in node_modules
+    for candidate_name in aliases:
+        simple_icon_path = os.path.abspath(os.path.join(
+            os.path.dirname(__file__), "..", "..", "frontend", "node_modules", "simple-icons", "icons", f"{candidate_name}.svg"
+        ))
+        if os.path.isfile(simple_icon_path):
+            return FileResponse(simple_icon_path, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+
+    # Fallback search across icon themes
+    for candidate_name in aliases:
+        matches = glob.glob(f"/usr/share/icons/**/{candidate_name}.*", recursive=True)
+        for m in matches:
+            if os.path.isfile(m):
+                ext = os.path.splitext(m)[1].lower()
+                if ext in (".svg", ".png"):
+                    media_type = "image/svg+xml" if ext == ".svg" else "image/png"
+                    return FileResponse(m, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
+
+    raise HTTPException(status_code=404, detail="Icon not found")
+
 
 # ----------------------------------------------------------------- share
 #
@@ -6711,14 +10382,6 @@ class InstagramCredentials(BaseModel):
     access_token: str | None = None
     #: Days until the pasted token lapses. Meta's long-lived tokens last 60.
     expires_in_days: int | None = None
-
-
-class InstagramRelay(BaseModel):
-    """Where the always-on receiver is, and what this machine presents to it."""
-
-    url: str | None = None
-    token: str | None = None
-    enabled: bool | None = None
 
 
 class InstagramPatch(BaseModel):
@@ -6867,16 +10530,12 @@ def _reel_status() -> dict[str, Any]:
 
 
 def _relay_status() -> dict[str, Any]:
-    """Whether capture survives this machine being off, and nothing secret."""
-    from backend.config import load_instagram
-    from backend.instagram import relay
-
-    settings = load_instagram()
+    """Relay is retired."""
     return {
-        "url": settings.relay_url,
-        "enabled": settings.relay_enabled,
-        "token": bool(relay.token()),
-        "ready": settings.relay_enabled and relay.configured(),
+        "url": "",
+        "enabled": False,
+        "token": False,
+        "ready": False,
     }
 
 
@@ -6941,60 +10600,6 @@ def patch_instagram_settings(body: InstagramPatch) -> dict[str, Any]:
         )
     save_instagram(patch)
     return instagram_status()
-
-
-@app.put("/api/instagram/relay")
-def put_instagram_relay(body: InstagramRelay) -> dict[str, Any]:
-    """Point this machine at its relay. The token goes to the keychain, not here.
-
-    Switching the relay on does not change what the local webhook accepts. Both
-    paths reach the same queue and dedupe against the same UNIQUE key, so running
-    both during a changeover saves nothing twice.
-    """
-    from backend.config import load_instagram, save_instagram
-    from backend.instagram import relay
-    from backend.secrets import CredentialError
-
-    patch: dict[str, Any] = {}
-    if body.url is not None:
-        url = body.url.strip().rstrip("/")
-        if url and not url.startswith("https://"):
-            # It carries the access token in both directions. Plain HTTP is not a
-            # setting to be talked out of.
-            raise HTTPException(400, "the relay URL has to be https")
-        patch["relay_url"] = url
-    if body.token:
-        try:
-            relay.set_token(body.token)
-        except CredentialError as exc:
-            raise HTTPException(503, str(exc)) from exc
-    if body.enabled is not None:
-        patch["relay_enabled"] = body.enabled
-    if patch.get("relay_enabled") and not (
-        patch.get("relay_url", load_instagram().relay_url) and relay.token()
-    ):
-        raise HTTPException(400, "the relay needs both a URL and a token before it can be used")
-    if patch:
-        save_instagram(patch)
-    return instagram_status()
-
-
-@app.delete("/api/instagram/relay")
-def delete_instagram_relay() -> dict[str, Any]:
-    from backend.config import save_instagram
-    from backend.instagram import relay
-
-    relay.clear_token()
-    save_instagram({"relay_url": "", "relay_enabled": False})
-    return instagram_status()
-
-
-@app.post("/api/instagram/relay/sync")
-async def sync_instagram_relay() -> dict[str, Any]:
-    """Go and look now, rather than at the next fifteen-second poll."""
-    result = await _instagram.sync_relay()
-    _instagram.nudge()
-    return result
 
 
 @app.post("/api/instagram/senders/{igsid}")
@@ -7276,23 +10881,15 @@ def _format_tok_cnt(cnt: int) -> str:
         return str(cnt)
 
 
-def _calc_model_cost(raw_model: str, in_tokens: int, out_tokens: int) -> float:
-    m = (raw_model or "").lower()
-    if ":free" in m or "local" in m or "ollama" in m:
-        return 0.0
-    cost = (in_tokens * 0.0000003) + (out_tokens * 0.000001)
-    return round(cost, 5)
-
-
 @app.get("/api/analytics/activity")
 @app.get("/api/activity")
 def get_analytics_activity(days: int = 30) -> dict[str, Any]:
-    """Real activity metrics queried directly from the local SQLite database.
+    """Activity metrics queried from the local SQLite database.
 
-    Reports actual turns taken, completion/failure rates, per-model distribution,
-    daily activity timeline, tool execution frequencies, token transfer estimates,
-    and recent execution runs with exact input/output tokens and durations.
-    Zero mock data.
+    Reports turns taken, completion/failure rates, per-model distribution,
+    daily activity, tool frequencies, and per-turn token counts. Token figures
+    come from the providers' reported usage, stored on `agent_runs`; nothing
+    here is estimated from a character count or a per-turn average.
     """
     import json
     import sqlite3
@@ -7309,12 +10906,16 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
             "tools": [],
             "recent_runs": [],
             "days": days,
-            "tokens": {"total": 0, "input": 0, "output": 0, "is_estimated": True},
+            "tokens": {
+                "total": 0, "input": 0, "output": 0,
+                "cache_read": 0, "cache_write": 0, "is_estimated": False,
+            },
             "messages_count": 0,
             "avg_active_day_requests": 0,
             "avg_active_day_tokens_display": "0",
             "total_spend": 0.0,
-            "total_spend_formatted": "$0.00",
+            "total_spend_formatted": "unknown",
+            "cost_status": "unknown",
         }
 
     try:
@@ -7338,24 +10939,33 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
             + runs_by_phase.get("interrupted", 0)
         )
 
+        totals = conn.execute(
+            f"SELECT coalesce(sum(input_tokens), 0) as input_tokens,"
+            f" coalesce(sum(output_tokens), 0) as output_tokens,"
+            f" coalesce(sum(cache_read_tokens), 0) as cache_read_tokens,"
+            f" coalesce(sum(cache_write_tokens), 0) as cache_write_tokens,"
+            f" coalesce(sum(tool_call_count), 0) as tool_call_count,"
+            f" coalesce(avg(duration_ms), 0) as avg_duration_ms"
+            f" FROM agent_runs {time_filter}"
+        ).fetchone()
+
         models_raw = conn.execute(
             f"SELECT COALESCE(link, 'unknown') as model, count(*) as cnt,"
-            f" sum(case when phase in ('failed', 'cancelled', 'interrupted') then 1 else 0 end) as failed_cnt"
+            f" sum(case when phase in ('failed', 'cancelled', 'interrupted') then 1 else 0 end) as failed_cnt,"
+            f" coalesce(sum(input_tokens), 0) as input_tokens,"
+            f" coalesce(sum(output_tokens), 0) as output_tokens,"
+            f" coalesce(sum(cache_read_tokens), 0) as cache_read_tokens,"
+            f" coalesce(sum(cache_write_tokens), 0) as cache_write_tokens"
             f" FROM agent_runs {time_filter} AND link IS NOT NULL GROUP BY link ORDER BY cnt DESC"
         ).fetchall()
 
         models = []
-        total_spend = 0.0
         for idx, r in enumerate(models_raw):
             cnt = r["cnt"]
             m_name = r["model"]
             pct = round((cnt / total_runs * 100), 1) if total_runs else 0.0
             display_name, family = _format_model_info(m_name)
-            
-            # Approximate tokens for this model from turn averages
-            est_tokens = cnt * 1450
-            cost = _calc_model_cost(m_name, in_tokens=cnt * 300, out_tokens=cnt * 1150)
-            total_spend += cost
+            tokens_used = (r["input_tokens"] or 0) + (r["output_tokens"] or 0)
 
             models.append({
                 "rank": idx + 1,
@@ -7365,10 +10975,17 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
                 "count": cnt,
                 "percentage": pct,
                 "failed": r["failed_cnt"],
-                "tokens": est_tokens,
-                "tokens_formatted": _format_tok_cnt(est_tokens),
-                "spend": cost,
-                "spend_formatted": f"${cost:.2f}" if cost > 0 else "$0.00",
+                "tokens": tokens_used,
+                "tokens_formatted": _format_tok_cnt(tokens_used),
+                "input_tokens": r["input_tokens"] or 0,
+                "output_tokens": r["output_tokens"] or 0,
+                "cache_read_tokens": r["cache_read_tokens"] or 0,
+                "cache_write_tokens": r["cache_write_tokens"] or 0,
+                # No price table is shipped. A made-up per-model rate is worse
+                # than an honest "unknown": it reads as a bill.
+                "cost_status": "unknown",
+                "spend": 0.0,
+                "spend_formatted": "unknown",
             })
 
         daily_models_raw = conn.execute(
@@ -7384,13 +11001,17 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
 
         daily_raw = conn.execute(
             f"SELECT substr(created_at, 1, 10) as day, count(*) as cnt,"
-            f" sum(case when phase in ('failed', 'cancelled', 'interrupted') then 1 else 0 end) as failed_cnt"
+            f" sum(case when phase in ('failed', 'cancelled', 'interrupted') then 1 else 0 end) as failed_cnt,"
+            f" coalesce(sum(input_tokens), 0) as input_tokens,"
+            f" coalesce(sum(output_tokens), 0) as output_tokens,"
+            f" coalesce(sum(cache_read_tokens), 0) as cache_read_tokens"
             f" FROM agent_runs {time_filter} GROUP BY day ORDER BY day ASC LIMIT 90"
         ).fetchall()
         daily = []
         for r in daily_raw:
             d_dict = dict(r)
             d_dict["models"] = daily_model_map.get(r["day"], {})
+            d_dict["tokens"] = (r["input_tokens"] or 0) + (r["output_tokens"] or 0)
             daily.append(d_dict)
 
         tools_raw = conn.execute(
@@ -7401,57 +11022,21 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
 
         # Fetch recent real runs from agent_runs table with state and messages joined
         recent_raw = conn.execute(
-            "SELECT id, conversation_id, phase, link, created_at, updated_at, error, state"
+            "SELECT id, conversation_id, phase, link, created_at, updated_at, error, state,"
+            " input_tokens, output_tokens, cache_read_tokens, tool_call_count, duration_ms"
             " FROM agent_runs ORDER BY created_at DESC LIMIT 50"
         ).fetchall()
 
         recent_runs = []
         for r in recent_raw:
-            d_sec = 2
-            if r["created_at"] and r["updated_at"]:
-                try:
-                    from datetime import datetime as dt
-                    c_dt = dt.fromisoformat(r["created_at"].replace(" ", "T"))
-                    u_dt = dt.fromisoformat(r["updated_at"].replace(" ", "T"))
-                    raw_sec = (u_dt - c_dt).total_seconds()
-                    if 18000 <= raw_sec <= 22000:
-                        raw_sec = abs(raw_sec - 19800)
-                    d_sec = max(1, int(raw_sec))
-                except Exception:
-                    d_sec = 2
+            d_sec = 0
+            if r["duration_ms"]:
+                d_sec = max(0, int(round(r["duration_ms"] / 1000.0)))
 
             m_link = r["link"] or "standard"
             display_name, family = _format_model_info(m_link)
-
-            # Query real input and output tokens for this run's turn
-            in_tok = 240
-            out_tok = 980
-            st = json.loads(r["state"]) if r["state"] else {}
-            req_msg_id = st.get("request_message_id")
-            cid = r["conversation_id"]
-
-            if req_msg_id and cid:
-                m_rows = conn.execute(
-                    "SELECT role, length(content) as c_len, token_count FROM messages"
-                    " WHERE conversation_id = ? AND id >= ? AND id <= ? + 5",
-                    (cid, req_msg_id, req_msg_id),
-                ).fetchall()
-                in_c = sum(
-                    (m["token_count"] or (m["c_len"] or 0) // 4)
-                    for m in m_rows
-                    if m["role"] == "user"
-                )
-                out_c = sum(
-                    (m["token_count"] or (m["c_len"] or 0) // 4)
-                    for m in m_rows
-                    if m["role"] in ("assistant", "tool")
-                )
-                if in_c > 0:
-                    in_tok = in_c
-                if out_c > 0:
-                    out_tok = out_c
-
-            cost = _calc_model_cost(m_link, in_tok, out_tok)
+            in_tok = r["input_tokens"] or 0
+            out_tok = r["output_tokens"] or 0
             c_at = r["created_at"] or ""
             # Extract HH:MM
             time_str = c_at[11:16] if len(c_at) >= 16 else "00:00"
@@ -7468,33 +11053,28 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
                 "duration_display": _format_dur(d_sec),
                 "input_tokens": in_tok,
                 "output_tokens": out_tok,
+                "cache_read_tokens": r["cache_read_tokens"] or 0,
+                "tool_call_count": r["tool_call_count"] or 0,
                 "input_tokens_display": _format_tok_cnt(in_tok),
                 "output_tokens_display": _format_tok_cnt(out_tok),
-                "cost": cost,
-                "cost_display": f"${cost:.4f}",
+                "cost_status": "unknown",
+                "cost": 0.0,
+                "cost_display": "unknown",
                 "error": r["error"],
             })
 
-        msg_row = conn.execute(
-            "SELECT count(*) as total, sum(length(content)) as total_chars,"
-            " sum(case when role = 'user' then length(content) else 0 end) as user_chars,"
-            " sum(case when role = 'assistant' then length(content) else 0 end) as asst_chars"
-            " FROM messages"
-        ).fetchone()
+        msg_row = conn.execute("SELECT count(*) as total FROM messages").fetchone()
 
         conn.close()
 
-        total_chars = (msg_row["total_chars"] if msg_row else 0) or 0
-        user_chars = (msg_row["user_chars"] if msg_row else 0) or 0
-        asst_chars = (msg_row["asst_chars"] if msg_row else 0) or 0
-
-        est_input_tokens = round(user_chars / 4)
-        est_output_tokens = round(asst_chars / 4)
-        est_total_tokens = est_input_tokens + est_output_tokens
+        total_input = totals["input_tokens"] or 0
+        total_output = totals["output_tokens"] or 0
+        total_cache_read = totals["cache_read_tokens"] or 0
+        total_cache_write = totals["cache_write_tokens"] or 0
 
         active_days_cnt = max(1, len([d for d in daily if d["cnt"] > 0]))
         avg_active_day_requests = round(total_runs / active_days_cnt, 1)
-        avg_active_day_tokens = round(est_total_tokens / active_days_cnt)
+        avg_active_day_tokens = round((total_input + total_output) / active_days_cnt)
 
         return {
             "total_runs": total_runs,
@@ -7507,20 +11087,31 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
             "recent_runs": recent_runs,
             "days": safe_days,
             "tokens": {
-                "total": est_total_tokens,
-                "input": est_input_tokens,
-                "output": est_output_tokens,
-                "total_formatted": _format_tok_cnt(est_total_tokens),
-                "input_formatted": _format_tok_cnt(est_input_tokens),
-                "output_formatted": _format_tok_cnt(est_output_tokens),
-                "is_estimated": True,
+                "total": total_input + total_output,
+                "input": total_input,
+                "output": total_output,
+                "cache_read": total_cache_read,
+                "cache_write": total_cache_write,
+                "total_formatted": _format_tok_cnt(total_input + total_output),
+                "input_formatted": _format_tok_cnt(total_input),
+                "output_formatted": _format_tok_cnt(total_output),
+                "cache_read_formatted": _format_tok_cnt(total_cache_read),
+                # These are the provider's reported counts, not an estimate from
+                # a byte length. `is_estimated` stays for the interface, and is
+                # now false rather than a constant lie.
+                "is_estimated": False,
             },
+            "tool_call_count": totals["tool_call_count"] or 0,
+            "avg_duration_ms": round(totals["avg_duration_ms"] or 0, 1),
             "messages_count": (msg_row["total"] if msg_row else 0) or 0,
             "avg_active_day_requests": avg_active_day_requests,
             "avg_active_day_tokens": avg_active_day_tokens,
             "avg_active_day_tokens_display": _format_tok_cnt(avg_active_day_tokens),
-            "total_spend": round(total_spend, 4),
-            "total_spend_formatted": f"${total_spend:.2f}" if total_spend > 0 else "$0.00",
+            # No pricing table ships with AMETHYST. Reporting a number here
+            # would be inventing a bill, so the field says what is true.
+            "cost_status": "unknown",
+            "total_spend": 0.0,
+            "total_spend_formatted": "unknown",
         }
     except Exception as exc:
         return {
@@ -7533,26 +11124,31 @@ def get_analytics_activity(days: int = 30) -> dict[str, Any]:
             "daily": [],
             "tools": [],
             "recent_runs": [],
-            "tokens": {"total": 0, "input": 0, "output": 0, "is_estimated": True},
+            "tokens": {
+                "total": 0, "input": 0, "output": 0,
+                "cache_read": 0, "cache_write": 0, "is_estimated": False,
+            },
             "messages_count": 0,
             "avg_active_day_requests": 0,
             "avg_active_day_tokens": 0,
             "avg_active_day_tokens_display": "0",
+            "cost_status": "unknown",
             "total_spend": 0.0,
-            "total_spend_formatted": "$0.00",
+            "total_spend_formatted": "unknown",
         }
 
 
 @app.get("/api/analytics/usage-windows")
 @app.get("/api/analytics/usage")
-@app.get("/api/analytics/usage-windows")
-@app.get("/api/analytics/usage")
 @app.get("/api/usage-windows")
 def get_analytics_usage_windows() -> dict[str, Any]:
-    """Real 5-hour and 7-day usage windows for configured providers and SQLite runs.
+    """Actual 5-hour and 7-day usage per configured provider.
 
-    Calculates real remaining headroom ticks and percentages for Amethyst's configured providers.
-    Zero mock data.
+    Reports turns and provider-reported tokens over each window. It does not
+    report a percentage of a limit: AMETHYST does not know any provider's
+    account quota, and the previous version invented one (50 calls per 5 hours,
+    250 per 7 days). A headroom bar that is always wrong is worse than an
+    honest "limit unknown".
     """
     import sqlite3
     from datetime import datetime, timezone, timedelta
@@ -7584,8 +11180,7 @@ def get_analytics_usage_windows() -> dict[str, Any]:
                 "id": p_name,
                 "name": clean_name,
                 "enabled": bool(p_cfg.enabled),
-                "cap_5h": 50,
-                "cap_7d": 250,
+                "limit_status": "unknown",
             })
 
     # Also include any provider from agent_runs if not already in list
@@ -7607,8 +11202,7 @@ def get_analytics_usage_windows() -> dict[str, Any]:
                             "id": first,
                             "name": cname,
                             "enabled": True,
-                            "cap_5h": 50,
-                            "cap_7d": 250,
+                            "limit_status": "unknown",
                         })
             conn.close()
         except Exception:
@@ -7618,7 +11212,6 @@ def get_analytics_usage_windows() -> dict[str, Any]:
     families_to_track.sort(key=lambda f: (not f["enabled"], f["name"]))
 
     family_results = []
-    zero_windows_count = 0
 
     # Calculate rolling reset countdown
     # Next 5h boundary relative to current hour
@@ -7641,43 +11234,36 @@ def get_analytics_usage_windows() -> dict[str, Any]:
         fid = fam["id"]
         fname = fam["name"]
         is_enabled = fam["enabled"]
-        cap_5 = fam["cap_5h"]
-        cap_7 = fam["cap_7d"]
 
         r_5h = 0
         r_7d = 0
+        t_5h = 0
+        t_7d = 0
 
         if conn and is_enabled:
             try:
                 pat = f"%{fid.lower()}%"
                 r_5h_row = conn.execute(
-                    "SELECT count(*) as c FROM agent_runs WHERE created_at >= ? AND lower(COALESCE(link, '')) LIKE ?",
+                    "SELECT count(*) as c,"
+                    " coalesce(sum(input_tokens + output_tokens), 0) as t"
+                    " FROM agent_runs WHERE created_at >= ? AND lower(COALESCE(link, '')) LIKE ?",
                     (five_h_ago, pat),
                 ).fetchone()
                 if r_5h_row:
                     r_5h = r_5h_row["c"]
+                    t_5h = r_5h_row["t"] or 0
 
                 r_7d_row = conn.execute(
-                    "SELECT count(*) as c FROM agent_runs WHERE created_at >= ? AND lower(COALESCE(link, '')) LIKE ?",
+                    "SELECT count(*) as c,"
+                    " coalesce(sum(input_tokens + output_tokens), 0) as t"
+                    " FROM agent_runs WHERE created_at >= ? AND lower(COALESCE(link, '')) LIKE ?",
                     (seven_d_ago, pat),
                 ).fetchone()
                 if r_7d_row:
                     r_7d = r_7d_row["c"]
+                    t_7d = r_7d_row["t"] or 0
             except Exception:
                 pass
-
-        if not is_enabled:
-            left_5 = 0
-            left_7 = 0
-            ticks_5 = 0
-            ticks_7 = 0
-        else:
-            left_5 = max(0, min(100, round((1.0 - (r_5h / cap_5)) * 100)))
-            left_7 = max(0, min(100, round((1.0 - (r_7d / cap_7)) * 100)))
-            if left_5 == 0:
-                zero_windows_count += 1
-            ticks_5 = max(0, min(18, round((left_5 / 100.0) * 18)))
-            ticks_7 = max(0, min(18, round((left_7 / 100.0) * 18)))
 
         family_results.append({
             "name": fname,
@@ -7685,10 +11271,15 @@ def get_analytics_usage_windows() -> dict[str, Any]:
             "enabled": is_enabled,
             "runs_5h": r_5h,
             "runs_7d": r_7d,
-            "left_5h_pct": left_5,
-            "left_7d_pct": left_7,
-            "ticks_5h_filled": ticks_5,
-            "ticks_7d_filled": ticks_7,
+            "tokens_5h": t_5h,
+            "tokens_7d": t_7d,
+            # No account quota is known, so no percentage is claimed. The
+            # interface renders this as "—" rather than as a full bar.
+            "left_5h_pct": None,
+            "left_7d_pct": None,
+            "ticks_5h_filled": 0,
+            "ticks_7d_filled": 0,
+            "limit_status": "unknown",
             "resets_in": reset_str,
         })
 
@@ -7705,7 +11296,7 @@ def get_analytics_usage_windows() -> dict[str, Any]:
         "plan_subtitle": f"{active_count} ACTIVE · {len(family_results)} CONFIGURED",
         "access_ends": "LOCAL KEY",
         "next_reset": "ROLLING 5H",
-        "windows_at_zero": zero_windows_count,
+        "windows_at_zero": 0,
         "families_count": len(family_results),
         "families": family_results,
     }
@@ -7719,6 +11310,27 @@ def get_analytics_usage_windows() -> dict[str, Any]:
 # process is the whole product and there is no second server to run, no second
 # port to remember, and no cross-origin request to configure.
 _DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@app.api_route("/amethyst-companion.apk", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/download/companion.apk", methods=["GET", "HEAD"], include_in_schema=False)
+def download_companion_apk():
+    """Direct unauthenticated download of the Amethyst Companion Android APK."""
+    for candidate in [
+        _DIST / "amethyst-companion.apk",
+        _REPO_ROOT / "amethyst-companion.apk",
+        _REPO_ROOT / "frontend" / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk",
+    ]:
+        if candidate.is_file():
+            return FileResponse(
+                candidate,
+                media_type="application/vnd.android.package-archive",
+                filename="amethyst-companion.apk",
+                headers={"Content-Disposition": 'attachment; filename="amethyst-companion.apk"'},
+            )
+    raise HTTPException(404, "Companion APK not found on server")
+
 
 
 

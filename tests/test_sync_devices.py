@@ -256,7 +256,6 @@ def test_the_payload_is_a_camera_openable_link_when_the_app_url_is_known():
     payload = devices.pairing_payload(
         "ABCD2345EFGH6789ABCD2345EFGH6789",
         app="https://amethyst.example.com",
-        relay="https://relay.workers.dev",
     )
     assert payload.startswith("https://amethyst.example.com/pair#")
     # In the fragment, not the query: a fragment is never sent to a server, so
@@ -265,14 +264,12 @@ def test_the_payload_is_a_camera_openable_link_when_the_app_url_is_known():
     head, _, fragment = payload.partition("#")
     assert "s=" not in head
     assert "s=ABCD2345EFGH6789ABCD2345EFGH6789" in fragment
-    assert "relay.workers.dev" in fragment
 
 
 def test_the_payload_falls_back_to_a_scheme_when_no_app_url_is_set():
-    payload = devices.pairing_payload("SECRET", relay="https://relay.workers.dev")
+    payload = devices.pairing_payload("SECRET")
     assert payload.startswith("amethyst://pair?")
     assert "s=SECRET" in payload
-    assert "relay.workers.dev" in payload
 
 
 def test_the_payload_survives_having_no_relay_configured():
@@ -283,7 +280,7 @@ def test_the_payload_survives_having_no_relay_configured():
 
 
 def test_a_trailing_slash_on_the_app_url_does_not_double(conn):
-    payload = devices.pairing_payload("SECRET", app="https://x.example.com/", relay="https://r/")
+    payload = devices.pairing_payload("SECRET", app="https://x.example.com/")
     assert payload.startswith("https://x.example.com/pair#")
 
 
@@ -309,17 +306,17 @@ def test_a_code_on_screen_is_reported_as_open():
 
 def test_stale_devices_are_pruned(conn):
     dev1, _ = devices.register(conn, "old-never-seen")
-    dev2, _ = devices.register(conn, "new-never-seen")
+    dev2, _ = devices.register(conn, "in-progress-never-seen")
     dev3, _ = devices.register(conn, "active-recently")
     dev4, _ = devices.register(conn, "active-long-ago")
 
     # Set timestamps
     conn.execute(
-        "UPDATE devices SET created_at = datetime('now', '-20 days') WHERE id = ?",
+        "UPDATE devices SET created_at = datetime('now', '-48 hours') WHERE id = ?",
         (dev1.id,)
     )
     conn.execute(
-        "UPDATE devices SET created_at = datetime('now', '-2 days') WHERE id = ?",
+        "UPDATE devices SET created_at = datetime('now', '-1 hour') WHERE id = ?",
         (dev2.id,)
     )
     conn.execute(
@@ -332,11 +329,11 @@ def test_stale_devices_are_pruned(conn):
     )
     conn.commit()
 
-    pruned = devices.prune_stale_devices(conn, max_unseen_days=14)
-    assert pruned == 2
+    pruned = devices.prune_stale_devices(conn, never_seen_ttl_hours=24)
+    assert pruned == 1  # only dev1 (never seen and > 24h old)
 
     live_ids = {d.id for d in devices.live(conn)}
     assert dev1.id not in live_ids
-    assert dev4.id not in live_ids
-    assert dev2.id in live_ids
+    assert dev2.id in live_ids  # in progress (< 24h) preserved
     assert dev3.id in live_ids
+    assert dev4.id in live_ids

@@ -52,7 +52,7 @@ LATE_AFTER = timedelta(minutes=5)
 # pulls now go out together rather than one after another. A sync is also
 # available on demand from the API and the CLI, and the Tasks page asks for one
 # when it opens.
-SYNC_EVERY_SECONDS = 90
+SYNC_EVERY_SECONDS = 30
 
 #: How often the audit log is pruned. Every tool call from every source writes
 #: a row and nothing else retires them, so unattended runs grow a table nothing
@@ -109,6 +109,64 @@ async def fire_due(now: datetime | None = None) -> int:
         due = task["reminder_at"] or task["due_at"]
         await notify(task["title"], _describe(due, moment))
         sent += 1
+    from backend.db.connection import get_connection
+
+    rows = (
+        get_connection()
+        .execute(
+            "SELECT * FROM reminders WHERE status='todo' AND julianday(due_at)<=julianday(?) "
+            "AND NOT EXISTS (SELECT 1 FROM notifications WHERE source_key="
+            "'reminder:' || reminders.id || ':' || reminders.due_at)",
+            (moment.astimezone().isoformat(),),
+        )
+        .fetchall()
+    )
+    for reminder in rows:
+        await notify(
+            reminder["title"],
+            _describe(
+                datetime.fromisoformat(reminder["due_at"])
+                .astimezone()
+                .replace(tzinfo=None)
+                .isoformat(),
+                moment.replace(tzinfo=None),
+            ),
+            source_key=f"reminder:{reminder['id']}:{reminder['due_at']}",
+        )
+        sent += 1
+
+    # Library items with due reminders
+    conn = get_connection()
+    lib_rows = []
+    try:
+        lib_rows = conn.execute(
+            "SELECT id, title, kind, remind_action, remind_at FROM library_items "
+            "WHERE remind_at IS NOT NULL AND reminded_at IS NULL "
+            "AND julianday(remind_at) <= julianday(?)",
+            (moment.isoformat(sep=" ", timespec="seconds"),),
+        ).fetchall()
+    except Exception:
+        pass
+
+    for lib_item in lib_rows:
+        action = lib_item["remind_action"] or "revisit"
+        title = lib_item["title"] or "Saved Item"
+        kind = lib_item["kind"] or "save"
+        try:
+            conn.execute(
+                "UPDATE library_items SET reminded_at = ? WHERE id = ?",
+                (moment.isoformat(sep=" ", timespec="seconds"), lib_item["id"]),
+            )
+            conn.commit()
+            await notify(
+                f"Reminder: {title}",
+                f"Time to {action} this {kind}",
+                source_key=f"library:{lib_item['id']}:{lib_item['remind_at']}",
+            )
+            sent += 1
+        except Exception as e:
+            log.warning("failed to dispatch library reminder %s: %s", lib_item["id"], e)
+
     return sent
 
 

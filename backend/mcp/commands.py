@@ -1244,12 +1244,15 @@ def account(name: str) -> str | None:
     raw = get_secret(token_ref(name))
     if not raw:
         return None
+    token = raw
     try:
         import json
 
-        token = json.loads(raw).get("access_token")
-    except ValueError:
-        return None
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            token = parsed.get("access_token") or raw
+    except (ValueError, TypeError):
+        pass
     if not token:
         return None
     return _identity_of(entry.identity_url, entry.identity_field or "", token)
@@ -1281,15 +1284,16 @@ def _identity_of(url: str, field: str, token: str) -> str | None:
         response = httpx2.get(
             url,
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            timeout=5.0,
+            timeout=1.5,
         )
         if response.status_code != 200:
-            # Not cached: a 401 here usually means a token about to be
-            # refreshed, and remembering it would outlive the reason for it.
+            # Cache failure for 60s to avoid repeated blocking HTTP calls on turn startup
+            _IDENTITY_CACHE[key] = (None, _time.monotonic() + 60.0)
             return None
         answer = response.json().get(field)
     except Exception as exc:  # identity is a nicety; never fail a listing over it
         log.debug("identity lookup for %s failed: %s", url, exc)
+        _IDENTITY_CACHE[key] = (None, _time.monotonic() + 60.0)
         return None
     _IDENTITY_CACHE[key] = (answer, _time.monotonic() + IDENTITY_TTL_SECONDS)
     return answer
@@ -1316,20 +1320,31 @@ def identity_valid(name: str) -> bool | None:
     """
     import time as _time
 
+    now = _time.monotonic()
+    cached = _VALIDITY_CACHE.get(name)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+
     config = load_servers().get(name)
     if config is None:
         return None
     entry = entry_for(config)
     if entry is None or not entry.identity_url:
         return None
-    token = get_secret(token_ref(name))
+    raw = get_secret(token_ref(name))
+    if not raw:
+        return None
+    token = raw
+    try:
+        import json
+
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            token = parsed.get("access_token") or raw
+    except (ValueError, TypeError):
+        pass
     if not token:
         return None
-
-    now = _time.monotonic()
-    cached = _VALIDITY_CACHE.get(name)
-    if cached is not None and cached[1] > now:
-        return cached[0]
 
     try:
         import httpx2
@@ -1337,13 +1352,14 @@ def identity_valid(name: str) -> bool | None:
         response = httpx2.get(
             entry.identity_url,
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            timeout=5.0,
+            timeout=1.5,
         )
         valid = response.status_code == 200
     except Exception as exc:
         log.debug("validity lookup for %s failed: %s", name, exc)
+        _VALIDITY_CACHE[name] = (False, now + 60.0)
         return None  # unreachable is not invalid; the next poll tries again
-    _VALIDITY_CACHE[name] = (valid, now + VALIDITY_TTL_SECONDS)
+    _VALIDITY_CACHE[name] = (valid, now + (VALIDITY_TTL_SECONDS if valid else 60.0))
     return valid
 
 
@@ -1460,7 +1476,11 @@ def missing_credentials(config: ServerConfig) -> list[str]:
     if kind == "oauth":
         if config.oauth_client_id or default_id:
             return []
-        if entry.setup_hint and ("register" in entry.setup_hint.lower() or "client" in entry.setup_hint.lower()):
+        if (config.api_key_ref or (entry and entry.api_key_ref)) and get_secret(config.api_key_ref or entry.api_key_ref):
+            return []
+        if entry.setup_hint and ("register" in entry.setup_hint.lower() or "client" in entry.setup_hint.lower() or "token" in entry.setup_hint.lower()):
+            if entry.api_key_ref:
+                return ["a Personal Access Token or OAuth client credentials"]
             return ["an OAuth client id and secret"]
         return []
     if kind != "setup":
@@ -1500,10 +1520,21 @@ def is_signed_in(config: ServerConfig) -> bool | None:
     kind = auth_kind(config)
     if kind == "none":
         return None
+    if config.name == "microsoft-todo":
+        try:
+            from backend.auth.microsoft import migrate_token_cache_to_vault, sync_token_cache_from_vault
+            migrate_token_cache_to_vault()
+            sync_token_cache_from_vault()
+        except Exception:
+            pass
     if _credentials_dir(config) is not None:
         return bool(_accounts_of(config))
     if kind == "setup":
         return None
+    entry = entry_for(config)
+    key_ref = config.api_key_ref or (entry.api_key_ref if entry else None)
+    if key_ref and get_secret(key_ref):
+        return True
     return has_tokens(config.name)
 
 

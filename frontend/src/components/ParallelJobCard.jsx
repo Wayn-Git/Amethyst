@@ -1,5 +1,9 @@
+import { Button as HouseButton } from './ui/bento/index.jsx'
 import { useState, useEffect, useRef, Component } from 'react'
 import Icon from './Icon.jsx'
+import { AsciiSkeleton } from 'ascii-reveal'
+import { JsonViewer } from './arc/json-viewer/json-viewer'
+import { CodeBlock } from './arc/code-block/code-block'
 
 class ParallelJobErrorBoundary extends Component {
   constructor(props) {
@@ -71,7 +75,7 @@ function ParallelJobCard({ call, running }) {
 
   return (
     <div className={`parallel-job-card${running ? ' is-running' : ''}${isAllDone ? ' is-done' : ''}`}>
-      <button type="button" className="tool-card-head" onClick={() => setOpen(o => !o)} aria-expanded={open}>
+      <HouseButton type="button" className="tool-card-head" onClick={() => setOpen(o => !o)} aria-expanded={open}>
         <div className="parallel-icon-wrapper">
           <Icon name="term" size={14} />
           {running && <div className="parallel-pulse" />}
@@ -98,7 +102,7 @@ function ParallelJobCard({ call, running }) {
         )}
 
         <Icon name="chevron" size={13} style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 160ms ease' }} />
-      </button>
+      </HouseButton>
 
       <div className={`tool-body${open ? ' open' : ''}`}>
         <div>
@@ -110,7 +114,7 @@ function ParallelJobCard({ call, running }) {
                   <div className="parallel-node-indicator">
                     {node.status === 'ok' && <Icon name="check" size={11} />}
                     {node.status === 'failed' && <Icon name="alert" size={11} />}
-                    {node.status !== 'ok' && node.status !== 'failed' && <div className="parallel-node-spinner" />}
+                    {node.status !== 'ok' && node.status !== 'failed' && <AsciiSkeleton variant="dither" width={11} height={11} circle />}
                   </div>
                   <span className="parallel-node-id">{node.id}</span>
                   <span className="parallel-node-task">{node.task}</span>
@@ -154,10 +158,25 @@ function ParallelJobCard({ call, running }) {
             )}
 
             {result.result && (
-              <>
+              <div style={{ marginTop: 8 }}>
                 <span className="tool-block-label">result</span>
-                <pre className="tool-json">{typeof result.result === 'string' ? result.result : JSON.stringify(result.result, null, 2)}</pre>
-              </>
+                {typeof result.result === 'object' ? (
+                  <JsonViewer data={result.result} rootName="result" maxHeight={240} defaultExpandDepth={1} />
+                ) : typeof result.result === 'string' && (result.result.trim().startsWith('{') || result.result.trim().startsWith('[')) ? (
+                  (() => {
+                    try {
+                      const parsed = JSON.parse(result.result)
+                      return <JsonViewer data={parsed} rootName="result" maxHeight={240} defaultExpandDepth={1} />
+                    } catch {
+                      return <CodeBlock code={result.result} language="text" maxLines={12} />
+                    }
+                  })()
+                ) : typeof result.result === 'string' && result.result.includes('\n') ? (
+                  <CodeBlock code={result.result} language="text" maxLines={12} />
+                ) : (
+                  <pre className="tool-json">{String(result.result)}</pre>
+                )}
+              </div>
             )}
           </div>
         </div>

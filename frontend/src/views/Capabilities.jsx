@@ -1,3 +1,4 @@
+import { Button as HouseButton, Input as HouseInput } from '../components/ui/bento/index.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import Icon from '../components/Icon.jsx'
@@ -33,14 +34,14 @@ export default function Capabilities() {
 
   return (
     <div className="view" ref={rootRef}>
-      <div className="view-inner view-inner--wide">
-        {/* Clean borderless tab switcher (Skills vs Plugins) */}
+      <div className={`view-inner ${capabilitiesTab === 'connectors' ? 'view-inner--fluid' : 'view-inner--wide'}`}>
+        {/* Tab switcher and unified action bar */}
         <div className="clean-cap-topbar" data-enter>
-          <div className="clean-cap-switch" role="tablist" aria-label="Skills or connectors">
+          <div className="clean-cap-switch cap-tabs" role="tablist" aria-label="Skills or connectors">
             {TABS.map((t) => {
               const isActive = capabilitiesTab === t.id
               return (
-                <button
+                <HouseButton
                   key={t.id}
                   type="button"
                   role="tab"
@@ -48,11 +49,11 @@ export default function Capabilities() {
                   aria-selected={isActive}
                   aria-controls={`cap-panel-${t.id}`}
                   tabIndex={isActive ? 0 : -1}
-                  className={`clean-cap-tab-btn${isActive ? ' is-active' : ''}`}
+                  className={`clean-cap-tab-btn cap-tab${isActive ? ' is-active active' : ''}`}
                   onClick={() => setCapabilitiesTab(t.id)}
                 >
                   <span style={{ position: 'relative', zIndex: 1 }}>
-                    {t.id === 'connectors' ? 'Plugins' : t.label}
+                    {t.label}
                   </span>
                   {isActive && (
                     <motion.div
@@ -61,7 +62,7 @@ export default function Capabilities() {
                       transition={{ type: 'spring', stiffness: 500, damping: 35 }}
                     />
                   )}
-                </button>
+                </HouseButton>
               )
             })}
           </div>
@@ -70,7 +71,7 @@ export default function Capabilities() {
             <div className="clean-cap-actions">
               <div className="plugin-search-pill">
                 <Icon name="search" size={14} />
-                <input
+                <HouseInput
                   value={query}
                   placeholder="Search skills…"
                   onChange={(e) => setQuery(e.target.value)}
@@ -82,26 +83,24 @@ export default function Capabilities() {
                   }}
                 />
                 {query && (
-                  <button
+                  <HouseButton
                     type="button"
                     className="icon-btn"
                     onClick={() => setQuery('')}
                     aria-label="Clear"
                   >
                     <Icon name="x" size={12} />
-                  </button>
+                  </HouseButton>
                 )}
               </div>
-              <motion.button
+              <HouseButton
                 type="button"
                 className="plugin-add-custom-btn"
                 title="New skill"
                 onClick={() => setNewOpen((o) => !o)}
-                whileHover={{ scale: 1.08 }}
-                whileTap={{ scale: 0.94 }}
               >
                 <Icon name={newOpen ? 'x' : 'plus'} size={15} />
-              </motion.button>
+              </HouseButton>
             </div>
           )}
         </div>
@@ -130,7 +129,7 @@ export default function Capabilities() {
                 exit={{ opacity: 0, y: -10 }}
                 transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               >
-                <ConnectorsTab query={query} newOpen={newOpen} setNewOpen={setNewOpen} />
+                <ConnectorsTab query={query} setQuery={setQuery} newOpen={newOpen} setNewOpen={setNewOpen} />
               </motion.div>
             )}
           </AnimatePresence>

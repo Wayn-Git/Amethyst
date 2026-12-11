@@ -1,6 +1,6 @@
 [project]
 name = "amethyst"
-version = "0.1.0"
+version = "0.1.7-beta"
 description = "Personal operating system: one AI interface to your apps, information, tasks and tools"
 requires-python = ">=3.11"
 dependencies = [
@@ -8,6 +8,7 @@ dependencies = [
     "mcp>=2.0",
     "uvicorn[standard]>=0.32",
     "pydantic>=2.9",
+    "jsonschema>=4.0",
     "pyyaml>=6.0",
     "keyring>=25.0",
     "httpx>=0.27",
@@ -26,6 +27,7 @@ dependencies = [
     # characters" is the difference between a feature people use and one they
     # do not. See backend/sync/devices.py, pairing_payload.
     "segno>=1.6",
+    "composio>=0.22.0",
 ]
 
 [project.optional-dependencies]
@@ -53,6 +55,7 @@ documents = [
     "python-docx>=1.1",
     "openpyxl>=3.1",
     "python-pptx>=1.0",
+    "rapidocr-onnxruntime>=1.4.0",
 ]
 # The tray process: an icon, a global hotkey, and the autostart entry. Optional
 # because the daemon is the server, and the server needs none of it -- `amethyst

@@ -48,7 +48,7 @@ from urllib.parse import urlencode
 
 import secrets as stdlib_secrets
 
-from backend.secrets import SERVICE, set_secret
+from backend.secrets import SERVICE, get_secret, set_secret
 from backend.sync import crypto
 
 log = logging.getLogger(__name__)
@@ -79,17 +79,22 @@ DEVICE_NAME_KEY = "sync.device_name"
 TOKEN_REF = f"{SERVICE}/sync-device-token"
 
 DEFAULT_PERMISSIONS: dict[str, bool] = {
-    "terminal": True,
-    "root": False,
-    "screen": True,
-    "webcam": True,
-    "mic": True,
-    "audio": True,
-    "files": True,
-    "input": True,
-    "power": True,
-    "agent": True,
+    "terminal": False, "root": False, "screen": False, "webcam": False,
+    "mic": False, "audio": False, "files": False, "input": False,
+    "power": False, "clipboard": False, "system": False,
+    "agent": True, "library": True, "dashboard": True,
 }
+
+
+def _read_permissions(raw: str | None) -> dict[str, bool]:
+    # Missing fields in an older grant are not permission to use a new API.
+    try:
+        parsed = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {key: value is True for key, value in parsed.items() if key in DEFAULT_PERMISSIONS}
 
 
 @dataclass(frozen=True)
@@ -197,12 +202,7 @@ def authenticate(conn: sqlite3.Connection, token: str) -> Device | None:
                 "UPDATE devices SET last_seen_at = datetime('now') WHERE id = ?", (row[0],)
             )
             conn.commit()
-            perms = dict(DEFAULT_PERMISSIONS)
-            try:
-                if row[6]:
-                    perms.update(json.loads(row[6]))
-            except Exception:
-                pass
+            perms = _read_permissions(row[6])
             return Device(
                 id=row[0],
                 name=row[1],
@@ -223,12 +223,7 @@ def get_device(conn: sqlite3.Connection, device_id: str) -> Device | None:
     ).fetchone()
     if not row:
         return None
-    perms = dict(DEFAULT_PERMISSIONS)
-    try:
-        if row[5]:
-            perms.update(json.loads(row[5]))
-    except Exception:
-        pass
+    perms = _read_permissions(row[5])
     return Device(
         id=row[0],
         name=row[1],
@@ -283,25 +278,27 @@ def revoke(conn: sqlite3.Connection, device_id: str) -> bool:
     return revoked
 
 
-def prune_stale_devices(conn: sqlite3.Connection, max_unseen_days: int = 14) -> int:
-    """Revoke devices that were created but never seen, or unseen for a long period."""
+def prune_stale_devices(conn: sqlite3.Connection, never_seen_ttl_hours: int = 24) -> int:
+    """Revoke devices from never-completed pairings (last_seen_at IS NULL) older than 24h.
+
+    Never revokes devices where pairing is still in progress (< 24h old), nor completed
+    devices. Unseen active devices are handled by relay collect() without destructive revocation.
+    """
     _ensure_schema(conn)
     cursor = conn.execute(
         """
         UPDATE devices
         SET revoked_at = datetime('now')
         WHERE revoked_at IS NULL
-          AND (
-            (last_seen_at IS NULL AND created_at < datetime('now', ?))
-            OR (last_seen_at < datetime('now', ?))
-          )
+          AND last_seen_at IS NULL
+          AND created_at < datetime('now', ?)
         """,
-        (f"-{max_unseen_days} days", f"-{max_unseen_days * 2} days"),
+        (f"-{never_seen_ttl_hours} hours",),
     )
     revoked = cursor.rowcount
     if revoked:
         conn.commit()
-        log.info("auto-revoked %d stale device(s)", revoked)
+        log.info("auto-revoked %d never-completed pairing(s)", revoked)
     return revoked
 
 
@@ -312,12 +309,7 @@ def live(conn: sqlite3.Connection) -> list[Device]:
         "SELECT id, name, role, revoked_at, last_seen_at, permissions FROM devices"
         " WHERE revoked_at IS NULL ORDER BY created_at"
     ):
-        perms = dict(DEFAULT_PERMISSIONS)
-        try:
-            if row[5]:
-                perms.update(json.loads(row[5]))
-        except Exception:
-            pass
+        perms = _read_permissions(row[5])
         result.append(
             Device(
                 id=row[0],
@@ -337,11 +329,19 @@ def mirror(conn: sqlite3.Connection) -> list[dict]:
     Token *hashes*, not tokens. The relay has to recognise a device without being
     able to impersonate one, which is the same reason it is given Meta's exact
     bytes rather than a parsed object -- it is a participant, not a trusted one.
+    Includes last_seen_at and created_at so the relay's collect() can ignore
+    inactive devices without destructive local revocation.
     """
     return [
-        {"id": row[0], "role": row[1], "token_hash": row[2]}
+        {
+            "id": row[0],
+            "role": row[1],
+            "token_hash": row[2],
+            "last_seen_at": row[3],
+            "created_at": row[4],
+        }
         for row in conn.execute(
-            "SELECT id, role, token_hash FROM devices WHERE revoked_at IS NULL"
+            "SELECT id, role, token_hash, last_seen_at, created_at FROM devices WHERE revoked_at IS NULL"
         )
     ]
 
@@ -454,15 +454,12 @@ def pairing_payload(
     secret: str,
     *,
     app: str = "",
-    relay: str = "",
     host: str = "",
     prefer_lan: bool = False,
 ) -> str:
     """What the QR code encodes."""
     fields = {"s": secret}
-    if relay:
-        fields["r"] = relay.rstrip("/")
-    if host:
+    if host and (prefer_lan or not app.startswith("https://")):
         fields["h"] = host.rstrip("/")
     query = urlencode(fields)
     if prefer_lan and host:
@@ -483,16 +480,9 @@ def open_pairing(name_hint: str = "", *, conn: sqlite3.Connection | None = None)
     global _open_pairing
     secret = crypto.new_pair_secret()
     _open_pairing = Pairing(secret=secret, opened_at=time.monotonic(), name_hint=name_hint)
-    relay = ""
-    try:
-        from backend.config import load_instagram
-
-        relay = (load_instagram().relay_url or "").strip()
-    except Exception:
-        log.debug("could not read the relay address for the pairing payload")
     app = app_url(conn)
     host = host_url()
-    return secret, pairing_payload(secret, app=app, relay=relay, host=host)
+    return secret, pairing_payload(secret, app=app, host=host)
 
 
 def close_pairing() -> None:
@@ -642,12 +632,19 @@ def approve_pending(
     _open_pairing = None  # single use
 
     group = crypto.group_key() or crypto.create_group_key()
+    from backend.secrets import get_secret
+    ms_tokens = get_secret("amethyst/microsoft-todo.tokens")
+    integration_tokens = {}
+    if ms_tokens:
+        integration_tokens["microsoft-todo"] = ms_tokens
+
     nonce, ciphertext = crypto.seal(
         {
             "device_id": device.id,
             "token": token,
             "group_key": crypto.b64(group),
             "permissions": perms,
+            "integration_tokens": integration_tokens,
         },
         op_id=request_id, device_id="pairing", key=pending.key,
     )
@@ -691,11 +688,25 @@ def build_request(pair_secret: str, name: str, role: str = "control") -> dict:
 def read_response(pair_secret: str, response: dict) -> dict:
     """The control device opening what came back. Raises SealError if the relay
     tampered with it or the secret was wrong."""
-    return crypto.unseal(
+    opened = crypto.unseal(
         response["nonce"], response["ciphertext"],
         op_id=str(response.get("request_id") or ""), device_id="pairing",
         key=crypto.pair_key(pair_secret),
     )
+    integration_tokens = opened.get("integration_tokens")
+    if isinstance(integration_tokens, dict):
+        try:
+            from backend.secrets import set_secret
+            for k, val in integration_tokens.items():
+                if val:
+                    vault_key = f"amethyst/{k}.tokens"
+                    set_secret(vault_key, val)
+                    if k == "microsoft-todo":
+                        from backend.auth.microsoft import sync_token_cache_from_vault
+                        sync_token_cache_from_vault(val)
+        except Exception as exc:
+            log.warning("could not import integration tokens on paired device: %s", exc)
+    return opened
 
 
 # -- joining, from the other side ----------------------------------------
@@ -718,54 +729,3 @@ def adopt_identity(conn: sqlite3.Connection, device_id: str) -> None:
     )
 
 
-async def join(relay_url: str, pair_secret: str, name: str, *,
-               role: str = "host", timeout: float = 120.0) -> dict:
-    """Complete a pairing from the joining side.
-
-    Offer, then wait. The host answers on its next relay poll, so the wait is up
-    to one poll interval plus however long the machine takes to notice -- which
-    is why this polls rather than expecting an answer in the first response.
-
-    Nothing secret goes to the relay: the offer and the answer are both sealed
-    under a key derived from `pair_secret`, which was read off the host's screen.
-    """
-    import httpx
-
-    from backend.db.connection import get_connection, transaction
-
-    base = relay_url.rstrip("/")
-    request = build_request(pair_secret, name=name, role=role)
-
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        offered = await client.post(f"{base}/pair", json=request)
-        if offered.status_code >= 400:
-            raise RuntimeError(
-                f"the relay would not take the pairing offer (HTTP {offered.status_code})"
-            )
-
-        deadline = time.monotonic() + timeout
-        answer = None
-        while time.monotonic() < deadline:
-            got = await client.get(f"{base}/pair", params={"request_id": request["request_id"]})
-            if got.status_code == 200:
-                answer = got.json()
-                break
-            await asyncio.sleep(3.0)
-
-    if answer is None:
-        raise RuntimeError(
-            "the other machine never answered. It completes the handshake on its"
-            " next relay poll, so check that it is running and that its relay is on."
-        )
-
-    opened = read_response(pair_secret, answer)
-    conn = get_connection()
-    with transaction(conn):
-        adopt_identity(conn, opened["device_id"])
-    crypto.adopt_group_key(crypto.unb64(opened["group_key"]))
-    set_secret(TOKEN_REF, opened["token"])
-
-    from backend.sync import service
-
-    service.reset_clock()   # the id this device stamps with has just changed
-    return {"device_id": opened["device_id"], "name": name}

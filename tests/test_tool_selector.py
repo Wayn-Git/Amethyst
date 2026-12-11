@@ -78,6 +78,62 @@ def test_it_fails_open_rather_than_hiding_tools():
     assert select_tools([], "anything") == ([], 0)
 
 
+def test_image_request_requires_images_tag():
+    all_schemas = _schemas() + [_S("search_images")]
+    # Without @images tag: search_images is withheld, core tools like run_shell_command remain
+    kept, _ = select_tools(all_schemas, "get me 20 pictures of jason")
+    names = _names(kept)
+    assert "search_images" not in names
+    assert "run_shell_command" in names
+
+    # With @images tag: search_images is offered
+    kept, _ = select_tools(all_schemas, "get me 20 pictures of jason @images")
+    names = _names(kept)
+    assert "search_images" in names
+    assert "run_shell_command" in names
+
+
+def test_discovery_fallback_tools_and_bounding():
+    """Verify discovery tools are always kept and tool count is bounded to <= 30."""
+    discovery_schemas = [
+        _S("COMPOSIO_SEARCH_TOOLS"),
+        _S("COMPOSIO_MULTI_EXECUTE_TOOL"),
+        _S("tool_search"),
+        _S("GOOGLECALENDAR_FIND_EVENT"),
+        _S("GMAIL_FETCH_EMAILS"),
+    ]
+    # Add 40 other schemas
+    other_schemas = [_S(f"extra_tool_{i}") for i in range(40)]
+    all_schemas = _schemas() + discovery_schemas + other_schemas
+
+    kept, _ = select_tools(all_schemas, "check my calendar and search all emails related to github")
+    names = _names(kept)
+    assert len(kept) <= 30
+    # Discovery tools must be preserved
+    assert "COMPOSIO_SEARCH_TOOLS" in names
+    assert "COMPOSIO_MULTI_EXECUTE_TOOL" in names
+    assert "tool_search" in names
+    # Fast lane / intent tools
+    assert "GOOGLECALENDAR_FIND_EVENT" in names
+    assert "GMAIL_FETCH_EMAILS" in names
+
+
+def test_todo_and_calendar_phrasing_routes_tools_directly():
+    schemas = [
+        _S("create_task"),
+        _S("list_upcoming"),
+        _S("list_calendar"),
+        _S("create_calendar_event"),
+        _S("read_social"),
+    ] + [_S(c) for c in CORE]
+
+    # Query with night, study, time -> calendar & task tools offered directly
+    kept, _ = select_tools(schemas, "random times do night both and just say study OSY")
+    names = _names(kept)
+    assert "create_task" in names or "list_calendar" in names
+    assert "read_social" not in names
+
+
 # ------------------------------------------------- system prompt is built once
 
 

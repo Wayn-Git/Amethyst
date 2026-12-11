@@ -352,7 +352,33 @@ GOOD = {
         "selection_mode": "single",
         "options": [{"title": "A", "description": "the first"}],
     },
+    "image_gallery": {
+        "title": "Supercars",
+        "images": [
+            {
+                "url": "https://example.com/p1.jpg",
+                "title": "P1",
+                "thumbnail": "https://example.com/p1_thumb.jpg",
+                "source": "car.com",
+            }
+        ],
+        "layout": "carousel",
+    },
+    "data_table": {
+        "title": "Comparison",
+        "columns": ["Model", "Price"],
+        "rows": [["Model S", "$80,000"], ["Taycan", "$90,000"]],
+    },
+    "sandboxed_ui": {
+        "title": "Interactive Tool",
+        "initial_height": 400,
+        "html": "<button>Click me</button>",
+        "css": "button { color: red; }",
+        "js": "console.log('init');",
+        "scripts": ["https://cdn.jsdelivr.net/npm/chart.js"],
+    },
 }
+
 
 
 def test_every_widget_type_has_a_schema_and_a_fixture():
@@ -606,3 +632,182 @@ async def test_a_link_or_code_skips_the_classifier_call(monkeypatch):
     )
     for message in skipped:
         assert await widgets.classify_and_extract(message) == ("none", None, [])
+
+
+@pytest.mark.asyncio
+async def test_image_gallery_schema_and_envelope():
+    from backend.agent.widgets import WIDGET_MODELS, parse_envelope, to_envelope
+    assert "image_gallery" in WIDGET_MODELS
+    assert "data_table" in WIDGET_MODELS
+
+    gallery_data = {
+        "title": "Supercars",
+        "images": [
+            {
+                "url": "https://example.com/car1.jpg",
+                "title": "McLaren P1",
+                "thumbnail": "https://example.com/thumb1.jpg",
+                "source": "caranddriver.com",
+            }
+        ],
+        "layout": "carousel",
+    }
+    envelope = to_envelope("image_gallery", gallery_data)
+    parsed = parse_envelope(envelope)
+    assert parsed is not None
+    assert parsed["type"] == "image_gallery"
+    assert parsed["data"]["title"] == "Supercars"
+    assert len(parsed["data"]["images"]) == 1
+    assert parsed["data"]["images"][0]["url"] == "https://example.com/car1.jpg"
+
+
+@pytest.mark.asyncio
+async def test_search_images_tool(monkeypatch):
+    from backend.tools.base import ToolContext
+    from backend.tools.builtin.image_search import search_images
+
+    async def mock_search_images(query, limit=12):
+        return [
+            {
+                "url": "https://example.com/ferrari.jpg",
+                "thumbnail": "https://example.com/ferrari_thumb.jpg",
+                "title": "Ferrari F40 in Red",
+                "source": "autocar.co.uk",
+            }
+        ]
+
+    monkeypatch.setattr("backend.web.search_service.search_images", mock_search_images)
+    ctx = ToolContext(conversation_id="c1")
+    res = await search_images({"query": "Ferrari F40", "limit": 4}, ctx)
+    assert not res.is_error
+    assert "Ferrari F40" in res.content
+    assert "amethyst:widget" in res.content
+    assert "image_gallery" in res.content
+
+
+@pytest.mark.asyncio
+async def test_image_gallery_only_for_explicit_tag(monkeypatch):
+    from backend.agent import widgets
+
+    async def mock_search_images(query, limit=12):
+        return [
+            {
+                "url": "https://example.com/img.jpg",
+                "thumbnail": "https://example.com/thumb.jpg",
+                "title": "Test Image",
+                "source": "example.com",
+            }
+        ]
+
+    monkeypatch.setattr("backend.web.search_service.search_images", mock_search_images)
+
+    # General queries mentioning images/pictures MUST NOT trigger image gallery widget
+    for general in (
+        "Seperate images",
+        "Get me 10 images of jason and lucia from gta 6 seperately",
+        "pictures of cute cats",
+        "show me screenshots",
+    ):
+        res = await widgets.classify_and_extract(general)
+        assert res == ("none", None, []), f"Unexpected widget for {general}: {res}"
+
+    # Explicit @images / /images tags DO trigger image gallery widget
+    for tagged in (
+        "@images jason and lucia",
+        "jason and lucia @images",
+        "/images nature",
+        "@image cars",
+    ):
+        res = await widgets.classify_and_extract(tagged)
+        assert res[0] == "image_gallery", f"Expected image_gallery for {tagged}, got {res}"
+        assert res[1] is not None
+
+
+@pytest.mark.asyncio
+async def test_coastal_trip_itinerary_extraction():
+    from backend.agent import widgets
+
+    kind, data, media = await widgets.classify_and_extract("plan a coastil trip from SF to LA")
+    assert kind == "itinerary"
+    assert data is not None
+    assert "_full_text" in data
+    assert "The ultimate California coastal road trip" in data["_full_text"]
+    assert "amethyst:widget" in data["_full_text"]
+    assert "Check Highway 1 before departure" in data["_full_text"]
+
+    assert len(data.get("hero_images", [])) >= 3
+    assert data.get("distance_miles") == "About 450–500 miles"
+    assert data.get("driving_time") == "9–11 hours of driving in total"
+    assert len(data.get("days", [])) == 4
+
+    day1 = data["days"][0]
+    assert "San Francisco" in day1["title"]
+    assert len(day1["stops"]) >= 3
+    for stop in day1["stops"]:
+        assert stop.get("latitude") is not None
+        assert stop.get("longitude") is not None
+
+
+def test_visualization_steer_instructions_coverage():
+    from backend.agent.director import VISUALIZATION_STEER_INSTRUCTIONS
+
+    assert "itinerary" in VISUALIZATION_STEER_INSTRUCTIONS
+    assert "amethyst:widget" in VISUALIZATION_STEER_INSTRUCTIONS["itinerary"]
+    assert "comparison" in VISUALIZATION_STEER_INSTRUCTIONS
+    assert "amethyst:widget" in VISUALIZATION_STEER_INSTRUCTIONS["comparison"]
+    assert "recipe" in VISUALIZATION_STEER_INSTRUCTIONS
+    assert "amethyst:widget" in VISUALIZATION_STEER_INSTRUCTIONS["recipe"]
+    assert "step_guide" in VISUALIZATION_STEER_INSTRUCTIONS
+    assert "amethyst:widget" in VISUALIZATION_STEER_INSTRUCTIONS["step_guide"]
+    assert "quiz" in VISUALIZATION_STEER_INSTRUCTIONS
+    assert "amethyst:widget" in VISUALIZATION_STEER_INSTRUCTIONS["quiz"]
+    assert "generate_sandboxed_ui" in VISUALIZATION_STEER_INSTRUCTIONS["calculator"]
+    assert "generate_sandboxed_ui" in VISUALIZATION_STEER_INSTRUCTIONS["simulation"]
+
+
+@pytest.mark.asyncio
+async def test_classify_and_extract_skips_connected_service_intents(monkeypatch):
+    """Messages with connected-service intents must skip classify_and_extract entirely."""
+    from backend.agent import widgets
+
+    def boom(*a, **kw):
+        raise AssertionError("Model was resolved for a connected-service query")
+
+    monkeypatch.setattr(widgets, "resolve", boom)
+
+    connected_queries = (
+        "what's on my calendar today",
+        "summarize my latest email",
+        "check my inbox for receipts",
+        "create a github issue for bug 123",
+        "post an update to slack",
+        "search notion for engineering docs",
+        "update my linear board",
+    )
+    for q in connected_queries:
+        res = await widgets.classify_and_extract(q)
+        assert res == ("none", None, []), f"Expected ('none', None, []) for {q!r}, got {res}"
+
+
+@pytest.mark.asyncio
+async def test_classify_and_extract_skips_missing_widget_signals(monkeypatch):
+    """Messages with no widget signals must skip classify_and_extract without model calls."""
+    from backend.agent import widgets
+
+    def boom(*a, **kw):
+        raise AssertionError("Model was resolved for a query without widget signals")
+
+    monkeypatch.setattr(widgets, "resolve", boom)
+
+    plain_queries = (
+        "what is the capital of Australia?",
+        "explain the theory of relativity briefly",
+        "search the web for python asyncio gather",
+    )
+    for q in plain_queries:
+        res = await widgets.classify_and_extract(q)
+        assert res == ("none", None, []), f"Expected ('none', None, []) for {q!r}, got {res}"
+
+
+
+

@@ -1,58 +1,128 @@
+import { Button as HouseButton } from './ui/bento/index.jsx'
 import { useEffect, useState } from 'react'
+import { AsciiSkeleton } from 'ascii-reveal'
 import Icon from './Icon.jsx'
 import BrandMark from './BrandMark.jsx'
 
 /* The frame the interface draws while it is waiting for its first answer.
+   Rendered with ASCII skeletons that paint immediately and sweep a fine dither band. */
 
-   Two different waits, and they deserve different treatment.
+export default function Skeleton({
+  w = '100%',
+  h = 12,
+  r = 6,
+  rounded = false,
+  style,
+  className = '',
+  variant = 'dither',
+  animate = true,
+}) {
+  const isCircle = rounded || (typeof r === 'number' && r >= 99)
+  const numericHeight = typeof h === 'number' ? h : (parseInt(h, 10) || 12)
+  const isBlock = numericHeight > 22
 
-   The ordinary one is a request in flight against a backend that is already up:
-   under a second, and what belongs there is the *shape* of what is coming, so
-   the page does not jump when it arrives. That is `Skeleton` and the helpers
-   below it — blocks the size of the rows they stand in for.
+  if (isCircle) {
+    return (
+      <span
+        className={`skel skel--circle ${className}`.trim()}
+        aria-hidden="true"
+        style={{
+          width: w,
+          height: h,
+          borderRadius: 9999,
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+          verticalAlign: 'middle',
+          ...style,
+        }}
+      >
+        <AsciiSkeleton
+          variant={variant}
+          width={w}
+          height={h}
+          circle
+          animate={animate}
+        />
+      </span>
+    )
+  }
 
-   The other is a container that was stopped for want of traffic and is booting.
-   That is tens of seconds, and a shimmering rectangle for tens of seconds reads
-   as a hang. So `BootScreen` says what is happening and counts, which is the
-   difference between "this is broken" and "this is nearly ready".
+  if (isBlock) {
+    const rows = Math.max(2, Math.round(numericHeight / 14))
+    return (
+      <span
+        className={`skel skel--block ${className}`.trim()}
+        aria-hidden="true"
+        style={{
+          width: w,
+          height: h,
+          borderRadius: r,
+          display: 'block',
+          overflow: 'hidden',
+          ...style,
+        }}
+      >
+        <AsciiSkeleton
+          variant={variant}
+          width={w}
+          height={h}
+          rows={rows}
+          animate={animate}
+        />
+      </span>
+    )
+  }
 
-   Nothing here animates under `prefers-reduced-motion` — a page of pulsing
-   blocks is exactly the kind of thing that rule exists for. */
-
-export default function Skeleton({ w = '100%', h = 12, r = 6, style, className = '' }) {
   return (
     <span
-      className={`skel ${className}`.trim()}
+      className={`skel skel--line ${className}`.trim()}
       aria-hidden="true"
-      style={{ width: w, height: h, borderRadius: r, ...style }}
-    />
+      style={{
+        width: w,
+        height: h,
+        borderRadius: r,
+        display: 'inline-block',
+        verticalAlign: 'middle',
+        overflow: 'hidden',
+        lineHeight: 1,
+        ...style,
+      }}
+    >
+      <AsciiSkeleton
+        variant={variant}
+        lines={1}
+        widths={[w]}
+        animate={animate}
+      />
+    </span>
   )
 }
 
 /** A paragraph's worth. The last line is short, because real ones are. */
-export function SkeletonText({ lines = 3, gap = 8 }) {
+export function SkeletonText({ lines = 3, gap = 8, variant = 'dither' }) {
+  const widths = Array.from({ length: lines }, (_, i) => (i === lines - 1 ? '58%' : `${88 - (i % 3) * 9}%`))
   return (
-    <div className="skel-stack" style={{ gap }}>
-      {Array.from({ length: lines }, (_, i) => (
-        <Skeleton key={i} w={i === lines - 1 ? '58%' : `${88 - (i % 3) * 9}%`} h={11} />
-      ))}
+    <div className="skel-stack" style={{ gap }} aria-hidden="true">
+      <AsciiSkeleton variant={variant} lines={lines} widths={widths} />
     </div>
   )
 }
 
-/** Standing in for `.server-row` — an icon, two lines of text, some controls. */
-export function SkeletonRows({ rows = 4, controls = 2 }) {
+/** Standing in for task or server rows — an optional icon/disc, title and meta, action controls. */
+export function SkeletonRows({ rows = 4, controls = 2, icon = true, variant = 'dither' }) {
   return (
     <div className="skel-rows" aria-hidden="true">
       {Array.from({ length: rows }, (_, i) => (
         <div className="skel-row" key={i}>
-          <Skeleton w={18} h={18} r={6} />
+          {icon && <Skeleton w={18} h={18} r={99} rounded variant={variant} />}
           <div className="skel-row-text">
-            <Skeleton w={`${52 + ((i * 13) % 30)}%`} h={12} />
-            <Skeleton w={`${28 + ((i * 17) % 26)}%`} h={9} />
+            <Skeleton w={`${48 + ((i * 13) % 32)}%`} h={13} r={4} variant={variant} />
+            <Skeleton w={`${26 + ((i * 17) % 24)}%`} h={10} r={4} variant={variant} />
           </div>
           {Array.from({ length: controls }, (_, c) => (
-            <Skeleton key={c} w={20} h={20} r={7} />
+            <Skeleton key={c} w={controls === 1 ? 52 : 20} h={controls === 1 ? 26 : 20} r={6} variant={variant} />
           ))}
         </div>
       ))}
@@ -61,87 +131,218 @@ export function SkeletonRows({ rows = 4, controls = 2 }) {
 }
 
 /** A card with a title and some rows in it, for a view built out of cards. */
-export function SkeletonCard({ title = true, rows = 3, controls = 2 }) {
+export function SkeletonCard({ title = true, rows = 3, controls = 2, icon = true, variant = 'dither' }) {
   return (
     <div className="card card-pad" aria-hidden="true">
-      {title && <Skeleton w={140} h={11} style={{ marginBottom: 14 }} />}
-      <SkeletonRows rows={rows} controls={controls} />
+      {title && <Skeleton w={140} h={11} variant={variant} style={{ marginBottom: 14 }} />}
+      <SkeletonRows rows={rows} controls={controls} icon={icon} variant={variant} />
     </div>
   )
 }
 
-/** The grid of cards the skills and catalogue pages are made of. */
-export function SkeletonGrid({ cards = 6 }) {
+/** Table rows matching tabular lists like Automations, Runs, and Logs. */
+export function SkeletonTable({ rows = 5, cols = ['30%', '25%', '15%', '10%'], variant = 'dither' }) {
   return (
-    <div className="skel-grid" aria-hidden="true">
-      {Array.from({ length: cards }, (_, i) => (
-        <div className="skel-card" key={i}>
-          <Skeleton w={22} h={22} r={8} />
-          <Skeleton w={`${58 + ((i * 11) % 26)}%`} h={12} />
-          <Skeleton w="90%" h={9} />
-          <Skeleton w="64%" h={9} />
+    <div className="skel-table-wrap" aria-hidden="true" style={{ width: '100%' }}>
+      {Array.from({ length: rows }, (_, i) => (
+        <div
+          key={i}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 16,
+            padding: '13px 14px',
+            borderBottom: '1px solid var(--hairline)',
+          }}
+        >
+          {cols.map((colW, c) => (
+            <Skeleton
+              key={c}
+              w={colW}
+              h={c === 0 ? 14 : 11}
+              r={4}
+              variant={variant}
+              style={{ flexShrink: c === 0 ? 0 : 1 }}
+            />
+          ))}
         </div>
       ))}
     </div>
   )
 }
 
-/** One bento library card: media, source line, title, excerpt lines. */
-export function SkeletonLibraryCard({ tall = false } = {}) {
+/** Thread message preview with sender and multiline text. */
+export function SkeletonMessage({ lines = 3, variant = 'dither' }) {
+  const widths = ['95%']
+  if (lines > 1) widths.push('82%')
+  if (lines > 2) widths.push('64%')
   return (
-    <div className={`skel-lib-card ${tall ? 'sm:row-span-2' : ''}`} aria-hidden="true">
-      <div
-        className="skel-lib-media"
-        style={tall ? { aspectRatio: '9 / 14', maxHeight: 380 } : { aspectRatio: '16 / 10' }}
-      />
-      <div className="skel-lib-body">
-        <div className="skel-lib-source">
-          <Skeleton w={12} h={12} r={4} />
-          <Skeleton w={72} h={9} />
+    <div className="skel-stack" style={{ gap: 10, padding: '12px 0' }} aria-hidden="true">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Skeleton w={140} h={13} r={4} variant={variant} />
+        <Skeleton w={60} h={10} r={3} variant={variant} />
+      </div>
+      <AsciiSkeleton variant={variant} lines={widths.length} widths={widths} />
+    </div>
+  )
+}
+
+/** The grid of cards the skills and catalogue pages are made of. */
+export function SkeletonGrid({ cards = 6, variant = 'dither' }) {
+  return (
+    <div className="dir-grid" aria-hidden="true">
+      {Array.from({ length: cards }, (_, i) => (
+        <div className="dcard" key={i} style={{ pointerEvents: 'none', userSelect: 'none' }}>
+          <div className="dcard-top">
+            <Skeleton w={34} h={34} r={8} variant={variant} />
+            <div className="dcard-heading">
+              <Skeleton w={`${46 + ((i * 13) % 26)}%`} h={14} r={4} variant={variant} />
+              <Skeleton w={`${28 + ((i * 11) % 22)}%`} h={11} r={4} variant={variant} />
+            </div>
+            <Skeleton w={30} h={30} r={99} rounded variant={variant} />
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '4px 0 2px' }}>
+            <Skeleton w="92%" h={11} r={4} variant={variant} />
+            <Skeleton w={`${65 + ((i * 9) % 25)}%`} h={11} r={4} variant={variant} />
+          </div>
+          <div className="dcard-badges" style={{ marginTop: 4 }}>
+            <Skeleton w={52} h={18} r={99} rounded variant={variant} />
+            {i % 2 === 0 && <Skeleton w={44} h={18} r={99} rounded variant={variant} />}
+          </div>
         </div>
-        <Skeleton w="88%" h={13} />
-        <Skeleton w="100%" h={9} />
-        <Skeleton w="72%" h={9} />
-      </div>
-      <div className="skel-lib-foot">
-        <Skeleton w={58} h={9} />
-      </div>
+      ))}
+    </div>
+  )
+}
+
+/** One bento library card: flush media, platform/source strip, title, status pill, tags, links, and footer. */
+export function SkeletonLibraryCard({
+  tall = false,
+  variant = 'dither',
+  cardVariant: explicitCardVariant,
+  shimmerVariant: explicitShimmerVariant,
+} = {}) {
+  const isKnownCardVariant = ['portrait', 'square', 'landscape', 'standard', 'note'].includes(variant)
+  const actualCardVariant = explicitCardVariant || (isKnownCardVariant ? variant : tall ? 'portrait' : 'standard')
+  const actualShimmerVariant = explicitShimmerVariant || (isKnownCardVariant ? 'dither' : variant)
+
+  return (
+    <div className="lib-bento-grid-item" aria-hidden="true">
+      <article className={`lib-card lib-card--${actualCardVariant} skel-lib-card-bento`}>
+        {/* Flush Media matching real card */}
+        <div className="lib-card-media-wrap">
+          <div className="lib-card-media">
+            <AsciiSkeleton
+              variant={actualShimmerVariant}
+              width="100%"
+              height="100%"
+              rows={actualCardVariant === 'portrait' ? 8 : actualCardVariant === 'square' ? 6 : 5}
+            />
+          </div>
+        </div>
+
+        {/* Card Body matching exact structure of LibraryCard */}
+        <div className="lib-card-body">
+          {/* Source strip */}
+          <div className="lib-card-source-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div className="lib-card-source-left" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Skeleton w={14} h={14} r={3} variant={actualShimmerVariant} />
+              <Skeleton w={88} h={11} r={3} variant={actualShimmerVariant} />
+            </div>
+            <div className="lib-card-source-right" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Skeleton w={16} h={12} r={3} variant={actualShimmerVariant} />
+            </div>
+          </div>
+
+          {/* Title (2 lines) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 1, marginBottom: 2 }}>
+            <Skeleton w="92%" h={14} r={3} variant={actualShimmerVariant} />
+            <Skeleton w="64%" h={14} r={3} variant={actualShimmerVariant} />
+          </div>
+
+          {/* Kind-aware interactive status badge (e.g. Want to watch) */}
+          <div className="lib-card-status-row" style={{ marginTop: 2 }}>
+            <Skeleton w={92} h={22} r={4} variant={actualShimmerVariant} />
+          </div>
+
+          {/* Tags row */}
+          <div className="lib-card-tags-row" style={{ display: 'flex', gap: 5, flexWrap: 'nowrap', overflow: 'hidden', marginTop: 2 }}>
+            <Skeleton w={62} h={18} r={3} variant={actualShimmerVariant} />
+            <Skeleton w={70} h={18} r={3} variant={actualShimmerVariant} />
+            <Skeleton w={44} h={18} r={3} variant={actualShimmerVariant} />
+          </div>
+
+          {/* Outbound resources row */}
+          <div className="lib-card-resources-pills" style={{ display: 'flex', gap: 5, flexWrap: 'nowrap', overflow: 'hidden', marginTop: 2 }}>
+            <Skeleton w={84} h={18} r={3} variant={actualShimmerVariant} />
+            <Skeleton w={98} h={18} r={3} variant={actualShimmerVariant} />
+          </div>
+
+          {/* Pinned footer */}
+          <div className="lib-card-footer" style={{ marginTop: 'auto', paddingTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div className="lib-card-footer-left" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Skeleton w={11} h={11} r={2} variant={actualShimmerVariant} />
+              <Skeleton w={68} h={10} r={3} variant={actualShimmerVariant} />
+              <span style={{ color: 'var(--hairline-strong)', fontSize: 10, lineHeight: 1 }}>·</span>
+              <Skeleton w={44} h={10} r={3} variant={actualShimmerVariant} />
+            </div>
+          </div>
+        </div>
+      </article>
     </div>
   )
 }
 
 /** The bento column layout the library grid is made of. */
-export function SkeletonLibraryGrid({ cards = 9 }) {
+export function SkeletonLibraryGrid({ cards = 9, variant = 'dither' }) {
+  const cardVariants = ['portrait', 'landscape', 'portrait', 'square', 'landscape', 'standard', 'portrait', 'landscape', 'square']
   return (
-    <div className="skel-lib-grid lib-bento-grid" aria-hidden="true">
+    <div className="lib-bento-grid w-full" aria-hidden="true">
       {Array.from({ length: cards }, (_, i) => (
-        <SkeletonLibraryCard key={i} tall={i % 3 === 1} />
+        <SkeletonLibraryCard
+          key={i}
+          cardVariant={cardVariants[i % cardVariants.length]}
+          shimmerVariant={variant}
+        />
       ))}
     </div>
   )
 }
 
 /** A whole view's worth: the header, then its body. */
-export function SkeletonView({ rows = 5, aside = false }) {
+export function SkeletonView({ rows = 6, aside = false, variant = 'dither' }) {
   return (
-    <div className="view">
+    <div className="view" aria-hidden="true">
       <div className={`view-inner${aside ? ' view-inner--wide' : ''}`}>
-        <header className="vheader">
+        <header className="vheader" style={{ marginBottom: 24 }}>
           <div className="skel-stack" style={{ gap: 10 }}>
-            <Skeleton w={132} h={20} r={7} />
-            <Skeleton w={320} h={10} />
+            <Skeleton w={140} h={22} r={6} variant={variant} />
+            <Skeleton w={280} h={12} r={4} variant={variant} />
           </div>
         </header>
-        {aside ? (
-          <div className="task-layout">
-            <nav className="skel-rail" aria-hidden="true">
-              {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} w="100%" h={30} r={9} />)}
-            </nav>
-            <section><SkeletonCard rows={rows} /></section>
-          </div>
-        ) : (
-          <SkeletonCard rows={rows} />
-        )}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {Array.from({ length: rows }, (_, i) => (
+            <div
+              key={i}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                padding: '10px 14px',
+                borderRadius: 7,
+                border: '1px solid var(--hairline)',
+                background: 'var(--surface-subtle, rgba(255, 255, 255, 0.015))',
+              }}
+            >
+              <Skeleton w={16} h={16} r={99} rounded variant={variant} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <AsciiSkeleton variant="scan" lines={1} widths={[`${48 + ((i * 13) % 36)}%`]} />
+              </div>
+              <Skeleton w={14} h={14} r={4} variant={variant} />
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )
@@ -165,12 +366,12 @@ function useElapsed(since) {
   return since ? Math.max(0, Math.round((now - since) / 1000)) : 0
 }
 
-export function BootScreen({ server, onRetry, onRemote }) {
+export function BootScreen({ server = {}, onRetry, onRemote } = {}) {
   // `server.since ?? Date.now()` read the clock during render, which makes the
   // component impure and the elapsed count restart on every re-render. The
   // hook holds the fallback instead, where it is read once.
-  const seconds = useElapsed(server.since)
-  const down = server.phase === 'down'
+  const seconds = useElapsed(server?.since)
+  const down = server?.phase === 'down'
   const slow = seconds >= 4
 
   return (
@@ -182,7 +383,7 @@ export function BootScreen({ server, onRetry, onRemote }) {
         <h1 className="boot-title">{down ? 'The backend did not answer' : 'Waking the backend'}</h1>
         <p className="boot-note">
           {down
-            ? server.error
+            ? server?.error
             : slow
               ? 'A container that has been idle is starting up. This is the slow path and it'
                 + ' only happens on the first request after a quiet spell.'
@@ -197,9 +398,9 @@ export function BootScreen({ server, onRetry, onRemote }) {
         )}
 
         {down && (
-          <button type="button" className="btn btn--primary btn--small" onClick={onRetry}>
+          <HouseButton type="button" className="btn btn--primary btn--small" onClick={onRetry}>
             <Icon name="refresh" size={13} /> Try again
-          </button>
+          </HouseButton>
         )}
 
         {/* The way out for a device that is not the machine.
@@ -208,9 +409,9 @@ export function BootScreen({ server, onRetry, onRemote }) {
             making it sit out ninety seconds of a wake that cannot succeed
             before it is even told pairing exists is the bug this fixes. */}
         {onRemote && (
-          <button type="button" className="btn btn--small boot-remote" onClick={onRemote}>
+          <HouseButton type="button" className="btn btn--small boot-remote" onClick={onRemote}>
             <Icon name="link" size={13} /> This is not the machine — pair it instead
-          </button>
+          </HouseButton>
         )}
 
         {/* The page underneath, in outline, so the wait is spent looking at
@@ -229,3 +430,13 @@ export function BootScreen({ server, onRetry, onRemote }) {
     </div>
   )
 }
+
+export {
+  PluginCardSkeleton,
+  PluginGridSkeleton,
+  PluginInstalledStripSkeleton,
+  PluginCategoryBridgeSkeleton,
+  PluginCarouselSkeleton,
+  PluginsDirectorySkeleton,
+  PluginDetailSkeleton,
+} from '../views/capabilities/plugins/PluginSkeletons.jsx'

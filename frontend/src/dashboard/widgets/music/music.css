@@ -1,0 +1,70 @@
+/* Apple Bento Music Widget */
+.glance-music {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 28px;
+  padding: 22px;
+  background: var(--ms, #e3dfff);
+  color: var(--mst, #1d1650);
+  box-shadow: inset 0 0 0 1px var(--ln, rgba(0, 0, 0, 0.08));
+}
+
+.glance-music.style-waveform {
+  background: #141414;
+  color: #ffffff;
+}
+
+.glance-music.style-cassette {
+  background: #f1e9d8;
+  color: #2b2318;
+}
+
+.glance-music.style-album {
+  background: #1d1d1f;
+  color: #ffffff;
+}
+
+.glance-music .gm-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  z-index: 2;
+}
+
+.glance-music .gm-label b {
+  margin-left: auto;
+  font-weight: 500;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.glance-music .bt {
+  border: 0;
+  background: none;
+  color: inherit;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.glance-music .bt:hover {
+  transform: scale(1.08);
+}
+
+.glance-music .bt:active {
+  transform: scale(0.94);
+}

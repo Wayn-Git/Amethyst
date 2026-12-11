@@ -1,344 +1,430 @@
-/* Pairing, as the first thing a phone sees.
- *
- * This screen exists because the one before it was unreachable. The pairing
- * controls used to live inside Settings, behind a desktop layout and behind a
- * ninety-second wait for a backend that -- on a phone, with the machine at home
- * behind a router -- was never going to answer.
- *
- * So: not paired is not a broken install. It is a device that has not been told
- * what it belongs to yet, and the right thing to show is the question.
- *
- * What changed since the first version of this screen is how much the person
- * has to know. It used to ask for a relay address and a thirty-two character
- * code, both typed, which meant pairing was a configuration exercise. Now the
- * machine's QR code carries both, and there are three ways in, in descending
- * order of how little they ask:
- *
- *   1. The phone's own camera app opens the link. Nothing is typed, and this
- *      screen comes up already knowing everything -- see `fromLink`.
- *   2. The scanner here reads the same code, where the browser has a decoder.
- *   3. The code is typed, which still works and always will, because a camera
- *      that will not focus at 11pm is a real thing.
- */
-
-import { useCallback, useEffect, useRef, useState } from 'react'
-
-import Icon from '../components/Icon.jsx'
+import React, { useCallback, useState } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
 import QrScanner from '../components/QrScanner.jsx'
-import * as syncClient from '../lib/sync/client.js'
+import { decodeAndValidateQr, pairDevice } from '../mobile/pairingClient.js'
+import '../mobile/companion.css'
 
-/** Whether a scan is possible here at all.
- *
- * Checked before the camera button is drawn rather than on tap, because the
- * answer is "no" on every iPhone and a button that fails when pressed is worse
- * than one that was never offered. iOS does not need it: the machine's code is
- * an https link, so the system camera app opens the pairing screen directly --
- * one fewer tap than an in-app scanner, not one more.
- */
-function canScan() {
-  return typeof window !== 'undefined'
-    && 'BarcodeDetector' in window
-    && Boolean(navigator.mediaDevices?.getUserMedia)
+const pageVariants = {
+  enter: (dir) => ({
+    opacity: 0,
+    scale: 0.96,
+    y: dir > 0 ? 14 : -14,
+  }),
+  center: {
+    opacity: 1,
+    scale: 1,
+    y: 0,
+    transition: {
+      type: 'spring',
+      stiffness: 380,
+      damping: 30,
+      mass: 0.8,
+    },
+  },
+  exit: (dir) => ({
+    opacity: 0,
+    scale: 0.98,
+    y: dir > 0 ? -10 : 10,
+    transition: {
+      duration: 0.18,
+      ease: [0.16, 1, 0.3, 1],
+    },
+  }),
 }
 
-/* What went wrong, in the words somebody can act on.
- *
- * Each of these used to be the same two-minute wait ending in "the machine
- * never answered", which is the right message for exactly one of them and sends
- * you to check the wrong thing for the rest. */
-const TROUBLE = {
-  /* The one failure that is not worth retrying, and the only one whose fix is
-     on the other machine rather than on this phone. */
-  insecure: {
-    title: 'This address cannot pair',
-    body: 'Browsers only allow the encryption this needs on an https address. '
-      + 'Open Amethyst over https and scan the code again — on your computer, '
-      + '`cloudflared tunnel --url http://localhost:8000` gives you one in a second.',
-    retry: 'Try again',
-  },
-  expired: {
-    title: 'That code has expired',
-    body: 'Codes last five minutes. Show a new one on your computer and scan it again.',
-    retry: 'Try another code',
-  },
-  invalid: {
-    title: "That code didn't work",
-    body: 'It may have been mistyped, or already used — each code pairs one device, once.',
-    retry: 'Try again',
-  },
-  offline: {
-    title: 'No connection',
-    body: 'This device could not reach the relay. Check your signal and try again.',
-    retry: 'Retry',
-  },
-  relay: {
-    title: 'The relay turned this down',
-    body: 'It is reachable but would not take the request. It may be busy — try again in a moment.',
-    retry: 'Retry',
-  },
-  timeout: {
-    title: 'Your computer never answered',
-    body: 'It completes pairing while it is running. Check that Amethyst is open on it and that its relay is switched on.',
-    retry: 'Try again',
-  },
-}
-
-/** Is there a code in the address bar waiting to be used?
- *
- *  A pure read, safe to call while rendering. Taking it is `takeLink` below,
- *  which is not. */
-function linkWaiting() {
-  return typeof window !== 'undefined' && (window.location.hash || '').includes('s=')
-}
-
-/** Read a link the camera app opened, and take it out of the address bar.
- *
- *  Consumed rather than merely read, and once: the code is single use, so a
- *  remount that found it still there would retry a spent one. The secret
- *  arrives in the fragment, which never reached a server -- and it should not
- *  linger in the URL bar or the back stack either, where the next person to
- *  pick up the phone can read it. */
-function takeLink() {
-  if (!linkWaiting()) return null
-  const read = syncClient.readPayload(window.location.href)
-  try {
-    window.history.replaceState(null, '', window.location.pathname + window.location.search)
-  } catch { /* no history to rewrite; the value read above is still usable */ }
-  return read.secret ? read : null
-}
-
-export default function Pair({ onPaired, onDesktop }) {
-  const held = syncClient.identity()
-
-  const [phase, setPhase] = useState(() => (linkWaiting() ? 'pairing' : 'idle'))
+export default function Pair({ onPaired, onBack, onSkip, onEnterCode, direction = 1 }) {
+  // Phases: 'idle' | 'scanning' | 'connecting' | 'waiting_approval' | 'paired' | 'trouble'
+  const [phase, setPhase] = useState('idle')
   const [trouble, setTrouble] = useState(null)
-  const [typing, setTyping] = useState(false)
-  const [relayUrl, setRelayUrl] = useState(() => held?.relayUrl || '')
-  const [hostUrl, setHostUrl] = useState(() => held?.hostUrl || '')
-  const [code, setCode] = useState('')
 
-  const run = useCallback(async (opts, fallbackCode) => {
-    setPhase('pairing')
+  const handleBack = () => {
+    if (phase === 'scanning' || phase === 'trouble') {
+      setPhase('idle')
+      setTrouble(null)
+      return
+    }
+    if (onBack) {
+      onBack()
+      return
+    }
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      window.history.back()
+    }
+  }
+
+  const handleScan = useCallback(async (raw) => {
     setTrouble(null)
+
+    let qrPayload
     try {
-      let params
-      if (typeof opts === 'object' && opts !== null) {
-        params = {
-          relayUrl: opts.relay || opts.relayUrl,
-          hostUrl: opts.host || opts.hostUrl,
-          secret: opts.secret,
-          name: deviceName(),
-        }
-      } else {
-        params = {
-          relayUrl: opts,
-          hostUrl: hostUrl || (typeof window !== 'undefined' ? window.location.origin : ''),
-          secret: fallbackCode,
-          name: deviceName(),
-        }
-      }
-      await syncClient.pair(params)
-      setPhase('paired')
-      setTimeout(() => onPaired?.(), 700)
+      qrPayload = decodeAndValidateQr(raw)
     } catch (err) {
-      setTrouble(TROUBLE[err?.reason] || {
-        title: "That didn't work",
-        body: err?.message || 'Something went wrong. Try again.',
+      setTrouble({
+        title: err.code === 'EXPIRED_QR'
+          ? 'That code has expired'
+          : err.code === 'WRONG_VERSION'
+            ? 'Unsupported pairing version'
+            : 'Invalid QR code',
+        body: err.message,
+        retry: 'Scan new code',
+      })
+      setPhase('trouble')
+      return
+    }
+
+    setPhase('connecting')
+    try {
+      await pairDevice({
+        qrPayload,
+        onStatusChange: (nextState) => {
+          if (nextState === 'waiting_approval') {
+            setPhase('waiting_approval')
+          }
+        },
+      })
+
+      setPhase('paired')
+      setTimeout(() => onPaired?.(), 600)
+    } catch (err) {
+      const code = err.code || 'UNKNOWN'
+      const port = err.port || qrPayload?.port
+      const tried = err.triedSummary || (
+        err.attempts?.length > 0
+          ? err.attempts.map(a => `${a.host}:${a.port || port} (${a.message || a.errorType})`).join(', ')
+          : qrPayload?.hosts?.map(h => `${h}:${port}`).join(', ')
+      )
+
+      let title = 'Connection Failed'
+      let body = err.message || 'Could not complete pairing with PC.'
+
+      if (code === 'CONNECTION_REFUSED') {
+        title = 'Connection Refused'
+        body = `Could not connect to PC on port ${port}. Computer refused connection.`
+      } else if (code === 'CONNECT_TIMEOUT') {
+        title = 'Connection Timed Out'
+        body = 'Make sure phone and PC are connected to the same Wi-Fi network.'
+      } else if (code === 'DENIED') {
+        title = 'Pairing Denied'
+        body = 'Pairing was denied on your PC.'
+      } else if (code === 'APPROVAL_TIMEOUT') {
+        title = 'Approval Timed Out'
+        body = 'Pairing window expired before approval was granted.'
+      }
+
+      setTrouble({
+        title,
+        body,
         retry: 'Try again',
       })
       setPhase('trouble')
     }
-  }, [hostUrl, onPaired])
-
-  const started = useRef(false)
-  useEffect(() => {
-    if (started.current) return
-    started.current = true
-    const start = takeLink()
-    if (!start) {
-      setPhase((was) => (was === 'pairing' ? 'idle' : was))
-      return
-    }
-    setCode(start.secret)
-    if (start.relayUrl) setRelayUrl(start.relayUrl)
-    if (start.hostUrl) setHostUrl(start.hostUrl)
-    if (start.relayUrl || start.hostUrl || typeof window !== 'undefined') {
-      run({ relay: start.relayUrl, host: start.hostUrl, secret: start.secret })
-    } else {
-      setPhase('idle')
-      setTyping(true)
-    }
-  }, [run])
-
-  const scanned = useCallback((raw) => {
-    const read = syncClient.readPayload(raw)
-    if (!read.secret) { setPhase('idle'); return }
-    const relay = read.relayUrl || relayUrl
-    const host = read.hostUrl || hostUrl
-    setCode(read.secret)
-    if (read.relayUrl) setRelayUrl(read.relayUrl)
-    if (read.hostUrl) setHostUrl(read.hostUrl)
-    run({ relay, host, secret: read.secret })
-  }, [relayUrl, hostUrl, run])
-
-  if (phase === 'scanning') {
-    return (
-      <Shell>
-        <QrScanner onScan={scanned} onCancel={() => setPhase('idle')} />
-      </Shell>
-    )
-  }
-
-  if (phase === 'pairing') {
-    return (
-      <Shell>
-        <div className="pair-state">
-          <div className="pair-spinner" aria-hidden="true" />
-          <h1>Pairing with your PC…</h1>
-          <p className="pair-sub">
-            Waiting for approval on your computer. Look at your PC screen to review and approve this connection.
-          </p>
-        </div>
-      </Shell>
-    )
-  }
-
-  if (phase === 'paired') {
-    return (
-      <Shell>
-        <div className="pair-state pair-state--ok">
-          <Icon name="check" size={32} />
-          <h1>Paired</h1>
-          <p className="pair-sub">This device is connected to your computer.</p>
-        </div>
-      </Shell>
-    )
-  }
-
-  if (phase === 'trouble') {
-    return (
-      <Shell>
-        <div className="pair-state pair-state--bad">
-          <Icon name="alert" size={30} />
-          <h1>{trouble.title}</h1>
-          <p className="pair-sub">{trouble.body}</p>
-          <button type="button" className="pair-go" onClick={() => { setPhase('idle'); setTyping(true) }}>
-            {trouble.retry}
-          </button>
-        </div>
-      </Shell>
-    )
-  }
-
-  const ready = (relayUrl.trim().startsWith('http') || hostUrl.trim().startsWith('http') || (typeof window !== 'undefined' && window.location.origin.startsWith('http')))
-    && syncClient.readPayload(code).secret.length >= 16
+  }, [onPaired])
 
   return (
-    <Shell onDesktop={onDesktop}>
-      <Icon name="link" size={26} />
-      <h1>Connect to your computer</h1>
-      <p className="pair-sub">
-        Your computer keeps your files and runs your work. This device shows what it
-        publishes and can send it more. Everything between them is sealed — the relay
-        carrying it cannot read any of it.
-      </p>
+    <motion.div
+      className="m-shell"
+      style={{
+        position: 'relative',
+        width: '100%',
+        maxWidth: 480,
+        height: '100dvh',
+        margin: '0 auto',
+        overflow: 'hidden',
+        boxSizing: 'border-box',
+        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+        color: '#0F0F12',
+        background: 'radial-gradient(90% 38% at 12% 0%, rgba(86,92,255,0.75) 0%, rgba(86,92,255,0) 75%), radial-gradient(70% 30% at 100% 6%, rgba(255,160,186,0.9) 0%, rgba(255,160,186,0) 75%), linear-gradient(180deg,#C9CBFF 0%,#EEF0FF 30%,#FFFFFF 52%,#FFFFFF 100%)',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+      custom={direction}
+      variants={pageVariants}
+      initial="enter"
+      animate="center"
+      exit="exit"
+    >
+      {/* Top Navigation Bar */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 20,
+          right: 20,
+          top: 'max(48px, calc(env(safe-area-inset-top, 24px) + 20px))',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          zIndex: 10,
+        }}
+      >
+        <motion.button
+          type="button"
+          aria-label="Back"
+          onClick={handleBack}
+          style={{
+            width: 44,
+            height: 44,
+            borderRadius: 999,
+            background: 'rgba(255, 255, 255, 0.9)',
+            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxShadow: '0 6px 18px rgba(40, 40, 160, 0.18)',
+            cursor: 'pointer',
+          }}
+          whileHover={{ scale: 1.05 }}
+          whileTap={{ scale: 0.92 }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0F0F12" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M15 6l-6 6 6 6" />
+          </svg>
+        </motion.button>
+        <motion.button
+          type="button"
+          onClick={onSkip}
+          style={{
+            height: 44,
+            padding: '0 12px',
+            background: 'transparent',
+            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            fontSize: 16,
+            fontWeight: 700,
+            color: '#0F0F12',
+            cursor: 'pointer',
+          }}
+          whileHover={{ opacity: 0.7 }}
+          whileTap={{ scale: 0.94 }}
+        >
+          Skip
+        </motion.button>
+      </div>
 
-      {!syncClient.canPair() ? (
-        <p className="pair-error">
-          This page is on <code>{typeof window !== 'undefined' ? window.location.protocol : ''}</code>,
-          and browsers only allow the encryption pairing needs over <strong>https</strong>.
-          Nothing below will work until Amethyst is opened over an https address.
+      {/* Header */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 32,
+          right: 32,
+          top: 'max(110px, calc(env(safe-area-inset-top, 24px) + 70px))',
+          textAlign: 'center',
+          zIndex: 10,
+        }}
+      >
+        <h1 style={{ margin: 0, fontSize: 'clamp(32px, 8.5vw, 40px)', lineHeight: 1.04, fontWeight: 800, letterSpacing: '-0.045em', color: '#2D2DEB' }}>
+          Connect<br />your PC
+        </h1>
+        <p style={{ margin: '14px auto 0', maxWidth: 300, fontSize: 15, lineHeight: 1.45, color: '#16161C' }}>
+          Open Amethyst on your PC, go to <b>Settings</b>, then <b>Phone</b>, and scan the code it shows.
         </p>
-      ) : null}
+      </div>
 
-      <ol className="pair-steps">
-        <li>On your computer, open <strong>Settings → Devices</strong></li>
-        <li>Press <strong>Pair a device</strong></li>
-        <li>{canScan() ? 'Scan the code it shows' : 'Point your camera at the code it shows'}</li>
-      </ol>
+      {/* Viewfinder Card */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 24,
+          right: 24,
+          top: 'max(260px, calc(env(safe-area-inset-top, 24px) + 210px))',
+          height: 268,
+          borderRadius: 32,
+          background: '#0B0B0E',
+          boxShadow: '0 24px 50px rgba(15, 15, 60, 0.3)',
+          overflow: 'hidden',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 10,
+        }}
+      >
+        {phase === 'scanning' ? (
+          <QrScanner inline onScan={handleScan} onCancel={() => setPhase('idle')} />
+        ) : phase === 'connecting' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: '#fff' }}>
+            <span className="spn" style={{ width: 28, height: 28, borderColor: '#3A3A3E', borderTopColor: '#5B9BFF' }} />
+            <div style={{ fontWeight: 600, fontSize: 15 }}>Connecting to PC…</div>
+          </div>
+        ) : phase === 'waiting_approval' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: '#fff', padding: 20, textAlign: 'center' }}>
+            <span className="spn" style={{ width: 28, height: 28, borderColor: '#3A3A3E', borderTopColor: '#2D2DEB' }} />
+            <div style={{ fontWeight: 600, fontSize: 16 }}>Waiting for approval…</div>
+            <div style={{ color: '#B4B7C2', fontSize: 13, maxWidth: 220 }}>Click Approve on your computer screen</div>
+          </div>
+        ) : phase === 'paired' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, color: '#fff' }}>
+            <div style={{ width: 52, height: 52, borderRadius: 999, background: '#22A559', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+            </div>
+            <div style={{ fontWeight: 600, fontSize: 16 }}>Connected</div>
+          </div>
+        ) : phase === 'trouble' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, color: '#fff', padding: 20, textAlign: 'center' }}>
+            <div style={{ width: 44, height: 44, borderRadius: 999, background: '#EF4444', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </div>
+            <div style={{ fontWeight: 600, fontSize: 15 }}>{trouble?.title || 'Connection Failed'}</div>
+            <div style={{ color: '#B4B7C2', fontSize: 13, maxWidth: 260 }}>{trouble?.body}</div>
+          </div>
+        ) : (
+          <>
+            {/* Viewfinder Corners from Connect.dc.html */}
+            <div style={{ position: 'absolute', left: 44, top: 40, width: 36, height: 36, borderLeft: '3px solid #fff', borderTop: '3px solid #fff', borderTopLeftRadius: 14 }} />
+            <div style={{ position: 'absolute', right: 44, top: 40, width: 36, height: 36, borderRight: '3px solid #fff', borderTop: '3px solid #fff', borderTopRightRadius: 14 }} />
+            <div style={{ position: 'absolute', left: 44, bottom: 64, width: 36, height: 36, borderLeft: '3px solid #fff', borderBottom: '3px solid #fff', borderBottomLeftRadius: 14 }} />
+            <div style={{ position: 'absolute', right: 44, bottom: 64, width: 36, height: 36, borderRight: '3px solid #fff', borderBottom: '3px solid #fff', borderBottomRightRadius: 14 }} />
 
-      {canScan() ? (
-        <button type="button" className="pair-go" onClick={() => setPhase('scanning')}>
-          <Icon name="camera" size={18} />
-          Scan the code
-        </button>
-      ) : null}
+            {/* Glowing Laser Scan Line */}
+            <motion.div
+              style={{
+                position: 'absolute',
+                left: 60,
+                right: 60,
+                height: 2,
+                borderRadius: 2,
+                background: 'linear-gradient(90deg, rgba(91,155,255,0), #7B7BFF, rgba(91,155,255,0))',
+              }}
+              animate={{ y: [-40, 40, -40] }}
+              transition={{ repeat: Infinity, duration: 2.2, ease: 'easeInOut' }}
+            />
 
-      {typing ? (
-        <div className="pair-manual">
-          <label className="pair-label" htmlFor="pair-relay">Computer or Relay address</label>
-          <input
-            id="pair-relay"
-            className="pair-input"
-            type="url"
-            inputMode="url"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            placeholder="http://192.168.1.x:8000 or https://relay.domain"
-            value={relayUrl || hostUrl}
-            onChange={(e) => {
-              const val = e.target.value
-              setRelayUrl(val)
-              setHostUrl(val)
-            }}
-          />
+            <div style={{ position: 'absolute', left: 0, right: 0, bottom: 24, textAlign: 'center', fontSize: 13, color: '#B4B7C2' }}>
+              Point the camera at the code
+            </div>
+          </>
+        )}
+      </div>
 
-          <label className="pair-label" htmlFor="pair-code">Pairing code</label>
-          <input
-            id="pair-code"
-            className="pair-input pair-input--code"
-            autoCapitalize="characters"
-            autoCorrect="off"
-            spellCheck={false}
-            placeholder="XXXX XXXX XXXX XXXX"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && ready) run({ relay: relayUrl.trim(), host: hostUrl.trim(), secret: code })
-            }}
-          />
+      {/* Status Row */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 24,
+          right: 24,
+          top: 'max(544px, calc(env(safe-area-inset-top, 24px) + 494px))',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 10,
+          fontSize: 14,
+          color: '#3A3C47',
+          zIndex: 10,
+        }}
+      >
+        <span style={{ width: 8, height: 8, borderRadius: 999, background: phase === 'trouble' ? '#EF4444' : '#2D2DEB', display: 'inline-block' }} />
+        <span>{phase === 'scanning' ? 'Scanning QR code…' : phase === 'trouble' ? 'Connection trouble' : 'Waiting for your PC'}</span>
+      </div>
 
-          <button
+      {/* Bottom Action Buttons */}
+      <motion.div
+        style={{
+          position: 'absolute',
+          left: 24,
+          right: 24,
+          bottom: 'max(36px, env(safe-area-inset-bottom, 24px))',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 6,
+          zIndex: 10,
+        }}
+      >
+        {phase === 'scanning' ? (
+          <motion.button
             type="button"
-            className="pair-go"
-            onClick={() => run({ relay: relayUrl.trim(), host: hostUrl.trim(), secret: code })}
-            disabled={!ready}
+            onClick={() => setPhase('idle')}
+            style={{
+              boxSizing: 'border-box',
+              width: '100%',
+              height: 56,
+              border: 0,
+              borderRadius: 14,
+              background: '#0F0F12',
+              color: '#fff',
+              fontSize: 17,
+              fontWeight: 700,
+              boxShadow: '0 14px 30px rgba(15,15,18,0.25)',
+              cursor: 'pointer',
+            }}
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.96 }}
           >
-            Pair
-          </button>
-        </div>
-      ) : (
-        <button type="button" className="pair-secondary" onClick={() => setTyping(true)}>
-          Enter the code instead
-        </button>
-      )}
-    </Shell>
-  )
-}
+            Cancel scanning
+          </motion.button>
+        ) : phase === 'trouble' ? (
+          <motion.button
+            type="button"
+            onClick={() => setPhase('scanning')}
+            style={{
+              boxSizing: 'border-box',
+              width: '100%',
+              height: 56,
+              border: 0,
+              borderRadius: 14,
+              background: '#2D2DEB',
+              color: '#fff',
+              fontSize: 17,
+              fontWeight: 700,
+              boxShadow: '0 14px 30px rgba(45,45,235,0.35)',
+              cursor: 'pointer',
+            }}
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.96 }}
+          >
+            {trouble?.retry || 'Scan code again'}
+          </motion.button>
+        ) : (
+          <motion.button
+            type="button"
+            onClick={() => setPhase('scanning')}
+            style={{
+              boxSizing: 'border-box',
+              width: '100%',
+              height: 56,
+              border: 0,
+              borderRadius: 14,
+              background: '#2D2DEB',
+              color: '#fff',
+              fontSize: 17,
+              fontWeight: 700,
+              boxShadow: '0 14px 30px rgba(45,45,235,0.35)',
+              cursor: 'pointer',
+            }}
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.96 }}
+          >
+            Scan code
+          </motion.button>
+        )}
 
-/* The frame every state shares. Full height, one column, and its own scroll --
-   a phone keyboard opening must not push the card off the top of the screen. */
-function Shell({ children, onDesktop }) {
-  return (
-    <div className="pair">
-      <div className="pair-card">{children}</div>
-      {onDesktop ? (
-        <button type="button" className="pair-escape" onClick={onDesktop}>
-          Use the desktop interface
-        </button>
-      ) : null}
-    </div>
+        <motion.button
+          type="button"
+          onClick={onEnterCode}
+          style={{
+            height: 48,
+            padding: '0 20px',
+            background: 'transparent',
+            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#0F0F12',
+            fontSize: 16,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+          whileHover={{ opacity: 0.7 }}
+          whileTap={{ scale: 0.96 }}
+        >
+          Enter code instead
+        </motion.button>
+      </motion.div>
+    </motion.div>
   )
-}
-
-/** Something recognisable in `amethyst device`'s list, without asking. */
-function deviceName() {
-  const ua = navigator.userAgent || ''
-  if (/iPhone/i.test(ua)) return 'iPhone'
-  if (/iPad/i.test(ua)) return 'iPad'
-  if (/Android/i.test(ua)) return 'Android phone'
-  if (/Mac/i.test(ua)) return 'Mac'
-  if (/Windows/i.test(ua)) return 'Windows PC'
-  return 'a browser'
 }

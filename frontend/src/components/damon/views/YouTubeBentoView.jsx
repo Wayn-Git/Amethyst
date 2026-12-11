@@ -1,5 +1,7 @@
+import { Button as HouseButton } from '../../ui/bento/index.jsx'
 import Icon from '../../Icon.jsx'
 import { copyText } from '../../../api.js'
+import { AsciiSkeleton } from 'ascii-reveal'
 import LoadMoreSentinel from '../LoadMoreSentinel.jsx'
 
 export default function YouTubeBentoView({
@@ -18,7 +20,7 @@ export default function YouTubeBentoView({
   const sortBar = onSortChange ? (
     <div className="damon-yt-sort" role="group" aria-label="Sort videos">
       {[['relevance', 'Top'], ['date', 'Latest']].map(([id, label]) => (
-        <button
+        <HouseButton
           key={id}
           type="button"
           className={`damon-yt-sort-btn${sort === id ? ' is-active' : ''}`}
@@ -26,7 +28,7 @@ export default function YouTubeBentoView({
           onClick={() => onSortChange(id)}
         >
           {label}
-        </button>
+        </HouseButton>
       ))}
     </div>
   ) : null
@@ -35,9 +37,12 @@ export default function YouTubeBentoView({
     return (
       <>
       {sortBar}
-      <div className="damon-loading-state">
-        <div className="damon-spinner" />
-        <span>Searching YouTube videos…</span>
+      <div className="damon-loading-state" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 14, padding: '24px 16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-dim)', fontSize: 13 }}>
+          <AsciiSkeleton variant="dither" width={16} height={16} circle />
+          <span>Searching YouTube videos…</span>
+        </div>
+        <AsciiSkeleton variant="scan" rows={4} width="100%" height={90} />
       </div>
       </>
     )
@@ -102,14 +107,14 @@ export default function YouTubeBentoView({
             </div>
 
             <div className="damon-yt-card-actions">
-              <button
+              <HouseButton
                 type="button"
                 className="damon-action-btn"
                 title="Copy video link"
                 onClick={(e) => handleCopy(e, video.url)}
               >
                 <Icon name="copy" size={13} />
-              </button>
+              </HouseButton>
             </div>
           </div>
         )

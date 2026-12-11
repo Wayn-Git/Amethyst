@@ -158,7 +158,7 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         strengths=frozenset({"fast"}),
         label="Groq",
         base_url="https://api.groq.com/openai/v1",
-        default_model="llama-3.3-70b-versatile",
+        default_model="llama-3.1-8b-instant",
         context_window=131_072,
         max_tools=128,
         tokens_per_minute=8_000,
@@ -173,7 +173,7 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         strengths=frozenset({"fast", "cheap"}),
         label="Kilocode",
         base_url="https://api.kilo.ai/api/gateway",
-        default_model="stepfun/step-3.7-flash:free",
+        default_model="kilo-auto/free",
         keys_url="https://app.kilo.ai/settings/keys",
         docs_url="https://kilo.ai/docs",
         note=(
@@ -184,16 +184,14 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
     ProviderPreset(
         slug="opencode-zen",
         core=True,
-        strengths=frozenset({"fast"}),
+        free=True,
+        strengths=frozenset({"fast", "reasoning"}),
         label="OpenCode Zen",
-        # No base URL yet: nobody has confirmed the endpoint, and a guessed one
-        # is worse than none -- it fails on the first round trip with an error
-        # about a host the user never typed. Settings shows this as "needs a
-        # base URL" until it is filled in, which is the honest state.
-        base_url=None,
-        keys_url="https://opencode.ai",
-        docs_url="https://opencode.ai/docs",
-        note="Gateway. Needs its base URL and a model id filled in before it can answer.",
+        base_url="https://opencode.ai/zen/v1",
+        default_model="mimo-v2.6-flash-free",
+        keys_url="https://opencode.ai/console",
+        docs_url="https://opencode.ai/v2/docs/console/inference",
+        note="Gateway. OpenCode inference endpoint covering free tier (mimo-v2.6-flash-free, big-pickle, space-bunny-free) and premium models.",
     ),
     ProviderPreset(
         slug="nous",
@@ -258,11 +256,12 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         slug="openrouter",
         label="OpenRouter",
         base_url="https://openrouter.ai/api/v1",
+        default_model="cohere/north-mini-code:free",
         keys_url="https://openrouter.ai/keys",
         docs_url="https://openrouter.ai/models",
         note=(
-            "One key for many providers. Model ids are namespaced,"
-            " so pick one from the model list."
+            "One key for many providers. Free models available like"
+            " cohere/north-mini-code:free."
         ),
     ),
     ProviderPreset(
@@ -309,9 +308,10 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         core=True,
         label="NVIDIA NIM",
         base_url="https://integrate.api.nvidia.com/v1",
+        default_model="deepseek-ai/deepseek-v4.1-flash",
         keys_url="https://build.nvidia.com",
         docs_url="https://build.nvidia.com/models",
-        note="Model ids are namespaced, e.g. `nvidia/nemotron-3-ultra-550b-a55b`.",
+        note="Model ids are namespaced, e.g. `deepseek-ai/deepseek-v4.1-flash`.",
     ),
     # --- free tiers that do not expire ------------------------------------
     #
@@ -388,13 +388,13 @@ PROVIDER_PRESETS: tuple[ProviderPreset, ...] = (
         # get a token -- is still worth not researching, and a URL that says
         # ACCOUNT_ID fails visibly where a wrong one would fail as a 404 nobody
         # could explain.
-        base_url="https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+        base_url="https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
         default_model="@cf/meta/llama-3.1-8b-instruct-fast",
         keys_url="https://dash.cloudflare.com/profile/api-tokens",
         docs_url="https://developers.cloudflare.com/workers-ai/models/",
         note=(
-            "Replace ACCOUNT_ID in the base URL with yours from the Cloudflare"
-            " dashboard, or every call 404s. 10,000 neurons a day, reset at"
+            "Enter your Cloudflare Account ID and API Token. Amethyst automatically"
+            " substitutes {account_id} in the base URL. 10,000 neurons a day, reset at"
             " midnight UTC, run at the edge."
         ),
     ),

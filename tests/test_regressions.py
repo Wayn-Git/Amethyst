@@ -655,9 +655,18 @@ def test_switching_provider_with_no_model_named_lands_on_the_new_providers_own_d
         patched = client.patch(f"/api/conversations/{cid}", json={"provider": "groq"})
         assert patched.status_code == 200
         assert patched.json()["provider"] == "groq"
-        assert patched.json()["model"] == "llama-3.3-70b-versatile", (
+        # Named against the catalogue rather than a literal id: the default was
+        # `llama-3.3-70b-versatile` when this test was written and is
+        # `llama-3.1-8b-instant` now, and its point -- land on the provider's
+        # own declared default, never carry the old provider's model across --
+        # does not depend on which model that is.
+        from backend.provider_catalogue import PRESETS_BY_SLUG
+
+        expected_default = PRESETS_BY_SLUG["groq"].default_model
+        assert patched.json()["model"] == expected_default, (
             "must be groq's own declared default, not ollama's model carried across"
         )
+        assert patched.json()["model"] != "qwen2.5:7b"
 
 
 def test_a_conversation_can_be_deleted_and_takes_its_scoped_rows_with_it(api, db):
@@ -1830,21 +1839,32 @@ async def test_stopping_a_turn_ends_the_loop_and_the_tool_call(db, monkeypatch):
     )
 
 
-def test_the_api_can_stop_a_turn_it_is_streaming(api, db):
-    """Nothing can interrupt a turn without a route to ask through."""
+async def test_the_api_can_stop_a_turn_it_is_streaming(api, db):
+    """Nothing can interrupt a turn without a route to ask through.
+
+    Async because the endpoint is: a sync `def stop_turn` runs in a threadpool
+    and `Event.set` off the loop does not wake the waiter promptly -- Stop
+    could sit unread (Phase 01, Task 5).
+    """
     import asyncio
+    import inspect
 
     from backend.db.repositories import ConversationRepository
 
+    assert inspect.iscoroutinefunction(api.stop_turn), (
+        "stop_turn must be async: a sync endpoint sets the cancel Event from "
+        "a threadpool thread"
+    )
+
     cid = ConversationRepository().create("f", "f")
     with pytest.raises(Exception) as unknown:
-        api.stop_turn(cid)
+        await api.stop_turn(cid)
     assert "404" in str(unknown.value) or "no turn" in str(unknown.value)
 
     cancel = asyncio.Event()
     api._active_turns[cid] = cancel
     try:
-        assert api.stop_turn(cid) == {"status": "stopping"}
+        assert await api.stop_turn(cid) == {"status": "stopping"}
         assert cancel.is_set()
     finally:
         api._active_turns.pop(cid, None)

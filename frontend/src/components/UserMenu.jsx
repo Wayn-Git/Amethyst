@@ -1,3 +1,4 @@
+import { Input as HouseInput, Button as HouseButton } from './ui/bento/index.jsx'
 import { useState } from 'react'
 import {
   DropdownMenu,
@@ -14,7 +15,7 @@ const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(n
 const MOD_PREFIX = IS_MAC ? '⌘' : 'Ctrl+'
 
 export default function UserMenu({ children, align = 'start', side = 'bottom', sideOffset = 8 }) {
-  const { userProfile, setUserProfile, updateUserProfile, theme, setTheme, setView, setOverlay, toast } = useApp()
+  const { userProfile, setUserProfile, updateUserProfile, theme, setTheme, setView, setOverlay, toast, updateInfo } = useApp()
   const [editingName, setEditingName] = useState(false)
   const [nameDraft, setNameDraft] = useState('')
   const [open, setOpen] = useState(false)
@@ -82,7 +83,7 @@ export default function UserMenu({ children, align = 'start', side = 'bottom', s
           <div className="sb-user-name-editor" onClick={(e) => e.stopPropagation()}>
             <div className="sb-user-editor-label">Display Name</div>
             <div className="sb-user-editor-row" style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-              <input
+              <HouseInput
                 type="text"
                 className="user-menu-name-input"
                 style={{
@@ -103,7 +104,7 @@ export default function UserMenu({ children, align = 'start', side = 'bottom', s
                 autoFocus
                 placeholder="Enter username"
               />
-              <button
+              <HouseButton
                 type="button"
                 className="btn btn--primary btn--small"
                 onClick={handleSaveName}
@@ -111,8 +112,8 @@ export default function UserMenu({ children, align = 'start', side = 'bottom', s
                 style={{ padding: '4px 10px', fontSize: '11px', borderRadius: '5px' }}
               >
                 Save
-              </button>
-              <button
+              </HouseButton>
+              <HouseButton
                 type="button"
                 className="sb-icon-btn"
                 onClick={() => setEditingName(false)}
@@ -120,7 +121,7 @@ export default function UserMenu({ children, align = 'start', side = 'bottom', s
                 style={{ width: '24px', height: '24px', padding: 0 }}
               >
                 <Icon name="x" size={12} />
-              </button>
+              </HouseButton>
             </div>
           </div>
         ) : (
@@ -131,6 +132,33 @@ export default function UserMenu({ children, align = 'start', side = 'bottom', s
           >
             <Icon name="edit" size={14} />
             <span>Change username</span>
+          </DropdownMenuItem>
+        )}
+
+        {Boolean(updateInfo?.available || updateInfo?.downloaded) && (
+          <DropdownMenuItem
+            className="sb-user-popover-item"
+            style={{ color: 'var(--live)', fontWeight: 500 }}
+            onClick={() => {
+              setOpen(false)
+              setView('settings')
+            }}
+          >
+            <Icon name="sparkle" size={14} style={{ color: 'var(--live)' }} />
+            <span>Update available ({updateInfo.version || 'new'})</span>
+            <span
+              style={{
+                marginLeft: 'auto',
+                fontSize: '10px',
+                padding: '2px 7px',
+                borderRadius: '9999px',
+                background: 'var(--live-soft)',
+                color: 'var(--live)',
+                fontWeight: 600,
+              }}
+            >
+              Update
+            </span>
           </DropdownMenuItem>
         )}
 

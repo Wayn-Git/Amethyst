@@ -158,6 +158,11 @@ class ProviderConfig:
     #: Empty means the catalogue's tags for this slug are used instead, so the
     #: user's file wins over the catalogue without having to restate it.
     strengths: frozenset[str] = frozenset()
+    #: Whether to allow parallel tool calls in OpenAI-compatible requests.
+    #: None preserves the provider's default; True/False explicitly controls it.
+    parallel_tool_calls: bool | None = None
+    #: Request timeout in seconds for this provider (read / idle timeout).
+    timeout: float | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -182,6 +187,14 @@ def _positive_int(value: Any) -> int | None:
     """
     try:
         number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _positive_float(value: Any) -> float | None:
+    try:
+        number = float(value)
     except (TypeError, ValueError):
         return None
     return number if number > 0 else None
@@ -246,7 +259,8 @@ def key_present(ref: str) -> bool:
         answer = bool(get_secret(ref))
     except Exception:
         answer = False
-    _KEY_PRESENCE[ref] = (answer, now + _KEY_PRESENCE_TTL)
+    ttl = _KEY_PRESENCE_TTL if answer else 300.0
+    _KEY_PRESENCE[ref] = (answer, now + ttl)
     return answer
 
 
@@ -354,6 +368,7 @@ def load_providers(path: Path | None = None) -> dict[str, ProviderConfig]:
             "tokens_per_minute",
             "enabled",
             "strengths",
+            "timeout",
         }
         cfg = ProviderConfig(
             name=entry["name"],
@@ -365,6 +380,7 @@ def load_providers(path: Path | None = None) -> dict[str, ProviderConfig]:
             context_window=_positive_int(entry.get("context_window")),
             max_tools=_positive_int(entry.get("max_tools")),
             tokens_per_minute=_positive_int(entry.get("tokens_per_minute")),
+            timeout=_positive_float(entry.get("timeout")),
             # Absent means enabled. Only an explicit `false` switches a provider
             # off, so a file written before this field existed reads as it did.
             enabled=entry.get("enabled") is not False,
@@ -403,6 +419,74 @@ def load_memory_model(path: Path | None = None) -> tuple[str, str] | None:
     if not provider or not model:
         return None
     return str(provider), str(model)
+
+
+@dataclass(frozen=True)
+class LearningSettings:
+    """Whether the post-turn review runs, and which model runs it.
+
+    Off by default, and staged when on. The review is a second model call after
+    every eligible turn, which is exactly the kind of cost a feature should not
+    turn on for someone by itself -- and what it produces is a *proposal*, not a
+    write, so switching it on costs tokens but never changes the skill library
+    without a person saying yes.
+
+        learning:
+          enabled: true
+          provider: ollama
+          model: qwen2.5:7b
+    """
+
+    enabled: bool = False
+    provider: str | None = None
+    model: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "provider": self.provider,
+            "model": self.model,
+        }
+
+
+def load_learning_settings(path: Path | None = None) -> LearningSettings:
+    p = path or paths().providers_yaml
+    if not p.exists():
+        return LearningSettings()
+    try:
+        raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        log.warning("providers.yaml could not be parsed; learning stays off: %s", exc)
+        return LearningSettings()
+    entry = raw.get("learning") or {}
+    if not isinstance(entry, dict):
+        return LearningSettings()
+    provider = entry.get("provider")
+    model = entry.get("model")
+    return LearningSettings(
+        enabled=bool(entry.get("enabled")),
+        provider=str(provider).strip() if provider else None,
+        model=str(model).strip() if model else None,
+    )
+
+
+def save_learning_settings(
+    settings: LearningSettings, path: Path | None = None
+) -> LearningSettings:
+    """Write the `learning:` block, leaving providers, tiers and memory alone."""
+    p = path or paths().providers_yaml
+    p.parent.mkdir(parents=True, exist_ok=True)
+    document = (yaml.safe_load(p.read_text()) if p.exists() else None) or {}
+    entry: dict[str, Any] = {"enabled": bool(settings.enabled)}
+    if settings.provider and settings.model:
+        entry["provider"] = settings.provider
+        entry["model"] = settings.model
+    document["learning"] = entry
+    write_atomic(
+        p,
+        _PROVIDERS_HEADER + yaml.safe_dump(document, sort_keys=False, default_flow_style=False),
+    )
+    return load_learning_settings(p)
 
 
 # --- writing providers.yaml -------------------------------------------------
@@ -493,9 +577,9 @@ def set_tier(
 #: too low cuts multi-step work short and too high lets a stuck loop burn a long
 #: time before the wall-clock guard stops it. The default matches
 #: `Guards.max_iterations`.
-DEFAULT_MAX_ITERATIONS = 16
+DEFAULT_MAX_ITERATIONS = 32
 MIN_MAX_ITERATIONS = 4
-MAX_MAX_ITERATIONS = 40
+MAX_MAX_ITERATIONS = 200
 _MAX_ITERATIONS_SETTING = "max_iterations"
 
 
@@ -535,7 +619,76 @@ def save_max_iterations(value: int) -> int:
 
 
 def _clamp_iterations(value: int) -> int:
+    if value <= 0:
+        return 0  # 0 indicates uncapped / no iteration limit
     return max(MIN_MAX_ITERATIONS, min(MAX_MAX_ITERATIONS, value))
+
+
+GENERAL_SETTINGS_DEFAULTS: dict[str, Any] = {
+    "editor_destination": "vscode",
+    "speed_profile": "standard",
+    "prevent_sleep": False,
+    "auto_archive_days": 0,
+    "compress_history": True,
+    "follow_up_behavior": "queue",
+    "confirm_close": "shortcut-only",
+    "close_to_tray": True,
+    "full_view_default": False,
+    "restore_tabs": False,
+    "plain_text_composer": False,
+    "show_context_usage": False,
+    "confetti_enabled": False,
+    "default_standalone_chat": False,
+    "approval_policy": "on_request",
+    "sandbox_mode": "read_only",
+    "web_search_mode": "cached",
+    "output_detail": "model_default",
+    "reasoning_summary": "auto",
+    "reasoning_efforts": "low,medium,high,max,auto",
+    "workspace_deps_enabled": True,
+}
+
+
+def load_general_settings() -> dict[str, Any]:
+    """Load general application settings from app_settings with defaults."""
+    res = dict(GENERAL_SETTINGS_DEFAULTS)
+    try:
+        from backend.db.connection import get_connection
+
+        rows = get_connection().execute(
+            "SELECT key, value FROM app_settings WHERE key IN ("
+            + ",".join(f"'{k}'" for k in GENERAL_SETTINGS_DEFAULTS)
+            + ")"
+        ).fetchall()
+        for k, v in rows:
+            default_val = GENERAL_SETTINGS_DEFAULTS.get(k)
+            if isinstance(default_val, bool):
+                res[k] = v in ("1", "true", "True")
+            elif isinstance(default_val, int):
+                try:
+                    res[k] = int(v)
+                except ValueError:
+                    res[k] = default_val
+            else:
+                res[k] = v
+    except Exception:
+        pass
+    return res
+
+
+def save_general_setting(key: str, value: Any) -> Any:
+    """Save one general setting to app_settings."""
+    from backend.db.connection import get_connection
+
+    str_val = "1" if value is True else ("0" if value is False else str(value))
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        (key, str_val),
+    )
+    conn.commit()
+    return value
 
 
 def clear_tier(tier: str, path: Path | None = None) -> bool:
@@ -616,10 +769,37 @@ def set_provider_enabled(name: str, enabled: bool, path: Path | None = None) -> 
 def remove_provider(name: str, path: Path | None = None) -> bool:
     """Drop one entry. Returns whether there was one to drop."""
     entries = provider_entries(path)
-    kept = [e for e in entries if e.get("name") != name]
+    target = name.strip().lower()
+    kept = [e for e in entries if (e.get("name") or "").strip().lower() != target]
     if len(kept) == len(entries):
         return False
     save_providers(kept, path)
+
+    # Clean up references from tiers and fallback
+    p = path or paths().providers_yaml
+    if p.exists():
+        try:
+            document = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            changed = False
+            tiers = document.get("tiers")
+            if isinstance(tiers, dict):
+                for t_name, t_val in list(tiers.items()):
+                    if isinstance(t_val, dict) and (t_val.get("provider") or "").strip().lower() == target:
+                        del tiers[t_name]
+                        changed = True
+            fallback = document.get("fallback")
+            if isinstance(fallback, list):
+                new_fallback = [f for f in fallback if str(f).strip().lower() != target]
+                if len(new_fallback) != len(fallback):
+                    document["fallback"] = new_fallback
+                    changed = True
+            if changed:
+                write_atomic(
+                    p,
+                    _PROVIDERS_HEADER + yaml.safe_dump(document, sort_keys=False, default_flow_style=False),
+                )
+        except Exception as e:
+            log.warning("failed to clean up tiers/fallback for removed provider %s: %s", name, e)
     return True
 
 
@@ -792,15 +972,13 @@ _INSTAGRAM_SETTINGS = {
     "owner_ig_id": ("instagram.owner_ig_id", ""),
     "allow_senders": ("instagram.allow_senders", "[]"),
     "mentions_from": ("instagram.mentions_from", "allowlist"),
-    "keep_video": ("instagram.keep_video", False),
+    "keep_video": ("instagram.keep_video", True),
     "max_video_mb": ("instagram.max_video_mb", DEFAULT_MAX_VIDEO_MB),
     "max_duration_seconds": ("instagram.max_duration_seconds", DEFAULT_MAX_DURATION_SECONDS),
     "media_budget_mb": ("instagram.media_budget_mb", DEFAULT_MEDIA_BUDGET_MB),
     "enrich": ("instagram.enrich", True),
     "reply_on_save": ("instagram.reply_on_save", False),
     "token_expires_on": ("instagram.token_expires_on", ""),
-    "relay_url": ("instagram.relay_url", ""),
-    "relay_enabled": ("instagram.relay_enabled", False),
     "cookies_from_browser": ("instagram.cookies_from_browser", ""),
 }
 
@@ -825,7 +1003,7 @@ class InstagramSettings:
     #: this a stranger fills someone's library.
     allow_senders: tuple[str, ...] = ()
     mentions_from: str = "allowlist"
-    keep_video: bool = False
+    keep_video: bool = True
     max_video_mb: int = DEFAULT_MAX_VIDEO_MB
     max_duration_seconds: int = DEFAULT_MAX_DURATION_SECONDS
     media_budget_mb: int = DEFAULT_MEDIA_BUDGET_MB
@@ -834,11 +1012,6 @@ class InstagramSettings:
     #: assumed -- even though it is what makes the loop feel alive.
     reply_on_save: bool = False
     token_expires_on: str = ""
-    #: Where the always-on receiver lives, scheme and host, no trailing slash.
-    #: Empty means Meta posts straight at this machine, which only works while
-    #: it is awake and reachable -- see docs/deployment.md.
-    relay_url: str = ""
-    relay_enabled: bool = False
     #: Which browser on this machine yt-dlp reads a session out of when it
     #: opens an Instagram permalink. Empty means anonymous, which Instagram
     #: mostly refuses now. Read at fetch time; never copied anywhere.
@@ -860,8 +1033,6 @@ class InstagramSettings:
             "enrich": self.enrich,
             "reply_on_save": self.reply_on_save,
             "token_expires_on": self.token_expires_on,
-            "relay_url": self.relay_url,
-            "relay_enabled": self.relay_enabled,
             "cookies_from_browser": self.cookies_from_browser,
         }
 
@@ -1052,6 +1223,8 @@ _SOCIAL_SETTINGS = {
 
 _LIBRARY_SETTINGS = {
     "auto_enrich": ("library.auto_enrich", True),
+    "enrich_provider": ("library.enrich_provider", ""),
+    "enrich_model": ("library.enrich_model", ""),
 }
 
 
@@ -1067,9 +1240,45 @@ class LibrarySettings:
     """
 
     auto_enrich: bool = True
+    enrich_provider: str | None = None
+    enrich_model: str | None = None
 
     def as_dict(self) -> dict:
-        return {"auto_enrich": self.auto_enrich}
+        return {
+            "auto_enrich": self.auto_enrich,
+            "enrich_provider": self.enrich_provider or None,
+            "enrich_model": self.enrich_model or None,
+        }
+
+
+def get_default_library_model() -> tuple[str, str]:
+    """Find the default high-tier provider & model for the library section.
+
+    Strictly defaults to a high-capability model (e.g. Groq LLaMA 3.3 70B,
+    OpenCode Zen MiMo, Google Gemini 2.5 Flash, or Nvidia Nemotron)
+    rather than Ministral 8B.
+    """
+    try:
+        from backend.config import configured_providers
+        cfgs = configured_providers()
+        if "groq" in cfgs:
+            return "groq", "llama-3.3-70b-versatile"
+        if "opencode-zen" in cfgs:
+            return "opencode-zen", "mimo-v2.6-flash-free"
+        if "google" in cfgs:
+            return "google", "gemini-2.5-flash"
+        if "nvidia" in cfgs:
+            return "nvidia", "nvidia/nemotron-3-super-120b-a12b"
+        from backend.config import load_tiers
+        tiers = load_tiers()
+        if "default" in tiers and tiers["default"].provider != "mistral":
+            return tiers["default"].provider, tiers["default"].model
+        for p, cfg in cfgs.items():
+            if p != "mistral" and cfg.model:
+                return p, cfg.model
+    except Exception:
+        pass
+    return "groq", "llama-3.3-70b-versatile"
 
 
 def load_library() -> LibrarySettings:
@@ -1086,8 +1295,19 @@ def load_library() -> LibrarySettings:
     except Exception:
         return LibrarySettings()
 
-    raw = stored.get("library.auto_enrich")
-    return LibrarySettings(auto_enrich=(raw != "0") if raw is not None else True)
+    raw_auto = stored.get("library.auto_enrich")
+    raw_provider = stored.get("library.enrich_provider")
+    raw_model = stored.get("library.enrich_model")
+
+    def_prov, def_model = get_default_library_model()
+    provider = str(raw_provider).strip() if (raw_provider and str(raw_provider).strip()) else def_prov
+    model = str(raw_model).strip() if (raw_model and str(raw_model).strip()) else def_model
+
+    return LibrarySettings(
+        auto_enrich=(raw_auto != "0") if raw_auto is not None else True,
+        enrich_provider=provider,
+        enrich_model=model,
+    )
 
 
 def save_library(patch: dict) -> LibrarySettings:
@@ -1102,7 +1322,23 @@ def save_library(patch: dict) -> LibrarySettings:
             " updated_at = datetime('now')",
             ("library.auto_enrich", "1" if patch["auto_enrich"] else "0"),
         )
-        conn.commit()
+    if "enrich_provider" in patch:
+        prov = str(patch["enrich_provider"] or "").strip()
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value,"
+            " updated_at = datetime('now')",
+            ("library.enrich_provider", prov),
+        )
+    if "enrich_model" in patch:
+        mod = str(patch["enrich_model"] or "").strip()
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value,"
+            " updated_at = datetime('now')",
+            ("library.enrich_model", mod),
+        )
+    conn.commit()
     return load_library()
 
 
@@ -1388,3 +1624,93 @@ def save_hotkey(value: str) -> str:
     )
     conn.commit()
     return chord
+
+
+# ------------------------------------------------------------- drive inbox
+@dataclass
+class DriveInboxSettings:
+    root_folder_id: str = ""
+    inbox_folder_id: str = ""
+    enabled: bool = False
+    min_poll_seconds: float = 120.0
+    max_poll_seconds: float = 300.0
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.enabled and self.root_folder_id and self.inbox_folder_id)
+
+
+_DRIVE_INBOX_SETTINGS = {
+    "root_folder_id": ("drive.root_folder_id", ""),
+    "inbox_folder_id": ("drive.inbox_folder_id", ""),
+    "enabled": ("drive.inbox_enabled", False),
+    "min_poll_seconds": ("drive.min_poll_seconds", 120.0),
+    "max_poll_seconds": ("drive.max_poll_seconds", 300.0),
+}
+
+
+def load_drive_inbox_settings() -> DriveInboxSettings:
+    """Load Drive inbox job pickup settings from app_settings with fallback to storage_configurations."""
+    try:
+        from backend.db.connection import get_connection
+
+        keys = [key for key, _ in _DRIVE_INBOX_SETTINGS.values()]
+        placeholders = ",".join("?" * len(keys))
+        rows = get_connection().execute(
+            f"SELECT key, value FROM app_settings WHERE key IN ({placeholders})", keys
+        ).fetchall()
+        stored = {row["key"]: row["value"] for row in rows}
+    except Exception:
+        stored = {}
+
+    root_id = stored.get("drive.root_folder_id") or ""
+    if not root_id:
+        try:
+            from backend.library.storage.config import StorageConfigStore
+            cfg = StorageConfigStore().get_config()
+            root_id = cfg.get("gdrive_root_id") or ""
+        except Exception:
+            pass
+
+    inbox_id = stored.get("drive.inbox_folder_id") or ""
+    enabled_val = stored.get("drive.inbox_enabled")
+    enabled = enabled_val == "1" if enabled_val is not None else bool(root_id and inbox_id)
+
+    def _as_float(v: object, default: float) -> float:
+        try:
+            return float(v)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return default
+
+    min_poll = max(10.0, _as_float(stored.get("drive.min_poll_seconds"), 120.0))
+    max_poll = max(min_poll, _as_float(stored.get("drive.max_poll_seconds"), 300.0))
+
+    return DriveInboxSettings(
+        root_folder_id=root_id,
+        inbox_folder_id=inbox_id,
+        enabled=enabled,
+        min_poll_seconds=min_poll,
+        max_poll_seconds=max_poll,
+    )
+
+
+def save_drive_inbox_settings(patch: dict[str, Any]) -> DriveInboxSettings:
+    """Save Drive inbox pickup settings to app_settings."""
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+    for field_name, (key, default) in _DRIVE_INBOX_SETTINGS.items():
+        if field_name not in patch or patch[field_name] is None:
+            continue
+        raw = patch[field_name]
+        if isinstance(default, bool):
+            val = "1" if raw else "0"
+        else:
+            val = str(raw).strip()
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+            (key, val),
+        )
+    conn.commit()
+    return load_drive_inbox_settings()

@@ -1,3 +1,4 @@
+import { Button as HouseButton } from './ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Icon from './Icon.jsx'
 import BrandMark from './BrandMark.jsx'
@@ -11,10 +12,21 @@ import { useDismiss } from '../hooks/useDismiss.js'
 import { SmoothInput } from './ui/skiper/index.js'
 import { AnimatePresence, motion } from 'framer-motion'
 import UserMenu from './UserMenu.jsx'
+import ModeSwitcher from './ModeSwitcher.jsx'
+import { safeStorage } from '../lib/storage.js'
+
+function parseSessionTime(val) {
+  if (!val) return null
+  if (typeof val === 'number' || (!Number.isNaN(Number(val)) && !String(val).includes('-'))) {
+    const n = Number(val)
+    return new Date(n > 1e11 ? n : n * 1000)
+  }
+  return serverTime(val) || new Date(val)
+}
 
 function bucketOf(iso) {
   if (!iso) return 'Earlier'
-  const then = serverTime(iso) || new Date(iso)
+  const then = parseSessionTime(iso)
   if (!then || Number.isNaN(then.getTime())) return 'Earlier'
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -26,6 +38,7 @@ function bucketOf(iso) {
   if (days < 30) return 'Previous 30 days'
   return 'Earlier'
 }
+
 
 function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
   const [menu, setMenu] = useState(false)
@@ -44,7 +57,7 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
 
   return (
     <div className={`sb-conv-item${active ? ' is-active' : ''}${menu ? ' menu-open' : ''}`} ref={ref}>
-      <button
+      <HouseButton
         type="button"
         className={`sb-conv-btn${conv.pinned ? ' has-pinned-icon' : ''}`}
         onClick={onOpen}
@@ -57,10 +70,10 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
           </span>
         )}
         <span className="sb-conv-title">{conv.title || 'untitled'}</span>
-      </button>
+      </HouseButton>
 
       <div className="sb-conv-actions">
-        <button
+        <HouseButton
           type="button"
           className="sb-conv-more-btn"
           onClick={(e) => {
@@ -72,7 +85,7 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
           aria-expanded={menu}
         >
           <Icon name="dots" size={14} />
-        </button>
+        </HouseButton>
       </div>
 
       <AnimatePresence>
@@ -86,7 +99,7 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
             role="menu"
           >
             {onTogglePin && (
-              <button
+              <HouseButton
                 type="button"
                 onClick={() => {
                   setMenu(false)
@@ -94,9 +107,9 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
                 }}
               >
                 <Icon name="star" size={12} filled={Boolean(conv.pinned)} /> {conv.pinned ? 'Unpin' : 'Pin to Starred'}
-              </button>
+              </HouseButton>
             )}
-            <button
+            <HouseButton
               type="button"
               onClick={() => {
                 setMenu(false)
@@ -104,14 +117,15 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
               }}
             >
               <Icon name="edit" size={12} /> Rename
-            </button>
-            <button
+            </HouseButton>
+            <HouseButton
               type="button"
               className="danger"
               onClick={async () => {
                 setMenu(false)
                 const ok = await confirm({
-                  title: `Delete "${conv.title || 'untitled'}"?`,
+                  title: 'Delete conversation?',
+                  subject: conv.title || 'untitled',
                   description: 'This conversation and its messages will be permanently removed.',
                   confirmLabel: 'Delete',
                   tone: 'danger',
@@ -120,7 +134,7 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
               }}
             >
               <Icon name="trash" size={12} /> Delete
-            </button>
+            </HouseButton>
           </motion.div>
         )}
       </AnimatePresence>
@@ -130,6 +144,7 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
 
 export default function Sidebar() {
   const {
+    appMode, setAppMode,
     view, setView, setOverlay, health, healthError,
     compact, railOpen, toggleRail, closeRail,
     sidebar, setSidebar,
@@ -140,13 +155,46 @@ export default function Sidebar() {
     workspace, setWorkspace,
   } = useApp()
 
+  const [filter, setFilter] = useState('')
+  const [showSearchInput, setShowSearchInput] = useState(false)
+  const [taskCount, setTaskCount] = useState(0)
+  const [recentFiles, setRecentFiles] = useState([])
+  const [connectors, setConnectors] = useState([])
+  const [skills, setSkills] = useState([])
+
+  useEffect(() => {
+    api.tasks({ bucket: 'pending', limit: 20 })
+      .then((res) => {
+        if (res?.tasks) setTaskCount(res.tasks.length)
+      })
+      .catch(() => {})
+
+    api.library({ limit: 4 })
+      .then((res) => {
+        if (res?.items) setRecentFiles(res.items)
+      })
+      .catch(() => {})
+
+    api.capabilities()
+      .then((res) => {
+        if (res?.connectors) setConnectors(res.connectors)
+        if (res?.skills) setSkills(res.skills)
+      })
+      .catch(() => {})
+  }, [])
+
+  const activeConnectors = useMemo(() => {
+    return (connectors || []).filter((c) => c.enabled || c.live?.connected)
+  }, [connectors])
+
+  const activeSkills = useMemo(() => {
+    return (skills || []).filter((s) => s.enabled)
+  }, [skills])
+
   const toggleSidebar = toggleRail
 
   // Real navigation places
   const places = useMemo(() => forRail(betaPages), [betaPages])
-
-  const [filter, setFilter] = useState('')
-  const [showSearchInput, setShowSearchInput] = useState(false)
 
   const isCollapsed = compact ? !railOpen : !sidebar
 
@@ -171,10 +219,11 @@ export default function Sidebar() {
 
   // Split into Starred and Recents
   const { starred, recents } = useMemo(() => {
+    const list = Array.isArray(conversations) ? conversations : []
     const q = filter.trim().toLowerCase()
     const matches = q
-      ? conversations.filter((c) => (c.title || 'untitled').toLowerCase().includes(q))
-      : conversations
+      ? list.filter((c) => (c.title || 'untitled').toLowerCase().includes(q))
+      : list
 
     const starList = matches.filter((c) => c.pinned)
     const recentList = matches.filter((c) => !c.pinned)
@@ -222,16 +271,107 @@ export default function Sidebar() {
     return parts[parts.length - 1] || 'Default Workspace'
   }, [workspace])
 
-  // Navigation places excluding chat
-  const navPlaces = useMemo(() => {
-    return places.filter((p) => p.id !== 'chat')
+  // Separate primary navigation places and grouped utility places (Tasks, Email, File Converter)
+  const { topPlaces, utilityPlaces, bottomPlaces } = useMemo(() => {
+    const utils = places.filter((p) => p.group === 'utilities')
+    const others = places.filter((p) => p.id !== 'chat' && p.id !== 'code' && p.group !== 'utilities')
+    const top = others.filter((p) => p.id === 'today')
+    const bottom = others.filter((p) => p.id !== 'today')
+    return { topPlaces: top, utilityPlaces: utils, bottomPlaces: bottom }
   }, [places])
+
+  const isUtilityActive = useMemo(() => {
+    return utilityPlaces.some((p) => p.id === view)
+  }, [utilityPlaces, view])
+
+  const [utilitiesOpen, setUtilitiesOpen] = useState(() => {
+    return isUtilityActive || safeStorage.getItem('sb_utilities_open') !== 'false'
+  })
+
+  useEffect(() => {
+    if (isUtilityActive) {
+      setUtilitiesOpen(true)
+    }
+  }, [isUtilityActive])
+
+  const toggleUtilities = useCallback(() => {
+    setUtilitiesOpen((open) => {
+      const next = !open
+      safeStorage.setItem('sb_utilities_open', String(next))
+      return next
+    })
+  }, [])
+
+  const [miniUtilsOpen, setMiniUtilsOpen] = useState(false)
+  const miniUtilsRef = useRef(null)
+  useDismiss(miniUtilsRef, miniUtilsOpen, { onAway: () => setMiniUtilsOpen(false) })
 
   const status = healthError
     ? 'API offline'
     : health ? `${health.tools} tools · ${health.skills} skills` : 'connecting…'
 
   const showExpandedView = !isCollapsed
+
+  const renderConnectorsAndSkills = () => (
+    <div className="sb-fennel-section" aria-label="Connectors and Skills">
+      <div className="sb-fennel-section-header">
+        <span className="sb-fennel-section-label">Connectors & Skills</span>
+        {(activeConnectors.length > 0 || activeSkills.length > 0) && (
+          <HouseButton
+            type="button"
+            className="sb-fennel-section-manage-btn"
+            onClick={leave(() => setView('capabilities'))}
+            title="Manage connectors & skills"
+          >
+            Manage
+          </HouseButton>
+        )}
+      </div>
+      <div className="sb-fennel-recent-list">
+        {activeConnectors.length > 0 ? (
+          activeConnectors.slice(0, 3).map((c) => (
+            <HouseButton
+              key={`conn-${c.id || c.name}`}
+              type="button"
+              className="sb-fennel-recent-item"
+              onClick={leave(() => setView('capabilities'))}
+              title={`${c.title || c.name || c.id} — ${c.live?.connected ? 'Connected' : 'Configured'}`}
+            >
+              <span className={`sb-fennel-status-dot ${c.live?.connected ? 'sb-fennel-status-dot--live' : 'sb-fennel-status-dot--idle'}`} />
+              <span className="sb-fennel-recent-title">{c.title || c.name || c.id}</span>
+            </HouseButton>
+          ))
+        ) : null}
+
+        {activeSkills.length > 0 ? (
+          activeSkills.slice(0, 3).map((s) => (
+            <HouseButton
+              key={`skill-${s.name}`}
+              type="button"
+              className="sb-fennel-recent-item"
+              onClick={leave(() => setView('capabilities'))}
+              title={`${s.title || s.name} — Skill`}
+            >
+              <Icon name="spark" size={13} className="sb-fennel-recent-icon" />
+              <span className="sb-fennel-recent-title">{s.title || s.name}</span>
+            </HouseButton>
+          ))
+        ) : null}
+
+        {activeConnectors.length === 0 && activeSkills.length === 0 && (
+          <HouseButton
+            type="button"
+            className="sb-fennel-recent-item"
+            onClick={leave(() => setView('capabilities'))}
+            title="Configure connectors & skills"
+          >
+            <Icon name="plug" size={13} className="sb-fennel-recent-icon" />
+            <span className="sb-fennel-recent-title">Configure capabilities</span>
+          </HouseButton>
+        )}
+      </div>
+    </div>
+  )
 
   return (
     <aside
@@ -254,9 +394,9 @@ export default function Sidebar() {
           }}
           title="Click to expand sidebar"
         >
-          {/* Top Actions: App Icon (reveals Sidebar Expand on hover) + New Chat + Search */}
+          {/* Top Actions: App Icon (reveals Sidebar Expand on hover) + Mode Switch + New Chat/Session + Search */}
           <div className="sb-mini-top">
-            <button
+            <HouseButton
               type="button"
               className="sb-mini-brand-toggle-btn"
               onClick={(e) => {
@@ -272,25 +412,22 @@ export default function Sidebar() {
               <span className="sb-mini-toggle-icon">
                 <Icon name="sidebar" size={19} />
               </span>
-            </button>
+            </HouseButton>
 
-            <button
+            <HouseButton
               type="button"
               className="sb-mini-plus-btn"
-              onClick={(e) => {
-                e.stopPropagation()
-                leave(() => {
-                  setView('chat')
-                  chat.startFresh?.()
-                })()
-              }}
+              onClick={leave(() => {
+                setView('chat')
+                chat.startFresh?.()
+              })}
               title={`New chat — ${MOD_LABEL}+Shift+O`}
               aria-label="New chat"
             >
               <Icon name="plus" size={18} weight="bold" />
-            </button>
+            </HouseButton>
 
-            <button
+            <HouseButton
               type="button"
               className="sb-mini-btn"
               onClick={(e) => {
@@ -299,18 +436,18 @@ export default function Sidebar() {
                 setShowSearchInput(true)
               }}
               title={`Search conversations — ${MOD_LABEL}+K`}
-              aria-label="Search conversations"
+              aria-label="Search"
             >
               <Icon name="search" size={20} />
-            </button>
+            </HouseButton>
           </div>
 
-          {/* Middle Nav Items: Real Places (Today, Tasks, Mail, Skills & connectors, Automations, Memory, Library) */}
+          {/* Middle Nav Items: Real Places */}
           <div className="sb-mini-nav" aria-label="Main Navigation">
-            {navPlaces.map((place) => {
+            {topPlaces.map((place) => {
               const isActive = view === place.id
               return (
-                <button
+                <HouseButton
                   key={place.id}
                   type="button"
                   className={`sb-mini-btn${isActive ? ' is-active' : ''}`}
@@ -323,7 +460,74 @@ export default function Sidebar() {
                   aria-label={place.label}
                 >
                   <Icon name={place.icon} size={20} />
-                </button>
+                </HouseButton>
+              )
+            })}
+
+            {/* Collapsed Utilities Icon with Flyout */}
+            <div ref={miniUtilsRef} style={{ position: 'relative' }}>
+              <HouseButton
+                type="button"
+                className={`sb-mini-btn${isUtilityActive ? ' is-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setMiniUtilsOpen((o) => !o)
+                }}
+                title="Utilities (Tasks, Email, File Converter)"
+                aria-label="Utilities"
+                aria-expanded={miniUtilsOpen}
+              >
+                <Icon name="wrench" size={20} />
+              </HouseButton>
+
+              <AnimatePresence>
+                {miniUtilsOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.94, x: 6 }}
+                    animate={{ opacity: 1, scale: 1, x: 0 }}
+                    exit={{ opacity: 0, scale: 0.94, x: 6 }}
+                    transition={{ duration: 0.15, ease: [0.23, 1, 0.32, 1] }}
+                    className="sb-mini-flyout"
+                  >
+                    <div className="sb-mini-flyout-title">Utilities</div>
+                    {utilityPlaces.map((u) => (
+                      <HouseButton
+                        key={u.id}
+                        type="button"
+                        className={`sb-mini-flyout-item${view === u.id ? ' is-active' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setMiniUtilsOpen(false)
+                          leave(() => setView(u.id))()
+                        }}
+                      >
+                        <span className="sb-mini-flyout-icon"><Icon name={u.icon} size={16} /></span>
+                        <span className="sb-mini-flyout-label">{u.label}</span>
+                        {u.digit && <span className="sb-mini-flyout-shortcut">{MOD_LABEL}+{u.digit}</span>}
+                      </HouseButton>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {bottomPlaces.map((place) => {
+              const isActive = view === place.id
+              return (
+                <HouseButton
+                  key={place.id}
+                  type="button"
+                  className={`sb-mini-btn${isActive ? ' is-active' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    leave(() => setView(place.id))()
+                  }}
+                  onPointerEnter={() => prefetchView(place.id)}
+                  title={`${place.label} — ${MOD_LABEL}+${place.digit || ''}`}
+                  aria-label={place.label}
+                >
+                  <Icon name={place.icon} size={20} />
+                </HouseButton>
               )
             })}
           </div>
@@ -346,14 +550,14 @@ export default function Sidebar() {
             <span className="wb-foot-sub" style={{ position: 'absolute', opacity: 0, pointerEvents: 'none' }}>{status}</span>
 
             <UserMenu align="start" side="right" sideOffset={12}>
-              <button
+              <HouseButton
                 type="button"
                 className="sb-mini-avatar-square"
                 title={`User menu for ${displayName}`}
                 aria-label={`User menu for ${displayName}`}
               >
                 {userInitials}
-              </button>
+              </HouseButton>
             </UserMenu>
           </div>
         </div>
@@ -362,249 +566,400 @@ export default function Sidebar() {
            2. EXPANDED MODERN SIDEBAR (260px) — Vibecoded
            =================================================================== */
         <div className="sb-expanded-container">
-          {/* Top Header: Authentic Amethyst Logo + Workspace Selector + Search + Collapse */}
-          <div className="sb-header">
-            <div className="sb-header-top-row">
-              <UserMenu align="start" side="bottom" sideOffset={8}>
-                <button
-                  type="button"
-                  className="sb-workspace-selector wb-brand"
-                  title="Workspace settings & user menu"
-                >
-                  <BrandMark size={24} glow />
-                  <span className="sb-workspace-name">Amethyst</span>
-                  <Icon name="chevron-down" size={11} className="sb-workspace-chevron" />
-                </button>
-              </UserMenu>
-
-              <div className="sb-header-actions">
-                <button
-                  type="button"
-                  className={`sb-header-icon-btn${showSearchInput ? ' is-active' : ''}`}
-                  onClick={() => setShowSearchInput((s) => !s)}
-                  title={`Search conversations — ${MOD_LABEL}+K`}
-                  aria-label="Search conversations"
-                >
-                  <Icon name="search" size={18} />
-                </button>
-
-                <button
-                  type="button"
-                  className="sb-header-icon-btn"
-                  onClick={handleToggle}
-                  title={`Collapse sidebar — ${MOD_LABEL}+B`}
-                  aria-label="Collapse sidebar"
-                >
-                  <Icon name="sidebar" size={18} />
-                </button>
-              </div>
-            </div>
-
-            {/* Inline Conversation Filter */}
-            <AnimatePresence>
-              {showSearchInput && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="sb-search-wrapper"
-                >
-                  <div className="sb-search-bar">
-                    <Icon name="search" size={15} className="sb-search-icon" />
-                    <SmoothInput
-                      autoFocus
-                      value={filter}
-                      onChange={(e) => setFilter(e.target.value)}
-                      placeholder="Search chats..."
-                      className="sb-search-input"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.stopPropagation()
-                          setFilter('')
-                          setShowSearchInput(false)
-                        }
-                      }}
-                    />
-                    {filter && (
-                      <button
-                        type="button"
-                        className="sb-clear-btn"
-                        onClick={() => setFilter('')}
-                        aria-label="Clear search"
-                      >
-                        <Icon name="x" size={12} />
-                      </button>
-                    )}
+          <AnimatePresence mode="wait" initial={false}>
+            {appMode === 'app' ? (
+              /* ===============================================================
+                 WORKSPACE APP SIDEBAR (Screenshot 1)
+                 =============================================================== */
+              <motion.div
+                key="sb-app-mode"
+                className="sb-mode-content-wrapper"
+                initial={{ opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 6 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <div className="sb-header">
+                  <div className="sb-header-top-row">
+                    <ModeSwitcher />
+                    <HouseButton
+                      type="button"
+                      className="sb-header-icon-btn"
+                      onClick={handleToggle}
+                      title={`Collapse sidebar — ${MOD_LABEL}+B`}
+                      aria-label="Collapse sidebar"
+                    >
+                      <Icon name="sidebar" size={17} />
+                    </HouseButton>
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+                </div>
 
-          {/* Prominent + New Chat Pill Button */}
-          <button
-            type="button"
-            className={`sb-new-chat-pill${view === 'chat' && !activeId ? ' is-active' : ''}`}
-            onClick={leave(() => {
-              setView('chat')
-              chat.startFresh?.()
-            })}
-            title={`New chat — ${MOD_LABEL}+Shift+O`}
-            aria-label="New chat"
-          >
-            <div className="sb-new-chat-left">
-              <Icon name="plus" size={16} weight="bold" />
-              <span>New Chat</span>
-            </div>
-            <span className="sb-new-chat-shortcut">
-              {MOD_LABEL}+Shift+O
-            </span>
-          </button>
+                {/* Action row: + New button and Search */}
+                <div className="sb-fennel-action-row">
+                  <motion.button
+                    type="button"
+                    className="sb-fennel-new-btn"
+                    onClick={() => setOverlay('palette')}
+                    whileHover={{ y: -1 }}
+                    whileTap={{ scale: 0.97 }}
+                    title="Create new task, note, or prompt"
+                  >
+                    <Icon name="plus" size={14} />
+                    <span>New</span>
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    className="sb-fennel-search-icon-btn"
+                    onClick={() => setOverlay('palette')}
+                    whileHover={{ y: -1 }}
+                    whileTap={{ scale: 0.95 }}
+                    title={`Search in project — ${MOD_LABEL}+K`}
+                    aria-label="Search"
+                  >
+                    <Icon name="search" size={14} />
+                  </motion.button>
+                </div>
 
-          {/* Primary Navigation Section: Real Amethyst Views */}
-          <div className="sb-nav-section" aria-label="Main Navigation">
-            {navPlaces.map((place) => {
-              const isActive = view === place.id
-              return (
-                <button
-                  key={place.id}
-                  type="button"
-                  className={`sb-nav-item${isActive ? ' is-active' : ''}`}
-                  onClick={leave(() => setView(place.id))}
-                  onPointerEnter={() => prefetchView(place.id)}
-                  title={`${place.label} — ${MOD_LABEL}+${place.digit || ''}`}
-                >
-                  <div className="sb-nav-item-left">
-                    <span className="sb-nav-item-icon">
-                      <Icon name={place.icon} size={18} />
-                    </span>
-                    <span className="sb-nav-item-label">{place.label}</span>
-                  </div>
-                  {place.digit && (
-                    <span className="sb-nav-item-shortcut">
-                      {MOD_LABEL}+{place.digit}
-                    </span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
+                {/* Scrollable Main Content */}
+                <div className="sb-fennel-scroll-content">
+                  {/* Main Nav Section */}
+                  <nav className="sb-fennel-nav wb-list" aria-label="App Navigation">
+                    <HouseButton
+                      type="button"
+                      className={`sb-fennel-nav-item${view === 'today' ? ' is-active' : ''}`}
+                      onClick={leave(() => setView('today'))}
+                    >
+                      <div className="sb-fennel-nav-item-left">
+                        <Icon name="home" size={16} />
+                        <span>Home</span>
+                      </div>
+                    </HouseButton>
 
-          {/* Scroll Area: Starred & Time-Grouped Recent Chats */}
-          <div className="sb-scroll-body wb-list">
-            {/* Starred Conversations */}
-            {starred.length > 0 && (
-              <div className="sb-starred-group">
-                <div className="sb-section-label">Starred</div>
-                {starred.map((c) => (
-                  renaming === c.id ? (
-                    <div key={c.id} className="sb-rename-wrap">
-                      <SmoothInput
-                        autoFocus
-                        defaultValue={c.title || ''}
-                        className="sb-rename-input"
-                        onBlur={(e) => renameConversation(c.id, e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            renameConversation(c.id, e.target.value)
-                          }
-                          if (e.key === 'Escape') {
-                            e.stopPropagation()
-                            setRenaming(null)
-                          }
-                        }}
-                      />
+                    <HouseButton
+                      type="button"
+                      className={`sb-fennel-nav-item${view === 'tasks' ? ' is-active' : ''}`}
+                      onClick={leave(() => setView('tasks'))}
+                    >
+                      <div className="sb-fennel-nav-item-left">
+                        <Icon name="check-square" size={16} />
+                        <span>Tasks</span>
+                      </div>
+                      {taskCount > 0 && <span className="sb-fennel-count-badge">{taskCount}</span>}
+                    </HouseButton>
+
+                    <HouseButton
+                      type="button"
+                      className={`sb-fennel-nav-item${view === 'library' ? ' is-active' : ''}`}
+                      onClick={leave(() => setView('library'))}
+                    >
+                      <div className="sb-fennel-nav-item-left">
+                        <Icon name="books" size={16} />
+                        <span>Library</span>
+                      </div>
+                    </HouseButton>
+
+                    <HouseButton
+                      type="button"
+                      className={`sb-fennel-nav-item${view === 'converter' ? ' is-active' : ''}`}
+                      onClick={leave(() => setView('converter'))}
+                    >
+                      <div className="sb-fennel-nav-item-left">
+                        <Icon name="convert" size={16} />
+                        <span>File Converter</span>
+                      </div>
+                    </HouseButton>
+
+                    <HouseButton
+                      type="button"
+                      className={`sb-fennel-nav-item${view === 'capabilities' ? ' is-active' : ''}`}
+                      onClick={leave(() => setView('capabilities'))}
+                    >
+                      <div className="sb-fennel-nav-item-left">
+                        <Icon name="connectors" size={16} />
+                        <span>Skills & connectors</span>
+                      </div>
+                    </HouseButton>
+                  </nav>
+
+                  {/* Real Recent Files section */}
+                  <div className="sb-fennel-section">
+                    <div className="sb-fennel-section-label">Recent</div>
+                    <div className="sb-fennel-recent-list">
+                      {recentFiles.length > 0 ? (
+                        recentFiles.map((file) => (
+                          <HouseButton
+                            key={file.id}
+                            type="button"
+                            className="sb-fennel-recent-item"
+                            onClick={leave(() => setView('library'))}
+                            title={file.title}
+                          >
+                            <Icon name="file" size={13} className="sb-fennel-recent-icon" />
+                            <span className="sb-fennel-recent-title">{file.title || 'Untitled'}</span>
+                          </HouseButton>
+                        ))
+                      ) : (
+                        <div className="sb-fennel-empty-hint">No recent documents</div>
+                      )}
                     </div>
-                  ) : (
-                    <ConvItem
-                      key={c.id}
-                      conv={c}
-                      active={c.id === activeId && view === 'chat'}
-                      onOpen={leave(() => {
-                        setView('chat')
-                        chat.selectConversation?.(c.id)
-                      })}
-                      onRename={() => setRenaming(c.id)}
-                      onDelete={() => deleteConversation(c.id)}
-                      onTogglePin={togglePin}
-                    />
-                  )
-                ))}
-              </div>
-            )}
+                  </div>
 
-            {/* Time-Grouped Recents (Today, Yesterday, Previous 7 Days, etc.) */}
-            {recentBuckets.length === 0 ? (
-              <div className="sb-empty-chats">
-                {filter ? 'No matching chats' : 'No chats yet'}
-              </div>
+                  {/* Common Connectors & Skills section */}
+                  {renderConnectorsAndSkills()}
+                </div>
+
+                {/* Footer with User Account */}
+                <div className="sb-fennel-footer">
+                  <span className="wb-foot-sub" style={{ position: 'absolute', opacity: 0, pointerEvents: 'none' }}>{status}</span>
+
+                  <UserMenu align="start" side="top" sideOffset={10}>
+                    <HouseButton
+                      type="button"
+                      className="sb-user-card-bottom"
+                      title={`Account settings for ${displayName}`}
+                    >
+                      <div className="sb-user-avatar-square">
+                        {userInitials}
+                      </div>
+                      <div className="sb-user-info-bottom">
+                        <span className="sb-user-name-bottom">{displayName}</span>
+                        <span className="sb-user-subtext-bottom">{workspaceName}</span>
+                      </div>
+                    </HouseButton>
+                  </UserMenu>
+                </div>
+              </motion.div>
             ) : (
-              recentBuckets.map((bucket) => (
-                <div key={bucket.label || 'all'} className="sb-bucket-group">
-                  {bucket.label && <div className="sb-section-label">{bucket.label}</div>}
-                  {bucket.items.map((c) => (
-                    renaming === c.id ? (
-                      <div key={c.id} className="sb-rename-wrap">
+            /* ===============================================================
+               AGENT MODE SIDEBAR (Screenshot 2)
+               =============================================================== */
+              <motion.div
+                key="sb-agent-mode"
+                className="sb-mode-content-wrapper"
+                initial={{ opacity: 0, x: 6 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -6 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              >
+              <div className="sb-header">
+                <div className="sb-header-top-row">
+                  <ModeSwitcher />
+
+                  <div className="sb-header-actions">
+                    <HouseButton
+                      type="button"
+                      className="sb-header-icon-btn"
+                      onClick={() => toast('No new notifications', 'info')}
+                      title="Notifications"
+                      aria-label="Notifications"
+                    >
+                      <Icon name="bell" size={16} />
+                    </HouseButton>
+
+                    <HouseButton
+                      type="button"
+                      className={`sb-header-icon-btn${showSearchInput ? ' is-active' : ''}`}
+                      onClick={() => setShowSearchInput((s) => !s)}
+                      title={`Search conversations — ${MOD_LABEL}+K`}
+                      aria-label="Search conversations"
+                    >
+                      <Icon name="search" size={16} />
+                    </HouseButton>
+
+                    <HouseButton
+                      type="button"
+                      className="sb-header-icon-btn"
+                      onClick={handleToggle}
+                      title={`Collapse sidebar — ${MOD_LABEL}+B`}
+                      aria-label="Collapse sidebar"
+                    >
+                      <Icon name="sidebar" size={16} />
+                    </HouseButton>
+                  </div>
+                </div>
+
+                {/* Inline Conversation Filter */}
+                <AnimatePresence>
+                  {showSearchInput && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                      className="sb-search-wrapper"
+                    >
+                      <div className="sb-search-bar">
+                        <Icon name="search" size={15} className="sb-search-icon" />
                         <SmoothInput
                           autoFocus
-                          defaultValue={c.title || ''}
-                          className="sb-rename-input"
-                          onBlur={(e) => renameConversation(c.id, e.target.value)}
+                          value={filter}
+                          onChange={(e) => setFilter(e.target.value)}
+                          placeholder="Search chats…"
+                          className="sb-search-input"
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              renameConversation(c.id, e.target.value)
-                            }
                             if (e.key === 'Escape') {
                               e.stopPropagation()
-                              setRenaming(null)
+                              setFilter('')
+                              setShowSearchInput(false)
                             }
                           }}
                         />
+                        {filter && (
+                          <HouseButton
+                            type="button"
+                            className="sb-clear-btn"
+                            onClick={() => setFilter('')}
+                            aria-label="Clear search"
+                          >
+                            <Icon name="x" size={12} />
+                          </HouseButton>
+                        )}
                       </div>
-                    ) : (
-                      <ConvItem
-                        key={c.id}
-                        conv={c}
-                        active={c.id === activeId && view === 'chat'}
-                        onOpen={leave(() => {
-                          setView('chat')
-                          chat.selectConversation?.(c.id)
-                        })}
-                        onRename={() => setRenaming(c.id)}
-                        onDelete={() => deleteConversation(c.id)}
-                        onTogglePin={togglePin}
-                      />
-                    )
-                  ))}
-                </div>
-              ))
-            )}
-          </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
 
-          {/* Bottom Actions: Functional User & Workspace Card */}
-          <div className="sb-bottom-container">
-            <span className="wb-foot-sub" style={{ position: 'absolute', opacity: 0, pointerEvents: 'none' }}>{status}</span>
-
-            <UserMenu align="start" side="top" sideOffset={10}>
-              <button
+              {/* Prominent + New Chat Pill Button */}
+              <HouseButton
                 type="button"
-                className="sb-user-card-bottom"
-                title={`Account settings for ${displayName}`}
+                className={`sb-new-chat-pill${view === 'chat' && !activeId ? ' is-active' : ''}`}
+                onClick={leave(() => {
+                  setView('chat')
+                  chat.startFresh?.()
+                })}
+                title={`New chat — ${MOD_LABEL}+Shift+O`}
+                aria-label="New chat"
               >
-                <div className="sb-user-avatar-square">
-                  {userInitials}
+                <div className="sb-new-chat-left">
+                  <Icon name="plus" size={16} weight="bold" />
+                  <span>New Chat</span>
                 </div>
-                <div className="sb-user-info-bottom">
-                  <span className="sb-user-name-bottom">{displayName}</span>
-                  <span className="sb-user-subtext-bottom">{workspaceName}</span>
-                </div>
-              </button>
-            </UserMenu>
-          </div>
-        </div>
+                <span className="sb-new-chat-shortcut">
+                  {MOD_LABEL}+Shift+O
+                </span>
+              </HouseButton>
+
+              {/* Scroll Area: Starred & Time-Grouped Recent Chats */}
+              <div className="sb-scroll-body wb-list">
+                {starred.length > 0 && (
+                  <div className="sb-starred-group">
+                    <div className="sb-section-label">Starred</div>
+                    {starred.map((c) => (
+                      renaming === c.id ? (
+                        <div key={c.id} className="sb-rename-wrap">
+                          <SmoothInput
+                            autoFocus
+                            defaultValue={c.title || ''}
+                            className="sb-rename-input"
+                            onBlur={(e) => renameConversation(c.id, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                renameConversation(c.id, e.target.value)
+                              }
+                              if (e.key === 'Escape') {
+                                e.stopPropagation()
+                                setRenaming(null)
+                              }
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <ConvItem
+                          key={c.id}
+                          conv={c}
+                          active={c.id === activeId && view === 'chat'}
+                          onOpen={leave(() => {
+                            setView('chat')
+                            chat.selectConversation?.(c.id)
+                          })}
+                          onRename={() => setRenaming(c.id)}
+                          onDelete={() => deleteConversation(c.id)}
+                          onTogglePin={togglePin}
+                        />
+                      )
+                    ))}
+                  </div>
+                )}
+
+                {recentBuckets.length === 0 ? (
+                  <div className="sb-empty-chats">
+                    {filter ? 'No matching chats' : 'No chats yet'}
+                  </div>
+                ) : (
+                  recentBuckets.map((bucket) => (
+                    <div key={bucket.label || 'all'} className="sb-bucket-group">
+                      {bucket.label && <div className="sb-section-label">{bucket.label}</div>}
+                      {bucket.items.map((c) => (
+                        renaming === c.id ? (
+                          <div key={c.id} className="sb-rename-wrap">
+                            <SmoothInput
+                              autoFocus
+                              defaultValue={c.title || ''}
+                              className="sb-rename-input"
+                              onBlur={(e) => renameConversation(c.id, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  renameConversation(c.id, e.target.value)
+                                }
+                                if (e.key === 'Escape') {
+                                  e.stopPropagation()
+                                  setRenaming(null)
+                                }
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <ConvItem
+                            key={c.id}
+                            conv={c}
+                            active={c.id === activeId && view === 'chat'}
+                            onOpen={leave(() => {
+                              setView('chat')
+                              chat.selectConversation?.(c.id)
+                            })}
+                            onRename={() => setRenaming(c.id)}
+                            onDelete={() => deleteConversation(c.id)}
+                            onTogglePin={togglePin}
+                          />
+                        )
+                      ))}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Common Connectors & Skills Section */}
+              <div className="sb-agent-connectors-wrapper">
+                {renderConnectorsAndSkills()}
+              </div>
+
+              {/* Bottom Actions: Functional User & Workspace Card */}
+              <div className="sb-bottom-container">
+                <span className="wb-foot-sub" style={{ position: 'absolute', opacity: 0, pointerEvents: 'none' }}>{status}</span>
+
+                <UserMenu align="start" side="top" sideOffset={10}>
+                  <HouseButton
+                    type="button"
+                    className="sb-user-card-bottom"
+                    title={`Account settings for ${displayName}`}
+                  >
+                    <div className="sb-user-avatar-square">
+                      {userInitials}
+                    </div>
+                    <div className="sb-user-info-bottom">
+                      <span className="sb-user-name-bottom">{displayName}</span>
+                      <span className="sb-user-subtext-bottom">{workspaceName}</span>
+                    </div>
+                  </HouseButton>
+                </UserMenu>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
       )}
     </aside>
   )

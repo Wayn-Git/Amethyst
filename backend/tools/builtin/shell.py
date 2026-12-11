@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import signal
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,23 @@ def _clip(text: str) -> str:
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
     return text[:MAX_OUTPUT_CHARS] + f"\n[... {len(text) - MAX_OUTPUT_CHARS} more characters ...]"
+
+
+def _kill_tree(proc: asyncio.subprocess.Process) -> None:
+    """Kill the command and everything it spawned, not just its leader.
+
+    `proc.kill()` signals one pid. A command that started a daemon of its own
+    survives it and keeps working after the tool has reported a timeout -- and
+    after the turn that asked for it is over. The process group is private
+    (`start_new_session=True`), so signalling it can only ever reach this
+    command's tree.
+    """
+    if proc.returncode is not None:
+        return
+    with contextlib.suppress(OSError, ProcessLookupError, PermissionError):
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    with contextlib.suppress(Exception):
+        proc.kill()
 
 
 async def run_shell_command(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -62,6 +80,13 @@ async def run_shell_command(args: dict[str, Any], ctx: ToolContext) -> ToolResul
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            # Own session, own process group. Without it the command runs in
+            # the server's group, and anything in it that signals its group --
+            # `pkill`, a build script cleaning up after itself, a Ctrl+C it
+            # synthesises -- takes the API down with it. `killpg` is also how
+            # the timeout below kills the tree, and a group it shares with the
+            # server is one that must never be used for that.
+            start_new_session=True,
         )
     except (OSError, FileNotFoundError) as exc:
         return ToolResult.error(f"failed to start command: {exc}")
@@ -69,14 +94,14 @@ async def run_shell_command(args: dict[str, Any], ctx: ToolContext) -> ToolResul
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
-        proc.kill()
+        _kill_tree(proc)
         await proc.wait()
         return ToolResult.error(f"command timed out after {timeout}s and was killed:\n{command}")
     except asyncio.CancelledError:
         # The user pressed Stop. Without this the process kept running with its
         # pipes unread -- orphaned, invisible, and still doing whatever the
         # model asked for after the turn that asked was over.
-        proc.kill()
+        _kill_tree(proc)
         with contextlib.suppress(Exception):
             await proc.wait()
         raise
@@ -130,22 +155,13 @@ def _looks_like_sandbox_denial(stderr: str) -> bool:
 def tools() -> list[Tool]:
     sandbox_note = unavailable_reason()
     description = (
-        "Run a shell command.\n"
-        "WHEN TO USE: to verify your own work -- run the tests, the linter, the"
-        " type checker, `git status`, `git diff` -- after changing code, and to"
-        " do anything the filesystem tools cannot.\n"
-        "OUTPUT: stdout and stderr, with the exit code. A non-zero exit is"
-        " information to act on, not a dead end: read the error and adapt.\n"
-        "TIPS: set execution_mode='sandbox' (the default, OS-contained) unless"
-        " the command genuinely needs unrestricted access, in which case use"
-        " 'direct', which always asks the user. Set operation_type honestly --"
-        " it can only raise the confirmation requirement, never lower it. Use"
-        " cwd rather than prefixing `cd`.\n"
-        "LIMITS: never commit or push unless the user explicitly asked. Do not"
-        " use this to talk to the user -- text outside tool calls does that."
+        "WHAT IT DOES: Executes a command in a bash subshell and returns stdout, stderr, and the return exit code.\n"
+        "WHEN TO USE: Running tests (pytest), linting, build tools, package managers (pip, uv, npm), git status/diff, or system operations after changing code.\n"
+        "WHEN NOT TO USE: Do not use for file reading or editing (use view_file, grep_files, edit_file). Do not use for interactive commands that require terminal input. Never commit or push without explicit user consent. Never inspect sqlite database files directly through shell — to query conversations use list_conversations or search_conversations instead of opening amethyst.db with sqlite3.\n"
+        'EXAMPLE: {"command": "./.venv/bin/pytest tests/test_agent.py -v", "execution_mode": "sandbox"}'
     )
     if sandbox_note:
-        description += f" Note: {sandbox_note}."
+        description += f"\nNote: {sandbox_note}."
 
     return [
         Tool(

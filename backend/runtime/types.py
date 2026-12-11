@@ -21,6 +21,13 @@ class ModelResponse:
     stop_reason: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    #: Prompt tokens the provider served from its own prefix cache, and tokens
+    #: it wrote into that cache for a later call. Both are reported by Anthropic
+    #: (`cache_read_input_tokens`, `cache_creation_input_tokens`) and by most
+    #: OpenAI-compatible endpoints (`prompt_tokens_details.cached_tokens`).
+    #: `None` means the provider did not say, which is different from zero.
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
     raw: Any = None
 
 
@@ -53,6 +60,8 @@ class Capabilities:
     #: a single word of the conversation) already exceeds by 3-4x. `None` means
     #: no such ceiling is known, not that none exists.
     tokens_per_minute: int | None = None
+    #: Explicit setting for parallel tool calling on this model/provider.
+    parallel_tool_calls: bool | None = None
 
 
 @dataclass
@@ -74,6 +83,7 @@ class ModelParameters:
     thinking_budget: int | None = None
     stop: list[str] | None = None
     seed: int | None = None
+    tool_choice: str | None = None
 
 
 @dataclass

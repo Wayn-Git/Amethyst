@@ -1,3 +1,4 @@
+import { Button as HouseButton } from './components/ui/bento/index.jsx'
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, Routes, Route } from 'react-router-dom'
 import Icon from './components/Icon.jsx'
@@ -7,8 +8,10 @@ import CommandPalette from './components/CommandPalette.jsx'
 import Shortcuts from './components/Shortcuts.jsx'
 import SplashScreenWizard from './components/SplashScreenWizard.jsx'
 import Sidebar from './components/Sidebar.jsx'
+import AppTitleBar from './components/AppTitleBar.jsx'
 import PanelResizer from './components/PanelResizer.jsx'
 import UserMenu from './components/UserMenu.jsx'
+import { AppleErrorBanner } from './components/ui/apple/AppleErrorBanner.jsx'
 import ConfirmDialogHost from './components/ui/ConfirmDialog.jsx'
 import PairingApprovalModal from './components/PairingApprovalModal.jsx'
 import { BootScreen, SkeletonView } from './components/Skeleton.jsx'
@@ -19,11 +22,24 @@ import { byDigit, byId, forRoutes } from './nav.js'
 import { COMPONENTS } from './views/registry.js'
 import Pair from './views/Pair.jsx'
 import RemoteOnly from './views/RemoteOnly.jsx'
+import MobilePaired from './mobile/views/MobilePaired.jsx'
+import Companion from './mobile/Companion.jsx'
+import { getBundle, clearBundle } from './mobile/bundle.js'
+import { initShareTarget } from './mobile/shareTarget.js'
+import { initShareQueue, subscribeShareQueue } from './mobile/shareQueue.js'
 import { paired as isPaired } from './lib/sync/client.js'
 import { usePhone } from './hooks/useMediaQuery.js'
 import { safeStorage } from './lib/storage.js'
 import Chat from './views/Chat.jsx'
 import MobileNav from './components/MobileNav.jsx'
+import { isNativeMobile, storedIdentity, saveIdentity, removeIdentity } from './lib/credentials.js'
+import { ToastStack } from './components/arc/toast-stack/toast-stack'
+import { useLiquidGlassManager } from './lib/liquid-glass/index.jsx'
+import MobileSplash from './mobile/views/MobileSplash.jsx'
+import MobileOnboarding from './mobile/views/MobileOnboarding.jsx'
+import MobileEnterCode from './mobile/views/MobileEnterCode.jsx'
+import MobileSkipConfirm from './mobile/views/MobileSkipConfirm.jsx'
+import { AnimatePresence, motion } from 'framer-motion'
 
 /* The workbench.
 
@@ -53,57 +69,86 @@ import MobileNav from './components/MobileNav.jsx'
    EventSource reconnects on its own, which is the whole of "reconnect cleanly"
    here: the daemon restarting, or this page outliving it, needs no code. */
 function useDaemonSummon(onPairingRequest) {
-  const { setOverlay } = useApp()
+  const { setOverlay, openChatWithPrompt } = useApp()
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
+    let stripped = false
     if (params.get('cmd') === 'palette') {
       setOverlay('palette')
       // Strip it: a reload is not a second summons, and the address belongs to
       // the view rather than to how it was opened.
       params.delete('cmd')
+      stripped = true
+    }
+    const promptText = params.get('prompt')
+    if (params.has('prompt')) {
+      params.delete('prompt')
+      stripped = true
+    }
+    if (stripped) {
       const query = params.toString()
       window.history.replaceState(
         {}, '',
         window.location.pathname + (query ? `?${query}` : '') + window.location.hash,
       )
     }
+    if (promptText && promptText.trim()) {
+      openChatWithPrompt(promptText)
+    }
 
     const origin = getApiOrigin() || API_ORIGIN
     const streamUrl = origin ? `${origin}/api/control/stream` : '/api/control/stream'
     let stream = null
     let active = true
+    let timer = null
 
-    try {
-      stream = new EventSource(streamUrl)
-      stream.onmessage = (e) => {
-        if (!active) return
-        try {
-          const data = JSON.parse(e.data)
-          if (data.type === 'palette') {
-            // When native desktop is running with pywebview, the native spotlight window is raised.
-            // The main workbench window should not open an overlapping duplicate palette!
-            if (document.documentElement.dataset.native === '1') {
-              return
+    const connect = () => {
+      if (!active) return
+      try {
+        stream = new EventSource(streamUrl)
+        stream.onmessage = (e) => {
+          if (!active) return
+          try {
+            const data = JSON.parse(e.data)
+            if (data.type === 'palette') {
+              if (document.documentElement.dataset.native === '1') {
+                return
+              }
+              setOverlay((prev) => (prev === 'palette' ? null : 'palette'))
+              window.focus?.()
+            } else if (data.type === 'pairing_request') {
+              onPairingRequest?.(data)
+              window.focus?.()
             }
-            setOverlay((prev) => (prev === 'palette' ? null : 'palette'))
-            window.focus?.()
-          } else if (data.type === 'pairing_request') {
-            onPairingRequest?.(data)
-            window.focus?.()
-          }
-        } catch { /* a frame this build does not know about is not an error */ }
-      }
-      stream.onerror = () => {
-        // EventSource will automatically retry connecting
-      }
-    } catch { /* EventSource constructor failure fallback */ }
+          } catch { /* a frame this build does not know about is not an error */ }
+        }
+        stream.onerror = () => {
+          // EventSource will automatically retry connecting
+        }
+      } catch { /* EventSource constructor failure fallback */ }
+    }
+
+    const unsubElectron = window.amethystDesktop?.onPaletteToggle?.((forceOpen) => {
+      setOverlay((prev) => (forceOpen ? 'palette' : (prev === 'palette' ? null : 'palette')))
+      window.focus?.()
+    })
+
+    if (typeof document !== 'undefined' && document.readyState === 'loading') {
+      window.addEventListener('DOMContentLoaded', connect, { once: true })
+    } else {
+      timer = setTimeout(connect, 100)
+    }
 
     return () => {
       active = false
+      if (timer) clearTimeout(timer)
+      unsubElectron?.()
+      window.removeEventListener('DOMContentLoaded', connect)
       if (stream) stream.close()
     }
-  }, [setOverlay, onPairingRequest])
+  }, [setOverlay, openChatWithPrompt, onPairingRequest])
+
 }
 
 /* Every binding in one listener.
@@ -144,10 +189,18 @@ function useGlobalKeys() {
         return
       }
 
-      if (combo === 'mod+k') {
-        e.preventDefault()
-        setOverlay((curr) => (curr === 'palette' ? null : 'palette'))
-        return
+      if (combo === 'mod+k' || combo === 'mod+space' || combo === 'alt+space') {
+        if (overlay !== 'palette') {
+          e.preventDefault()
+          e.stopPropagation()
+          setOverlay('palette')
+          return
+        } else {
+          e.preventDefault()
+          e.stopPropagation()
+          setOverlay(null)
+          return
+        }
       }
       if (combo === 'mod+shift+o') { e.preventDefault(); setView('chat'); chat.startFresh?.(); return }
       if (combo === 'mod+l') { e.preventDefault(); setView('chat'); chat.focusComposer?.(); return }
@@ -183,8 +236,8 @@ function useGlobalKeys() {
       }
     }
 
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [
     view, setView, overlay, setOverlay, chat, cycleConversation, activeId,
     toggleRail, closeRail, compact, railOpen, betaPages, toggleTerminal,
@@ -210,8 +263,12 @@ function useUnhandledRejections() {
 function WorkbenchBar() {
   const {
     setOverlay, view, setView, compact, railOpen, toggleRail,
-    panel, togglePanel, userProfile, autoHideTopBar,
+    panel, togglePanel, userProfile, autoHideTopBar, workspace,
   } = useApp()
+
+  if (view === 'today') return null
+
+  const isCode = view === 'code'
 
   return (
     <>
@@ -220,7 +277,7 @@ function WorkbenchBar() {
         <div className="wb-bar-left">
           {compact && !railOpen && (
             <div className="wb-bar-toggle-group">
-              <button
+              <HouseButton
                 type="button"
                 className="wb-icon-btn wb-sidebar-trigger"
                 onClick={toggleRail}
@@ -228,14 +285,26 @@ function WorkbenchBar() {
                 aria-label="Open navigation"
               >
                 <Icon name="sidebar" size={17} />
-              </button>
+              </HouseButton>
+            </div>
+          )}
+
+          {/* Coding Agents Breadcrumb (only when in Code view) */}
+          {isCode && (
+            <div className="wb-code-breadcrumb">
+              <span className="wb-code-brand">
+                <Icon name="code" size={14} />
+                <span>Coding Agents</span>
+              </span>
+              <span className="wb-breadcrumb-sep">/</span>
+              <span className="wb-code-badge">In Development</span>
             </div>
           )}
         </div>
 
         {/* Center: Apple-style Refined Search Bar */}
         <div className="wb-bar-center">
-          <button
+          <HouseButton
             type="button"
             className="wb-search-bar"
             onClick={() => setOverlay((curr) => (curr === 'palette' ? null : 'palette'))}
@@ -245,12 +314,12 @@ function WorkbenchBar() {
             <Icon name="search" size={13} className="wb-search-icon" />
             <span className="wb-search-placeholder">Search or jump to...</span>
             <kbd className="wb-search-kbd">{MOD_LABEL}+K</kbd>
-          </button>
+          </HouseButton>
         </div>
 
         {/* Right Icon Actions: Artifact Panel + Settings */}
         <div className="wb-bar-actions">
-          <button
+          <HouseButton
             type="button"
             className={`wb-icon-btn${panel ? ' is-active' : ''}`}
             onClick={togglePanel}
@@ -259,9 +328,9 @@ function WorkbenchBar() {
             aria-pressed={panel}
           >
             <Icon name="layout" size={15} />
-          </button>
+          </HouseButton>
 
-          <button
+          <HouseButton
             type="button"
             className={`wb-icon-btn${view === 'settings' ? ' is-active' : ''}`}
             onClick={() => setView('settings')}
@@ -269,7 +338,7 @@ function WorkbenchBar() {
             aria-label="Settings"
           >
             <Icon name="sliders" size={15} />
-          </button>
+          </HouseButton>
         </div>
       </header>
     </>
@@ -283,7 +352,7 @@ function WorkbenchBar() {
  * pointer can reach is exactly the thing this pass exists to remove. */
 function RailScrim({ onClose }) {
   return (
-    <button
+    <HouseButton
       type="button"
       className="rail-scrim"
       aria-label="Close navigation"
@@ -292,22 +361,6 @@ function RailScrim({ onClose }) {
   )
 }
 
-function Toasts() {
-  const { toasts } = useApp()
-  /* `aria-live` is the whole point of a toast for anyone not looking at the
-     corner of the screen: "connector ready, 16 tools" was visible feedback and
-     silent feedback at the same time. Polite, because none of these interrupt
-     anything. */
-  return (
-    <div className="toast-wrap" role="status" aria-live="polite">
-      {toasts.map((t) => (
-        <div key={t.id} className={`toast toast--${t.tone}`}>
-          <span>{t.message}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
 
 /* The escape hatch, and why it is sticky.
 
@@ -334,15 +387,244 @@ function wantsDesktop() {
    opens by fetching from a backend the phone may not be able to reach, and the
    ones it can reach are laid out for a screen it does not have. */
 function PhoneApp({ paired, onPaired, onDesktop }) {
-  if (!paired) return <Pair onPaired={onPaired} onDesktop={onDesktop} />
-  return <RemoteOnly onDesktop={onDesktop} />
+  const [bundle, setBundle] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [flow, setFlow] = useState(() => {
+    if (paired) return 'companion'
+    if (safeStorage.getItem('amethyst.onboarding_seen')) return 'companion'
+    return 'splash'
+  })
+  const [direction, setDirection] = useState(1)
+
+  const checkBundle = useCallback(async () => {
+    try {
+      const b = await getBundle()
+      setBundle(b)
+      if (b?.device_id) {
+        const id = storedIdentity()
+        const matchedHost = b.hosts?.[0] || safeStorage.getItem('amethyst.pc_host') || ''
+        const apiPort = b.api_port || 8000
+        const computedHost = matchedHost ? (matchedHost.startsWith('http') ? matchedHost : `http://${matchedHost}:${apiPort}`) : ''
+        if (!id?.deviceId || !id?.hostUrl || id.hostUrl.includes('localhost')) {
+          try {
+            await saveIdentity({
+              deviceId: b.device_id,
+              token: b.token || id?.token || 'tok_' + b.device_id,
+              hostUrl: computedHost || (id?.hostUrl && !id.hostUrl.includes('localhost') ? id.hostUrl : ''),
+              name: 'Paired Phone',
+              permissions: { library: true, agent: true, terminal: true, pc: true },
+            })
+          } catch {}
+        }
+      }
+      return b
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+
+    if (paired) {
+      setFlow('companion')
+      checkBundle()
+      return () => { active = false }
+    }
+
+    if (safeStorage.getItem('amethyst.onboarding_seen')) {
+      setFlow('companion')
+      checkBundle()
+      return () => { active = false }
+    }
+
+    checkBundle().then((b) => {
+      if (!active) return
+      if (b) {
+        setFlow('companion')
+      } else {
+        setFlow('onboarding')
+      }
+    })
+
+    return () => { active = false }
+  }, [checkBundle, paired])
+
+  useEffect(() => {
+    initShareTarget()
+    const stopQueue = initShareQueue()
+    return () => {
+      stopQueue?.()
+    }
+  }, [])
+
+  const handlePaired = async () => {
+    await checkBundle()
+    safeStorage.setItem('amethyst.onboarding_seen', '1')
+    try {
+      const id = storedIdentity()
+      const { groupKey } = await import('./lib/sync/keystore.js')
+      const key = await groupKey()
+      if (id?.deviceId && key) {
+        const { migrateLocalRecordsToPaired } = await import('./mobile/storage.js')
+        await migrateLocalRecordsToPaired(id.deviceId, key)
+      }
+    } catch (err) {
+      console.warn('[PhoneApp] Migration failed:', err)
+    }
+    onPaired?.(true)
+    setDirection(1)
+    setFlow('companion')
+  }
+
+  return (
+    <>
+      <AnimatePresence mode="wait" custom={direction}>
+        {flow === 'splash' && (
+          <MobileSplash key="splash" />
+        )}
+
+        {flow === 'onboarding' && (
+          <MobileOnboarding
+            key="onboarding"
+            direction={direction}
+            onGetStarted={() => {
+              setDirection(1)
+              setFlow('pair')
+            }}
+            onHaveCode={() => {
+              setDirection(1)
+              setFlow('code')
+            }}
+          />
+        )}
+
+        {flow === 'pair' && (
+          <Pair
+            key="pair"
+            direction={direction}
+            onPaired={handlePaired}
+            onBack={() => {
+              setDirection(-1)
+              setFlow('onboarding')
+            }}
+            onSkip={() => {
+              safeStorage.setItem('amethyst.onboarding_seen', '1')
+              setDirection(1)
+              setFlow('sure')
+            }}
+            onEnterCode={() => {
+              setDirection(1)
+              setFlow('code')
+            }}
+          />
+        )}
+
+        {flow === 'code' && (
+          <MobileEnterCode
+            key="code"
+            direction={direction}
+            onPaired={handlePaired}
+            onBack={() => {
+              setDirection(-1)
+              setFlow('pair')
+            }}
+            onSkip={() => {
+              safeStorage.setItem('amethyst.onboarding_seen', '1')
+              setDirection(1)
+              setFlow('sure')
+            }}
+            onScanCode={() => {
+              setDirection(-1)
+              setFlow('pair')
+            }}
+          />
+        )}
+
+        {flow === 'sure' && (
+          <MobileSkipConfirm
+            key="sure"
+            direction={direction}
+            onConnect={() => {
+              setDirection(-1)
+              setFlow('pair')
+            }}
+            onSkip={() => {
+              safeStorage.setItem('amethyst.onboarding_seen', '1')
+              setDirection(1)
+              setFlow('companion')
+            }}
+          />
+        )}
+
+        {flow === 'companion' && (
+          <motion.div
+            key="companion"
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+            style={{ width: '100%', height: '100%' }}
+          >
+            <ErrorBoundary>
+              <Companion
+                onUnpair={async () => {
+                  await clearBundle()
+                  await removeIdentity()
+                  setBundle(null)
+                  onPaired?.(false)
+                  setDirection(-1)
+                  setFlow('onboarding')
+                }}
+              />
+            </ErrorBoundary>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  )
 }
 
 export default function App() {
   const {
     view, setView, server, retryServer, compact, railOpen, closeRail, panel, panelWidth, panelExpanded,
-    betaPages, openChatWithPrompt,
+    betaPages, openChatWithPrompt, sidebar, setSidebar, glassMaterial,
   } = useApp()
+
+  useLiquidGlassManager(glassMaterial)
+
+  const [authError, setAuthError] = useState(null)
+
+  useEffect(() => {
+    const handleAuthExpired = (e) => {
+      setAuthError(e.detail || { service: 'google_drive' })
+    }
+    window.addEventListener('amethyst:auth-expired', handleAuthExpired)
+    return () => window.removeEventListener('amethyst:auth-expired', handleAuthExpired)
+  }, [])
+
+  const prevViewRef = useRef(view)
+  const prevSidebarExpandedRef = useRef(null)
+
+  useEffect(() => {
+    const isIsolatedView = view === 'settings' || view === 'library'
+    const wasIsolatedView = prevViewRef.current === 'settings' || prevViewRef.current === 'library'
+
+    if (isIsolatedView) {
+      if (!wasIsolatedView) {
+        prevSidebarExpandedRef.current = sidebar
+        if (sidebar) {
+          setSidebar(false)
+        }
+      }
+    } else if (wasIsolatedView) {
+      if (prevSidebarExpandedRef.current) {
+        setSidebar(true)
+      }
+      prevSidebarExpandedRef.current = null
+    }
+    prevViewRef.current = view
+  }, [view, sidebar, setSidebar])
 
   // Whether this browser belongs to a machine, and whether somebody has said
   // they want to set that up. Held here rather than read on every render
@@ -354,7 +636,8 @@ export default function App() {
   // Whether this is a handheld, and whether somebody on one has asked for the
   // workbench anyway. See `usePhone` for why this is a media query rather than
   // a user-agent test, and `DESKTOP_KEY` for why the override is sticky.
-  const phone = usePhone()
+  const phoneViewport = usePhone()
+  const phone = isNativeMobile() || phoneViewport
   const [forceDesktop, setForceDesktop] = useState(wantsDesktop)
 
   useEffect(() => {
@@ -370,8 +653,19 @@ export default function App() {
       }
       setView(id || 'chat')
     }
+
+    const unsubElectron = window.amethystDesktop?.onNavigate?.(({ viewId, prompt }) => {
+      const id = (viewId || '').replace(/^\//, '')
+      if (prompt) {
+        openChatWithPrompt(prompt)
+      } else {
+        setView(id || 'chat')
+      }
+    })
+
     return () => {
       delete window.__amethyst_navigate
+      unsubElectron?.()
     }
   }, [setView, openChatWithPrompt])
 
@@ -547,7 +841,7 @@ export default function App() {
   // Form factor is the honest question, because it is the one whose answer
   // decides which interface is wanted. Reachability decides something else --
   // whether the pairing screen can offer a shortcut -- and is still read below.
-  if (phone && !forceDesktop) {
+  if (isNativeMobile() || (phone && !forceDesktop)) {
     return (
       <>
         <PhoneApp
@@ -563,7 +857,7 @@ export default function App() {
     )
   }
 
-  if (server.phase !== 'ready' || !server.verified) {
+  if (server.phase !== 'ready') {
     if (paired) return <><RemoteOnly />{approvalModal}</>
     // Offered immediately rather than after the wake gives up: a paired phone
     // knows what it is, and an unpaired one asking to be paired is not a
@@ -587,84 +881,99 @@ export default function App() {
   const drawerOpen = compact && railOpen
 
   return (
-    <div
-      className={
-        `wb app${compact ? ' app--compact wb--compact' : ''}`
-        + `${drawerOpen ? ' app--drawer wb--drawer' : ''}`
-        + `${railOpen ? '' : ' wb--rail-hidden'}`
-        + `${panel ? '' : ' wb--panel-hidden'}`
-        + `${panel && panelExpanded ? ' wb--panel-full' : ''}`
-      }
-    >
-      <Sidebar />
-      {drawerOpen && <RailScrim onClose={closeRail} />}
-      {/* `inert` is what keeps a screen reader and the Tab key out of the page
-          the drawer is covering. Without it the drawer looks modal and behaves
-          like a decoration. */}
-      {/* A real boolean: React 19 reflects `inert` from one, and an empty
-          string is treated as false, which quietly left the page behind the
-          drawer fully tabbable. */}
-      <div className="wb-main stage" ref={stageRef} inert={drawerOpen}>
-        {view !== 'settings' && <WorkbenchBar />}
-        {/* Chat stays mounted, outside <Routes>: unmounting it mid-turn
-            would drop the stream. */}
-        <main className={`main${isChat ? '' : ' main--hidden'}`}>
-          <ErrorBoundary><Chat /></ErrorBoundary>
-        </main>
-        {!isChat && (
-          <main className="main view-swap" key={view}>
-            <ErrorBoundary>
-              {/* The skeleton stands in for the chunk arriving, which on a
-                  local server is one frame and on a slow connection is the
-                  difference between a blank stage and a page loading. */}
-              <Suspense fallback={<SkeletonView rows={5} aside={view === 'tasks' || view === 'mail'} />}>
-                <Routes>
-                  {routed.map((v) => {
-                    const Comp = COMPONENTS[v.id]
-                    return <Route key={v.id} path={v.path} element={<Comp />} />
-                  })}
-                  <Route path="*" element={<Navigate to="/chat" replace />} />
-                </Routes>
-              </Suspense>
-            </ErrorBoundary>
-          </main>
-        )}
-        <MobileNav />
-      </div>
-      {/* The panel is a slot rather than a component: whichever view is open
-          fills it through a portal, and it collapses on its own when nothing
-          has anything to put there. */}
-      {view !== 'settings' && (
-      <aside
-        className={`wb-panel${compact && panel ? ' wb-panel--mobile-sheet' : ''}`}
-        id="wb-panel"
-        aria-label="Run detail"
-        inert={drawerOpen}
-        style={{ '--panel-w': compact ? '100%' : `${panelWidth}px` }}
+    <div className="app-window-root">
+      <AppTitleBar />
+      <AppleErrorBanner
+        visible={Boolean(authError)}
+        service={authError?.service || 'google_drive'}
+        email={authError?.email || ''}
+        onReauth={async () => {
+          if (authError?.service === 'google_drive') {
+            await api.connectorsAuthorize?.('googledrive')
+          }
+          setAuthError(null)
+        }}
+        onDismiss={() => setAuthError(null)}
+      />
+      <div
+        className={
+          `wb app${compact ? ' app--compact wb--compact' : ''}`
+          + `${drawerOpen ? ' app--drawer wb--drawer' : ''}`
+          + `${railOpen ? '' : ' wb--rail-hidden'}`
+          + `${panel ? '' : ' wb--panel-hidden'}`
+          + `${panel && panelExpanded ? ' wb--panel-full' : ''}`
+        }
       >
-        {compact && panel && (
-          <div className="wb-panel-mobile-header">
-            <span className="wb-panel-mobile-title">Details & Context</span>
-            <button
-              type="button"
-              className="wb-panel-mobile-close"
-              onClick={togglePanel}
-              aria-label="Close details panel"
-            >
-              <Icon name="x" size={16} />
-            </button>
-          </div>
+        <Sidebar />
+        {drawerOpen && <RailScrim onClose={closeRail} />}
+        {/* `inert` is what keeps a screen reader and the Tab key out of the page
+            the drawer is covering. Without it the drawer looks modal and behaves
+            like a decoration. */}
+        {/* A real boolean: React 19 reflects `inert` from one, and an empty
+            string is treated as false, which quietly left the page behind the
+            drawer fully tabbable. */}
+        <div className="wb-main stage" ref={stageRef} inert={drawerOpen}>
+          {view !== 'settings' && <WorkbenchBar />}
+          {/* Chat stays mounted, outside <Routes>: unmounting it mid-turn
+              would drop the stream. */}
+          <main className={`main${isChat ? '' : ' main--hidden'}`}>
+            <ErrorBoundary><Chat /></ErrorBoundary>
+          </main>
+          {!isChat && (
+            <main className="main view-swap" key={view}>
+              <ErrorBoundary>
+                {/* The skeleton stands in for the chunk arriving, which on a
+                    local server is one frame and on a slow connection is the
+                    difference between a blank stage and a page loading. */}
+                <Suspense fallback={<SkeletonView rows={5} aside={view === 'tasks' || view === 'mail'} />}>
+                  <Routes>
+                    {routed.map((v) => {
+                      const Comp = COMPONENTS[v.id]
+                      return <Route key={v.id} path={v.path} element={<Comp />} />
+                    })}
+                    <Route path="*" element={<Navigate to="/today" replace />} />
+                  </Routes>
+                </Suspense>
+              </ErrorBoundary>
+            </main>
+          )}
+          <MobileNav />
+        </div>
+        {/* The panel is a slot rather than a component: whichever view is open
+            fills it through a portal, and it collapses on its own when nothing
+            has anything to put there. */}
+        {view !== 'settings' && (
+        <aside
+          className={`wb-panel${compact && panel ? ' wb-panel--mobile-sheet' : ''}`}
+          id="wb-panel"
+          aria-label="Run detail"
+          inert={drawerOpen}
+          style={{ '--panel-w': compact ? '100%' : `${panelWidth}px` }}
+        >
+          {compact && panel && (
+            <div className="wb-panel-mobile-header">
+              <span className="wb-panel-mobile-title">Details & Context</span>
+              <HouseButton
+                type="button"
+                className="wb-panel-mobile-close"
+                onClick={togglePanel}
+                aria-label="Close details panel"
+              >
+                <Icon name="x" size={16} />
+              </HouseButton>
+            </div>
+          )}
+          <PanelResizer />
+        </aside>
         )}
-        <PanelResizer />
-      </aside>
-      )}
-      <CommandPalette />
-      <Shortcuts />
-      
-      <SplashScreenWizard />
-      <ConfirmDialogHost />
-      {approvalModal}
-      <Toasts />
+        <CommandPalette />
+        <Shortcuts />
+        
+        <SplashScreenWizard />
+        <ConfirmDialogHost />
+        {approvalModal}
+        <ToastStack position="bottom-right" />
+      </div>
     </div>
   )
 }

@@ -152,10 +152,10 @@ async def test_the_resumed_call_is_told_what_was_already_said(db, workspace, str
 async def test_a_capped_resume_moves_to_the_next_provider_and_keeps_every_fragment(
     db, workspace, streaming
 ):
-    """Three failures in a row is a provider that is down, not a blip -- so the
+    """Five failures in a row is a provider that is down, not a blip -- so the
     resumes stop and the *chain* continues the answer instead.
 
-    Two rules meet here. The cap holds: the provider that was talking gets two
+    Two rules meet here. The cap holds: the provider that was talking gets four
     resumes and no more, or a provider failing in a loop keeps the turn alive
     forever. What changed is what happens next. The turn used to die at that
     point, holding half a sentence, with healthy providers still in the chain
@@ -174,7 +174,9 @@ async def test_a_capped_resume_moves_to_the_next_provider_and_keeps_every_fragme
         [text("one "), mid_stream_failure()],
         [text("two "), mid_stream_failure()],
         [text("three "), mid_stream_failure()],
-        [text("four"), done("one two three four")],
+        [text("four "), mid_stream_failure()],
+        [text("five "), mid_stream_failure()],
+        [text("six"), done("one two three four five six")],
     )
 
     events, cid = await run(workspace)
@@ -183,7 +185,7 @@ async def test_a_capped_resume_moves_to_the_next_provider_and_keeps_every_fragme
     assistant = [m for m in MessageRepository().history(cid) if m.role == "assistant"]
     assert assistant, "nothing of the answer was kept"
     kept = assistant[-1].content
-    for fragment in ("one", "two", "three"):
+    for fragment in ("one", "two", "three", "four", "five"):
         assert fragment in kept, f"{fragment!r} reached the screen and was then lost"
 
 
@@ -303,3 +305,48 @@ async def test_a_turn_that_produced_nothing_is_still_an_error(db, workspace, str
     events, _ = await run(workspace)
 
     assert [e.type for e in events][-1] == "error"
+
+
+async def test_stream_interruption_during_reasoning_recovers(db, workspace, streaming):
+    """When a model is streaming reasoning tokens (e.g. Nemotron) and drops with
+    'Error in input stream' before text tokens, it auto-recovers and finishes the answer
+    rather than failing immediately with '[model error]'."""
+    def reasoning(chunk: str) -> StreamEvent:
+        return StreamEvent(type="reasoning", text=chunk)
+
+    streaming(
+        [reasoning("thinking step 1... "), mid_stream_failure()],
+        [reasoning("thinking step 1... step 2... "), text("The capital is Paris."), done("The capital is Paris.")],
+    )
+
+    events, cid = await run(workspace)
+
+    kinds = [e.type for e in events]
+    assert "error" not in kinds
+    assert any(e.type == "reasoning_delta" for e in events)
+    assert any(e.type == "assistant_delta" for e in events)
+    kept = [m for m in MessageRepository().history(cid) if m.role == "assistant"][-1].content
+    assert "Paris" in kept
+    assert "[model error]" not in kept
+
+
+def test_connect_timeout_and_payload_sanitization():
+    from backend.runtime.http import CONNECT_TIMEOUT
+    from backend.runtime.providers.openai_compat import OpenAICompatClient
+    from backend.runtime.types import ModelParameters
+
+    assert CONNECT_TIMEOUT >= 15.0
+
+    # Test payload sanitization: non-reasoning or gateway models should not receive reasoning_effort
+    client = OpenAICompatClient(
+        base_url="https://opencode.ai/inference/openai/v1",
+        api_key="test-key",
+        model="stepfun/step-3.7-flash:free",
+    )
+    payload = client._build_payload(
+        messages=[{"role": "user", "content": "hi"}],
+        tools=None,
+        params=ModelParameters(reasoning_effort="high"),
+    )
+    assert "reasoning_effort" not in payload
+

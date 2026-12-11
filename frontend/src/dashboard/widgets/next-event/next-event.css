@@ -1,0 +1,47 @@
+/* Apple Bento Next Event Widget */
+.glance-next-event {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 28px;
+  padding: 22px;
+  background: var(--ev, #fff1b8);
+  color: var(--evt, #3a2e00);
+  box-shadow: inset 0 0 0 1px var(--ln, rgba(0, 0, 0, 0.08));
+}
+
+.glance-next-event.style-ticket {
+  background: #e8e2d4;
+  color: #1d1d1f;
+}
+
+.glance-next-event.style-timeline {
+  background: var(--cd, #ffffff);
+  color: var(--tx, #1d1d1f);
+}
+
+.glance-next-event.style-calendar {
+  background: #d9d9de;
+  color: #1d1d1f;
+}
+
+.glance-next-event .gne-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  z-index: 2;
+}
+
+.glance-next-event .gne-label b {
+  margin-left: auto;
+  font-weight: 500;
+  font-size: 12px;
+  opacity: 0.8;
+}

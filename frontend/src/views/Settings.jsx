@@ -1,58 +1,70 @@
+import { Input as HouseInput, Button as HouseButton } from '../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
+import Skeleton from '../components/Skeleton.jsx'
 import BrandMark from '../components/BrandMark.jsx'
 import AiProviderIcon from '../components/AiProviderIcon.jsx'
 import { api, copyText } from '../api.js'
-import { useApp } from '../store.jsx'
+import { useApp, DARK_THEMES, LIGHT_THEMES } from '../store.jsx'
 import { forSettings } from '../nav.js'
 import { useConfirm } from '../components/ui/ConfirmDialog.jsx'
 import Badge from '../components/ui/Badge.jsx'
 import Switch from '../components/ui/Switch.jsx'
 import AnimatedSelect from '../components/ui/AnimatedSelect.jsx'
-import { LoaderIcon } from '../components/OnboardingWizard.jsx'
+import { LoaderIcon } from '../components/LoaderIcon.jsx'
 import { AnimatePresence, motion } from 'framer-motion'
 import { safeStorage } from '../lib/storage.js'
 import * as syncClient from '../lib/sync/client.js'
 import PairingApprovalModal from '../components/PairingApprovalModal.jsx'
+import { triggerConfetti } from '../components/ConfettiCannon.jsx'
+import Integrations from './settings/Integrations.jsx'
+import Configuration from './settings/Configuration.jsx'
+import Storage from './settings/Storage.jsx'
+import Devices from './settings/Devices.jsx'
+import ShortcutRecorder from '../components/damon/ShortcutRecorder.jsx'
+import { LiquidGlass, GlisseButton, GlisseSwitch } from '../lib/liquid-glass/index.jsx'
 
 /* ==========================================================================
    NAVIGATION SECTIONS & THEME DEFINITIONS
    ========================================================================== */
 
 const SECTIONS = [
-  { id: 'profile', label: 'Profile', icon: 'user', group: 'You' },
-  { id: 'usage', label: 'Usage', icon: 'dash', group: 'You' },
-  { id: 'activity', label: 'Activity', icon: 'logs', group: 'You' },
-  { id: 'general', label: 'General', icon: 'sliders', group: 'App' },
-  { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'App' },
-  { id: 'models', label: 'Models', icon: 'cpu', group: 'App' },
-  { id: 'permissions', label: 'Permissions', icon: 'shield', group: 'Advanced' },
-  { id: 'devices', label: 'Devices', icon: 'link', group: 'Advanced' },
-  { id: 'data', label: 'Data', icon: 'trash', group: 'Advanced' },
-  { id: 'about', label: 'About', icon: 'info', group: 'Advanced' },
+  { id: 'general', label: 'General', icon: 'sliders', group: 'Personal', desc: 'Workspace, external editor destination, window behavior, speed, composer, confetti' },
+  { id: 'configuration', label: 'Configuration', icon: 'settings', group: 'Personal', desc: 'Approval policy, sandbox settings, web search, reasoning effort, workspace tools' },
+  { id: 'storage', label: 'Storage', icon: 'database', group: 'Personal', desc: 'Disk usage, clean up chats, manage worktrees, archived conversations' },
+  { id: 'notifications', label: 'Notifications', icon: 'bell', group: 'Personal', desc: 'Desktop alerts, sound, turn completion, morning briefing, BoardUI' },
+  { id: 'shortcuts', label: 'Shortcuts', icon: 'command', group: 'Personal', desc: 'Keyboard shortcuts, global launcher hotkey presets' },
+  { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'Personal', desc: 'Themes, accent color, text scaling, loader style, glass material' },
+  { id: 'profile', label: 'Profile', icon: 'user', group: 'Personal', desc: 'Display name, full name, email address, avatar' },
+  { id: 'usage', label: 'Usage', icon: 'dash', group: 'Personal', desc: 'Token usage, provider telemetry, model latency metrics' },
+  { id: 'activity', label: 'Activity', icon: 'logs', group: 'Personal', desc: 'Recent tasks, session turns, execution audit log' },
+  { id: 'data', label: 'Data', icon: 'trash', group: 'Personal', desc: 'Local storage, database compaction, clear memories, reset preferences' },
+  { id: 'integrations', label: 'Integrations', icon: 'layers', group: 'Integrations', desc: 'MCP servers, connectors, third-party plugin integrations' },
+  { id: 'models', label: 'Models', icon: 'cpu', group: 'Integrations', desc: 'Model providers, API keys, reasoning tiers, local Ollama' },
+  { id: 'devices', label: 'Connections', icon: 'link', group: 'Integrations', desc: 'Remote device pairing, peer-to-peer sync, control this computer' },
+  { id: 'permissions', label: 'Permissions', icon: 'shield', group: 'Coding', desc: 'Safety guards, shell confirmation, filesystem confirmation, network gate' },
+  { id: 'about', label: 'About', icon: 'info', group: 'Coding', desc: 'Version, build info, open source licenses and acknowledgments' },
 ]
 
 const THEME_CHOICES = [
   { id: 'system', label: 'System', hint: 'Follows the OS' },
-  { id: 'apple', label: 'Apple', hint: 'Clean gallery & Action Blue' },
-  { id: 'anthropic', label: 'Anthropic', hint: 'Editorial ivory & obsidian' },
-  { id: 'cohere', label: 'Cohere', hint: 'Dark navy & forest emerald' },
-  { id: 'sunshine', label: 'Sunshine', hint: 'Solar warm cream & radiant amber' },
-  { id: 'stripe', label: 'Stripe', hint: 'Midnight graphite & electric indigo' },
-  { id: 'graphite', label: 'Graphite', hint: 'Neutral dark' },
-  { id: 'ink', label: 'Ink', hint: 'Cool dark' },
-  { id: 'nocturne', label: 'Nocturne', hint: 'Near black' },
-  { id: 'paper', label: 'Paper', hint: 'Light' },
-  { id: 'sand', label: 'Sand', hint: 'Warm light' },
+  { id: 'graphite', label: 'Graphite', hint: 'Neutral dark slate' },
+  { id: 'ink', label: 'Ink', hint: 'Deep blue-black indigo' },
+  { id: 'nocturne', label: 'Nocturne', hint: 'Near black cobalt cyan' },
+  { id: 'nvidia', label: 'NVIDIA', hint: 'True black neon green' },
+  { id: 'paper', label: 'Paper', hint: 'Pristine gallery white' },
+  { id: 'sand', label: 'Sand', hint: 'Warm parchment linen' },
+  { id: 'claude', label: 'Claude', hint: 'Warm ivory cinnabar' },
+  { id: 'cursor', label: 'Cursor', hint: 'Minimal porcelain cobalt' },
 ]
 
 const VENDOR_PRESETS = [
-  { slug: 'kilocode', name: 'Kilo Code', base_url: 'https://api.kilo.ai/api/gateway', default_model: 'stepfun/step-3.7-flash:free', hint: 'Generous multi-model inference gateway' },
+  { slug: 'kilocode', name: 'Kilo Code', base_url: 'https://api.kilo.ai/api/gateway', default_model: 'kilo-auto/free', hint: 'Generous multi-model inference gateway' },
   { slug: 'nvidia', name: 'NVIDIA NIM', base_url: 'https://integrate.api.nvidia.com/v1', default_model: 'nvidia/llama-3.1-nemotron-70b-instruct', hint: 'Generous free tier enterprise microservices' },
-  { slug: 'opencode-zen', name: 'OpenCode Zen', base_url: 'https://opencode.ai/api/v1', default_model: 'opencode-zen', hint: 'OpenCode coding intelligence gateway' },
+  { slug: 'opencode-zen', name: 'OpenCode Zen', base_url: 'https://opencode.ai/zen/v1', default_model: 'kimi-k2.6', hint: 'OpenCode Console inference (kimi-k2.6, glm-5.1, minimax-m2.7)' },
   { slug: 'google', name: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/', default_model: 'gemini-2.0-flash', hint: 'Free tier 1M context Gemini 2.0 Flash' },
   { slug: 'groq', name: 'Groq', base_url: 'https://api.groq.com/openai/v1', default_model: 'llama-3.3-70b-versatile', hint: 'Ultra-low latency Llama 3.3 70B (free tier)' },
-  { slug: 'openrouter', name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', default_model: 'meta-llama/llama-3.3-70b-instruct:free', hint: 'Unified access including generous free models' },
+  { slug: 'openrouter', name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', default_model: 'cohere/north-mini-code:free', hint: 'Unified access including generous free models' },
   { slug: 'openai', name: 'OpenAI', base_url: 'https://api.openai.com/v1', default_model: 'gpt-4o', hint: 'Requires an OpenAI API key' },
   { slug: 'anthropic', name: 'Anthropic', base_url: 'https://api.anthropic.com/v1', default_model: 'claude-3-7-sonnet-latest', hint: 'Requires an Anthropic API key' },
   { slug: 'mistral', name: 'Mistral AI', base_url: 'https://api.mistral.ai/v1', default_model: 'mistral-large-latest', hint: 'European enterprise frontier models' },
@@ -66,32 +78,167 @@ const VENDOR_PRESETS = [
    0. PROFILE VIEW (Display name, identity, email)
    ========================================================================== */
 
-function Profile() {
-  const { userProfile, updateUserProfile, toast } = useApp()
+export function CodexAvatar({ name = 'User', shape = 'circle', photoUrl = null, size = 52, className = '', style = {} }) {
+  const initials = useMemo(() => {
+    const trimmed = (name || 'User').trim()
+    const parts = trimmed.split(/\s+/).filter(Boolean)
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase()
+    }
+    return trimmed.slice(0, 2).toUpperCase() || 'U'
+  }, [name])
+
+  const clipId = useMemo(() => `avatar-clip-${Math.random().toString(36).substring(2, 9)}`, [])
+
+  const scallopPoints = useMemo(() => {
+    return Array.from({ length: 48 }, (_, i) => {
+      const a = (i * 2 * Math.PI) / 48 - Math.PI / 2
+      const r = 44 + 6 * Math.cos(8 * a)
+      const x = 50 + r * Math.cos(a)
+      const y = 50 + r * Math.sin(a)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    }).join(' ')
+  }, [])
+
+  const badgePoints = useMemo(() => {
+    return Array.from({ length: 32 }, (_, i) => {
+      const a = (i * 2 * Math.PI) / 32 - Math.PI / 2
+      const r = i % 2 === 0 ? 50 : 43.5
+      const x = 50 + r * Math.cos(a)
+      const y = 50 + r * Math.sin(a)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    }).join(' ')
+  }, [])
+
+  const renderShapeElement = (fill = '#7c8ba1') => {
+    switch (shape) {
+      case 'scallop':
+        return <polygon points={scallopPoints} fill={fill} />
+      case 'squircle':
+        return <rect x="2" y="2" width="96" height="96" rx="26" ry="26" fill={fill} />
+      case 'oval':
+        return <ellipse cx="50" cy="50" rx="42" ry="49" fill={fill} />
+      case 'badge':
+        return <polygon points={badgePoints} fill={fill} />
+      case 'circle':
+      default:
+        return <circle cx="50" cy="50" r="49" fill={fill} />
+    }
+  }
+
+  return (
+    <svg
+      viewBox="0 0 100 100"
+      width={size}
+      height={size}
+      className={`codex-avatar ${className}`}
+      style={{ display: 'inline-block', flexShrink: 0, overflow: 'visible', ...style }}
+    >
+      <defs>
+        <clipPath id={clipId}>
+          {renderShapeElement('#fff')}
+        </clipPath>
+      </defs>
+      {renderShapeElement('#7a8c9e')}
+      {photoUrl ? (
+        <image
+          href={photoUrl}
+          x="0"
+          y="0"
+          width="100"
+          height="100"
+          preserveAspectRatio="xMidYMid slice"
+          clipPath={`url(#${clipId})`}
+        />
+      ) : (
+        <text
+          x="50"
+          y="52"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fill="#ffffff"
+          fontWeight="600"
+          fontSize={size > 60 ? 32 : 36}
+          fontFamily="var(--font-sans)"
+        >
+          {initials}
+        </text>
+      )}
+    </svg>
+  )
+}
+
+function EditProfileDrawer({ open, onClose, userProfile, updateUserProfile, toast }) {
   const [name, setName] = useState(userProfile?.name || '')
   const [fullName, setFullName] = useState(userProfile?.full_name || '')
+  const [handle, setHandle] = useState(userProfile?.handle || '')
   const [email, setEmail] = useState(userProfile?.email || '')
+  const [avatarShape, setAvatarShape] = useState(userProfile?.avatar_shape || 'circle')
+  const [avatarUrl, setAvatarUrl] = useState(userProfile?.avatar_url || null)
+  const [visibility, setVisibility] = useState({
+    show_stats: true,
+    show_activity: true,
+    show_plugins: true,
+    show_insights: true,
+    ...(userProfile?.visibility || {}),
+  })
   const [saving, setSaving] = useState(false)
+  const fileInputRef = useRef(null)
 
   useEffect(() => {
     if (userProfile) {
       setName(userProfile.name || '')
       setFullName(userProfile.full_name || '')
+      setHandle(userProfile.handle || `@${(userProfile.name || 'user').toLowerCase().replace(/\s+/g, '')}`)
       setEmail(userProfile.email || '')
+      setAvatarShape(userProfile.avatar_shape || 'circle')
+      setAvatarUrl(userProfile.avatar_url || null)
+      setVisibility({
+        show_stats: true,
+        show_activity: true,
+        show_plugins: true,
+        show_insights: true,
+        ...(userProfile.visibility || {}),
+      })
     }
-  }, [userProfile])
+  }, [userProfile, open])
+
+  if (!open) return null
+
+  const handlePhotoUpload = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (file.size > 2 * 1024 * 1024) {
+      toast('Please select an image under 2MB', 'bad')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      setAvatarUrl(reader.result)
+      toast('Photo updated in preview', 'ok')
+    }
+    reader.readAsDataURL(file)
+  }
 
   const handleSave = async (e) => {
     e?.preventDefault()
-    if (!name.trim()) return
+    if (!name.trim()) {
+      toast('Display name is required', 'amber')
+      return
+    }
     setSaving(true)
     try {
       await updateUserProfile({
         name: name.trim(),
-        full_name: fullName.trim(),
+        full_name: fullName.trim() || name.trim(),
+        handle: handle.trim(),
         email: email.trim(),
+        avatar_shape: avatarShape,
+        avatar_url: avatarUrl,
+        visibility,
       })
       toast('Profile updated successfully', 'ok')
+      onClose()
     } catch {
       // toast handled in store
     } finally {
@@ -99,140 +246,676 @@ function Profile() {
     }
   }
 
+  const shapes = [
+    { id: 'circle', label: 'Circle' },
+    { id: 'scallop', label: 'Scallop' },
+    { id: 'squircle', label: 'Squircle' },
+    { id: 'oval', label: 'Oval' },
+    { id: 'badge', label: 'Badge' },
+  ]
+
   return (
-    <div className="set-panel">
-      <div className="set-section-label">Identity</div>
-      <div className="set-box" style={{ padding: '20px', marginBottom: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 20 }}>
-          <div className="sb-user-avatar" style={{ width: 48, height: 48, fontSize: 18 }}>
-            {(name || 'U').charAt(0).toUpperCase()}
-          </div>
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>
-              {fullName || name || 'User'}
-            </div>
-            <div style={{ fontSize: 13, color: 'var(--text-dim)' }}>
-              {email || 'user@amethyst.local'}
-            </div>
+    <>
+      <div className="codex-drawer-backdrop" onClick={onClose} />
+      <motion.div
+        className="codex-drawer-panel"
+        initial={{ x: '100%' }}
+        animate={{ x: 0 }}
+        exit={{ x: '100%' }}
+        transition={{ type: 'spring', damping: 28, stiffness: 300 }}
+      >
+        {/* Drawer Header */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 24px', borderBottom: '1px solid var(--border-subtle, rgba(255, 255, 255, 0.08))' }}>
+          <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text)' }}>Edit profile</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <HouseButton
+              type="button"
+              onClick={onClose}
+              style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', fontSize: 13, cursor: 'pointer', padding: '4px 8px' }}
+            >
+              Cancel
+            </HouseButton>
+            <HouseButton
+              type="button"
+              onClick={handleSave}
+              disabled={saving || !name.trim()}
+              style={{
+                background: '#ffffff',
+                color: '#000000',
+                border: 'none',
+                borderRadius: 9999,
+                padding: '6px 18px',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+                opacity: saving ? 0.7 : 1,
+              }}
+            >
+              {saving ? 'Saving…' : 'Save'}
+            </HouseButton>
           </div>
         </div>
 
-        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {/* Drawer Content */}
+        <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: 24, overflowY: 'auto' }}>
+          {/* Photo Section */}
           <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
-              Display Name (Greeting)
-            </label>
-            <input
-              type="text"
-              className="set-input"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Jason"
-              style={{ width: '100%', maxWidth: 360 }}
-            />
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 10 }}>Photo</div>
+            <div className="codex-card" style={{ padding: 0 }}>
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '14px 18px',
+                  cursor: 'pointer',
+                  borderBottom: '1px solid var(--border-subtle, rgba(255, 255, 255, 0.06))',
+                }}
+              >
+                <span style={{ fontSize: 13, color: 'var(--text)', fontWeight: 500 }}>Upload photo</span>
+                <Icon name="image" size={16} style={{ color: 'var(--text-dim)' }} />
+                {/* eslint-disable-next-line amethyst-ui/no-raw-controls */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoUpload}
+                  style={{ display: 'none' }}
+                />
+              </div>
+
+              {avatarUrl && (
+                <div style={{ padding: '8px 18px', borderBottom: '1px solid var(--border-subtle, rgba(255, 255, 255, 0.06))' }}>
+                  <HouseButton
+                    type="button"
+                    onClick={() => setAvatarUrl(null)}
+                    style={{ background: 'none', border: 'none', color: '#ef4444', fontSize: 12, padding: 0, cursor: 'pointer' }}
+                  >
+                    Remove custom photo
+                  </HouseButton>
+                </div>
+              )}
+
+              {/* 5 Shape Selector Buttons */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px' }}>
+                {shapes.map((s) => {
+                  const active = avatarShape === s.id
+                  return (
+                    <HouseButton
+                      key={s.id}
+                      type="button"
+                      className={`codex-shape-btn${active ? ' is-active' : ''}`}
+                      onClick={() => setAvatarShape(s.id)}
+                      title={s.label}
+                    >
+                      <CodexAvatar
+                        name={fullName || name}
+                        shape={s.id}
+                        photoUrl={avatarUrl}
+                        size={48}
+                      />
+                      {active && (
+                        <div className="codex-shape-check">
+                          <Icon name="check" size={10} />
+                        </div>
+                      )}
+                    </HouseButton>
+                  )
+                })}
+              </div>
+            </div>
           </div>
 
+          {/* Account Details */}
           <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
-              Full Name
-            </label>
-            <input
-              type="text"
-              className="set-input"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="e.g. Jason Wayne"
-              style={{ width: '100%', maxWidth: 360 }}
-            />
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 10 }}>Account Details</div>
+            <div className="codex-card" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 11.5, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
+                  Display Name
+                </label>
+                <HouseInput
+                  type="text"
+                  className="set-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Rose"
+                  style={{ width: '100%' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 11.5, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
+                  Full Name
+                </label>
+                <HouseInput
+                  type="text"
+                  className="set-input"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g. Rose ST"
+                  style={{ width: '100%' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 11.5, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
+                  Username Handle
+                </label>
+                <HouseInput
+                  type="text"
+                  className="set-input"
+                  value={handle}
+                  onChange={(e) => setHandle(e.target.value)}
+                  placeholder="e.g. @rosest65"
+                  style={{ width: '100%' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 11.5, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
+                  Email Address
+                </label>
+                <HouseInput
+                  type="email"
+                  className="set-input"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="user@example.com"
+                  style={{ width: '100%' }}
+                />
+              </div>
+            </div>
           </div>
 
+          {/* What Others See */}
           <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
-              Email Address
-            </label>
-            <input
-              type="email"
-              className="set-input"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="user@example.com"
-              style={{ width: '100%', maxWidth: 360 }}
-            />
-          </div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>What others see</div>
+            <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 12 }}>
+              Choose which sections are visible to others when you share your profile
+            </div>
+            <div className="codex-card">
+              <div className="codex-row">
+                <span className="codex-row-title">Show activity statistics</span>
+                <Switch
+                  on={visibility.show_stats}
+                  onChange={(val) => setVisibility((v) => ({ ...v, show_stats: val }))}
+                  tone="default"
+                />
+              </div>
 
-          <div style={{ marginTop: 8 }}>
-            <button
-              type="submit"
-              className="set-btn-primary"
-              disabled={saving || !name.trim()}
-              style={{ padding: '8px 18px', fontSize: 13, borderRadius: 8 }}
-            >
-              {saving ? 'Saving...' : 'Save Profile Changes'}
-            </button>
+              <div className="codex-row">
+                <span className="codex-row-title">Show activity heatmap</span>
+                <Switch
+                  on={visibility.show_activity}
+                  onChange={(val) => setVisibility((v) => ({ ...v, show_activity: val }))}
+                  tone="default"
+                />
+              </div>
+
+              <div className="codex-row">
+                <span className="codex-row-title">Show capabilities & tools</span>
+                <Switch
+                  on={visibility.show_plugins}
+                  onChange={(val) => setVisibility((v) => ({ ...v, show_plugins: val }))}
+                  tone="default"
+                />
+              </div>
+
+              <div className="codex-row">
+                <span className="codex-row-title">Show workspace insights</span>
+                <Switch
+                  on={visibility.show_insights}
+                  onChange={(val) => setVisibility((v) => ({ ...v, show_insights: val }))}
+                  tone="default"
+                />
+              </div>
+            </div>
           </div>
-        </form>
+        </div>
+      </motion.div>
+    </>
+  )
+}
+
+function formatToolName(raw) {
+  if (!raw) return 'Tool'
+  if (raw.startsWith('__connector__')) {
+    const name = raw.replace('__connector__', '')
+    return name.split(/[-_]/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+  }
+  if (raw.includes('__mcp__')) {
+    const parts = raw.split('__mcp__')
+    return parts[0].replace(/_/g, ' ')
+  }
+  const clean = raw.replace(/^tool_call_?/, '').replace(/_/g, ' ')
+  return clean.split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+}
+
+function getToolIcon(raw) {
+  const lower = (raw || '').toLowerCase()
+  if (lower.includes('shell') || lower.includes('terminal') || lower.includes('exec') || lower.includes('command')) return 'terminal'
+  if (lower.includes('git')) return 'git-branch'
+  if (lower.includes('mail') || lower.includes('gmail')) return 'envelope'
+  if (lower.includes('web') || lower.includes('fetch') || lower.includes('search') || lower.includes('url')) return 'globe'
+  if (lower.includes('todo') || lower.includes('task')) return 'tasks'
+  if (lower.includes('weather') || lower.includes('meteo')) return 'wind'
+  return 'wrench'
+}
+
+function Profile() {
+  const { userProfile, updateUserProfile, conversations, caps, workspace, toast, setView } = useApp()
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [activityMode, setActivityMode] = useState('Daily')
+  const [hoveredCell, setHoveredCell] = useState(null)
+  const [activityData, setActivityData] = useState(null)
+  const [libraryData, setLibraryData] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    api.activity(365)
+      .then((res) => {
+        if (active) setActivityData(res)
+      })
+      .catch(() => {})
+    api.library({ limit: 1 })
+      .then((res) => {
+        if (active) setLibraryData(res)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
+
+  const isPrivate = userProfile?.is_private || false
+  const visibility = userProfile?.visibility || {
+    show_stats: true,
+    show_activity: true,
+    show_plugins: true,
+    show_insights: true,
+  }
+
+  const displayName = userProfile?.full_name || userProfile?.name || 'User'
+  const handle = userProfile?.handle || `@${(userProfile?.name || 'user').toLowerCase().replace(/\s+/g, '')}`
+
+  const togglePrivacy = async () => {
+    const next = !isPrivate
+    try {
+      await updateUserProfile({ is_private: next })
+      toast(next ? 'Profile visibility set to Private' : 'Profile visibility set to Public', 'ok')
+    } catch {
+      // toast in store
+    }
+  }
+
+  const handleShare = () => {
+    const url = window.location.origin + '/#profile'
+    copyText(url)
+    toast('Profile link copied to clipboard', 'ok')
+  }
+
+  // Real daily map from SQLite
+  const dailyMap = useMemo(() => {
+    const map = {}
+    if (activityData?.daily && Array.isArray(activityData.daily)) {
+      for (const d of activityData.daily) {
+        if (d?.day) map[d.day] = d.cnt || 0
+      }
+    }
+    return map
+  }, [activityData])
+
+  // Real 52-week activity heatmap
+  const { heatmapData, activeDaysCount, totalTurnCount } = useMemo(() => {
+    const weeks = []
+    const today = new Date()
+    const startDate = new Date(today)
+    startDate.setDate(today.getDate() - (52 * 7 - 1))
+
+    let activeDays = 0
+    let totalTurns = 0
+    const curr = new Date(startDate)
+
+    for (let w = 0; w < 52; w++) {
+      const days = []
+      for (let d = 0; d < 7; d++) {
+        const yyyy = curr.getFullYear()
+        const mm = String(curr.getMonth() + 1).padStart(2, '0')
+        const dd = String(curr.getDate()).padStart(2, '0')
+        const key = `${yyyy}-${mm}-${dd}`
+        const count = dailyMap[key] || 0
+        if (count > 0) activeDays++
+        totalTurns += count
+
+        let level = 0
+        if (count >= 20) level = 4
+        else if (count >= 10) level = 3
+        else if (count >= 4) level = 2
+        else if (count >= 1) level = 1
+
+        days.push({ date: key, count, level })
+        curr.setDate(curr.getDate() + 1)
+      }
+      weeks.push(days)
+    }
+    return { heatmapData: weeks, activeDaysCount: activeDays, totalTurnCount: totalTurns }
+  }, [dailyMap])
+
+  const monthLabels = ['Nov', 'Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct']
+
+  const getCellColor = (level) => {
+    switch (level) {
+      case 4: return '#60a5fa'
+      case 3: return '#3b82f6'
+      case 2: return 'rgba(59, 130, 246, 0.6)'
+      case 1: return 'rgba(59, 130, 246, 0.3)'
+      case 0:
+      default:
+        return 'rgba(255, 255, 255, 0.05)'
+    }
+  }
+
+  // Real top executed tools from database
+  const topTools = useMemo(() => {
+    if (!activityData?.tools || !Array.isArray(activityData.tools)) return []
+    return activityData.tools.filter((t) => t?.tool_name).slice(0, 6)
+  }, [activityData])
+
+  const primaryModel = activityData?.models?.[0]
+  const successRate = activityData?.total_runs
+    ? Math.round(((activityData.completed_runs || 0) / activityData.total_runs) * 100)
+    : 100
+
+  // Real library stats from LibraryService
+  const { totalLibraryCount, libraryBreakdownText } = useMemo(() => {
+    if (!libraryData?.counts || typeof libraryData.counts !== 'object') {
+      return { totalLibraryCount: 0, libraryBreakdownText: '' }
+    }
+    const entries = Object.entries(libraryData.counts).filter(([, cnt]) => typeof cnt === 'number' && cnt > 0)
+    const total = entries.reduce((sum, [, cnt]) => sum + cnt, 0)
+    entries.sort((a, b) => b[1] - a[1])
+    const breakdown = entries
+      .slice(0, 4)
+      .map(([k, cnt]) => `${cnt} ${k}${cnt === 1 ? '' : (k === 'music' ? '' : 's')}`)
+      .join(' · ')
+    return { totalLibraryCount: total, libraryBreakdownText: breakdown }
+  }, [libraryData])
+
+  return (
+    <div className="codex-settings-container">
+      {/* Top Action Bar */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10 }}>
+        <HouseButton
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          className="codex-channel-btn"
+        >
+          <Icon name="edit" size={13} />
+          <span>Edit</span>
+        </HouseButton>
+
+        <HouseButton
+          type="button"
+          onClick={togglePrivacy}
+          className="codex-channel-btn"
+        >
+          <Icon name={isPrivate ? 'lock' : 'globe'} size={13} />
+          <span>{isPrivate ? 'Private' : 'Public'}</span>
+        </HouseButton>
+
+        <HouseButton
+          type="button"
+          onClick={handleShare}
+          className="codex-channel-btn"
+        >
+          <Icon name="share" size={13} />
+          <span>Share</span>
+        </HouseButton>
       </div>
+
+      {/* Hero: Avatar + Name + Handle */}
+      <div className="codex-profile-header">
+        <CodexAvatar
+          name={displayName}
+          shape={userProfile?.avatar_shape || 'circle'}
+          photoUrl={userProfile?.avatar_url}
+          size={96}
+        />
+        <div className="codex-profile-name">{displayName}</div>
+        <div className="codex-profile-handle">{handle}</div>
+      </div>
+
+      {/* 6-Metric Stat Banner (Real SQLite & Library Counts) */}
+      {visibility.show_stats !== false && (
+        <div className="codex-stat-banner">
+          <div className="codex-stat-item">
+            <span className="codex-stat-value">{activityData?.total_runs ?? 0}</span>
+            <span className="codex-stat-label">Agent runs</span>
+          </div>
+          <div className="codex-stat-item">
+            <span className="codex-stat-value">{conversations?.length ?? 0}</span>
+            <span className="codex-stat-label">Conversations</span>
+          </div>
+          <div className="codex-stat-item">
+            <span className="codex-stat-value">{activityData?.messages_count?.toLocaleString() ?? 0}</span>
+            <span className="codex-stat-label">Messages</span>
+          </div>
+          <div
+            className="codex-stat-item"
+            onClick={() => setView?.('library')}
+            style={{ cursor: 'pointer' }}
+            title="Open Library"
+          >
+            <span className="codex-stat-value">{totalLibraryCount.toLocaleString()}</span>
+            <span className="codex-stat-label">Library items</span>
+          </div>
+          <div className="codex-stat-item">
+            <span className="codex-stat-value">{successRate}%</span>
+            <span className="codex-stat-label">Turn success</span>
+          </div>
+          <div className="codex-stat-item">
+            <span className="codex-stat-value">{activeDaysCount}</span>
+            <span className="codex-stat-label">Active days</span>
+          </div>
+        </div>
+      )}
+
+      {/* Real Activity Heatmap */}
+      {visibility.show_activity !== false && (
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <div>
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>Activity timeline</span>
+              <span style={{ fontSize: 12, color: 'var(--text-dim)', marginLeft: 8 }}>
+                {hoveredCell
+                  ? `${hoveredCell.date}: ${hoveredCell.count} run${hoveredCell.count === 1 ? '' : 's'}`
+                  : `${totalTurnCount} agent runs over past 52 weeks`}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 11.5 }}>
+              {['Daily', 'Weekly', 'Total'].map((tab) => (
+                <HouseButton
+                  key={tab}
+                  type="button"
+                  onClick={() => setActivityMode(tab)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                    color: activityMode === tab ? 'var(--text)' : 'var(--text-dim)',
+                    fontWeight: activityMode === tab ? 600 : 400,
+                  }}
+                >
+                  {tab}
+                </HouseButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="codex-card" style={{ padding: '16px 20px' }}>
+            <div className="codex-heatmap-container">
+              <div className="codex-heatmap-grid">
+                {heatmapData.map((week, wIdx) =>
+                  week.map((cell, dIdx) => (
+                    <div
+                      key={`${wIdx}-${dIdx}`}
+                      className="codex-heatmap-cell"
+                      style={{ background: getCellColor(cell.level) }}
+                      onMouseEnter={() => setHoveredCell(cell)}
+                      onMouseLeave={() => setHoveredCell(null)}
+                      title={`${cell.date}: ${cell.count} agent run${cell.count === 1 ? '' : 's'}`}
+                    />
+                  ))
+                )}
+              </div>
+              <div className="codex-heatmap-months">
+                {monthLabels.map((m) => (
+                  <span key={m}>{m}</span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Real Top Capabilities & Tools */}
+      {visibility.show_plugins !== false && (
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>Top capabilities & tools</span>
+            <span style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+              {caps?.skills?.length || 0} skills · {caps?.connectors?.length || 0} connectors
+            </span>
+          </div>
+
+          {topTools.length > 0 ? (
+            <div className="codex-tool-grid">
+              {topTools.map((t) => (
+                <div key={t.tool_name} className="codex-tool-item">
+                  <div className="codex-tool-icon-box">
+                    <Icon name={getToolIcon(t.tool_name)} size={16} />
+                  </div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {formatToolName(t.tool_name)}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+                      {t.cnt.toLocaleString()} executions
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="codex-card" style={{ padding: '20px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 13 }}>
+              No tool executions recorded yet. Agent capabilities are ready to use.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Real Workspace & Runtime Insights */}
+      {visibility.show_insights !== false && (
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 10 }}>
+            Workspace & runtime insights
+          </div>
+          <div className="codex-card" style={{ padding: '8px 20px' }}>
+            <div className="codex-insights-row">
+              <span className="codex-insights-key">Active Workspace</span>
+              <span className="codex-insights-val" title={workspace || 'Default'}>
+                {workspace ? workspace.replace(/^\/home\/[^/]+/, '~') : 'Default Workspace'}
+              </span>
+            </div>
+            <div className="codex-insights-row">
+              <span className="codex-insights-key">Primary Model</span>
+              <span className="codex-insights-val">
+                {primaryModel ? `${primaryModel.name || primaryModel.model} (${primaryModel.percentage}%)` : 'Configured Provider'}
+              </span>
+            </div>
+            <div className="codex-insights-row">
+              <span className="codex-insights-key">Installed Skills</span>
+              <span className="codex-insights-val">{caps?.skills?.length || 0} active</span>
+            </div>
+            <div className="codex-insights-row">
+              <span className="codex-insights-key">Connected Services</span>
+              <span className="codex-insights-val">{caps?.connectors?.length || 0} connectors</span>
+            </div>
+            <div
+              className="codex-insights-row"
+              onClick={() => setView?.('library')}
+              style={{ cursor: 'pointer' }}
+              title="Open Library"
+            >
+              <span className="codex-insights-key" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                Saved in Library
+                <Icon name="arrow-up-right" size={11} style={{ opacity: 0.6 }} />
+              </span>
+              <span className="codex-insights-val">
+                {totalLibraryCount > 0
+                  ? `${totalLibraryCount.toLocaleString()} items${libraryBreakdownText ? ` (${libraryBreakdownText})` : ''}`
+                  : '0 items'}
+              </span>
+            </div>
+            <div className="codex-insights-row">
+              <span className="codex-insights-key">Storage Engine</span>
+              <span className="codex-insights-val">SQLite 3 · Local Encrypted</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Slide-out Edit Profile Drawer */}
+      <AnimatePresence>
+        {drawerOpen && (
+          <EditProfileDrawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            userProfile={userProfile}
+            updateUserProfile={updateUserProfile}
+            toast={toast}
+          />
+        )}
+      </AnimatePresence>
     </div>
   )
 }
 
 /* ==========================================================================
-   1. GENERAL VIEW (Composer, Chats, Inspector, Automation & Rhythm)
+   1. GENERAL VIEW (Workspace, Window, Chat Storage, Speed, Composer, Popout, Toys)
    ========================================================================== */
 
 function General() {
   const {
     workspace, setWorkspace,
-    notifyOnDone, setNotifyOnDone,
-    guard, setGuard,
-    defaultGuard, setDefaultGuard,
-    defaultEffort, setDefaultEffort,
     sendWith, setSendWith,
     archiveChats, setArchiveChats,
     confirmDestructive, setConfirmDestructive,
     restoreTabs, setRestoreTabs,
     showUsage, setShowUsage,
-    betaPages, setBetaPages,
-    toast,
+    editorDestination, setEditorDestination,
+    confirmClose, setConfirmClose,
+    closeToTray, setCloseToTray,
+    fullViewDefault, setFullViewDefault,
+    preventSleep, setPreventSleep,
+    autoArchiveDays, setAutoArchiveDays,
+    compressHistory, setCompressHistory,
+    speedProfile, setSpeedProfile,
+    followUpBehavior, setFollowUpBehavior,
+    plainTextComposer, setPlainTextComposer,
+    showContextUsage, setShowContextUsage,
+    confettiEnabled, setConfettiEnabled,
+    defaultStandaloneChat, setDefaultStandaloneChat,
+    toast, setView,
   } = useApp()
 
-  // Automation & Rhythm settings from backend
-  const [maxIterations, setMaxIterations] = useState(16)
-  const [briefingHour, setBriefingHour] = useState(8)
-  const [briefingEnabled, setBriefingEnabled] = useState(true)
   const [wsDraft, setWsDraft] = useState(workspace || '')
-
-  /* The web-search provider.
-     Kept here because "why are my spotlight results all Wikipedia" is almost
-     always this, and until now the only way to answer it was to set a keychain
-     entry by hand. The key is write-only: the API says whether one is stored,
-     never what it is. */
-  const [searchProviders, setSearchProviders] = useState([])
-  const [activeSearch, setActiveSearch] = useState(null)
-  const [searchDraft, setSearchDraft] = useState({})
-  const [savingSearch, setSavingSearch] = useState('')
-
-  const loadSearchProviders = useCallback(() => {
-    api.searchProvider()
-      .then((d) => { setSearchProviders(d.options || []); setActiveSearch(d.active) })
-      .catch(() => {})
-  }, [])
-
-  useEffect(loadSearchProviders, [loadSearchProviders])
-
-  const saveSearchKey = async (name) => {
-    setSavingSearch(name)
-    try {
-      await api.setSearchProvider(name, (searchDraft[name] || '').trim())
-      setSearchDraft((d) => ({ ...d, [name]: '' }))
-      loadSearchProviders()
-      toast((searchDraft[name] || '').trim() ? 'Search provider saved' : 'Search provider removed', 'ok')
-    } catch (e) {
-      toast(e.message || 'Could not save that key', 'bad')
-    } finally {
-      setSavingSearch('')
-    }
-  }
+  const [maxIterations, setMaxIterations] = useState(16)
+  const [hotkeyDraft, setHotkeyDraft] = useState('<ctrl>+<alt>+<space>')
+  const [compacting, setCompacting] = useState(false)
+  const [compactResult, setCompactResult] = useState(null)
+  const [launchingEditor, setLaunchingEditor] = useState(false)
 
   useEffect(() => {
     setWsDraft(workspace || '')
@@ -242,77 +925,14 @@ function General() {
     api.settings()
       .then((s) => {
         if (s.max_iterations) setMaxIterations(s.max_iterations)
-        if (s.journal) {
-          if (s.journal.briefing_hour !== undefined) setBriefingHour(s.journal.briefing_hour)
-          if (s.journal.briefing_enabled !== undefined) setBriefingEnabled(s.journal.briefing_enabled)
-        }
+        if (s.hotkey) setHotkeyDraft(s.hotkey)
       })
       .catch(() => {})
   }, [])
 
-  const handleSendWith = (val) => {
-    setSendWith?.(val)
-    toast(`Send key set to ${val === 'enter' ? 'Enter' : 'Ctrl+↵'}`, 'ok')
-  }
-
-  const handleStartGuard = (val) => {
-    setDefaultGuard?.(val)
-    setGuard?.(val)
-    toast(`Default chat permission set to ${val}`, 'ok')
-  }
-
-  const handleThinkAt = (val) => {
-    setDefaultEffort?.(val)
-    toast(`Default reasoning effort set to ${val}`, 'ok')
-  }
-
-  const handleIterationsChange = async (val) => {
-    setMaxIterations(val)
-    try {
-      await api.updateSettings({ max_iterations: val })
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-  }
-
-  const handleBriefingHourChange = async (h) => {
-    setBriefingHour(h)
-    try {
-      await api.updateSettings({ journal: { briefing_hour: h, briefing_enabled: briefingEnabled } })
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-  }
-
-  const handleBriefingToggle = async () => {
-    const next = !briefingEnabled
-    setBriefingEnabled(next)
-    try {
-      await api.updateSettings({ journal: { briefing_hour: briefingHour, briefing_enabled: next } })
-      toast(next ? `Daily briefing enabled for ${String(briefingHour).padStart(2, '0')}:00` : 'Daily briefing disabled', 'ok')
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-  }
-
-  const handleNotificationToggle = async () => {
-    if (typeof Notification === 'undefined') {
-      toast('Notifications not supported in this browser environment', 'bad')
-      return
-    }
-    if (Notification.permission !== 'granted') {
-      const perm = await Notification.requestPermission()
-      if (perm !== 'granted') {
-        toast('Notification permission was denied in browser', 'amber')
-        return
-      }
-    }
-    const { value, blocked } = await setNotifyOnDone(!notifyOnDone)
-    if (blocked) {
-      toast('Your browser blocked desktop notifications', 'amber')
-    } else {
-      toast(value ? 'Desktop notifications enabled for finished turns' : 'Desktop notifications disabled', 'ok')
-    }
+  const saveWorkspace = () => {
+    setWorkspace(wsDraft.trim())
+    toast(`Working directory saved: ${wsDraft.trim() || 'API default'}`, 'ok')
   }
 
   const handleBrowseDir = async () => {
@@ -337,298 +957,563 @@ function General() {
     }
   }
 
-  const saveWorkspace = () => {
-    setWorkspace(wsDraft.trim())
-    toast(`Working directory saved: ${wsDraft.trim() || 'API default'}`, 'ok')
+  const handleTestEditor = async () => {
+    setLaunchingEditor(true)
+    try {
+      const res = await api.post('/desktop/open-in-editor', {
+        path: workspace || '.',
+        editor: editorDestination,
+      })
+      if (res?.ok) {
+        toast(`Opened workspace in ${editorDestination.toUpperCase()}`, 'ok')
+      }
+    } catch (e) {
+      toast(e.message || 'Could not launch editor', 'bad')
+    } finally {
+      setLaunchingEditor(false)
+    }
   }
 
-  const guardOptions = [
-    { value: 'guard', label: 'Guard', icon: 'shield' },
-    { value: 'full-access', label: 'Full access', icon: 'zap' },
-    { value: 'read-only', label: 'Read only', icon: 'eye' },
-    { value: 'guard-auto-edit', label: 'Guard + Auto', icon: 'shield-check' },
+  const handleCompactDb = async () => {
+    setCompacting(true)
+    try {
+      const res = await api.post('/db/compress')
+      if (res?.ok) {
+        const freedKb = Math.round((res.freed_bytes || 0) / 1024)
+        setCompactResult(`Compacted: ${freedKb} KB freed`)
+        toast(`Database compacted successfully (${freedKb} KB freed)`, 'ok')
+      }
+    } catch (e) {
+      toast(e.message || 'Compaction failed', 'bad')
+    } finally {
+      setCompacting(false)
+    }
+  }
+
+  const handleAutoArchiveChange = async (val) => {
+    const days = Number(val)
+    setAutoArchiveDays(days)
+    if (days > 0) {
+      try {
+        const res = await api.post('/conversations/archive-inactive', { days })
+        if (res?.archived_count > 0) {
+          toast(`Archived ${res.archived_count} inactive conversations`, 'ok')
+        } else {
+          toast(`Auto-archive set to ${days} days`, 'ok')
+        }
+      } catch {
+        toast(`Auto-archive set to ${days} days`, 'ok')
+      }
+    } else {
+      toast('Auto-archive disabled', 'ok')
+    }
+  }
+
+  const handleSpeedProfileChange = async (val) => {
+    setSpeedProfile(val)
+    try {
+      await api.updateSettings({ speed_profile: val })
+      toast(`Speed profile set to ${val}`, 'ok')
+    } catch (e) {
+      toast(e.message, 'bad')
+    }
+  }
+
+  const handleIterationsChange = async (val) => {
+    setMaxIterations(val)
+    try {
+      await api.updateSettings({ max_iterations: val })
+    } catch (err) {
+      toast(err.message, 'bad')
+    }
+  }
+
+  const handleSaveHotkeyExplicit = async (val) => {
+    try {
+      await api.updateSettings({ hotkey: val })
+      toast(`Launcher shortcut set to ${val}`, 'ok')
+    } catch (err) {
+      toast(err.message, 'bad')
+    }
+  }
+
+  const handleSaveHotkey = () => {
+    if (hotkeyDraft.trim()) {
+      handleSaveHotkeyExplicit(hotkeyDraft.trim())
+    }
+  }
+
+  const handleConfettiToggle = (val) => {
+    setConfettiEnabled(val)
+    if (val) {
+      triggerConfetti()
+      toast('Confetti enabled! 🎉', 'ok')
+    } else {
+      toast('Confetti disabled', 'ok')
+    }
+  }
+
+  const editorOptions = [
+    { value: 'vscode', label: 'VS Code' },
+    { value: 'cursor', label: 'Cursor' },
+    { value: 'windsurf', label: 'Windsurf' },
+    { value: 'sublime', label: 'Sublime Text' },
+    { value: 'system', label: 'System Default' },
   ]
 
-  const effortOptions = [
-    { value: 'default', label: 'Default', icon: 'sliders' },
-    { value: 'low', label: 'Low', icon: 'sliders' },
-    { value: 'medium', label: 'Medium', icon: 'sliders' },
-    { value: 'high', label: 'High', icon: 'brain' },
+  const confirmCloseOptions = [
+    { value: 'shortcut-only', label: 'Close shortcut only' },
+    { value: 'always', label: 'Always confirm' },
+    { value: 'never', label: 'Never confirm' },
   ]
 
-  const briefingHours = Array.from({ length: 24 }, (_, i) => ({
-    value: i,
-    label: `${String(i).padStart(2, '0')}:00`,
-  }))
+  const autoArchiveOptions = [
+    { value: 0, label: 'Never' },
+    { value: 7, label: 'After 7 days' },
+    { value: 30, label: 'After 30 days' },
+    { value: 90, label: 'After 90 days' },
+  ]
+
+  const speedOptions = [
+    { value: 'standard', label: 'Standard' },
+    { value: 'fast', label: 'Fast' },
+    { value: 'turbo', label: 'Turbo' },
+  ]
 
   return (
-    <div className="set-panel">
-      {/* Category: Composer */}
-      <div className="set-section-label">Composer</div>
-      <div className="set-box">
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Send with</span>
-            <span className="set-row-desc">The other combination always inserts a newline.</span>
-          </div>
-          <div className="set-seg-ctrl">
-            <button
-              type="button"
-              className={`set-seg-btn${(sendWith === 'enter' || sendWith === 'Enter') ? ' is-active' : ''}`}
-              onClick={() => handleSendWith('enter')}
-            >
-              Enter
-            </button>
-            <button
-              type="button"
-              className={`set-seg-btn${(sendWith === 'ctrl-enter' || sendWith === 'Cmd+Enter') ? ' is-active' : ''}`}
-              onClick={() => handleSendWith('ctrl-enter')}
-            >
-              Ctrl+↵
-            </button>
-          </div>
-        </div>
-
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">New chats start in</span>
-            <span className="set-row-desc">The permission level a chat opens at before you change it.</span>
-          </div>
-          <AnimatedSelect
-            value={defaultGuard || guard || 'guard'}
-            onChange={handleStartGuard}
-            options={guardOptions}
-            placeholder="Permission…"
-            minWidth={160}
-          />
-        </div>
-
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Default reasoning effort</span>
-            <span className="set-row-desc">Reasoning effort assigned when models support variable thinking tokens.</span>
-          </div>
-          <AnimatedSelect
-            value={defaultEffort || 'default'}
-            onChange={handleThinkAt}
-            options={effortOptions}
-            placeholder="Reasoning…"
-            minWidth={140}
-          />
-        </div>
-      </div>
-
-      {/* Category: Web search */}
-      <div className="set-section-label">Web search</div>
-      <div className="set-box">
-        <div className="set-box-row" style={{ alignItems: 'flex-start' }}>
-          <div className="set-row-text">
-            <span className="set-row-title">Search provider</span>
-            <span className="set-row-desc">
-              {activeSearch
-                ? `Spotlight is searching the web through ${activeSearch}.`
-                : 'Without one, spotlight falls back to the free scrapers — and when a network blocks those, to Wikipedia articles. Any one of these has a free tier.'}
-            </span>
-          </div>
-        </div>
-        {searchProviders.map((prov) => (
-          <div className="set-box-row" key={prov.name}>
-            <div className="set-row-text">
-              <span className="set-row-title">
-                {prov.label}
-                {prov.configured && <span className="set-badge" style={{ marginLeft: 8 }}>key saved</span>}
-              </span>
-              <span className="set-row-desc">
-                {prov.note}{' '}
-                <a href={prov.signup} target="_blank" rel="noreferrer">Get a key</a>
-              </span>
+    <div className="set-panel" style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      {/* 1. Workspace & External Editor */}
+      <div>
+        <div className="set-section-label">Workspace & Editors</div>
+        <div className="set-box" style={{ borderRadius: 16 }}>
+          <div className="set-box-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+            <div className="set-row-text" style={{ flex: '1 1 240px' }}>
+              <span className="set-row-title">Projectless chat folder</span>
+              <span className="set-row-desc">Location where chats started outside of projects store their data.</span>
             </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input
-                type="password"
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 320px', justifyContent: 'flex-end' }}>
+              <HouseInput
+                type="text"
+                value={wsDraft}
+                onChange={(e) => setWsDraft(e.target.value)}
+                placeholder="/home/user/project or ~"
                 className="set-input"
-                style={{ minWidth: 180 }}
-                placeholder={prov.configured ? 'Replace key…' : 'Paste key…'}
-                value={searchDraft[prov.name] || ''}
-                onChange={(e) => setSearchDraft((d) => ({ ...d, [prov.name]: e.target.value }))}
-                onKeyDown={(e) => { if (e.key === 'Enter') saveSearchKey(prov.name) }}
+                style={{ flex: 1, minWidth: 160 }}
               />
-              <button
+              <HouseButton type="button" className="set-btn-sm" onClick={handleBrowseDir} style={{ borderRadius: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Icon name="folder" size={13} />
+                <span>Change</span>
+              </HouseButton>
+              <HouseButton type="button" className="set-btn-sm is-primary" onClick={saveWorkspace} style={{ borderRadius: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Icon name="check" size={13} />
+                <span>Save</span>
+              </HouseButton>
+            </div>
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Default file open destination</span>
+              <span className="set-row-desc">Application where files and folders open from Amethyst.</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AnimatedSelect
+                value={editorDestination || 'vscode'}
+                onChange={(v) => { setEditorDestination(v); toast(`Editor set to ${v.toUpperCase()}`, 'ok') }}
+                options={editorOptions}
+                minWidth={150}
+              />
+              <HouseButton
                 type="button"
-                className="set-btn"
-                disabled={savingSearch === prov.name}
-                onClick={() => saveSearchKey(prov.name)}
+                className="set-btn-sm"
+                onClick={handleTestEditor}
+                disabled={launchingEditor}
+                style={{ borderRadius: 12 }}
+                title="Open current workspace in this editor"
               >
-                {savingSearch === prov.name ? 'Saving…' : (searchDraft[prov.name] || '').trim() ? 'Save' : 'Clear'}
-              </button>
+                {launchingEditor ? 'Opening...' : 'Open'}
+              </HouseButton>
             </div>
           </div>
-        ))}
-      </div>
-
-      {/* Category: Chats */}
-      <div className="set-section-label">Chats</div>
-      <div className="set-box">
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Archive chats instead of deleting</span>
-            <span className="set-row-desc">Archived chats are kept in local storage and can be reviewed or restored.</span>
-          </div>
-          <Switch
-            on={Boolean(archiveChats)}
-            onChange={(val) => setArchiveChats?.(val)}
-            tone="default"
-          />
-        </div>
-
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Confirm destructive actions</span>
-            <span className="set-row-desc">Always display confirmation dialogs before deleting conversations or clearing memory.</span>
-          </div>
-          <Switch
-            on={Boolean(confirmDestructive)}
-            onChange={(val) => setConfirmDestructive?.(val)}
-            tone="default"
-          />
-        </div>
-
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Restore open tabs on restart</span>
-            <span className="set-row-desc">Restore your active conversation and panel state when relaunching Amethyst.</span>
-          </div>
-          <Switch
-            on={Boolean(restoreTabs)}
-            onChange={(val) => setRestoreTabs?.(val)}
-            tone="default"
-          />
         </div>
       </div>
 
-      {/* Category: Inspector */}
-      <div className="set-section-label">Inspector</div>
-      <div className="set-box">
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Show usage</span>
-            <span className="set-row-desc">Display token consumption and provider latency telemetry in the inspector sidebar.</span>
-          </div>
-          <Switch
-            on={Boolean(showUsage)}
-            onChange={(val) => setShowUsage?.(val)}
-            tone="default"
-          />
-        </div>
-      </div>
-
-      {/* Category: Working Directory */}
-      <div className="set-section-label">Working Directory</div>
-      <div className="set-box">
-        <div className="set-box-row" style={{ flexWrap: 'wrap', gap: 12 }}>
-          <div className="set-row-text" style={{ flex: '1 1 240px' }}>
-            <span className="set-row-title">Default workspace path</span>
-            <span className="set-row-desc">Directory where file tools read, write, and execute by default.</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 320px', justifyContent: 'flex-end' }}>
-            <input
-              type="text"
-              value={wsDraft}
-              onChange={(e) => setWsDraft(e.target.value)}
-              placeholder="e.g. /home/user/project or ~"
-              className="set-input"
-              style={{ flex: 1, minWidth: 160 }}
+      {/* 2. Window & Lifecycle */}
+      <div>
+        <div className="set-section-label">Window & Lifecycle</div>
+        <div className="set-box" style={{ borderRadius: 16 }}>
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Confirm before closing a window</span>
+              <span className="set-row-desc">Warn when a tab-close shortcut would close the window.</span>
+            </div>
+            <AnimatedSelect
+              value={confirmClose || 'shortcut-only'}
+              onChange={(v) => setConfirmClose(v)}
+              options={confirmCloseOptions}
+              minWidth={165}
             />
-            <button type="button" className="set-btn-sm" onClick={handleBrowseDir} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Icon name="folder" size={13} />
-              <span>Browse…</span>
-            </button>
-            <button type="button" className="set-btn-sm is-primary" onClick={saveWorkspace} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Icon name="check" size={13} />
-              <span>Save</span>
-            </button>
           </div>
-        </div>
-      </div>
 
-      {/* Category: Beta Features */}
-      <div className="set-section-label">Beta Features</div>
-      <div className="set-box">
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Enable Beta Pages</span>
-            <span className="set-row-desc">Show Automations and Mail tabs in the sidebar.</span>
-          </div>
-          <Switch
-            on={Boolean(betaPages)}
-            onChange={(val) => setBetaPages?.(val)}
-            tone="default"
-          />
-        </div>
-      </div>
-
-      {/* Category: Automation & Rhythm */}
-      <div className="set-section-label">Automation & Rhythm</div>
-      <div className="set-box">
-        <div className="set-box-row">
-          <div className="set-row-left">
-            <div className="set-row-icon-box">
-              <Icon name="sliders" size={16} />
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Minimize to system tray on close</span>
+              <span className="set-row-desc">Keep Amethyst and background tasks alive in the system tray when closing the window with (X).</span>
             </div>
+            <Switch
+              on={Boolean(closeToTray)}
+              onChange={(val) => {
+                setCloseToTray(val)
+                toast(val ? 'Closing window will minimize to tray' : 'Closing window will quit application', 'ok')
+              }}
+              tone="default"
+            />
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Full view by default</span>
+              <span className="set-row-desc">Start new chats with Chat and content in a single consolidated tab strip.</span>
+            </div>
+            <Switch
+              on={Boolean(fullViewDefault)}
+              onChange={(val) => setFullViewDefault(val)}
+              tone="default"
+            />
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Restore open tabs on restart</span>
+              <span className="set-row-desc">Restore your active conversation and panel state when relaunching.</span>
+            </div>
+            <Switch
+              on={Boolean(restoreTabs)}
+              onChange={(val) => setRestoreTabs?.(val)}
+              tone="default"
+            />
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Prevent sleep while running</span>
+              <span className="set-row-desc">Keep your computer awake while Amethyst is running a task.</span>
+            </div>
+            <Switch
+              on={Boolean(preventSleep)}
+              onChange={(val) => {
+                setPreventSleep(val)
+                toast(val ? 'Sleep prevention active during runs' : 'Sleep prevention disabled', 'ok')
+              }}
+              tone="default"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Chat & History Storage */}
+      <div>
+        <div className="set-section-label">Chat & History Storage</div>
+        <div className="set-box" style={{ borderRadius: 16 }}>
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Automatically archive inactive chats</span>
+              <span className="set-row-desc">Archive local chats after a period of inactivity.</span>
+            </div>
+            <AnimatedSelect
+              value={autoArchiveDays || 0}
+              onChange={handleAutoArchiveChange}
+              options={autoArchiveOptions}
+              minWidth={140}
+            />
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Compress local chat history</span>
+              <span className="set-row-desc">
+                Save disk space by compacting older local history. {compactResult && <b style={{ color: 'var(--accent)' }}>{compactResult}</b>}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <HouseButton
+                type="button"
+                className="set-btn-sm"
+                onClick={handleCompactDb}
+                disabled={compacting}
+                style={{ borderRadius: 12 }}
+              >
+                {compacting ? 'Compacting...' : 'Compact Now'}
+              </HouseButton>
+              <Switch
+                on={Boolean(compressHistory)}
+                onChange={(val) => setCompressHistory(val)}
+                tone="default"
+              />
+            </div>
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Archive chats instead of deleting</span>
+              <span className="set-row-desc">Archived chats are preserved and can be reviewed or restored.</span>
+            </div>
+            <Switch
+              on={Boolean(archiveChats)}
+              onChange={(val) => setArchiveChats?.(val)}
+              tone="default"
+            />
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Confirm destructive actions</span>
+              <span className="set-row-desc">Always display confirmation dialogs before deleting conversations.</span>
+            </div>
+            <Switch
+              on={Boolean(confirmDestructive)}
+              onChange={(val) => setConfirmDestructive?.(val)}
+              tone="default"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Runtime & Speed */}
+      <div>
+        <div className="set-section-label">Runtime & Speed</div>
+        <div className="set-box" style={{ borderRadius: 16 }}>
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Speed</span>
+              <span className="set-row-desc">Choose how quickly Amethyst runs across chats, subagents, and compaction.</span>
+            </div>
+            <AnimatedSelect
+              value={speedProfile || 'standard'}
+              onChange={handleSpeedProfileChange}
+              options={speedOptions}
+              minWidth={130}
+            />
+          </div>
+
+          <div className="set-box-row">
             <div className="set-row-text">
               <span className="set-row-title">Autonomous iteration limit</span>
               <span className="set-row-desc">How many tool calls and model round trips one turn may take before stopping.</span>
             </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-            <input
-              type="range"
-              min={4}
-              max={40}
-              value={maxIterations}
-              onChange={(e) => handleIterationsChange(Number(e.target.value))}
-              className="set-range-slider"
-              style={{ width: 140 }}
-            />
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', fontWeight: 600, color: 'var(--text)', minWidth: 26, textAlign: 'right' }}>
-              {maxIterations}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <HouseInput
+                type="range"
+                min={4}
+                max={40}
+                value={maxIterations}
+                onChange={(e) => handleIterationsChange(Number(e.target.value))}
+                className="set-range-slider"
+                style={{ width: 140 }}
+              />
+              <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', minWidth: 26, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                {maxIterations}
+              </span>
+            </div>
           </div>
         </div>
+      </div>
 
-        <div className="set-box-row">
-          <div className="set-row-left">
-            <div className="set-row-icon-box">
-              <Icon name="clock" size={16} />
-            </div>
+      {/* 5. Composer Controls */}
+      <div>
+        <div className="set-section-label">Composer</div>
+        <div className="set-box" style={{ borderRadius: 16 }}>
+          <div className="set-box-row">
             <div className="set-row-text">
-              <span className="set-row-title">Morning briefing</span>
-              <span className="set-row-desc">Written from your calendar, tasks, inbox and library at the configured hour.</span>
+              <span className="set-row-title">Send shortcut</span>
+              <span className="set-row-desc">Choose when Enter sends a prompt or inserts a new line.</span>
+            </div>
+            <div className="set-seg-ctrl" style={{ borderRadius: 12 }}>
+              <HouseButton
+                type="button"
+                className={`set-seg-btn${(sendWith === 'enter' || sendWith === 'Enter') ? ' is-active' : ''}`}
+                onClick={() => { setSendWith?.('enter'); toast('Send key set to Enter', 'ok') }}
+                style={{ borderRadius: 10 }}
+              >
+                Enter
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className={`set-seg-btn${(sendWith === 'ctrl-enter' || sendWith === 'Cmd+Enter') ? ' is-active' : ''}`}
+                onClick={() => { setSendWith?.('ctrl-enter'); toast('Send key set to Ctrl+↵', 'ok') }}
+                style={{ borderRadius: 10 }}
+              >
+                Ctrl+↵
+              </HouseButton>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <AnimatedSelect
-              value={briefingHour}
-              onChange={handleBriefingHourChange}
-              options={briefingHours}
-              placeholder="Hour…"
-              minWidth={95}
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Follow-up behavior</span>
+              <span className="set-row-desc">
+                Queue follow-ups while Amethyst runs or steer the current run. Press Ctrl+↵ to do the opposite for one message.
+              </span>
+            </div>
+            <div className="set-seg-ctrl" style={{ borderRadius: 12 }}>
+              <HouseButton
+                type="button"
+                className={`set-seg-btn${followUpBehavior === 'queue' ? ' is-active' : ''}`}
+                onClick={() => { setFollowUpBehavior('queue'); toast('Follow-up behavior set to Queue', 'ok') }}
+                style={{ borderRadius: 10 }}
+              >
+                Queue
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className={`set-seg-btn${followUpBehavior === 'steer' ? ' is-active' : ''}`}
+                onClick={() => { setFollowUpBehavior('steer'); toast('Follow-up behavior set to Steer', 'ok') }}
+                style={{ borderRadius: 10 }}
+              >
+                Steer
+              </HouseButton>
+            </div>
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Plain text composer</span>
+              <span className="set-row-desc">Keep code, Markdown, and links as literal text while writing messages.</span>
+            </div>
+            <Switch
+              on={Boolean(plainTextComposer)}
+              onChange={(val) => setPlainTextComposer(val)}
+              tone="default"
             />
-            <Switch on={briefingEnabled} onChange={handleBriefingToggle} tone="default" />
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Show context window usage</span>
+              <span className="set-row-desc">Display token consumption and budget telemetry in the composer.</span>
+            </div>
+            <Switch
+              on={Boolean(showContextUsage)}
+              onChange={(val) => setShowContextUsage(val)}
+              tone="default"
+            />
           </div>
         </div>
+      </div>
 
-        <div className="set-box-row">
-          <div className="set-row-left">
-            <div className="set-row-icon-box">
-              <Icon name="bell" size={16} />
-            </div>
+      {/* 6. Popout Window & Launcher */}
+      <div>
+        <div className="set-section-label">Popout Window</div>
+        <div className="set-box" style={{ borderRadius: 16 }}>
+          <div className="set-box-row">
             <div className="set-row-text">
-              <span className="set-row-title">Desktop notifications</span>
-              <span className="set-row-desc">Alert when a long-running autonomous turn finishes while Amethyst is in the background.</span>
+              <span className="set-row-title">Popout Window hotkey</span>
+              <span className="set-row-desc">Set a global shortcut for Popout Window. Leave unset to keep it off.</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <HouseInput
+                type="text"
+                value={hotkeyDraft}
+                onChange={(e) => setHotkeyDraft(e.target.value)}
+                placeholder="<ctrl>+<alt>+<space>"
+                style={{ width: 175, fontFamily: 'var(--font-mono)', fontSize: '13px' }}
+              />
+              <HouseButton
+                type="button"
+                className="set-btn-sm"
+                onClick={handleSaveHotkey}
+                style={{ borderRadius: 12 }}
+              >
+                Save
+              </HouseButton>
             </div>
           </div>
-          <Switch on={notifyOnDone} onChange={handleNotificationToggle} tone="default" />
+
+          <div className="set-box-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            <div className="set-row-text">
+              <span className="set-row-title">Shortcut presets</span>
+              <span className="set-row-desc">Quick standard chords:</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {[
+                { label: 'Ctrl+Alt+Space', chord: '<ctrl>+<alt>+<space>' },
+                { label: 'Ctrl+Space', chord: '<ctrl>+<space>' },
+                { label: 'Super+Space', chord: '<super>+<space>' },
+                { label: 'Alt+Space', chord: '<alt>+<space>' },
+              ].map((p) => (
+                <HouseButton
+                  key={p.chord}
+                  type="button"
+                  className={`set-btn-sm${hotkeyDraft === p.chord ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setHotkeyDraft(p.chord)
+                    handleSaveHotkeyExplicit(p.chord)
+                  }}
+                  style={{ borderRadius: 12 }}
+                >
+                  {p.label}
+                </HouseButton>
+              ))}
+            </div>
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Default to standalone chat</span>
+              <span className="set-row-desc">Start new chats outside of any project.</span>
+            </div>
+            <Switch
+              on={Boolean(defaultStandaloneChat)}
+              onChange={(val) => setDefaultStandaloneChat(val)}
+              tone="default"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 7. Toys & Notices */}
+      <div>
+        <div className="set-section-label">Toys</div>
+        <div className="set-box" style={{ borderRadius: 16 }}>
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Confetti cannon</span>
+              <span className="set-row-desc">Show confetti in the app when you ask or complete tasks!</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <HouseButton
+                type="button"
+                className="set-btn-sm"
+                onClick={() => triggerConfetti()}
+                style={{ borderRadius: 12 }}
+              >
+                🎉 Test
+              </HouseButton>
+              <Switch
+                on={Boolean(confettiEnabled)}
+                onChange={handleConfettiToggle}
+                tone="default"
+              />
+            </div>
+          </div>
+
+          <div className="set-box-row">
+            <div className="set-row-text">
+              <span className="set-row-title">Open source licenses</span>
+              <span className="set-row-desc">Third-party notices for bundled dependencies.</span>
+            </div>
+            <HouseButton
+              type="button"
+              className="set-btn-sm"
+              onClick={() => {
+                const aboutItem = document.querySelector('[data-section="about"]')
+                if (aboutItem) aboutItem.click()
+              }}
+              style={{ borderRadius: 12 }}
+            >
+              View
+            </HouseButton>
+          </div>
         </div>
       </div>
     </div>
@@ -636,37 +1521,644 @@ function General() {
 }
 
 /* ==========================================================================
+   1b. NOTIFICATIONS VIEW
+   ========================================================================== */
+
+function Notifications({ onNavigateSection }) {
+  const { notifyOnDone, setNotifyOnDone, setView, toast } = useApp()
+  const [briefingHour, setBriefingHour] = useState(8)
+  const [briefingEnabled, setBriefingEnabled] = useState(true)
+
+  // Channels state for each notification category
+  const [channels, setChannels] = useState(() => {
+    try {
+      const cached = safeStorage.getItem('amethyst_notification_channels')
+      if (cached) return JSON.parse(cached)
+    } catch {}
+    return {
+      agent_runs: 'desktop',
+      tasks: 'all',
+      permissions: 'all',
+      questions: 'desktop',
+      library: 'desktop',
+      responses: 'desktop',
+      briefing: 'desktop',
+      health: 'desktop',
+      usage: 'all',
+    }
+  })
+
+  useEffect(() => {
+    api.settings()
+      .then((s) => {
+        if (s.journal) {
+          if (s.journal.briefing_hour !== undefined) setBriefingHour(s.journal.briefing_hour)
+          if (s.journal.briefing_enabled !== undefined) setBriefingEnabled(s.journal.briefing_enabled)
+        }
+      })
+      .catch(() => {})
+  }, [])
+
+  const channelOptions = [
+    { value: 'desktop', label: 'Desktop' },
+    { value: 'sound', label: 'Sound' },
+    { value: 'push', label: 'Companion Push' },
+    { value: 'all', label: 'Desktop, Sound' },
+    { value: 'off', label: 'Off' },
+  ]
+
+  const updateChannel = (category, val) => {
+    const next = { ...channels, [category]: val }
+    setChannels(next)
+    try {
+      safeStorage.setItem('amethyst_notification_channels', JSON.stringify(next))
+    } catch {}
+
+    if (category === 'agent_runs') {
+      if (val === 'off') {
+        setNotifyOnDone(false)
+      } else {
+        setNotifyOnDone(true)
+      }
+    }
+
+    if (category === 'briefing') {
+      const enabled = val !== 'off'
+      setBriefingEnabled(enabled)
+      api.updateSettings({ journal: { briefing_hour: briefingHour, briefing_enabled: enabled } }).catch(() => {})
+    }
+
+    toast(`Channel set to ${channelOptions.find((o) => o.value === val)?.label || val}`, 'ok')
+  }
+
+  const handleConfigureBriefing = async () => {
+    const hourStr = window.prompt('Set morning briefing hour (0-23):', String(briefingHour))
+    if (hourStr != null) {
+      const h = parseInt(hourStr, 10)
+      if (!isNaN(h) && h >= 0 && h <= 23) {
+        setBriefingHour(h)
+        try {
+          await api.updateSettings({ journal: { briefing_hour: h, briefing_enabled: briefingEnabled } })
+          toast(`Daily briefing scheduled for ${String(h).padStart(2, '0')}:00`, 'ok')
+        } catch (e) {
+          toast(e.message, 'bad')
+        }
+      }
+    }
+  }
+
+  const notificationItems = [
+    {
+      id: 'agent_runs',
+      title: 'Agent runs',
+      desc: 'Get notified about Amethyst tasks and completed turns.',
+    },
+    {
+      id: 'tasks',
+      title: 'Tasks',
+      desc: "Get notified when tasks you've created have updates.",
+      linkText: 'Manage tasks',
+      onLinkClick: () => forSettings(setView, 'activity'),
+    },
+    {
+      id: 'permissions',
+      title: 'Permissions',
+      desc: 'Get notified when filesystem, shell, or network actions need your confirmation.',
+    },
+    {
+      id: 'questions',
+      title: 'Questions & input',
+      desc: 'Get notified when input is needed to continue.',
+    },
+    {
+      id: 'library',
+      title: 'Library',
+      desc: 'Get notified about shared files, index completions, and attachments in your Library.',
+    },
+    {
+      id: 'responses',
+      title: 'Responses',
+      desc: 'Get notified when Amethyst responds to requests that take time, like research or code generation.',
+    },
+    {
+      id: 'briefing',
+      title: 'Morning briefing & agent emails',
+      desc: 'Receive automated morning briefings and library batches in your inbox.',
+      linkText: 'Configure recipient & delivery in Integrations →',
+      onLinkClick: () => onNavigateSection?.('integrations'),
+    },
+    {
+      id: 'health',
+      title: 'Health',
+      desc: 'Get notified when local system or container health data is ready.',
+    },
+    {
+      id: 'usage',
+      title: 'Usage',
+      desc: "We'll notify you when limits reset for features like image creation or 5-hour provider windows.",
+    },
+  ]
+
+  return (
+    <div className="codex-settings-container">
+      <div>
+        <h2 style={{ fontSize: 26, fontWeight: 600, color: 'var(--text)', margin: '0 0 20px', letterSpacing: '-0.02em' }}>
+          Notifications
+        </h2>
+
+        <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-dim)', marginBottom: 8, letterSpacing: '0.02em' }}>
+          Amethyst
+        </div>
+
+        <div className="codex-card">
+          {notificationItems.map((item) => (
+            <div key={item.id} className="codex-row">
+              <div className="codex-row-info">
+                <span className="codex-row-title">{item.title}</span>
+                <span className="codex-row-desc">{item.desc}</span>
+                {item.linkText && (
+                  <HouseButton
+                    type="button"
+                    className="codex-row-link"
+                    onClick={item.onLinkClick}
+                  >
+                    {item.linkText}
+                  </HouseButton>
+                )}
+              </div>
+
+              <AnimatedSelect
+                value={channels[item.id] || 'desktop'}
+                onChange={(val) => updateChannel(item.id, val)}
+                options={channelOptions}
+                minWidth={130}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+
+    </div>
+  )
+}
+
+
+/* ==========================================================================
    2. APPEARANCE VIEW (Themes, Scaled UI & Fonts, Accent, Loader, Material)
    ========================================================================== */
+
+function NumberStepper({ value, onChange, min = 10, max = 24, unit = 'px' }) {
+  const current = Number(value) || min
+  return (
+    <div className="codex-stepper-box">
+      <HouseButton
+        type="button"
+        className="codex-stepper-btn"
+        onClick={() => onChange(Math.max(min, current - 1))}
+        disabled={current <= min}
+        aria-label="Decrease"
+      >
+        <Icon name="minus" size={11} />
+      </HouseButton>
+      <div className="codex-stepper-val">
+        <span className="codex-stepper-num">{current}</span>
+        {unit && <span className="codex-stepper-unit">{unit}</span>}
+      </div>
+      <HouseButton
+        type="button"
+        className="codex-stepper-btn"
+        onClick={() => onChange(Math.min(max, current + 1))}
+        disabled={current >= max}
+        aria-label="Increase"
+      >
+        <Icon name="plus" size={11} />
+      </HouseButton>
+    </div>
+  )
+}
+
+const THEMES_CONFIG = [
+  {
+    id: 'system',
+    label: 'System',
+    hint: 'Follows OS preference',
+    mode: 'auto',
+    canvas: '#000000',
+    sidebar: '#080808',
+    card: '#171717',
+    border: '#2e2e2e',
+    accent: '#5d3bf6',
+  },
+  {
+    id: 'graphite',
+    label: 'Graphite',
+    hint: 'Tweakcn OLED dark & violet',
+    mode: 'dark',
+    canvas: '#000000',
+    sidebar: '#080808',
+    card: '#171717',
+    border: '#2e2e2e',
+    accent: '#5d3bf6',
+    fg: '#f1f1f1',
+    muted: '#a3a3a3',
+  },
+  {
+    id: 'ink',
+    label: 'Ink',
+    hint: 'Deep blue-black indigo',
+    mode: 'dark',
+    canvas: '#0b0d13',
+    sidebar: '#10131c',
+    card: '#171b26',
+    border: '#232a3b',
+    accent: '#38bdf8',
+    fg: '#e2e8f0',
+    muted: '#94a3b8',
+  },
+  {
+    id: 'nocturne',
+    label: 'Nocturne',
+    hint: 'Near black cobalt cyan',
+    mode: 'dark',
+    canvas: '#050608',
+    sidebar: '#0a0b10',
+    card: '#121318',
+    border: '#1c1e28',
+    accent: '#22d3ee',
+    fg: '#f1f5f9',
+    muted: '#828da0',
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA',
+    hint: 'True black neon green',
+    mode: 'dark',
+    canvas: '#000000',
+    sidebar: '#08090a',
+    card: '#111215',
+    border: '#1f2228',
+    accent: '#76b900',
+    fg: '#f3f4f6',
+    muted: '#8c95a3',
+  },
+  {
+    id: 'paper',
+    label: 'Paper',
+    hint: 'Pristine gallery white',
+    mode: 'light',
+    canvas: '#ffffff',
+    sidebar: '#f8f9fa',
+    card: '#ffffff',
+    border: '#e4e4e7',
+    accent: '#2563eb',
+    fg: '#18181b',
+    muted: '#71717a',
+  },
+  {
+    id: 'sand',
+    label: 'Sand',
+    hint: 'Warm parchment linen',
+    mode: 'light',
+    canvas: '#faf8f5',
+    sidebar: '#f3efe8',
+    card: '#ffffff',
+    border: '#e7e0d5',
+    accent: '#d97706',
+    fg: '#1c1917',
+    muted: '#78716c',
+  },
+  {
+    id: 'claude',
+    label: 'Claude',
+    hint: 'Warm ivory cinnabar',
+    mode: 'light',
+    canvas: '#fbf9f4',
+    sidebar: '#f3eee4',
+    card: '#ffffff',
+    border: '#e8e2d4',
+    accent: '#c2410c',
+    fg: '#262320',
+    muted: '#7c746b',
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    hint: 'Minimal porcelain cobalt',
+    mode: 'light',
+    canvas: '#f9f9fa',
+    sidebar: '#f2f2f4',
+    card: '#ffffff',
+    border: '#e2e2e8',
+    accent: '#0ea5e9',
+    fg: '#18181b',
+    muted: '#64748b',
+  },
+]
+
+function ThemeMiniWindow({ config, compact = false }) {
+  if (config.id === 'system' || config.mode === 'auto') {
+    return (
+      <div className={`theme-mini-window theme-mini-window--split${compact ? ' is-compact' : ''}`}>
+        {/* Left: Light mode (Paper) */}
+        <div className="theme-mini-split-side" style={{ background: '#ffffff', color: '#18181b' }}>
+          <div className="theme-mini-chrome" style={{ borderBottom: '1px solid rgba(0,0,0,0.06)', background: 'rgba(0,0,0,0.02)' }}>
+            <div className="theme-mini-dots">
+              <span className="theme-mini-dot" style={{ background: '#ff5f56' }} />
+              <span className="theme-mini-dot" style={{ background: '#ffbd2e' }} />
+              <span className="theme-mini-dot" style={{ background: '#27c93f' }} />
+            </div>
+            {!compact && <span className="theme-mini-tab-title" style={{ color: 'rgba(0,0,0,0.5)', background: 'rgba(0,0,0,0.05)' }}>Light</span>}
+          </div>
+          <div className="theme-mini-body">
+            <div className="theme-mini-sidebar" style={{ background: '#f8f9fa', borderRight: '1px solid rgba(0,0,0,0.06)' }}>
+              <div className="theme-mini-logo-box" style={{ background: 'rgba(37,99,235,0.12)' }}>
+                <span className="theme-mini-logo-gem" style={{ background: '#2563eb' }} />
+              </div>
+              <div className="theme-mini-nav-item is-active" style={{ background: 'rgba(0,0,0,0.06)' }}>
+                <span className="theme-mini-nav-indicator" style={{ background: '#2563eb' }} />
+                <span className="theme-mini-nav-text" style={{ width: '56%', background: 'rgba(0,0,0,0.35)' }} />
+              </div>
+              <div className="theme-mini-nav-item">
+                <span className="theme-mini-nav-text" style={{ width: '42%', background: 'rgba(0,0,0,0.14)' }} />
+              </div>
+              {!compact && (
+                <div className="theme-mini-nav-bottom">
+                  <span className="theme-mini-avatar" style={{ background: 'rgba(0,0,0,0.18)' }} />
+                </div>
+              )}
+            </div>
+            <div className="theme-mini-content" style={{ background: '#ffffff' }}>
+              <div className="theme-mini-user-bubble" style={{ background: 'rgba(0,0,0,0.04)', borderColor: 'rgba(0,0,0,0.06)' }}>
+                <span className="theme-mini-bubble-text" style={{ width: '68%', background: 'rgba(0,0,0,0.38)' }} />
+              </div>
+              <div className="theme-mini-assistant-card" style={{ background: '#f8f9fa', borderColor: 'rgba(0,0,0,0.07)' }}>
+                <div className="theme-mini-card-header">
+                  <span className="theme-mini-card-avatar" style={{ background: '#2563eb' }} />
+                  <span className="theme-mini-card-name" style={{ width: '36%', background: 'rgba(0,0,0,0.35)' }} />
+                  <span className="theme-mini-card-chip" style={{ background: 'rgba(0,0,0,0.05)' }} />
+                </div>
+                <span className="theme-mini-card-line" style={{ width: '92%', background: 'rgba(0,0,0,0.30)' }} />
+                <span className="theme-mini-card-line" style={{ width: '60%', background: 'rgba(0,0,0,0.16)' }} />
+              </div>
+              <div className="theme-mini-input-bar" style={{ background: 'rgba(0,0,0,0.03)', borderColor: 'rgba(0,0,0,0.07)' }}>
+                <span className="theme-mini-input-placeholder" style={{ width: '42%', background: 'rgba(0,0,0,0.18)' }} />
+                <span className="theme-mini-action-pill" style={{ background: '#2563eb' }} />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Center Split Line with Badge */}
+        <div className="theme-mini-split-line">
+          <div className="theme-mini-split-badge">✦</div>
+        </div>
+
+        {/* Right: Dark mode (Graphite / Tweakcn OLED) */}
+        <div className="theme-mini-split-side" style={{ background: '#000000', color: '#f1f1f1' }}>
+          <div className="theme-mini-chrome" style={{ borderBottom: '1px solid rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.03)' }}>
+            {!compact && <span className="theme-mini-tab-title" style={{ color: 'rgba(255,255,255,0.6)', background: 'rgba(255,255,255,0.08)', margin: 'auto' }}>Dark</span>}
+          </div>
+          <div className="theme-mini-body">
+            <div className="theme-mini-sidebar" style={{ background: '#080808', borderRight: '1px solid rgba(255,255,255,0.07)' }}>
+              <div className="theme-mini-logo-box" style={{ background: 'rgba(93,59,246,0.18)' }}>
+                <span className="theme-mini-logo-gem" style={{ background: '#5d3bf6' }} />
+              </div>
+              <div className="theme-mini-nav-item is-active" style={{ background: 'rgba(255,255,255,0.08)' }}>
+                <span className="theme-mini-nav-indicator" style={{ background: '#5d3bf6' }} />
+                <span className="theme-mini-nav-text" style={{ width: '56%', background: 'rgba(255,255,255,0.5)' }} />
+              </div>
+              <div className="theme-mini-nav-item">
+                <span className="theme-mini-nav-text" style={{ width: '42%', background: 'rgba(255,255,255,0.2)' }} />
+              </div>
+              {!compact && (
+                <div className="theme-mini-nav-bottom">
+                  <span className="theme-mini-avatar" style={{ background: 'rgba(255,255,255,0.28)' }} />
+                </div>
+              )}
+            </div>
+            <div className="theme-mini-content" style={{ background: '#000000' }}>
+              <div className="theme-mini-user-bubble" style={{ background: 'rgba(255,255,255,0.08)', borderColor: 'rgba(255,255,255,0.1)' }}>
+                <span className="theme-mini-bubble-text" style={{ width: '68%', background: 'rgba(255,255,255,0.5)' }} />
+              </div>
+              <div className="theme-mini-assistant-card" style={{ background: '#171717', borderColor: 'rgba(255,255,255,0.1)' }}>
+                <div className="theme-mini-card-header">
+                  <span className="theme-mini-card-avatar" style={{ background: '#5d3bf6' }} />
+                  <span className="theme-mini-card-name" style={{ width: '36%', background: 'rgba(255,255,255,0.5)' }} />
+                  <span className="theme-mini-card-chip" style={{ background: 'rgba(255,255,255,0.08)' }} />
+                </div>
+                <span className="theme-mini-card-line" style={{ width: '92%', background: 'rgba(255,255,255,0.42)' }} />
+                <span className="theme-mini-card-line" style={{ width: '60%', background: 'rgba(255,255,255,0.24)' }} />
+              </div>
+              <div className="theme-mini-input-bar" style={{ background: 'rgba(255,255,255,0.05)', borderColor: 'rgba(255,255,255,0.1)' }}>
+                <span className="theme-mini-input-placeholder" style={{ width: '42%', background: 'rgba(255,255,255,0.25)' }} />
+                <span className="theme-mini-action-pill" style={{ background: '#5d3bf6' }} />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const isLight = config.mode === 'light'
+  const borderHairline = isLight ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.09)'
+  const cardBorder = isLight ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.08)'
+  const primaryLine = isLight ? 'rgba(0,0,0,0.40)' : 'rgba(255,255,255,0.52)'
+  const subtleLine = isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.30)'
+  const dimLine = isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.16)'
+  const bubbleBg = isLight ? 'rgba(0,0,0,0.04)' : 'rgba(255,255,255,0.07)'
+  const inputBg = isLight ? '#ffffff' : 'rgba(255,255,255,0.04)'
+
+  return (
+    <div
+      className={`theme-mini-window${compact ? ' is-compact' : ''}`}
+      style={{
+        background: config.canvas,
+        borderColor: borderHairline,
+      }}
+    >
+      <div
+        className="theme-mini-chrome"
+        style={{
+          borderBottomColor: borderHairline,
+          background: isLight ? 'rgba(0,0,0,0.02)' : 'rgba(255,255,255,0.02)',
+        }}
+      >
+        <div className="theme-mini-dots">
+          <span className="theme-mini-dot" style={{ background: '#ff5f56' }} />
+          <span className="theme-mini-dot" style={{ background: '#ffbd2e' }} />
+          <span className="theme-mini-dot" style={{ background: '#27c93f' }} />
+        </div>
+        {!compact && (
+          <span
+            className="theme-mini-tab-title"
+            style={{
+              color: isLight ? 'rgba(0,0,0,0.5)' : 'rgba(255,255,255,0.55)',
+              background: isLight ? 'rgba(0,0,0,0.04)' : 'rgba(255,255,255,0.06)',
+            }}
+          >
+            {config.label}
+          </span>
+        )}
+        <div style={{ width: 14 }} />
+      </div>
+
+      <div className="theme-mini-body">
+        <div
+          className="theme-mini-sidebar"
+          style={{
+            background: config.sidebar,
+            borderRightColor: borderHairline,
+          }}
+        >
+          <div
+            className="theme-mini-logo-box"
+            style={{
+              background: isLight ? 'rgba(0,0,0,0.05)' : 'rgba(255,255,255,0.06)',
+            }}
+          >
+            <span
+              className="theme-mini-logo-gem"
+              style={{ background: config.accent }}
+            />
+          </div>
+
+          <div
+            className="theme-mini-nav-item is-active"
+            style={{
+              background: isLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.08)',
+            }}
+          >
+            <span
+              className="theme-mini-nav-indicator"
+              style={{ background: config.accent }}
+            />
+            <span className="theme-mini-nav-text" style={{ width: '56%', background: primaryLine }} />
+          </div>
+
+          <div className="theme-mini-nav-item">
+            <span className="theme-mini-nav-text" style={{ width: '64%', background: dimLine }} />
+          </div>
+
+          {!compact && (
+            <div className="theme-mini-nav-item">
+              <span className="theme-mini-nav-text" style={{ width: '44%', background: dimLine }} />
+            </div>
+          )}
+
+          {!compact && (
+            <div className="theme-mini-nav-bottom">
+              <span className="theme-mini-avatar" style={{ background: subtleLine }} />
+              <span className="theme-mini-nav-text" style={{ width: '38%', background: dimLine }} />
+            </div>
+          )}
+        </div>
+
+        <div className="theme-mini-content" style={{ background: config.canvas }}>
+          <div
+            className="theme-mini-user-bubble"
+            style={{
+              background: bubbleBg,
+              borderColor: borderHairline,
+            }}
+          >
+            <span className="theme-mini-bubble-text" style={{ width: '68%', background: primaryLine }} />
+          </div>
+
+          <div
+            className="theme-mini-assistant-card"
+            style={{
+              background: config.card,
+              borderColor: cardBorder,
+              boxShadow: isLight ? '0 1px 4px rgba(0,0,0,0.04)' : '0 2px 8px rgba(0,0,0,0.3)',
+            }}
+          >
+            <div className="theme-mini-card-header">
+              <span className="theme-mini-card-avatar" style={{ background: config.accent }} />
+              <span className="theme-mini-card-name" style={{ width: '36%', background: primaryLine }} />
+              <span
+                className="theme-mini-card-chip"
+                style={{
+                  background: isLight ? 'rgba(0,0,0,0.05)' : 'rgba(255,255,255,0.08)',
+                }}
+              />
+            </div>
+            <span className="theme-mini-card-line" style={{ width: '92%', background: subtleLine }} />
+            {!compact && <span className="theme-mini-card-line" style={{ width: '62%', background: dimLine }} />}
+          </div>
+
+          <div
+            className="theme-mini-input-bar"
+            style={{
+              background: inputBg,
+              borderColor: borderHairline,
+            }}
+          >
+            <span className="theme-mini-input-placeholder" style={{ width: '42%', background: dimLine }} />
+            <span
+              className="theme-mini-action-pill"
+              style={{
+                background: config.accent,
+                boxShadow: `0 0 5px ${config.accent}80`,
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 function Appearance() {
   const {
     theme, setTheme,
     accentColor, setAccentColor,
-    textSize, setTextSize,
-    density, setDensity,
+    uiFontSize, setUiFontSize,
+    codeFontSize, setCodeFontSize,
+    reduceMotion, setReduceMotion,
+    separateLightDark, setSeparateLightDark,
+    preferredDarkTheme, setPreferredDarkTheme,
+    preferredLightTheme, setPreferredLightTheme,
+    uiFontStyle, setUiFontStyle,
+    contentFont, setContentFont,
+    contentFontWeight, setContentFontWeight,
+    codeFont, setCodeFont,
+    codeFontWeight, setCodeFontWeight,
+    contrast, setContrast,
+    diffMarkers, setDiffMarkers,
+    pointerCursors, setPointerCursors,
+    customBg, setCustomBg,
+    customFg, setCustomFg,
+    fontFamily, setFontFamily,
     agentLoader, setAgentLoader,
-    autoHideTopBar, setAutoHideTopBar,
+    thinkingStyle, setThinkingStyle,
     glassMaterial, setGlassMaterial,
     spotlightAnimation, setSpotlightAnimation,
+    autoHideTopBar, setAutoHideTopBar,
     toast,
   } = useApp()
 
-  const handleGlassChange = (val) => {
-    setGlassMaterial?.(val)
-  }
+  const [showAdvanced, setShowAdvanced] = useState(false)
 
-  const handleResetAppearance = () => {
-    setTheme('system')
-    setAccentColor('#3b82f6')
-    setTextSize?.(100)
-    setDensity?.('comfortable')
-    setAgentLoader?.('pixels')
-    setGlassMaterial?.('full')
-    setSpotlightAnimation?.('spring')
-    setAutoHideTopBar?.(false)
-    toast('Appearance reset to defaults', 'ok')
-  }
+  const isDark = theme === 'system'
+    ? (typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true)
+    : DARK_THEMES.includes(theme)
+
+  const effectiveBg = customBg || (isDark ? '#111111' : '#ffffff')
+  const effectiveFg = customFg || (isDark ? '#fcfcfc' : '#111111')
+
+  const ACCENT_PRESETS = [
+    { hex: '#3b82f6', label: 'Blue' },
+    { hex: '#14b8a6', label: 'Teal' },
+    { hex: '#10b981', label: 'Green' },
+    { hex: '#f59e0b', label: 'Amber' },
+    { hex: '#ec4899', label: 'Pink' },
+    { hex: '#64748b', label: 'Slate' },
+  ]
+
+  const isPresetAccent = ACCENT_PRESETS.some(
+    (p) => p.hex.toLowerCase() === (accentColor || '#3b82f6').toLowerCase()
+  )
 
   const SPOTLIGHT_ANIMATIONS = [
     { id: 'spring', label: 'Spring', hint: 'Drops in with a slight overshoot. The default.' },
@@ -674,15 +2166,6 @@ function Appearance() {
     { id: 'scale', label: 'Scale', hint: 'Grows from its own centre.' },
     { id: 'slide', label: 'Slide', hint: 'Rises from below, like a sheet.' },
     { id: 'instant', label: 'Instant', hint: 'No animation at all.' },
-  ]
-
-  const ACCENT_PRESETS = [
-    { id: 'blue', hex: '#3b82f6', label: 'Blue' },
-    { id: 'teal', hex: '#14b8a6', label: 'Teal' },
-    { id: 'green', hex: '#10b981', label: 'Green' },
-    { id: 'amber', hex: '#f59e0b', label: 'Amber' },
-    { id: 'pink', hex: '#ec4899', label: 'Pink' },
-    { id: 'slate', hex: '#64748b', label: 'Slate' },
   ]
 
   const AGENT_LOADERS = [
@@ -704,303 +2187,799 @@ function Appearance() {
     { id: 'tumble', label: 'Tumble' },
   ]
 
-  const SCALE_PRESETS = [
-    { label: '80%', val: 80 },
-    { label: '90%', val: 90 },
-    { label: '100%', val: 100 },
-    { label: '110%', val: 110 },
-    { label: '125%', val: 125 },
-  ]
+  const handleExportTheme = () => {
+    const tokens = {
+      theme,
+      accentColor: accentColor || '#3b82f6',
+      customBg: customBg || null,
+      customFg: customFg || null,
+      fontFamily,
+      uiFontSize,
+      codeFontSize,
+      contrast,
+    }
+    const blob = new Blob([JSON.stringify(tokens, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `amethyst-theme-${theme}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast('Theme configuration downloaded', 'ok')
+  }
 
-  const currentScale = textSize || 100
+  const handleCopyTheme = () => {
+    const text = `Theme: ${theme}\nAccent: ${accentColor || '#3b82f6'}\nBackground: ${effectiveBg}\nForeground: ${effectiveFg}`
+    copyText(text)
+    toast('Theme palette copied to clipboard', 'ok')
+  }
+
+  const handleResetAppearance = () => {
+    setTheme('system')
+    setAccentColor('#3b82f6')
+    setCustomBg?.('')
+    setCustomFg?.('')
+    setFontFamily?.('system')
+    setUiFontSize?.(14)
+    setCodeFontSize?.(12)
+    setReduceMotion?.('system')
+    setSeparateLightDark?.(false)
+    setUiFontStyle?.('400')
+    setContentFont?.('same')
+    setContentFontWeight?.('400')
+    setCodeFont?.('system')
+    setCodeFontWeight?.('400')
+    setContrast?.(60)
+    setDiffMarkers?.('color')
+    setPointerCursors?.(false)
+    setAgentLoader?.('pixels')
+    setThinkingStyle?.('cards')
+    setGlassMaterial?.('full')
+    setSpotlightAnimation?.('spring')
+    setAutoHideTopBar?.(false)
+    toast('Appearance reset to defaults', 'ok')
+  }
 
   return (
-    <div className="set-panel">
-      {/* Theme Section with Reset button */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 14 }}>
-        <div>
-          <span className="set-section-label" style={{ margin: 0 }}>Theme</span>
-          <span style={{ display: 'block', fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
-            Choose the palette the window is drawn in.
-          </span>
+    <div className="codex-settings-container">
+      {/* Title */}
+      <div style={{ marginBottom: 14 }}>
+        <h1 style={{ fontSize: 24, fontWeight: 600, color: 'var(--text)', margin: '0 0 2px', letterSpacing: '-0.02em' }}>
+          Appearance
+        </h1>
+        <div style={{ fontSize: 13, color: 'var(--text-dim)', fontWeight: 500 }}>
+          Visual style & interface themes
         </div>
-        <button
-          type="button"
-          className="set-btn-sm"
-          onClick={handleResetAppearance}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          title="Reset appearance to default settings"
-        >
-          <Icon name="refresh" size={12} />
-          <span>Reset Defaults</span>
-        </button>
       </div>
 
-      <div className="theme-grid-3" style={{ marginBottom: 24 }}>
-        {THEME_CHOICES.map((choice) => {
-          const isSel = theme === choice.id
-          return (
-            <div
-              key={choice.id}
-              className={`theme-card-outer${isSel ? ' is-active' : ''}`}
-              onClick={() => setTheme(choice.id)}
-            >
-              <div className="theme-card-inner">
-                <div className={`theme-mockup-frame theme-mockup--${choice.id}`}>
-                  {choice.id === 'system' ? (
-                    <>
-                      <div className="mockup-left">
-                        <div className="theme-bar" style={{ width: '40%', height: 4, background: '#a1a1aa' }} />
-                        <div className="theme-bar" style={{ width: '75%', height: 3, background: '#d4d4d8' }} />
-                        <div className="theme-bar" style={{ width: '60%', height: 3, background: '#d4d4d8' }} />
-                        <div style={{ marginTop: 'auto' }}>
-                          <div className="theme-bar" style={{ width: '50%', height: 6, background: '#e4e4e7', borderRadius: 3 }} />
-                        </div>
-                      </div>
-                      <div className="mockup-right">
-                        <div className="theme-bar" style={{ width: '40%', height: 4, background: '#71717a' }} />
-                        <div className="theme-bar" style={{ width: '75%', height: 3, background: '#27272a' }} />
-                        <div className="theme-bar" style={{ width: '60%', height: 3, background: '#27272a' }} />
-                        <div style={{ marginTop: 'auto' }}>
-                          <div className="theme-bar" style={{ width: '50%', height: 6, background: '#27272a', borderRadius: 3 }} />
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="theme-mockup-sidebar">
-                        <div className="theme-bar" style={{ width: '70%', height: 4, background: ['paper', 'sand', 'apple', 'anthropic', 'sunshine'].includes(choice.id) ? '#a1a1aa' : '#52525b' }} />
-                        <div className="theme-bar" style={{ width: '85%', height: 3, background: ['paper', 'sand', 'apple', 'anthropic', 'sunshine'].includes(choice.id) ? '#d4d4d8' : '#27272a' }} />
-                        <div className="theme-bar" style={{ width: '60%', height: 3, background: ['paper', 'sand', 'apple', 'anthropic', 'sunshine'].includes(choice.id) ? '#d4d4d8' : '#27272a' }} />
-                      </div>
-                      <div className="theme-mockup-content">
-                        <div className="theme-bar" style={{ width: '45%', height: 4, background: ['paper', 'sand', 'apple', 'anthropic', 'sunshine'].includes(choice.id) ? '#71717a' : '#71717a' }} />
-                        <div className="theme-bar" style={{ width: '85%', height: 3, background: ['paper', 'sand', 'apple', 'anthropic', 'sunshine'].includes(choice.id) ? '#e4e4e7' : '#27272a' }} />
-                        <div className="theme-bar" style={{ width: '70%', height: 3, background: ['paper', 'sand', 'apple', 'anthropic', 'sunshine'].includes(choice.id) ? '#e4e4e7' : '#27272a' }} />
-                        <div style={{ marginTop: 'auto' }}>
-                          <div
-                            className="theme-bar"
-                            style={{
-                              width: '40%',
-                              height: 7,
-                              background: {
-                                apple: '#0066cc',
-                                anthropic: '#d97757',
-                                cohere: '#10b981',
-                                sunshine: '#fa520f',
-                                stripe: '#635bff',
-                                graphite: '#c084fc',
-                                ink: '#8a6dfc',
-                                nocturne: '#6b8cff',
-                                paper: '#7132f5',
-                                sand: '#8b5a2b',
-                              }[choice.id] || (['paper', 'sand', 'apple', 'anthropic', 'sunshine'].includes(choice.id) ? '#e4e4e7' : '#27272a'),
-                              borderRadius: 3,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                <div className="theme-card-info">
-                  <div>
-                    <div className="theme-card-name">{choice.label}</div>
-                    <div className="theme-card-hint">{choice.hint}</div>
-                  </div>
-                  {isSel && <Icon name="check" size={14} style={{ color: 'var(--accent)' }} />}
-                </div>
-              </div>
-            </div>
-          )
-        })}
-      </div>
-
-      {/* Interface Scaling Section */}
-      <div style={{ marginBottom: 12 }}>
-        <span className="set-section-label" style={{ margin: 0 }}>Interface Scaling</span>
-      </div>
-      <div className="set-box" style={{ marginBottom: 24 }}>
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Global Interface Scale</span>
-            <span className="set-row-desc">
-              Scales the entire app interface (sidebar, chat, composer, typography, buttons, cards) seamlessly.
-            </span>
+      {/* Card 1: Mode Segmented Control */}
+      <div className="codex-card">
+        <div className="codex-row">
+          <div className="codex-row-info">
+            <span className="codex-row-title">Mode</span>
+            <span className="codex-row-desc">Interface appearance theme</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div className="set-seg-ctrl">
-              {SCALE_PRESETS.map((s) => {
-                const isActive = Math.abs(currentScale - s.val) < 2
-                return (
-                  <button
-                    key={s.label}
-                    type="button"
-                    className={`set-seg-btn${isActive ? ' is-active' : ''}`}
-                    onClick={() => setTextSize?.(s.val)}
-                  >
-                    {s.label}
-                  </button>
-                )
-              })}
-            </div>
-            <button
-              type="button"
-              className="set-btn-sm"
-              onClick={() => setTextSize?.(100)}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-              title="Reset scale to 100%"
-            >
-              <Icon name="refresh" size={11} />
-              <span>Reset</span>
-            </button>
+
+          <div className="set-seg-ctrl" style={{ padding: 2, borderRadius: 8 }}>
+            {[
+              { id: 'system', label: 'System', icon: 'monitor' },
+              { id: 'light', label: 'Light', icon: 'sun', pick: preferredLightTheme || 'paper' },
+              { id: 'dark', label: 'Dark', icon: 'moon', pick: preferredDarkTheme || 'graphite' },
+            ].map((m) => {
+              const isSel = m.id === 'system'
+                ? theme === 'system'
+                : (m.id === 'light' ? LIGHT_THEMES.includes(theme) : DARK_THEMES.includes(theme))
+              return (
+                <HouseButton
+                  key={m.id}
+                  type="button"
+                  className={`set-seg-item${isSel ? ' is-active' : ''}`}
+                  onClick={() => setTheme(m.id === 'system' ? 'system' : m.pick)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 12px', fontSize: '12px' }}
+                >
+                  <Icon name={m.icon} size={12} />
+                  <span>{m.label}</span>
+                </HouseButton>
+              )
+            })}
           </div>
         </div>
       </div>
 
-      {/* Accent Color Section */}
-      <div style={{ marginBottom: 12 }}>
-        <span className="set-section-label" style={{ margin: 0 }}>Accent</span>
-      </div>
-      <div className="set-box" style={{ marginBottom: 24, padding: '12px 18px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          {ACCENT_PRESETS.map((a) => {
-            const isSelected = (accentColor || '#3b82f6').toLowerCase() === a.hex.toLowerCase()
+      {/* Theme Visual Previews */}
+      <div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>Theme Previews</span>
+          <span style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>Select a palette preview</span>
+        </div>
+        <div className="theme-grid-3">
+          {THEMES_CONFIG.map((t) => {
+            const isSel = theme === t.id
+            const isSplit = t.id === 'system'
             return (
-              <button
-                key={a.id}
+              <HouseButton
+                key={t.id}
                 type="button"
-                className={`set-accent-dot${isSelected ? ' is-active' : ''}`}
-                style={{ '--dot-color': a.hex }}
-                onClick={() => setAccentColor(a.hex)}
-                aria-label={a.label}
-                title={a.label}
+                className={`theme-card-outer${isSel ? ' is-active' : ''}`}
+                onClick={() => setTheme(t.id)}
+                title={`${t.label} — ${t.hint}`}
               >
-                {isSelected && <Icon name="check" size={11} />}
-              </button>
+                <ThemeMiniWindow config={t} />
+                <div className="theme-card-footer">
+                  <div className="theme-card-title-row">
+                    <span className="theme-card-label">{t.label}</span>
+                    <div className="theme-card-swatches">
+                      <span
+                        className="theme-swatch-dot"
+                        style={{
+                          background: isSplit
+                            ? 'linear-gradient(135deg, #ffffff 50%, #000000 50%)'
+                            : t.canvas,
+                        }}
+                        title="Canvas"
+                      />
+                      <span
+                        className="theme-swatch-dot"
+                        style={{
+                          background: isSplit
+                            ? 'linear-gradient(135deg, #f8f9fa 50%, #080808 50%)'
+                            : t.sidebar,
+                        }}
+                        title="Sidebar"
+                      />
+                      <span
+                        className="theme-swatch-dot"
+                        style={{
+                          background: isSplit
+                            ? 'linear-gradient(135deg, #ffffff 50%, #171717 50%)'
+                            : t.card,
+                        }}
+                        title="Card"
+                      />
+                      <span
+                        className="theme-swatch-dot is-accent"
+                        style={{
+                          background: t.accent,
+                          boxShadow: `0 0 4px ${t.accent}66`,
+                        }}
+                        title="Accent"
+                      />
+                      {isSel && (
+                        <Icon name="check" size={12} style={{ color: 'var(--accent)', marginLeft: 3 }} />
+                      )}
+                    </div>
+                  </div>
+                  <span className="theme-card-hint">{t.hint}</span>
+                </div>
+              </HouseButton>
             )
           })}
-          <div style={{ width: 1, height: 20, background: 'var(--hairline)', margin: '0 4px' }} />
+        </div>
+      </div>
+
+      {/* Card 2: Visual Style Tokens */}
+      <div className="codex-card">
+        {/* Row 1: Theme */}
+        <div className="codex-row">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <span className="codex-row-title">Theme</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <HouseButton
+                type="button"
+                className="codex-channel-btn"
+                onClick={handleExportTheme}
+                title="Download theme tokens as JSON"
+                style={{ padding: '4px 8px' }}
+              >
+                <Icon name="download" size={12} />
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className="codex-channel-btn"
+                onClick={handleCopyTheme}
+                title="Copy theme colors to clipboard"
+                style={{ padding: '4px 8px' }}
+              >
+                <Icon name="copy" size={12} />
+              </HouseButton>
+            </div>
+          </div>
+
+          <AnimatedSelect
+            value={theme}
+            onChange={(val) => setTheme(val)}
+            options={THEME_CHOICES.map((t) => ({
+              value: t.id,
+              label: t.label,
+              hint: t.hint,
+            }))}
+            renderIcon={(opt) => {
+              const meta = THEMES_CONFIG.find((m) => m.id === opt.value)
+              const isSplit = opt.value === 'system'
+              return (
+                <div
+                  style={{
+                    width: 18,
+                    height: 18,
+                    borderRadius: '50%',
+                    background: isSplit
+                      ? 'linear-gradient(135deg, #2563eb 50%, #000000 50%)'
+                      : meta?.accent || 'var(--accent)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    color: '#ffffff',
+                    flexShrink: 0,
+                    boxShadow: `0 0 6px ${meta?.accent ? meta.accent + '40' : 'rgba(0,0,0,0.2)'}`,
+                  }}
+                >
+                  {opt.label.slice(0, 2)}
+                </div>
+              )
+            }}
+            renderOption={(opt, isSelected) => {
+              const meta = THEMES_CONFIG.find((m) => m.id === opt.value)
+              const isSplit = opt.value === 'system'
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minWidth: 0 }}>
+                  <div
+                    style={{
+                      width: 20,
+                      height: 14,
+                      borderRadius: 3,
+                      background: isSplit
+                        ? 'linear-gradient(90deg, #ffffff 50%, #000000 50%)'
+                        : meta?.canvas || 'var(--raised)',
+                      border: '1px solid var(--hairline-strong)',
+                      flexShrink: 0,
+                      position: 'relative',
+                      overflow: 'hidden',
+                      display: 'flex',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '32%',
+                        height: '100%',
+                        background: isSplit ? '#f4f4f5' : meta?.sidebar || 'var(--surface)',
+                        borderRight: '1px solid var(--hairline)',
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: 'absolute',
+                        bottom: 1.5,
+                        right: 1.5,
+                        width: 4,
+                        height: 3,
+                        borderRadius: 1,
+                        background: meta?.accent || 'var(--accent)',
+                      }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, textAlign: 'left', flex: 1 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: isSelected ? 600 : 500, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {opt.label}
+                    </span>
+                    {opt.hint && (
+                      <span style={{ fontSize: 10, color: 'var(--text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {opt.hint}
+                      </span>
+                    )}
+                  </div>
+                  {isSelected && (
+                    <Icon name="check" size={12} style={{ color: 'var(--accent)', marginLeft: 6, flexShrink: 0 }} />
+                  )}
+                </div>
+              )
+            }}
+            minWidth={170}
+          />
+        </div>
+
+        {/* Row 2: Accent */}
+        <div className="codex-row">
+          <span className="codex-row-title">Accent</span>
+
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: '12px', color: 'var(--text-dim)' }}>Custom</span>
-            <div
-              className="set-custom-color-circle"
-              style={{
-                backgroundColor: accentColor || '#3b82f6',
+            <AnimatedSelect
+              value={isPresetAccent ? (accentColor || '#3b82f6').toLowerCase() : 'custom'}
+              onChange={(val) => {
+                if (val !== 'custom') setAccentColor(val)
               }}
-              title="Choose custom accent color"
-            >
+              options={[
+                { value: '#3b82f6', label: 'Blue' },
+                { value: '#14b8a6', label: 'Teal' },
+                { value: '#10b981', label: 'Green' },
+                { value: '#f59e0b', label: 'Amber' },
+                { value: '#ec4899', label: 'Pink' },
+                { value: '#64748b', label: 'Slate' },
+                { value: 'custom', label: 'Custom' },
+              ]}
+              minWidth={110}
+            />
+
+            <label className="codex-color-pill" title="Click to pick custom accent color">
+              <span className="codex-color-dot" style={{ backgroundColor: accentColor || '#3b82f6' }} />
+              <span>{(accentColor || '#3b82f6').toUpperCase()}</span>
+              {/* eslint-disable-next-line amethyst-ui/no-raw-controls */}
               <input
                 type="color"
                 value={accentColor || '#3b82f6'}
                 onChange={(e) => setAccentColor(e.target.value)}
-                aria-label="Choose custom accent color"
+                style={{ position: 'absolute', opacity: 0, inset: 0, width: '100%', height: '100%', cursor: 'pointer' }}
               />
-            </div>
+            </label>
           </div>
         </div>
-      </div>
 
-      {/* Loader Section */}
-      <div style={{ marginBottom: 12 }}>
-        <span className="set-section-label" style={{ margin: 0 }}>Loader</span>
-      </div>
-      <div className="set-box" style={{ marginBottom: 24, padding: '10px 14px' }}>
-        <div className="set-loader-strip">
-          {AGENT_LOADERS.map((anim) => {
-            const isSel = agentLoader === anim.id
-            return (
-              <button
-                key={anim.id}
+        {/* Row 3: Background */}
+        <div className="codex-row">
+          <span className="codex-row-title">Background</span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {customBg && (
+              <HouseButton
                 type="button"
-                className={`set-loader-item${isSel ? ' is-active' : ''}`}
-                onClick={() => setAgentLoader(anim.id)}
-                title={anim.label}
+                className="codex-row-link"
+                onClick={() => setCustomBg('')}
+                title="Reset to theme default"
+                style={{ fontSize: 11.5 }}
               >
-                <LoaderIcon type={anim.id} />
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Material Section */}
-      <div style={{ marginBottom: 12 }}>
-        <span className="set-section-label" style={{ margin: 0 }}>Material</span>
-      </div>
-      <div className="set-box" style={{ marginBottom: 24 }}>
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Glass</span>
-            <span className="set-row-desc">
-              How much of the window material shows through menus, the composer and the palette. Off paints the window flat straight away.
-            </span>
+                Reset
+              </HouseButton>
+            )}
+            <label className="codex-color-pill" title="Click to customize background color">
+              <span className="codex-color-dot" style={{ backgroundColor: effectiveBg }} />
+              <span>{effectiveBg.toUpperCase()}</span>
+              {/* eslint-disable-next-line amethyst-ui/no-raw-controls */}
+              <input
+                type="color"
+                value={effectiveBg}
+                onChange={(e) => setCustomBg(e.target.value)}
+                style={{ position: 'absolute', opacity: 0, inset: 0, width: '100%', height: '100%', cursor: 'pointer' }}
+              />
+            </label>
           </div>
-          <div className="set-seg-ctrl">
-            {['off', 'subtle', 'full'].map((m) => (
-              <button
-                key={m}
+        </div>
+
+        {/* Row 4: Foreground */}
+        <div className="codex-row">
+          <span className="codex-row-title">Foreground</span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {customFg && (
+              <HouseButton
                 type="button"
-                className={`set-seg-btn${glassMaterial === m ? ' is-active' : ''}`}
-                onClick={() => handleGlassChange(m)}
-                style={{ textTransform: 'capitalize' }}
+                className="codex-row-link"
+                onClick={() => setCustomFg('')}
+                title="Reset to theme default"
+                style={{ fontSize: 11.5 }}
               >
-                {m}
-              </button>
-            ))}
+                Reset
+              </HouseButton>
+            )}
+            <label className="codex-color-pill" title="Click to customize text color">
+              <span className="codex-color-dot" style={{ backgroundColor: effectiveFg }} />
+              <span>{effectiveFg.toUpperCase()}</span>
+              {/* eslint-disable-next-line amethyst-ui/no-raw-controls */}
+              <input
+                type="color"
+                value={effectiveFg}
+                onChange={(e) => setCustomFg(e.target.value)}
+                style={{ position: 'absolute', opacity: 0, inset: 0, width: '100%', height: '100%', cursor: 'pointer' }}
+              />
+            </label>
           </div>
         </div>
-      </div>
 
-      {/* Spotlight */}
-      <div style={{ marginBottom: 12 }}>
-        <span className="set-section-label" style={{ margin: 0 }}>Spotlight</span>
-      </div>
-      <div className="set-box" style={{ marginBottom: 24 }}>
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Open &amp; close animation</span>
-            <span className="set-row-desc">
-              How the spotlight arrives and leaves. Instant plays nothing at all.
-              Your system&rsquo;s reduce-motion setting overrides every option here.
-            </span>
-          </div>
-          <div className="set-seg-ctrl">
-            {SPOTLIGHT_ANIMATIONS.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                title={a.hint}
-                className={`set-seg-btn${(spotlightAnimation || 'spring') === a.id ? ' is-active' : ''}`}
-                onClick={() => setSpotlightAnimation?.(a.id)}
-              >
-                {a.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+        {/* Row 5: Font */}
+        <div className="codex-row">
+          <span className="codex-row-title">Font</span>
 
-      {/* Navigation & Layout */}
-      <div style={{ marginBottom: 12 }}>
-        <span className="set-section-label" style={{ margin: 0 }}>Navigation</span>
-      </div>
-      <div className="set-box">
-        <div className="set-box-row">
-          <div className="set-row-text">
-            <span className="set-row-title">Auto-hide Top Bar</span>
-            <span className="set-row-desc">
-              Keep the top navigation hidden by default to maximize canvas space. Hover near the top edge to smoothly slide it into view.
-            </span>
-          </div>
-          <Switch
-            on={Boolean(autoHideTopBar)}
-            onChange={(val) => setAutoHideTopBar(val)}
-            tone="default"
+          <AnimatedSelect
+            value={fontFamily || 'system'}
+            onChange={(val) => setFontFamily(val)}
+            options={[
+              { value: 'system', label: 'System' },
+              { value: 'inter', label: 'Inter' },
+              { value: 'plus-jakarta', label: 'Plus Jakarta Sans' },
+              { value: 'geist', label: 'Geist' },
+              { value: 'serif', label: 'Serif' },
+            ]}
+            minWidth={130}
           />
         </div>
       </div>
+
+      {/* Advanced Collapsible Accordion */}
+      <div style={{ marginTop: 4, marginBottom: 14 }}>
+        <HouseButton
+          type="button"
+          onClick={() => setShowAdvanced((prev) => !prev)}
+          className="codex-accordion-btn"
+        >
+          <span style={{ fontWeight: 600, color: 'var(--text)' }}>Advanced</span>
+          <motion.div
+            animate={{ rotate: showAdvanced ? 90 : 0 }}
+            transition={{ duration: 0.15 }}
+            style={{ display: 'flex', alignItems: 'center' }}
+          >
+            <Icon name="chevron-right" size={13} />
+          </motion.div>
+        </HouseButton>
+      </div>
+
+      <AnimatePresence>
+        {showAdvanced && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18 }}
+            style={{ display: 'flex', flexDirection: 'column', gap: 16, overflow: 'hidden' }}
+          >
+            {/* Advanced Card 1: Font Sizes */}
+            <div className="codex-card">
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">UI font size</span>
+                  <span className="codex-row-desc">Adjust the base size used for Amethyst</span>
+                </div>
+                <NumberStepper
+                  value={uiFontSize}
+                  onChange={(val) => setUiFontSize(val)}
+                  min={11}
+                  max={22}
+                  unit="px"
+                />
+              </div>
+
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Code font size</span>
+                  <span className="codex-row-desc">Adjust the base size used for code across chats and diffs</span>
+                </div>
+                <NumberStepper
+                  value={codeFontSize}
+                  onChange={(val) => setCodeFontSize(val)}
+                  min={9}
+                  max={22}
+                  unit="px"
+                />
+              </div>
+            </div>
+
+            {/* Advanced Card 2: Motion & Modes */}
+            <div className="codex-card">
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Reduce motion</span>
+                  <span className="codex-row-desc">Reduce animations or match your system</span>
+                </div>
+                <div className="codex-seg-group">
+                  {['system', 'on', 'off'].map((m) => (
+                    <HouseButton
+                      key={m}
+                      type="button"
+                      className={`codex-seg-item${(reduceMotion || 'system') === m ? ' is-active' : ''}`}
+                      onClick={() => setReduceMotion(m)}
+                      style={{ textTransform: 'capitalize' }}
+                    >
+                      {m}
+                    </HouseButton>
+                  ))}
+                </div>
+              </div>
+
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Separate light and dark modes</span>
+                  <span className="codex-row-desc">Choose a theme, colors, and font for each</span>
+                </div>
+                <Switch
+                  on={Boolean(separateLightDark)}
+                  onChange={(val) => setSeparateLightDark(val)}
+                  tone="default"
+                />
+              </div>
+
+              {Boolean(separateLightDark) && (
+                <div style={{ padding: '12px 16px', background: 'var(--surface-2, rgba(255, 255, 255, 0.02))', borderTop: '1px solid var(--hairline)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>Preferred light theme</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>Used when operating system is in light mode</div>
+                    </div>
+                    <AnimatedSelect
+                      value={preferredLightTheme || 'paper'}
+                      onChange={(val) => setPreferredLightTheme(val)}
+                      options={LIGHT_THEMES.map((id) => {
+                        const match = THEME_CHOICES.find((t) => t.id === id)
+                        return { value: id, label: match?.label || id, hint: match?.hint }
+                      })}
+                      minWidth={140}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>Preferred dark theme</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>Used when operating system is in dark mode</div>
+                    </div>
+                    <AnimatedSelect
+                      value={preferredDarkTheme || 'graphite'}
+                      onChange={(val) => setPreferredDarkTheme(val)}
+                      options={DARK_THEMES.map((id) => {
+                        const match = THEME_CHOICES.find((t) => t.id === id)
+                        return { value: id, label: match?.label || id, hint: match?.hint }
+                      })}
+                      minWidth={140}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Advanced Card 3: Typography & Contrast */}
+            <div className="codex-card">
+              <div className="codex-row">
+                <span className="codex-row-title">UI font style</span>
+                <AnimatedSelect
+                  value={uiFontStyle || '400'}
+                  onChange={(val) => setUiFontStyle(val)}
+                  options={[
+                    { value: '400', label: 'Regular' },
+                    { value: '500', label: 'Medium' },
+                    { value: '600', label: 'SemiBold' },
+                  ]}
+                  minWidth={120}
+                />
+              </div>
+
+              <div className="codex-row">
+                <span className="codex-row-title">Content font</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <AnimatedSelect
+                    value={contentFont || 'same'}
+                    onChange={(val) => setContentFont(val)}
+                    options={[
+                      { value: 'same', label: 'Same as UI font' },
+                      { value: 'inter', label: 'Inter' },
+                      { value: 'system', label: 'System' },
+                      { value: 'serif', label: 'Serif' },
+                    ]}
+                    minWidth={150}
+                  />
+                  <AnimatedSelect
+                    value={contentFontWeight || '400'}
+                    onChange={(val) => setContentFontWeight(val)}
+                    options={[
+                      { value: '400', label: 'Regular' },
+                      { value: '500', label: 'Medium' },
+                    ]}
+                    minWidth={110}
+                  />
+                </div>
+              </div>
+
+              <div className="codex-row">
+                <span className="codex-row-title">Code font</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <AnimatedSelect
+                    value={codeFont || 'system'}
+                    onChange={(val) => setCodeFont(val)}
+                    options={[
+                      { value: 'system', label: 'System' },
+                      { value: 'geist', label: 'Geist Mono' },
+                      { value: 'jetbrains', label: 'JetBrains Mono' },
+                      { value: 'fira', label: 'Fira Code' },
+                      { value: 'sfmono', label: 'SF Mono' },
+                    ]}
+                    minWidth={140}
+                  />
+                  <AnimatedSelect
+                    value={codeFontWeight || '400'}
+                    onChange={(val) => setCodeFontWeight(val)}
+                    options={[
+                      { value: '400', label: 'Regular' },
+                      { value: '500', label: 'Medium' },
+                    ]}
+                    minWidth={110}
+                  />
+                </div>
+              </div>
+
+              <div className="codex-row">
+                <span className="codex-row-title">Contrast</span>
+                <div className="codex-slider-wrap">
+                  {/* eslint-disable-next-line amethyst-ui/no-raw-controls */}
+                  <input
+                    type="range"
+                    min={30}
+                    max={100}
+                    value={contrast}
+                    onChange={(e) => setContrast(Number(e.target.value))}
+                    className="codex-slider"
+                  />
+                  <span style={{ fontSize: 13, color: 'var(--text)', minWidth: 24, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                    {contrast}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Advanced Card 4: Diff markers & Pointer cursors */}
+            <div className="codex-card">
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Diff markers</span>
+                  <span className="codex-row-desc">Show changes using colors or +/- markers</span>
+                </div>
+                <div className="codex-seg-group">
+                  <HouseButton
+                    type="button"
+                    className={`codex-seg-item${(diffMarkers || 'color') === 'color' ? ' is-active' : ''}`}
+                    onClick={() => setDiffMarkers('color')}
+                  >
+                    Color
+                  </HouseButton>
+                  <HouseButton
+                    type="button"
+                    className={`codex-seg-item${diffMarkers === 'markers' ? ' is-active' : ''}`}
+                    onClick={() => setDiffMarkers('markers')}
+                  >
+                    +/-
+                  </HouseButton>
+                </div>
+              </div>
+
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Use pointer cursors</span>
+                  <span className="codex-row-desc">Change the cursor to a pointer when hovering over interactive elements</span>
+                </div>
+                <Switch
+                  on={Boolean(pointerCursors)}
+                  onChange={(val) => setPointerCursors(val)}
+                  tone="default"
+                />
+              </div>
+            </div>
+
+            {/* Advanced Card 5: Amethyst Canvas, Loaders & Animations */}
+            <div className="codex-card">
+              <div className="codex-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Agent loader animation</span>
+                  <span className="codex-row-desc">Choose the animation style while reasoning and running tools</span>
+                </div>
+                <div className="set-loader-strip" style={{ marginTop: 4 }}>
+                  {AGENT_LOADERS.map((anim) => {
+                    const isSel = agentLoader === anim.id
+                    return (
+                      <HouseButton
+                        key={anim.id}
+                        type="button"
+                        className={`set-loader-item${isSel ? ' is-active' : ''}`}
+                        onClick={() => setAgentLoader(anim.id)}
+                        title={anim.label}
+                      >
+                        <LoaderIcon type={anim.id} />
+                      </HouseButton>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Thinking trace style</span>
+                  <span className="codex-row-desc">Cards, compact chips, or activity stream</span>
+                </div>
+                <div className="codex-seg-group">
+                  {['cards', 'chips', 'activity'].map((t) => (
+                    <HouseButton
+                      key={t}
+                      type="button"
+                      className={`codex-seg-item${(thinkingStyle || 'cards') === t ? ' is-active' : ''}`}
+                      onClick={() => setThinkingStyle(t)}
+                      style={{ textTransform: 'capitalize' }}
+                    >
+                      {t === 'chips' ? 'Tool Chips' : t === 'activity' ? 'Activity' : 'Cards'}
+                    </HouseButton>
+                  ))}
+                </div>
+              </div>
+
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Glass material</span>
+                  <span className="codex-row-desc">
+                    Window material translucency (Liquid Glass applies Kelvin Zhang's refraction engine everywhere)
+                  </span>
+                </div>
+                <div className="codex-seg-group">
+                  {[
+                    { id: 'off', label: 'Off' },
+                    { id: 'subtle', label: 'Subtle' },
+                    { id: 'full', label: 'Liquid Glass (Full)' },
+                  ].map(({ id, label }) => (
+                    <HouseButton
+                      key={id}
+                      type="button"
+                      className={`codex-seg-item${(glassMaterial || 'full') === id ? ' is-active' : ''}`}
+                      onClick={() => setGlassMaterial(id)}
+                    >
+                      {label}
+                    </HouseButton>
+                  ))}
+                </div>
+              </div>
+
+              {(glassMaterial || 'full') === 'full' && (
+                <div className="liquid-glass-preview-container">
+                  <div className="liquid-glass-preview-stage-bg" />
+                  <div className="liquid-glass-preview-grid-pattern" />
+                  <div className="liquid-glass-preview-backdrop-text">AMETHYST REFRACTION</div>
+                  <LiquidGlass className="liquid-glass-preview-card">
+                    <div className="liquid-glass-preview-header">
+                      <span className="liquid-glass-preview-title">Liquid Glass Material</span>
+                      <span className="liquid-glass-preview-badge">Kelvin Zhang · Glisse</span>
+                    </div>
+                    <div className="liquid-glass-preview-body">
+                      Notice the rainbow chromatic dispersion at the curved edges and the specular light rim. The vibrant backdrop text and gradients bend under Snell's law in real time.
+                    </div>
+                    <div className="liquid-glass-preview-controls">
+                      <GlisseButton variant="glass">Glisse Button</GlisseButton>
+                      <GlisseButton variant="filled">Filled Action</GlisseButton>
+                      <GlisseSwitch aria-label="Liquid switch" defaultChecked />
+                    </div>
+                  </LiquidGlass>
+                </div>
+              )}
+
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Spotlight animation</span>
+                  <span className="codex-row-desc">How spotlight dialog arrives and departs</span>
+                </div>
+                <AnimatedSelect
+                  value={spotlightAnimation || 'spring'}
+                  onChange={(val) => setSpotlightAnimation(val)}
+                  options={SPOTLIGHT_ANIMATIONS.map((a) => ({ value: a.id, label: a.label, description: a.hint }))}
+                  minWidth={130}
+                />
+              </div>
+
+              <div className="codex-row">
+                <div className="codex-row-info">
+                  <span className="codex-row-title">Auto-hide Top Bar</span>
+                  <span className="codex-row-desc">Hover near top edge to slide navigation into view</span>
+                </div>
+                <Switch
+                  on={Boolean(autoHideTopBar)}
+                  onChange={(val) => setAutoHideTopBar(val)}
+                  tone="default"
+                />
+              </div>
+
+              <div className="codex-row" style={{ justifyContent: 'flex-end', background: 'rgba(0, 0, 0, 0.15)' }}>
+                <HouseButton
+                  type="button"
+                  className="codex-channel-btn"
+                  onClick={handleResetAppearance}
+                  style={{ color: '#ef4444' }}
+                >
+                  <Icon name="refresh" size={12} />
+                  <span>Reset All Appearance Defaults</span>
+                </HouseButton>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   )
 }
@@ -1009,8 +2988,22 @@ function Appearance() {
    3. MODELS VIEW (Interactive Accordion, Models Dev Details, Add Provider)
    ========================================================================== */
 
+function LatencyTag({ latency }) {
+  if (latency === undefined) return null
+  const isOff = latency === 'off'
+  const isWarn = typeof latency === 'number' && latency > 800
+  const tone = isOff ? 'bad' : isWarn ? 'warn' : 'ok'
+  return (
+    <span className={`mod-latency-tag mod-latency-tag--${tone}`}>
+      <span className={`mod-status-dot mod-status-dot--${tone}`} />
+      <span>{isOff ? 'Offline' : `${latency}ms`}</span>
+    </span>
+  )
+}
+
 function Models() {
   const { toast } = useApp()
+  const confirm = useConfirm()
   const [providers, setProviders] = useState([])
   const [latencies, setLatencies] = useState({})
   const [pinging, setPinging] = useState(false)
@@ -1094,7 +3087,13 @@ function Models() {
 
   const handleRemove = async (name, e) => {
     e?.stopPropagation?.()
-    if (typeof window !== 'undefined' && window.confirm && !window.confirm(`Remove provider "${name}"?`)) return
+    const ok = await confirm({
+      title: `Remove ${name}?`,
+      description: `Are you sure you want to remove provider "${name}"? This removes its API keys and routing configuration.`,
+      confirmText: 'Remove',
+      destructive: true,
+    })
+    if (!ok) return
     try {
       const deleteFn = api.deleteProvider || api.removeProvider
       await deleteFn(name)
@@ -1123,12 +3122,14 @@ function Models() {
     }
   }
 
-  const activeProvider = providers.find((p) => p.enabled) || providers[0]
+  const configuredProviders = useMemo(() => providers.filter((p) => p.has_key), [providers])
+  const unconfiguredPresets = useMemo(() => providers.filter((p) => !p.has_key), [providers])
+  const activeProvider = useMemo(() => configuredProviders.find((p) => p.enabled) || null, [configuredProviders])
 
   return (
     <div className="set-panel">
       {/* Active Model Status Hero Banner */}
-      {activeProvider && (
+      {activeProvider ? (
         <div
           className="set-box"
           style={{
@@ -1160,45 +3161,22 @@ function Models() {
                   <span style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text)', textTransform: 'capitalize' }}>
                     {activeProvider.name}
                   </span>
-                  <Badge tone="live">Primary Route</Badge>
-                  {activeProvider.core && <Badge tone="neutral">Core Gateway</Badge>}
+                  <span className="mod-route-tag">
+                    <span className="mod-status-dot mod-status-dot--live" />
+                    Primary Route
+                  </span>
+                  {activeProvider.core && <span className="mod-core-tag">Core Gateway</span>}
                 </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', marginTop: 2 }}>
+                <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
                   {activeProvider.default_model || activeProvider.model || 'Auto Adaptive Fallback'}
                 </div>
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              {latencies[activeProvider.name] !== undefined && (
-                <span className={`latency-pill ${latencies[activeProvider.name] === 'off' ? 'latency-pill--bad' : 'latency-pill--ok'}`}>
-                  {latencies[activeProvider.name] === 'off' ? 'Offline' : `${latencies[activeProvider.name]}ms`}
-                </span>
-              )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <LatencyTag latency={latencies[activeProvider.name]} />
 
-              {/* Primary Route Picker */}
-              {providers.length > 1 && (
-                <div style={{ minWidth: 160 }}>
-                  <AnimatedSelect
-                    value={activeProvider.name}
-                    onChange={handleSetPrimary}
-                    options={providers.filter((p) => p.enabled).map((p) => ({
-                      value: p.name,
-                      label: p.name.charAt(0).toUpperCase() + p.name.slice(1),
-                    }))}
-                    renderIcon={(opt) => (
-                      <div style={{ width: 16, height: 16, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        <AiProviderIcon provider={opt.value} size={14} />
-                      </div>
-                    )}
-                    placeholder="Switch Primary…"
-                    minWidth={170}
-                    align="right"
-                  />
-                </div>
-              )}
-
-              <button
+              <HouseButton
                 type="button"
                 className="set-btn-sm"
                 onClick={pingAll}
@@ -1207,21 +3185,73 @@ function Models() {
               >
                 <Icon name="refresh" size={12} className={pinging ? 'spin' : ''} />
                 <span>{pinging ? 'Pinging…' : 'Ping All'}</span>
-              </button>
+              </HouseButton>
             </div>
           </div>
+        </div>
+      ) : (
+        <div
+          className="set-box"
+          style={{
+            marginBottom: 24,
+            padding: '16px 20px',
+            background: 'var(--raised)',
+            border: '1px solid var(--hairline)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 14,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <div
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: '10px',
+                background: 'var(--surface-2, var(--surface))',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                border: '1px solid var(--hairline)',
+                flexShrink: 0,
+                color: 'var(--text-dim)',
+              }}
+            >
+              <Icon name="plugs-connected" size={20} />
+            </div>
+            <div>
+              <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text)' }}>
+                No Model Connected
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
+                Connect an AI provider or enter an API key below to enable chat turns.
+              </div>
+            </div>
+          </div>
+
+          <HouseButton
+            type="button"
+            className="set-btn-sm is-primary"
+            onClick={() => setShowAddModal(true)}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            <Icon name="plus" size={12} />
+            <span>Connect Provider</span>
+          </HouseButton>
         </div>
       )}
 
       {/* Category: Configured Providers */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 2px 10px' }}>
         <div>
-          <span className="set-section-label" style={{ margin: 0 }}>Configured Providers ({providers.length})</span>
+          <span className="set-section-label" style={{ margin: 0 }}>Configured Providers ({configuredProviders.length})</span>
           <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-dim)', marginTop: 2 }}>
-            Manage endpoints, default models, and priority fallback routing.
+            Connected endpoints with active credentials and routing priority.
           </span>
         </div>
-        <button
+        <HouseButton
           type="button"
           className="set-btn-sm is-primary"
           onClick={() => setShowAddModal(true)}
@@ -1229,16 +3259,16 @@ function Models() {
         >
           <Icon name="plus" size={12} />
           <span>Add Provider</span>
-        </button>
+        </HouseButton>
       </div>
 
       <div className="set-box" style={{ marginBottom: 24 }}>
-        {providers.length === 0 ? (
+        {configuredProviders.length === 0 ? (
           <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '13px' }}>
-            No providers configured. Click &ldquo;Add Provider&rdquo; above to connect an endpoint.
+            No providers connected with keys. Add an API key to a preset below or click &ldquo;Add Provider&rdquo;.
           </div>
         ) : (
-          providers.map((p, idx) => {
+          configuredProviders.map((p, idx) => {
             const lat = latencies[p.name]
             const isExpanded = expandedProvider === p.name
             const modelsList = providerModelsMap[p.name] || []
@@ -1262,69 +3292,71 @@ function Models() {
                           {p.name}
                         </span>
                         {isPrimary && (
-                          <Badge tone="live" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                          <span className="mod-route-tag" style={{ fontSize: '10.5px', padding: '1px 6px' }}>
+                            <span className="mod-status-dot mod-status-dot--live" />
                             Primary
-                          </Badge>
+                          </span>
                         )}
-                        {p.core && <Badge tone="neutral" style={{ fontSize: '10px', padding: '1px 6px' }}>Core</Badge>}
+                        {p.core && <span className="mod-core-tag" style={{ fontSize: '10.5px', padding: '1px 6px' }}>Core</span>}
                       </div>
-                      <span className="set-row-desc" style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}>
+                      <span className="set-row-desc" style={{ fontSize: '11.5px' }}>
                         {p.default_model || p.model || 'OpenAI Compatible Gateway'}
                       </span>
                     </div>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {lat !== undefined && (
-                      <span
-                        className={`latency-pill ${lat === 'off' ? 'latency-pill--bad' : 'latency-pill--ok'}`}
-                      >
-                        {lat === 'off' ? 'Offline' : `${lat}ms`}
-                      </span>
-                    )}
+                    <LatencyTag latency={lat} />
 
                     {!isPrimary && (
-                      <button
+                      <HouseButton
                         type="button"
                         className="set-btn-sm"
                         onClick={(e) => {
                           e.stopPropagation()
                           handleSetPrimary(p.name)
                         }}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 9px', fontSize: 11.5 }}
                         title="Set this provider as the primary route"
                       >
                         <Icon name="star" size={11} />
                         <span>Make Primary</span>
-                      </button>
+                      </HouseButton>
                     )}
 
-                    <button
+                    <HouseButton
                       type="button"
                       className="set-btn-sm"
                       onClick={(e) => {
                         e.stopPropagation()
                         setEditProvider(p)
                       }}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 9px', fontSize: 11.5 }}
+                      title="Edit credentials and base URL"
                     >
                       <Icon name="key" size={11} />
-                      <span>Edit Key</span>
-                    </button>
-                    <button
+                      <span>Key</span>
+                    </HouseButton>
+
+                    <HouseButton
                       type="button"
-                      className="set-btn-sm is-danger"
+                      className="set-btn-icon-subtle"
                       onClick={(e) => handleRemove(p.name, e)}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      title={`Remove ${p.name}`}
+                      aria-label={`Remove ${p.name}`}
                     >
-                      <Icon name="trash" size={11} />
-                      <span>Remove</span>
-                    </button>
+                      <Icon name="trash" size={12} />
+                    </HouseButton>
+
                     <div style={{
+                      width: 24,
+                      height: 24,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
                       transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
                       transition: 'transform 0.18s ease',
                       color: 'var(--text-dim)',
-                      marginLeft: 4,
                     }}>
                       <Icon name="chevron-down" size={12} />
                     </div>
@@ -1374,14 +3406,14 @@ function Models() {
                                   }}
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
-                                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                       {m.id}
                                     </span>
                                     {isDefault && <Badge tone="ok" style={{ fontSize: '9.5px', padding: '1px 5px' }}>Current Default</Badge>}
                                   </div>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                                     {m.context_length && (
-                                      <span style={{ fontSize: '10.5px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                                      <span style={{ fontSize: '10.5px', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
                                         {Math.round(m.context_length / 1000)}k ctx
                                       </span>
                                     )}
@@ -1401,10 +3433,72 @@ function Models() {
         )}
       </div>
 
+      {/* Category: Available Presets */}
+      {unconfiguredPresets.length > 0 && (
+        <>
+          <div style={{ margin: '0 2px 10px' }}>
+            <span className="set-section-label" style={{ margin: 0 }}>
+              Available Presets ({unconfiguredPresets.length})
+            </span>
+            <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-dim)', marginTop: 2 }}>
+              Built-in provider configurations ready to connect with an API key.
+            </span>
+          </div>
+
+          <div className="set-box" style={{ marginBottom: 24 }}>
+            {unconfiguredPresets.map((p, idx) => (
+              <div
+                key={p.name}
+                className="set-box-row"
+                style={{
+                  borderBottom: idx < unconfiguredPresets.length - 1 ? '1px solid var(--hairline)' : 'none',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div className="set-row-left">
+                  <div className="set-row-icon-box" style={{ opacity: 0.75 }}>
+                    <AiProviderIcon provider={p.name} size={16} />
+                  </div>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span className="set-row-title" style={{ textTransform: 'capitalize', fontSize: '13.5px' }}>
+                        {p.name}
+                      </span>
+                      {p.core && <span className="mod-core-tag" style={{ fontSize: '10.5px', padding: '1px 6px' }}>Core</span>}
+                    </div>
+                    <span className="set-row-desc" style={{ fontSize: '11.5px' }}>
+                      {p.default_model || 'OpenAI Compatible Gateway'}
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <HouseButton
+                    type="button"
+                    className="set-btn-sm"
+                    onClick={() => setEditProvider(p)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 10px', fontSize: 11.5 }}
+                  >
+                    <Icon name="key" size={11} />
+                    <span>Add Key</span>
+                  </HouseButton>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
       {/* Category: Cognitive Tiers */}
       <div className="set-section-label">Cognitive Tier Assignments</div>
       <div style={{ marginBottom: 24 }}>
         <RolesEditor providers={providers.map((p) => p.name)} />
+      </div>
+
+      {/* Category: Post-turn learning */}
+      <div className="set-section-label">Post-turn Learning</div>
+      <div style={{ marginBottom: 24 }}>
+        <LearningEditor />
       </div>
 
       {/* Category: Routing Decisions Ladder */}
@@ -1418,7 +3512,7 @@ function Models() {
             {routingLadder.map((cand, idx) => (
               <div key={cand} className="set-box-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: idx === 0 ? 'var(--live)' : 'var(--text-dim)', width: 24, fontWeight: idx === 0 ? 600 : 400 }}>
+                  <span style={{ fontSize: '12px', color: idx === 0 ? 'var(--live)' : 'var(--text-dim)', width: 24, fontWeight: idx === 0 ? 600 : 400, fontVariantNumeric: 'tabular-nums' }}>
                     #{idx + 1}
                   </span>
                   <AiProviderIcon provider={cand} size={15} />
@@ -1429,7 +3523,7 @@ function Models() {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {idx !== 0 && (
-                    <button
+                    <HouseButton
                       type="button"
                       className="set-btn-sm"
                       onClick={() => handleSetPrimary(cand)}
@@ -1437,9 +3531,9 @@ function Models() {
                       title="Move directly to primary"
                     >
                       Make Top
-                    </button>
+                    </HouseButton>
                   )}
-                  <button
+                  <HouseButton
                     type="button"
                     className="set-btn-sm"
                     disabled={idx === 0}
@@ -1448,8 +3542,8 @@ function Models() {
                     title="Move up"
                   >
                     ↑
-                  </button>
-                  <button
+                  </HouseButton>
+                  <HouseButton
                     type="button"
                     className="set-btn-sm"
                     disabled={idx === routingLadder.length - 1}
@@ -1458,7 +3552,7 @@ function Models() {
                     title="Move down"
                   >
                     ↓
-                  </button>
+                  </HouseButton>
                 </div>
               </div>
             ))}
@@ -1509,8 +3603,8 @@ function EditKeyModal({ provider, onClose, onSaved }) {
     try {
       await api.addProvider({
         name: provider.name,
-        api_key: key.trim(),
-        key: key.trim(),
+        api_key: key.trim() || undefined,
+        key: key.trim() || undefined,
         base_url: url.trim() || undefined,
         default_model: provider.default_model || provider.model,
       })
@@ -1540,9 +3634,9 @@ function EditKeyModal({ provider, onClose, onSaved }) {
               Edit {provider.name} Credentials
             </h3>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close modal">
+          <HouseButton type="button" className="icon-btn" onClick={onClose} aria-label="Close modal">
             <Icon name="x" size={14} />
-          </button>
+          </HouseButton>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -1551,7 +3645,7 @@ function EditKeyModal({ provider, onClose, onSaved }) {
               API Key
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <input
+              <HouseInput
                 type={showKey ? 'text' : 'password'}
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
@@ -1559,13 +3653,13 @@ function EditKeyModal({ provider, onClose, onSaved }) {
                 className="set-input"
                 style={{ flex: 1 }}
               />
-              <button
+              <HouseButton
                 type="button"
                 className="set-btn-sm"
                 onClick={() => setShowKey(!showKey)}
               >
                 {showKey ? 'Hide' : 'Show'}
-              </button>
+              </HouseButton>
             </div>
             <span style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: 4, display: 'block' }}>
               Stored securely in your operating system keychain.
@@ -1576,7 +3670,7 @@ function EditKeyModal({ provider, onClose, onSaved }) {
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
               Base URL
             </label>
-            <input
+            <HouseInput
               type="text"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
@@ -1587,10 +3681,10 @@ function EditKeyModal({ provider, onClose, onSaved }) {
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 12 }}>
-            <button type="button" className="set-btn-sm" onClick={onClose}>
+            <HouseButton type="button" className="set-btn-sm" onClick={onClose}>
               Cancel
-            </button>
-            <button
+            </HouseButton>
+            <HouseButton
               type="button"
               className="set-btn-sm is-primary"
               disabled={saving}
@@ -1599,7 +3693,7 @@ function EditKeyModal({ provider, onClose, onSaved }) {
             >
               <Icon name="check" size={12} />
               <span>{saving ? 'Saving…' : 'Save Credentials'}</span>
-            </button>
+            </HouseButton>
           </div>
         </div>
       </motion.div>
@@ -1633,8 +3727,8 @@ function AddProviderModal({ onClose, onAdded }) {
     try {
       await api.addProvider({
         name: name.trim().toLowerCase(),
-        api_key: key.trim(),
-        key: key.trim(),
+        api_key: key.trim() || undefined,
+        key: key.trim() || undefined,
         base_url: url.trim() || undefined,
         default_model: model.trim() || undefined,
       })
@@ -1674,9 +3768,9 @@ function AddProviderModal({ onClose, onAdded }) {
               Add Model Provider
             </h3>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close modal">
+          <HouseButton type="button" className="icon-btn" onClick={onClose} aria-label="Close modal">
             <Icon name="x" size={14} />
-          </button>
+          </HouseButton>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -1688,7 +3782,7 @@ function AddProviderModal({ onClose, onAdded }) {
               {VENDOR_PRESETS.map((p) => {
                 const isActive = preset.slug === p.slug
                 return (
-                  <button
+                  <HouseButton
                     key={p.slug}
                     type="button"
                     className={`set-preset-card${isActive ? ' is-active' : ''}`}
@@ -1697,7 +3791,7 @@ function AddProviderModal({ onClose, onAdded }) {
                   >
                     <AiProviderIcon provider={p.slug} size={15} />
                     <span style={{ fontWeight: 600, fontSize: '12px' }}>{p.name}</span>
-                  </button>
+                  </HouseButton>
                 )
               })}
             </div>
@@ -1708,7 +3802,7 @@ function AddProviderModal({ onClose, onAdded }) {
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
                 Provider Identifier
               </label>
-              <input
+              <HouseInput
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -1720,7 +3814,7 @@ function AddProviderModal({ onClose, onAdded }) {
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
                 Default Model
               </label>
-              <input
+              <HouseInput
                 type="text"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
@@ -1735,7 +3829,7 @@ function AddProviderModal({ onClose, onAdded }) {
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
               Base URL
             </label>
-            <input
+            <HouseInput
               type="text"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
@@ -1749,7 +3843,7 @@ function AddProviderModal({ onClose, onAdded }) {
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 500, color: 'var(--text-dim)', marginBottom: 6 }}>
               API Key
             </label>
-            <input
+            <HouseInput
               type="password"
               value={key}
               onChange={(e) => setKey(e.target.value)}
@@ -1763,10 +3857,10 @@ function AddProviderModal({ onClose, onAdded }) {
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 12 }}>
-            <button type="button" className="set-btn-sm" onClick={onClose}>
+            <HouseButton type="button" className="set-btn-sm" onClick={onClose}>
               Cancel
-            </button>
-            <button
+            </HouseButton>
+            <HouseButton
               type="button"
               className="set-btn-sm is-primary"
               disabled={saving}
@@ -1775,7 +3869,7 @@ function AddProviderModal({ onClose, onAdded }) {
             >
               <Icon name="check" size={13} />
               <span>{saving ? 'Connecting…' : 'Add Provider'}</span>
-            </button>
+            </HouseButton>
           </div>
         </div>
       </motion.div>
@@ -1822,9 +3916,9 @@ const POPULAR_PROVIDER_MODELS = {
     { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner (R1)' },
   ],
   kilocode: [
-    { id: 'stepfun/step-3.7-flash:free', label: 'StepFun 3.7 Flash (Free)' },
-    { id: 'stepfun/step-2-16k:free', label: 'StepFun 2 16k (Free)' },
-    { id: 'nex-agi/nex-n2.5-pro:free', label: 'Nex N2.5 Pro (Free)' },
+    { id: 'kilo-auto/free', label: 'Kilo Auto (Free)' },
+    { id: 'nvidia/nemotron-3.5-super-vl:free', label: 'NVIDIA Nemotron 3.5 Super VL (Free)' },
+    { id: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
   ],
   ollama: [
     { id: 'llama3.2', label: 'Llama 3.2' },
@@ -1928,6 +4022,114 @@ function RolesEditor({ providers = [] }) {
   )
 }
 
+/* Post-turn learning review. Off by default, and staged when on: the review
+   proposes skills and memories from a finished turn, and a person approves each
+   one in Capabilities → Skills. A model can be named, but leaving it blank uses
+   the memory model, then the fast tier, then the model that answered. */
+function LearningEditor() {
+  const { toast } = useApp()
+  const [settings, setSettings] = useState({ enabled: false, provider: '', model: '' })
+  const [counts, setCounts] = useState({})
+  const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api.learning()
+      setSettings({
+        enabled: !!data.settings?.enabled,
+        provider: data.settings?.provider || '',
+        model: data.settings?.model || '',
+      })
+      setCounts(data.counts || {})
+    } catch (err) {
+      toast(err.message, 'bad')
+    } finally {
+      setLoading(false)
+    }
+  }, [toast])
+
+  useEffect(() => { load() }, [load])
+
+  const save = async (next) => {
+    setBusy(true)
+    try {
+      const saved = await api.saveLearningSettings({
+        enabled: next.enabled,
+        provider: next.provider?.trim() || null,
+        model: next.model?.trim() || null,
+      })
+      setSettings({
+        enabled: !!saved.enabled,
+        provider: saved.provider || '',
+        model: saved.model || '',
+      })
+      toast(saved.enabled ? 'Learning review on' : 'Learning review off', 'ok')
+    } catch (err) {
+      toast(err.message, 'bad')
+      load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (loading) return null
+
+  return (
+    <div className="set-box">
+      <div className="set-box-row" style={{ alignItems: 'center' }}>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>Post-turn learning review</div>
+          <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 3 }}>
+            After an eligible turn, ask a small model whether the work produced a reusable skill.
+            Proposals wait for approval in Capabilities → Skills. Nothing is saved automatically.
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginTop: 6, fontWeight: 500 }}>
+            {counts.pending || 0} pending · {counts.approved || 0} approved · {counts.rejected || 0} rejected
+          </div>
+        </div>
+        <Switch
+          on={settings.enabled}
+          disabled={busy}
+          onChange={(val) => save({ ...settings, enabled: val })}
+          tone="default"
+        />
+      </div>
+      {settings.enabled && (
+        <div className="set-box-row" style={{ display: 'grid', gap: 8 }}>
+          <div style={{ fontSize: 12, color: 'var(--text-dim)' }}>
+            Reviewer model (optional — blank uses the memory model, then the fast tier)
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <input
+              className="set-input"
+              placeholder="provider, e.g. ollama"
+              value={settings.provider}
+              onChange={(e) => setSettings((s) => ({ ...s, provider: e.target.value }))}
+              aria-label="Learning reviewer provider"
+            />
+            <input
+              className="set-input"
+              placeholder="model, e.g. qwen2.5:7b"
+              value={settings.model}
+              onChange={(e) => setSettings((s) => ({ ...s, model: e.target.value }))}
+              aria-label="Learning reviewer model"
+            />
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              disabled={busy || Boolean(settings.provider.trim()) !== Boolean(settings.model.trim())}
+              onClick={() => save(settings)}
+            >
+              Save model
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function RoleRow({ role, current, providers = [], configuredProviders = [], busy, onSave, onClear }) {
   const currentProvider = current?.provider || ''
   const currentModel = current?.model || ''
@@ -2023,11 +4225,11 @@ function RoleRow({ role, current, providers = [], configuredProviders = [], busy
   }, [providers, configuredProviders])
 
   return (
-    <div className="set-box-row" style={{ alignItems: 'flex-start', flexDirection: 'column', gap: 12, padding: '16px 18px' }}>
+    <div className="set-box-row set-col" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10, padding: '14px 18px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div className="set-row-icon-box" style={{ width: 30, height: 30, borderRadius: 8 }}>
-            <Icon name={role.icon || 'cpu'} size={15} style={{ color: 'var(--accent)' }} />
+          <div className="set-row-icon-box" style={{ width: 28, height: 28, borderRadius: 8 }}>
+            <Icon name={role.icon || 'cpu'} size={14} style={{ color: 'var(--accent)' }} />
           </div>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -2046,7 +4248,7 @@ function RoleRow({ role, current, providers = [], configuredProviders = [], busy
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', flexWrap: 'wrap' }}>
         {/* Provider Searchable Dropdown */}
-        <div style={{ minWidth: 170 }}>
+        <div style={{ minWidth: 160 }}>
           <AnimatedSelect
             value={provider}
             onChange={handleProviderSelect}
@@ -2059,13 +4261,13 @@ function RoleRow({ role, current, providers = [], configuredProviders = [], busy
                 <AiProviderIcon provider={opt.value} size={14} />
               </div>
             )}
-            minWidth={170}
+            minWidth={160}
             align="left"
           />
         </div>
 
         {/* Model Searchable Dropdown */}
-        <div style={{ flex: 1, minWidth: 220 }}>
+        <div style={{ flex: 1, minWidth: 200 }}>
           <AnimatedSelect
             value={model}
             onChange={(val) => setModel(val)}
@@ -2079,33 +4281,33 @@ function RoleRow({ role, current, providers = [], configuredProviders = [], busy
                 <AiProviderIcon provider={provider} model={opt.value} size={14} />
               </div>
             )}
-            minWidth={240}
+            minWidth={220}
             align="left"
           />
         </div>
 
-        <button
+        <HouseButton
           type="button"
           className={`set-btn-sm${dirty ? ' is-primary' : ''}`}
           disabled={busy || !dirty || !model?.trim()}
           onClick={() => onSave(role.id, provider, model)}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px' }}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '5px 12px', fontSize: 12 }}
         >
-          <Icon name="check" size={13} />
+          <Icon name="check" size={12} />
           <span>{busy ? 'Saving…' : 'Save'}</span>
-        </button>
+        </HouseButton>
 
         {current && (
-          <button
+          <HouseButton
             type="button"
             className="set-btn-sm"
             disabled={busy}
             onClick={() => onClear(role.id)}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '7px 12px', color: 'var(--text-dim)' }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '5px 10px', fontSize: 12, color: 'var(--text-dim)' }}
           >
-            <Icon name="trash" size={12} />
+            <Icon name="trash" size={11} />
             <span>Clear</span>
-          </button>
+          </HouseButton>
         )}
       </div>
     </div>
@@ -2328,7 +4530,7 @@ function Permissions() {
           </span>
         </div>
         {approvals.length > 0 && (
-          <button
+          <HouseButton
             type="button"
             className="set-btn-sm is-danger"
             onClick={handleRevokeAll}
@@ -2336,7 +4538,7 @@ function Permissions() {
           >
             <Icon name="trash" size={12} />
             <span>Clear All</span>
-          </button>
+          </HouseButton>
         )}
       </div>
 
@@ -2345,9 +4547,16 @@ function Permissions() {
           Operations previously approved to execute without prompting. You can revoke them at any time.
         </div>
         {loading ? (
-          <div style={{ padding: '28px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '13px' }}>
-            <Icon name="refresh" size={14} className="spin" style={{ marginRight: 6 }} />
-            Loading standing approvals from SQLite…
+          <div style={{ padding: '8px 18px' }} aria-hidden="true">
+            {Array.from({ length: 3 }, (_, i) => (
+              <div key={i} className="set-box-row" style={{ pointerEvents: 'none' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <Skeleton w={`${160 + (i * 40)}px`} h={13} r={3} />
+                  <Skeleton w="120px" h={10} r={3} />
+                </div>
+                <Skeleton w={64} h={26} r={6} />
+              </div>
+            ))}
           </div>
         ) : approvals.length === 0 ? (
           <div style={{ padding: '28px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '13px' }}>
@@ -2365,7 +4574,7 @@ function Permissions() {
                     Risk: {app.risk_level} · Approved {app.created_at || 'earlier'}
                   </span>
                 </div>
-                <button
+                <HouseButton
                   type="button"
                   className="set-btn-sm is-danger"
                   onClick={() => handleRevoke(app.operation_key)}
@@ -2373,7 +4582,7 @@ function Permissions() {
                 >
                   <Icon name="x" size={12} />
                   <span>Revoke</span>
-                </button>
+                </HouseButton>
               </div>
             ))}
           </div>
@@ -2438,14 +4647,14 @@ function Usage() {
   const activeHover = hoveredFamily ? families.find((f) => f.name === hoveredFamily) : null
 
   return (
-    <div className="set-panel" style={{ width: '100%', maxWidth: 1080, margin: '0 auto' }}>
+    <div className="set-panel" style={{ width: '100%', margin: '0 auto' }}>
       {/* Top Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
         <h2 style={{ margin: 0, fontSize: '26px', fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.02em' }}>
           Usage
         </h2>
 
-        <button
+        <HouseButton
           type="button"
           className="set-btn-sm"
           onClick={load}
@@ -2464,7 +4673,7 @@ function Usage() {
         >
           <Icon name="refresh" size={13} className={loading ? 'spin' : ''} />
           <span style={{ fontSize: '12px' }}>Refresh</span>
-        </button>
+        </HouseButton>
       </div>
 
       {/* Main Usage Windows Card */}
@@ -2484,18 +4693,18 @@ function Usage() {
             </div>
           </div>
 
-          <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', gap: 4, fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+          <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', gap: 4, fontSize: '11px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14 }}>
               <span style={{ color: 'var(--text-dim)', letterSpacing: '0.04em' }}>ACCESS ENDS</span>
-              <strong style={{ color: 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right' }}>{data?.access_ends || 'LOCAL KEY'}</strong>
+              <strong style={{ color: 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{data?.access_ends || 'LOCAL KEY'}</strong>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14 }}>
               <span style={{ color: 'var(--text-dim)', letterSpacing: '0.04em' }}>NEXT RESET</span>
-              <strong style={{ color: 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right' }}>{data?.next_reset || 'ROLLING 5H'}</strong>
+              <strong style={{ color: 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{data?.next_reset || 'ROLLING 5H'}</strong>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14 }}>
               <span style={{ color: 'var(--text-dim)', letterSpacing: '0.04em' }}>5H WINDOWS AT 0%</span>
-              <strong style={{ color: (data?.windows_at_zero || 0) > 0 ? 'var(--stop)' : 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right' }}>
+              <strong style={{ color: (data?.windows_at_zero || 0) > 0 ? 'var(--stop)' : 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                 {data?.windows_at_zero ?? 0}
               </strong>
             </div>
@@ -2524,7 +4733,7 @@ function Usage() {
                   <div style={{ width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-dim)' }}>
                     <AiProviderIcon model={fam.provider || fam.name} provider={fam.provider || fam.name} size={15} />
                   </div>
-                  <span style={{ fontSize: '12px', fontWeight: 600, color: fam.enabled === false ? 'var(--text-dim)' : 'var(--text)', letterSpacing: '0.05em', textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: fam.enabled === false ? 'var(--text-dim)' : 'var(--text)', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
                     {fam.name}
                     {fam.enabled === false && (
                       <span style={{ marginLeft: 8, fontSize: '9px', fontWeight: 500, color: 'var(--text-faint)', letterSpacing: '0.04em' }}>
@@ -2539,28 +4748,32 @@ function Usage() {
                   {/* 5H Gauge */}
                   <div
                     style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
-                    title={`5-Hour Window: ${fam.left_5h_pct}% left · Resets in ${fam.resets_in || '4h 19m'}`}
+                    title={`5-hour window: ${(fam.tokens_5h || 0).toLocaleString()} tokens · ${fam.runs_5h || 0} runs · quota unknown`}
                   >
-                    <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-dim)', minWidth: 20, fontFamily: 'var(--font-mono)' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-dim)', minWidth: 20 }}>
                       5H
                     </span>
                     <SegmentedTickBar filled={fam.ticks_5h_filled} total={18} />
-                    <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', minWidth: 64, color: 'var(--text-dim)', textAlign: 'right' }}>
-                      <strong style={{ color: fam.left_5h_pct === 0 ? 'var(--text-dim)' : 'var(--text)', fontWeight: 600 }}>{fam.left_5h_pct}%</strong> LEFT
+                    <span style={{ fontSize: '11px', minWidth: 64, color: 'var(--text-dim)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {fam.left_5h_pct == null
+                        ? <span style={{ color: 'var(--text-faint)' }}>—</span>
+                        : <><strong style={{ color: fam.left_5h_pct === 0 ? 'var(--text-dim)' : 'var(--text)', fontWeight: 600 }}>{fam.left_5h_pct}%</strong> LEFT</>}
                     </span>
                   </div>
 
                   {/* 7D Gauge */}
                   <div
                     style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
-                    title={`7-Day Window: ${fam.left_7d_pct}% left`}
+                    title={`7-day window: ${(fam.tokens_7d || 0).toLocaleString()} tokens · ${fam.runs_7d || 0} runs · quota unknown`}
                   >
-                    <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-dim)', minWidth: 20, fontFamily: 'var(--font-mono)' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-dim)', minWidth: 20 }}>
                       7D
                     </span>
                     <SegmentedTickBar filled={fam.ticks_7d_filled} total={18} />
-                    <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', minWidth: 64, color: 'var(--text-dim)', textAlign: 'right' }}>
-                      <strong style={{ color: fam.left_7d_pct === 0 ? 'var(--text-dim)' : 'var(--text)', fontWeight: 600 }}>{fam.left_7d_pct}%</strong> LEFT
+                    <span style={{ fontSize: '11px', minWidth: 64, color: 'var(--text-dim)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {fam.left_7d_pct == null
+                        ? <span style={{ color: 'var(--text-faint)' }}>—</span>
+                        : <><strong style={{ color: fam.left_7d_pct === 0 ? 'var(--text-dim)' : 'var(--text)', fontWeight: 600 }}>{fam.left_7d_pct}%</strong> LEFT</>}
                     </span>
                   </div>
                 </div>
@@ -2570,7 +4783,7 @@ function Usage() {
         </div>
 
         {/* Card Footer */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 24px', borderTop: '1px solid rgba(255, 255, 255, 0.04)', fontSize: '11px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 24px', borderTop: '1px solid rgba(255, 255, 255, 0.04)', fontSize: '11px', color: 'var(--text-dim)' }}>
           <span style={{ letterSpacing: '0.04em' }}>
             {activeHover
               ? `WINDOW FOR ${activeHover.name} RESETS IN ${activeHover.resets_in || 'ROLLING 5H'}`
@@ -2620,15 +4833,15 @@ function Activity() {
   const failedRuns = stats?.failed_runs ?? 0
   const models = stats?.models || []
   const recentRuns = stats?.recent_runs || []
-  const avgActiveTokensStr = stats?.avg_active_day_tokens_display || '3.59M'
-  const totalSpendFormatted = stats?.total_spend_formatted || '$0.00'
+  const avgActiveTokensStr = stats?.avg_active_day_tokens_display || '0'
+  const totalSpendFormatted = stats?.total_spend_formatted || 'unknown'
   const tokens = stats?.tokens || {
-    total: 27153,
-    input: 2805,
-    output: 24348,
-    total_formatted: '27.2K',
-    input_formatted: '2.8K',
-    output_formatted: '24.3K',
+    total: 0,
+    input: 0,
+    output: 0,
+    total_formatted: '0',
+    input_formatted: '0',
+    output_formatted: '0',
   }
 
   // Build Real Interactive Time-Series from SQLite Daily Telemetry
@@ -2639,9 +4852,9 @@ function Activity() {
       dailyMap.set(d.day, d)
     }
 
-    // Sequence ending on today (2026-09-15)
+    // Sequence ending on today
     const points = []
-    const now = new Date('2026-09-15T12:00:00')
+    const now = new Date()
     const width = 600
     const baselineY = 128
     const peakYLimit = 24
@@ -2661,7 +4874,7 @@ function Activity() {
       const entry = dailyMap.get(iso)
       const cnt = entry ? entry.cnt : 0
       const failed_cnt = entry ? entry.failed_cnt : 0
-      const tokens = entry ? Math.round(cnt * 1450) : 0
+      const tokens = entry ? (entry.tokens || 0) : 0
 
       points.push({
         iso,
@@ -2780,7 +4993,8 @@ function Activity() {
   const handleMouseMove = (e) => {
     const rect = e.currentTarget.getBoundingClientRect()
     const mouseX = e.clientX - rect.left
-    const ratio = Math.max(0, Math.min(1, mouseX / rect.width))
+    const svgX = (mouseX / rect.width) * 600
+    const ratio = Math.max(0, Math.min(1, (svgX - 24) / 552))
     const idx = Math.min(chartData.points.length - 1, Math.max(0, Math.round(ratio * (chartData.points.length - 1))))
     setHoveredIdx(idx)
   }
@@ -2795,7 +5009,7 @@ function Activity() {
   })
 
   return (
-    <div className="set-panel" style={{ width: '100%', maxWidth: 1080, margin: '0 auto' }}>
+    <div className="set-panel" style={{ width: '100%', margin: '0 auto' }}>
       {/* Top Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
         <h2 style={{ margin: 0, fontSize: '26px', fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.02em' }}>
@@ -2805,7 +5019,7 @@ function Activity() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <div className="set-seg-ctrl" style={{ padding: 2, borderRadius: 7 }}>
             {['7d', '30d', '90d'].map((r) => (
-              <button
+              <HouseButton
                 key={r}
                 type="button"
                 className={`set-seg-btn${range === r ? ' is-active' : ''}`}
@@ -2816,11 +5030,11 @@ function Activity() {
                 style={{ fontSize: '11.5px', padding: '3px 10px', minWidth: 38 }}
               >
                 {r}
-              </button>
+              </HouseButton>
             ))}
           </div>
 
-          <button
+          <HouseButton
             type="button"
             className="set-btn-sm"
             onClick={load}
@@ -2839,7 +5053,7 @@ function Activity() {
           >
             <Icon name="refresh" size={13} className={loading ? 'spin' : ''} />
             <span style={{ fontSize: '12px' }}>Refresh</span>
-          </button>
+          </HouseButton>
         </div>
       </div>
 
@@ -2852,15 +5066,15 @@ function Activity() {
               <span style={{ fontSize: '12px', color: '#818cf8' }}>~</span>
               <span>TOKENS USED</span>
             </div>
-            <div style={{ fontSize: '26px', fontWeight: 700, color: 'var(--text)', letterSpacing: '-0.02em', margin: '4px 0 2px', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '26px', fontWeight: 700, color: 'var(--text)', letterSpacing: '-0.02em', margin: '4px 0 2px', fontVariantNumeric: 'tabular-nums' }}>
               {tokens.total ? tokens.total.toLocaleString() : '0'}
             </div>
-            <div style={{ fontSize: '11px', color: 'var(--text-dim)', letterSpacing: '0.04em', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '11px', color: 'var(--text-dim)', letterSpacing: '0.04em' }}>
               LAST {daysNum} DAYS · ALL MACHINES
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 20, fontFamily: 'var(--font-mono)', fontSize: '12px', marginTop: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 20, fontSize: '12px', marginTop: 4 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#a855f7', display: 'inline-block' }} />
               <span style={{ color: 'var(--text-dim)' }}>Input</span>
@@ -2962,7 +5176,7 @@ function Activity() {
             <motion.div
               className="act-tooltip-card"
               animate={{
-                left: `${(activePoint.x / 600) * 100}%`,
+                left: `${Math.max(14, Math.min(86, (activePoint.x / 600) * 100))}%`,
                 top: `${(activePoint.y / 150) * 100}%`,
               }}
               transition={{ type: 'spring', damping: 28, stiffness: 350 }}
@@ -2989,7 +5203,7 @@ function Activity() {
         </div>
 
         {/* Date Labels Row */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 24px', fontSize: '10.5px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 24px', fontSize: '10.5px', color: 'var(--text-dim)' }}>
           {chartData.axisLabels.map((item) => (
             <span key={item.iso} style={{ color: activePoint?.iso === item.iso ? 'var(--text)' : 'var(--text-dim)', opacity: activePoint?.iso === item.iso ? 1 : 0.7 }}>
               {item.label}
@@ -3007,7 +5221,6 @@ function Activity() {
           borderTop: '1px solid rgba(255, 255, 255, 0.04)',
           fontSize: '11px',
           color: 'var(--text-dim)',
-          fontFamily: 'var(--font-mono)',
         }}>
           <div>
             Avg / active day <strong style={{ color: 'var(--text)', marginLeft: 6, fontWeight: 600 }}>{avgActiveTokensStr}</strong>
@@ -3031,22 +5244,22 @@ function Activity() {
           </div>
 
           <div className="set-seg-ctrl" style={{ padding: 2 }}>
-            <button
+            <HouseButton
               type="button"
               className={`set-seg-btn${mode === 'requests' ? ' is-active' : ''}`}
               onClick={() => setMode('requests')}
               style={{ fontSize: '11.5px', padding: '3px 12px' }}
             >
               Requests
-            </button>
-            <button
+            </HouseButton>
+            <HouseButton
               type="button"
               className={`set-seg-btn${mode === 'spend' ? ' is-active' : ''}`}
               onClick={() => setMode('spend')}
               style={{ fontSize: '11.5px', padding: '3px 12px' }}
             >
               Spend
-            </button>
+            </HouseButton>
           </div>
         </div>
 
@@ -3056,7 +5269,7 @@ function Activity() {
             <div style={{ fontSize: '11px', color: 'var(--text-dim)', letterSpacing: '0.02em', marginBottom: 4 }}>
               {mode === 'spend' ? `Spent · Last ${daysNum} days` : `Requests · Last ${daysNum} days`}
             </div>
-            <div style={{ fontSize: '26px', fontWeight: 700, color: 'var(--text)', letterSpacing: '-0.02em', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '26px', fontWeight: 700, color: 'var(--text)', letterSpacing: '-0.02em', fontVariantNumeric: 'tabular-nums' }}>
               {mode === 'spend' ? totalSpendFormatted : totalRuns}
             </div>
           </div>
@@ -3065,7 +5278,7 @@ function Activity() {
             <div style={{ fontSize: '11px', color: 'var(--text-dim)', letterSpacing: '0.02em', marginBottom: 4 }}>
               Models
             </div>
-            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--text)', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
               {models.length}
             </div>
           </div>
@@ -3074,7 +5287,7 @@ function Activity() {
             <div style={{ fontSize: '11px', color: 'var(--text-dim)', letterSpacing: '0.02em', marginBottom: 4 }}>
               Failed
             </div>
-            <div style={{ fontSize: '20px', fontWeight: 600, color: failedRuns > 0 ? 'var(--stop)' : 'var(--text)', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: failedRuns > 0 ? 'var(--stop)' : 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
               {failedRuns}
             </div>
           </div>
@@ -3092,13 +5305,15 @@ function Activity() {
             gap: 2,
           }}
         >
-          {timelineDays.list.map((day) => {
+          {timelineDays.list.map((day, dayIdx) => {
             const hasRuns = day.cnt > 0
             const isHovered = hoveredTimelineDay?.iso === day.iso
             const dayModelEntries = Object.entries(day.models || {})
             const barHeight = hasRuns
               ? Math.max(16, Math.round((day.cnt / timelineDays.maxCnt) * 64))
               : 2
+            const isNearLeft = dayIdx < 3
+            const isNearRight = dayIdx >= timelineDays.list.length - 3
 
             return (
               <div
@@ -3126,8 +5341,9 @@ function Activity() {
                     style={{
                       position: 'absolute',
                       bottom: barHeight + 8,
-                      left: '50%',
-                      transform: 'translateX(-50%)',
+                      left: isNearLeft ? 0 : isNearRight ? 'auto' : '50%',
+                      right: isNearRight ? 0 : 'auto',
+                      transform: isNearLeft || isNearRight ? 'none' : 'translateX(-50%)',
                       zIndex: 40,
                       background: '#161618',
                       border: '1px solid rgba(255, 255, 255, 0.12)',
@@ -3137,7 +5353,6 @@ function Activity() {
                       whiteSpace: 'nowrap',
                       pointerEvents: 'none',
                       fontSize: '11px',
-                      fontFamily: 'var(--font-mono)',
                     }}
                   >
                     <div style={{ fontWeight: 600, color: 'var(--text)', marginBottom: 2 }}>
@@ -3223,7 +5438,7 @@ function Activity() {
         </div>
 
         {/* Subheader: Last 30 days ... Ranked by requests / spend */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 24px', borderTop: '1px solid rgba(255, 255, 255, 0.04)', fontSize: '10.5px', color: 'var(--text-dim)', letterSpacing: '0.04em', textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 24px', borderTop: '1px solid rgba(255, 255, 255, 0.04)', fontSize: '10.5px', color: 'var(--text-dim)', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
           <span>Last {daysNum} days</span>
           <span>Ranked by {mode === 'spend' ? 'spend' : 'requests'}</span>
         </div>
@@ -3251,7 +5466,7 @@ function Activity() {
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <span style={{ fontSize: '11px', color: 'var(--text-dim)', width: 14, fontFamily: 'var(--font-mono)' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-dim)', width: 14, fontVariantNumeric: 'tabular-nums' }}>
                       {m.rank || idx + 1}
                     </span>
                     <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, display: 'inline-block' }} />
@@ -3263,11 +5478,11 @@ function Activity() {
                     </span>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
-                    <span style={{ color: 'var(--text)', fontWeight: 600, minWidth: 36, textAlign: 'right' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: '12px' }}>
+                    <span style={{ color: 'var(--text)', fontWeight: 600, minWidth: 36, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                       {mode === 'spend' ? m.spend_formatted : m.count}
                     </span>
-                    <span style={{ color: 'var(--text-dim)', minWidth: 36, textAlign: 'right', fontSize: '11px' }}>
+                    <span style={{ color: 'var(--text-dim)', minWidth: 36, textAlign: 'right', fontSize: '11px', fontVariantNumeric: 'tabular-nums' }}>
                       {mode === 'spend' ? (m.spend > 0 ? `${m.percentage}%` : '0%') : `${m.percentage}%`}
                     </span>
                   </div>
@@ -3278,7 +5493,7 @@ function Activity() {
         )}
 
         {/* Card Footer: Interactive Hover Status */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 24px', borderTop: '1px solid rgba(255, 255, 255, 0.04)', fontSize: '11px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 24px', borderTop: '1px solid rgba(255, 255, 255, 0.04)', fontSize: '11.5px', color: 'var(--text-dim)' }}>
           <span>
             {hoveredTimelineDay
               ? `${hoveredTimelineDay.fullDateLabel}: ${hoveredTimelineDay.cnt} requests (${hoveredTimelineDay.failed_cnt} failed)`
@@ -3299,7 +5514,7 @@ function Activity() {
             <span>Recent requests</span>
           </div>
 
-          <div style={{ fontSize: '11px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', letterSpacing: '0.02em' }}>
+          <div style={{ fontSize: '11.5px', color: 'var(--text-dim)', letterSpacing: '0.01em' }}>
             Newest first
           </div>
         </div>
@@ -3310,7 +5525,7 @@ function Activity() {
             <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginBottom: 3 }}>
               Requests
             </div>
-            <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--text)', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
               {recentRuns.length || totalRuns}
             </div>
           </div>
@@ -3319,7 +5534,7 @@ function Activity() {
             <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginBottom: 3 }}>
               Completed
             </div>
-            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--live)', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: 'var(--live)', fontVariantNumeric: 'tabular-nums' }}>
               {completedRuns}
             </div>
           </div>
@@ -3328,7 +5543,7 @@ function Activity() {
             <div style={{ fontSize: '11px', color: 'var(--text-dim)', marginBottom: 3 }}>
               Failed
             </div>
-            <div style={{ fontSize: '20px', fontWeight: 600, color: failedRuns > 0 ? 'var(--stop)' : 'var(--text)', fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '20px', fontWeight: 600, color: failedRuns > 0 ? 'var(--stop)' : 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
               {failedRuns}
             </div>
           </div>
@@ -3350,7 +5565,7 @@ function Activity() {
                 <div key={r.id} className="act-recent-row">
                   {/* Timestamp + Model Name */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                    <span style={{ fontSize: '11.5px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', minWidth: 40 }}>
+                    <span style={{ fontSize: '11.5px', color: 'var(--text-dim)', minWidth: 40, fontVariantNumeric: 'tabular-nums' }}>
                       {r.time || '00:00'}
                     </span>
                     <div style={{ width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -3362,14 +5577,14 @@ function Activity() {
                   </div>
 
                   {/* Right: Dot + Transfer + Latency + Cost */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 20, fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 20, fontSize: '11.5px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span style={{ width: 5, height: 5, borderRadius: '50%', background: dotColor, display: 'inline-block' }} />
-                      <span style={{ color: 'var(--text-dim)' }}>
+                      <span style={{ color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
                         {r.input_tokens_display || '0'} → {r.output_tokens_display || '0'} · {r.duration_display || '1s'}
                       </span>
                     </div>
-                    <span style={{ color: 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right' }}>
+                    <span style={{ color: 'var(--text)', fontWeight: 600, minWidth: 54, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                       {r.cost_display || '$0.0000'}
                     </span>
                   </div>
@@ -3447,10 +5662,10 @@ function Data() {
             <span className="set-row-title">Export workspace archive</span>
             <span className="set-row-desc">Download a complete JSON snapshot of conversations, settings, and skills.</span>
           </div>
-          <button type="button" className="set-btn-sm" onClick={handleExportAll} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <HouseButton type="button" className="set-btn-sm" onClick={handleExportAll} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <Icon name="download" size={12} />
             <span>Export JSON</span>
-          </button>
+          </HouseButton>
         </div>
       </div>
 
@@ -3480,10 +5695,10 @@ function DangerRow({ label, note, confirmLabel, onConfirm }) {
         <span className="set-row-title" style={{ color: 'var(--text)' }}>{label}</span>
         <span className="set-row-desc">{note}</span>
       </div>
-      <button type="button" className="set-btn-sm is-danger" onClick={onConfirm} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+      <HouseButton type="button" className="set-btn-sm is-danger" onClick={onConfirm} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
         <Icon name="trash" size={12} />
         <span>{confirmLabel}</span>
-      </button>
+      </HouseButton>
     </div>
   )
 }
@@ -3493,26 +5708,13 @@ function DangerRow({ label, note, confirmLabel, onConfirm }) {
    ========================================================================== */
 
 function About() {
-  const { toast, health, openSetupWizard } = useApp()
-  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const { toast, health, openSetupWizard, updateInfo, checkForUpdates, quitAndInstallUpdate } = useApp()
   const [copied, setCopied] = useState(false)
-
-  const handleCheckUpdate = async () => {
-    setCheckingUpdate(true)
-    try {
-      const h = await api.health()
-      toast(`Amethyst daemon is responsive (${h.status})`, 'ok')
-    } catch {
-      toast('Could not verify daemon connectivity', 'amber')
-    } finally {
-      setCheckingUpdate(false)
-    }
-  }
 
   const handleCopyBuild = () => {
     const details = {
       app: 'Amethyst',
-      version: '1.0.20-beta',
+      version: '0.1.3-beta',
       platform: typeof navigator !== 'undefined'
         ? `${navigator.userAgentData?.platform || navigator.platform || 'linux'} · ${navigator.userAgent.includes('x86_64') || navigator.userAgent.includes('x64') ? 'x64' : 'arm64'}`
         : 'linux · x64',
@@ -3553,9 +5755,9 @@ function About() {
           <BrandMark size={40} />
           <div>
             <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.01em' }}>
-              Amethyst 1.0.20-beta
+              Amethyst 0.1.3-beta
             </div>
-            <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2, fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: 2 }}>
               {platformStr}
             </div>
           </div>
@@ -3577,7 +5779,7 @@ function About() {
               </span>
             </div>
           </div>
-          <button
+          <HouseButton
             type="button"
             className="set-btn-sm is-primary"
             onClick={openSetupWizard}
@@ -3585,35 +5787,80 @@ function About() {
           >
             <Icon name="play" size={12} />
             <span>Launch Wizard</span>
-          </button>
+          </HouseButton>
+          <HouseButton
+            type="button"
+            className="set-btn-sm"
+            onClick={() => setView('install')}
+            style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8 }}
+          >
+            <Icon name="download" size={12} />
+            <span>Install App</span>
+          </HouseButton>
         </div>
       </div>
 
       {/* 2. Updates Section */}
-      <div className="set-section-label">Daemon Connectivity</div>
+      <div className="set-section-label">Software Updates</div>
       <div className="set-box" style={{ marginBottom: 20 }}>
         <div className="set-box-row">
           <div className="set-row-left">
             <div className="set-row-icon-box">
-              <Icon name="check-circle" size={16} style={{ color: 'var(--live)' }} />
+              <Icon
+                name={updateInfo?.downloaded || updateInfo?.available ? "sparkle" : "check-circle"}
+                size={16}
+                style={{ color: updateInfo?.downloaded || updateInfo?.available ? 'var(--accent)' : 'var(--live)' }}
+              />
             </div>
             <div className="set-row-text">
-              <span className="set-row-title">Local Core Service</span>
+              <span className="set-row-title">
+                {updateInfo?.downloaded
+                  ? `Update v${updateInfo.version || ''} ready to install`
+                  : updateInfo?.available
+                  ? `Update v${updateInfo.version || ''} available`
+                  : 'Amethyst is up to date'}
+              </span>
               <span className="set-row-desc">
-                Verified. Running backend daemon on local port 8000.
+                {updateInfo?.downloaded
+                  ? 'Update downloaded in background. Restart Amethyst to complete installation.'
+                  : updateInfo?.available
+                  ? 'A new release is available. Click to download and install.'
+                  : `Version 0.1.3-beta · Built for Linux, macOS & Windows.`}
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            className="set-btn-sm is-primary"
-            onClick={handleCheckUpdate}
-            disabled={checkingUpdate}
-            style={{ minWidth: 120, display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          >
-            <Icon name="refresh" size={12} className={checkingUpdate ? 'spin' : ''} />
-            <span>{checkingUpdate ? 'Checking…' : 'Ping Daemon'}</span>
-          </button>
+          {updateInfo?.downloaded ? (
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-primary"
+              onClick={quitAndInstallUpdate}
+              style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--live)', color: '#fff' }}
+            >
+              <Icon name="refresh" size={12} />
+              <span>Restart & Install</span>
+            </HouseButton>
+          ) : updateInfo?.available ? (
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-primary"
+              onClick={quitAndInstallUpdate}
+              style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Icon name="download" size={12} />
+              <span>{updateInfo.releaseUrl ? 'View Release' : 'Install Update'}</span>
+            </HouseButton>
+          ) : (
+            <HouseButton
+              type="button"
+              className="set-btn-sm is-primary"
+              onClick={() => checkForUpdates(true)}
+              disabled={updateInfo?.checking}
+              style={{ minWidth: 140, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Icon name="refresh" size={12} className={updateInfo?.checking ? 'spin' : ''} />
+              <span>{updateInfo?.checking ? 'Checking…' : 'Check for Updates'}</span>
+            </HouseButton>
+          )}
         </div>
       </div>
 
@@ -3676,7 +5923,7 @@ function About() {
 
       {/* 5. Diagnostics Action Button */}
       <div style={{ display: 'flex', justifyContent: 'flex-start', margin: '4px 0 16px' }}>
-        <button
+        <HouseButton
           type="button"
           className="set-btn-sm"
           onClick={handleCopyBuild}
@@ -3684,7 +5931,7 @@ function About() {
         >
           <Icon name="copy" size={12} />
           <span>{copied ? 'Copied to Clipboard!' : 'Copy System Diagnostics'}</span>
-        </button>
+        </HouseButton>
       </div>
     </div>
   )
@@ -3697,654 +5944,132 @@ function About() {
 
 /* ==========================================================================
    DEVICES (pairing, and what syncs between them)
+   Extracted to ./settings/Devices.jsx
    ========================================================================== */
 
-/**
- * One panel, two situations, because it is the same screen on both.
- *
- * On the machine that holds your data the backend answers, so this shows the
- * paired devices and can open a pairing window. On a phone there is no backend
- * -- the interface is served from anywhere and talks only to the relay -- so it
- * shows the form for entering the code the machine printed.
- *
- * Which one you get is decided by whether the backend is reachable, not by
- * sniffing the user agent: a laptop with its server switched off is in exactly
- * the phone's situation and should be offered exactly the phone's screen.
- */
-function Devices() {
-  const { toast, server } = useApp()
-  const confirm = useConfirm()
-  const hasBackend = server?.phase === 'ready'
+/* ==========================================================================
+   SHORTCUTS VIEW (Desktop Hotkey & Keyboard Controls)
+   ========================================================================== */
 
-  const [devices, setDevices] = useState([])
-  const [pending, setPending] = useState([])
-  const [invite, setInvite] = useState(null)
-  const [activeModalRequest, setActiveModalRequest] = useState(null)
-  const [pairMode, setPairMode] = useState('lan')
-  const [busy, setBusy] = useState(false)
-  /* Where a phone opens this app. Knowing it is what lets the code below be an
-     ordinary https link that a phone's camera opens by itself, instead of an
-     `amethyst://` payload only this app's own scanner can do anything with. */
-  const [appUrl, setAppUrl] = useState('')
-  const [savedAppUrl, setSavedAppUrl] = useState('')
-
-  // The phone's half.
-  const [held, setHeld] = useState(() => syncClient.identity())
-  const [relayUrl, setRelayUrl] = useState(() => syncClient.identity()?.relayUrl || '')
-  const [code, setCode] = useState('')
-  const [pairing, setPairing] = useState(false)
-  const [lastSync, setLastSync] = useState(null)
-
-  const refresh = useCallback(async () => {
-    if (!hasBackend) return
-    try {
-      const { devices: rows, app_url: configured } = await api.devices()
-      setDevices(rows || [])
-      setAppUrl(configured || '')
-      setSavedAppUrl(configured || '')
-
-      const { pending: pendingRows } = await api.pendingDevices()
-      setPending(pendingRows || [])
-    } catch { /* the backend went away mid-look; the empty list is honest */ }
-  }, [hasBackend])
+function Shortcuts() {
+  const { toast } = useApp()
+  const [hotkeyDraft, setHotkeyDraft] = useState('<ctrl>+<alt>+<space>')
 
   useEffect(() => {
-    refresh()
-    let interval = null
-    if (invite) {
-      interval = setInterval(refresh, 2500)
-    }
-    return () => { if (interval) clearInterval(interval) }
-  }, [invite, refresh])
+    api.settings()
+      .then((s) => {
+        if (s.hotkey) setHotkeyDraft(s.hotkey)
+      })
+      .catch(() => {})
+  }, [])
 
-  const openPairing = async () => {
-    setBusy(true)
+  const handleSaveHotkeyExplicit = async (val) => {
     try {
-      setInvite(await api.pairDevice(''))
-      await refresh()
-    } catch (err) {
-      toast(err.message, 'bad')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const approvePending = async (requestId) => {
-    try {
-      await api.approvePending(requestId)
-      toast('Device approved and paired.', 'ok')
-      setInvite(null)
-      await refresh()
+      await api.updateSettings({ hotkey: val })
+      toast(`Global launcher shortcut set to ${val}`, 'ok')
     } catch (err) {
       toast(err.message, 'bad')
     }
   }
 
-  const rejectPending = async (requestId) => {
-    try {
-      await api.rejectPending(requestId)
-      toast('Device rejected.', 'ok')
-      await refresh()
-    } catch (err) {
-      toast(err.message, 'bad')
+  const handleSaveHotkey = () => {
+    if (hotkeyDraft.trim()) {
+      handleSaveHotkeyExplicit(hotkeyDraft.trim())
     }
-  }
-
-  const [editingDeviceId, setEditingDeviceId] = useState(null)
-  const [editingPermissions, setEditingPermissions] = useState({})
-  const [savingPermissions, setSavingPermissions] = useState(false)
-
-  const toggleEditingPermission = (key) => {
-    setEditingPermissions((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }))
-  }
-
-  const savePermissions = async (deviceId) => {
-    setSavingPermissions(true)
-    try {
-      await api.updateDevicePermissions(deviceId, editingPermissions)
-      toast('Device permissions updated.', 'ok')
-      setEditingDeviceId(null)
-      await refresh()
-    } catch (err) {
-      toast(err.message || 'Failed to update permissions', 'bad')
-    } finally {
-      setSavingPermissions(false)
-    }
-  }
-
-  const saveAppUrl = async () => {
-    try {
-      const { app_url: saved } = await api.setAppUrl(appUrl.trim())
-      setAppUrl(saved || '')
-      setSavedAppUrl(saved || '')
-      toast(saved ? 'Saved. New codes will be scannable links.' : 'Cleared', 'ok')
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-  }
-
-  const revoke = async (device) => {
-    const ok = await confirm({
-      title: `Stop syncing with ${device.name}?`,
-      message: 'It stops being recognised at the relay within one poll. Pair it again to undo this.',
-      confirmLabel: 'Revoke',
-      danger: true,
-    })
-    if (!ok) return
-    try {
-      await api.revokeDevice(device.id)
-      toast(`${device.name} revoked`, 'ok')
-      await refresh()
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-  }
-
-  const joinFromPhone = async () => {
-    if (!relayUrl.trim() || !code.trim()) return
-    setPairing(true)
-    try {
-      const joined = await syncClient.pair(relayUrl.trim(), code.trim(), navigator.platform || 'phone')
-      setHeld(joined)
-      setCode('')
-      toast('Paired. Your settings will follow you here.', 'ok')
-    } catch (err) {
-      toast(err.message, 'bad')
-    } finally {
-      setPairing(false)
-    }
-  }
-
-  const syncNow = async () => {
-    const result = await syncClient.sync()
-    setLastSync(result)
-    if (result.synced) toast(`Synced. ${result.applied} change(s) applied.`, 'ok')
-    else if (result.reason === 'revoked') toast('This device was revoked on the other machine.', 'bad')
-    else toast(`Not synced: ${result.reason}`, 'bad')
-  }
-
-  const unpair = async () => {
-    const ok = await confirm({
-      title: 'Forget this pairing?',
-      message: 'This browser stops syncing and drops its copy of the key. Revoke it on the machine as well to be sure.',
-      confirmLabel: 'Forget',
-      danger: true,
-    })
-    if (!ok) return
-    await syncClient.forget()
-    setHeld(null)
-    toast('Pairing forgotten', 'ok')
-  }
-
-  if (!hasBackend) {
-    return (
-      <div className="set-panel">
-        <div className="set-section-label">This device</div>
-        {held ? (
-          <div className="set-box" style={{ marginBottom: 24 }}>
-            <div className="set-box-row">
-              <div className="set-row-text">
-                <span className="set-row-title">Paired</span>
-                <span className="set-row-desc">
-                  Syncing with {held.relayUrl}. Changes travel sealed; the relay cannot read them.
-                </span>
-              </div>
-              <button type="button" className="set-btn-sm" onClick={syncNow}>Sync now</button>
-            </div>
-            {lastSync ? (
-              <div className="set-box-row">
-                <div className="set-row-text">
-                  <span className="set-row-title">Last sync</span>
-                  <span className="set-row-desc">
-                    {lastSync.synced
-                      ? `${lastSync.applied} applied, ${lastSync.sent} sent`
-                      : `not synced (${lastSync.reason})`}
-                  </span>
-                </div>
-              </div>
-            ) : null}
-            <DangerRow
-              label="Forget this pairing"
-              note="Drops this browser's key and stops it syncing."
-              confirmLabel="Forget"
-              onConfirm={unpair}
-            />
-          </div>
-        ) : (
-          <div className="set-box" style={{ marginBottom: 24 }}>
-            <div className="set-box-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
-              <div className="set-row-text">
-                <span className="set-row-title">Pair with your machine</span>
-                <span className="set-row-desc">
-                  On that machine, open Settings → Devices and press <strong>Pair a device</strong>,
-                  then paste the link or the code here. Leave it running — it finishes the
-                  handshake within a few seconds.
-                </span>
-              </div>
-              <input
-                className="set-input"
-                placeholder="https://amethyst-relay.you.workers.dev"
-                value={relayUrl}
-                onChange={(e) => setRelayUrl(e.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <input
-                className="set-input"
-                placeholder="the code, or the whole amethyst://pair link"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <button
-                type="button"
-                className="set-btn-sm"
-                onClick={joinFromPhone}
-                disabled={pairing || !relayUrl.trim() || !code.trim()}
-              >
-                {pairing ? 'Waiting for the machine…' : 'Pair'}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    )
   }
 
   return (
     <div className="set-panel">
-      <div className="set-section-label">Paired devices</div>
-      <div className="set-box" style={{ marginBottom: 24 }}>
-        {devices.length === 0 ? (
-          <div className="set-box-row">
-            <div className="set-row-text">
-              <span className="set-row-title">Nothing is paired yet</span>
-              <span className="set-row-desc">
-                Pair a phone to carry your preferences to it. Your conversations and files stay here.
-              </span>
-            </div>
-          </div>
-        ) : devices.map((device) => {
-          const perms = device.permissions || {}
-          const isEditing = editingDeviceId === device.id
-          return (
-            <div key={device.id} style={{ borderBottom: '1px solid var(--hairline-strong)', padding: '12px 16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div className="set-row-text">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span className="set-row-title">{device.name}</span>
-                    <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 4, background: 'var(--bg-inset)', color: 'var(--text-sub)' }}>
-                      {device.role}
-                    </span>
-                  </div>
-                  <span className="set-row-desc">
-                    Last seen {device.last_seen_at || 'never'}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="set-btn-sm"
-                    onClick={() => {
-                      if (isEditing) {
-                        setEditingDeviceId(null)
-                      } else {
-                        setEditingDeviceId(device.id)
-                        setEditingPermissions(device.permissions || {})
-                      }
-                    }}
-                  >
-                    {isEditing ? 'Close' : 'Permissions'}
-                  </button>
-                  <button type="button" className="set-btn-sm" onClick={() => revoke(device)} style={{ color: 'var(--stop)' }}>
-                    Revoke
-                  </button>
-                </div>
-              </div>
+      {/* 1. Global Desktop Launcher Chord & Key Recorder */}
+      <div className="set-section-label">Global Desktop Launcher</div>
+      <ShortcutRecorder
+        currentShortcut={hotkeyDraft}
+        onShortcutChange={(sc) => {
+          setHotkeyDraft(sc)
+          handleSaveHotkeyExplicit(sc)
+        }}
+      />
 
-              {/* Badges of granted scopes */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                {['screen', 'input', 'media', 'files', 'terminal', 'agent', 'power', 'webcam', 'mic', 'root'].map((k) => {
-                  const active = Boolean(perms[k === 'media' ? 'audio' : k])
-                  return (
-                    <span
-                      key={k}
-                      style={{
-                        fontSize: 10,
-                        padding: '2px 6px',
-                        borderRadius: 4,
-                        background: active ? 'rgba(99, 102, 241, 0.15)' : 'var(--bg-inset)',
-                        color: active ? 'var(--accent)' : 'var(--text-faint)',
-                        border: `1px solid ${active ? 'rgba(99, 102, 241, 0.3)' : 'transparent'}`,
-                        textTransform: 'capitalize',
-                      }}
-                    >
-                      {k}
-                    </span>
-                  )
-                })}
-              </div>
-
-              {/* Inline Permission Editor */}
-              {isEditing && (
-                <div style={{ marginTop: 12, padding: 12, borderRadius: 6, background: 'var(--bg-inset)', border: '1px solid var(--hairline-strong)' }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8, color: 'var(--text)' }}>
-                    Configure Access Scopes:
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 8, marginBottom: 12 }}>
-                    {[
-                      { key: 'screen', label: 'Screen Capture' },
-                      { key: 'input', label: 'Mouse & Keys' },
-                      { key: 'audio', label: 'Media & Audio' },
-                      { key: 'files', label: 'File Transfer' },
-                      { key: 'terminal', label: 'Terminal' },
-                      { key: 'agent', label: 'Agent Tasks' },
-                      { key: 'power', label: 'Power Ops' },
-                      { key: 'webcam', label: 'Webcam' },
-                      { key: 'mic', label: 'Microphone' },
-                      { key: 'root', label: 'Root / Sudo' },
-                    ].map(({ key, label }) => (
-                      <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text)', cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(editingPermissions[key])}
-                          onChange={() => toggleEditingPermission(key)}
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="set-btn-sm"
-                      onClick={() => setEditingDeviceId(null)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="pair-go"
-                      onClick={() => savePermissions(device.id)}
-                      disabled={savingPermissions}
-                      style={{ padding: '4px 12px', fontSize: 12 }}
-                    >
-                      {savingPermissions ? 'Saving…' : 'Save Scopes'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )
-        })}
-      </div>
-
-      <div className="set-section-label">Add a device</div>
-      {pending.length > 0 && (
-        <div className="set-box" style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.05)', marginBottom: 12 }}>
-          <div className="set-box-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 14 }}>⚠️</span>
-              <strong style={{ fontSize: 13, color: '#f59e0b' }}>Device waiting for approval ({pending.length})</strong>
-            </div>
-            {pending.map((p) => (
-              <div key={p.request_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--bg-inset)', borderRadius: 8, border: '1px solid var(--hairline)' }}>
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{p.name}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-sub)' }}>Role: {p.role} · Token: {p.request_id?.slice(0, 8)}…</div>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="set-btn-sm" onClick={() => setActiveModalRequest(p)} style={{ background: 'var(--accent, #6366f1)', color: '#fff', fontWeight: 600 }}>Review & Approve</button>
-                  <button type="button" className="set-btn-sm" onClick={() => approvePending(p.request_id)} style={{ background: '#f59e0b', color: '#000', fontWeight: 600 }}>Quick Approve</button>
-                  <button type="button" className="set-btn-sm" onClick={() => rejectPending(p.request_id)} style={{ color: 'var(--stop)' }}>Reject</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* 2. Launcher Navigation & Actions */}
+      <div className="set-section-label">Damon Launcher & Action Panel</div>
       <div className="set-box">
-        <div className="set-box-row">
+        <div className="set-box-row set-col" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 12 }}>
           <div className="set-row-text">
-            <span className="set-row-title">Show a pairing code</span>
-            <span className="set-row-desc">
-              Good for five minutes, once. Direct LAN pairing is available automatically over Wi-Fi.
-            </span>
+            <span className="set-row-title">Auto-Assigned Launcher Shortcuts</span>
+            <span className="set-row-desc">These shortcuts are automatically assigned and active while Damon is open:</span>
           </div>
-          <button type="button" className="set-btn-sm" onClick={openPairing} disabled={busy}>
-            {busy ? 'Opening…' : 'Pair a device'}
-          </button>
-        </div>
-        {invite ? (
-          <div className="set-box-row pair-invite">
-            {pending.length > 0 && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10, width: '100%' }}>
+            {[
+              { name: 'Primary Action (Open / Focus / Run)', key: '↵ Enter' },
+              { name: 'Toggle Action Panel', key: '⌘K / Ctrl+K' },
+              { name: 'Direct Launch Items 1–9', key: '⌘1 – ⌘9 / Alt+1 – 9' },
+              { name: 'Filter Mode (Web / Video / Apps / etc.)', key: 'Tab / ⇧Tab' },
+              { name: 'Dismiss Action Panel → Clear → Close', key: 'Esc' },
+              { name: 'Copy Result Text or Path', key: '⌘C (in Action Panel)' },
+              { name: 'Reveal File in File Manager', key: '⌘O (in Action Panel)' },
+              { name: 'Ask Amethyst Assistant', key: '⌘⇧A (in Action Panel)' },
+            ].map((s) => (
               <div
+                key={s.name}
                 style={{
-                  width: '100%',
-                  maxWidth: 420,
-                  padding: '12px 14px',
-                  marginBottom: 16,
-                  borderRadius: 10,
-                  background: 'rgba(245, 158, 11, 0.12)',
-                  border: '1px solid #f59e0b',
+                  padding: '10px 14px',
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--hairline)',
+                  borderRadius: 8,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 12,
-                  animation: 'fadeIn 0.2s ease-out',
                 }}
               >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span>⚠️</span> Device waiting for approval
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--text-sub)', marginTop: 2 }}>
-                    “{pending[0].name}” requested to connect.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="set-btn-sm"
-                  onClick={() => setActiveModalRequest(pending[0])}
-                  style={{
-                    background: '#f59e0b',
-                    color: '#000',
-                    fontWeight: 700,
-                    padding: '6px 14px',
-                    whiteSpace: 'nowrap',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Review & Approve
-                </button>
+                <span style={{ fontSize: 13, color: 'var(--text)', fontWeight: 500 }}>{s.name}</span>
+                <kbd className="kbd" style={{ background: 'var(--surface-1)', border: '1px solid var(--hairline-strong)', padding: '2px 8px', fontSize: 11 }}>{s.key}</kbd>
               </div>
-            )}
-            {/* Mode Switcher */}
-            <div
-              style={{
-                display: 'flex',
-                gap: 6,
-                marginBottom: 16,
-                background: 'var(--bg-inset)',
-                padding: 4,
-                borderRadius: 10,
-                border: '1px solid var(--hairline-strong)',
-                width: '100%',
-                maxWidth: 420,
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setPairMode('lan')}
-                style={{
-                  flex: 1,
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  border: 'none',
-                  background: pairMode === 'lan' ? 'var(--raised)' : 'transparent',
-                  color: pairMode === 'lan' ? 'var(--text)' : 'var(--text-sub)',
-                  fontWeight: pairMode === 'lan' ? 700 : 500,
-                  fontSize: 12,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  transition: 'all 0.15s ease',
-                  boxShadow: pairMode === 'lan' ? '0 1px 4px rgba(0,0,0,0.3)' : 'none',
-                }}
-              >
-                <span>📱</span>
-                <span>Same Wi-Fi (Direct LAN)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPairMode('web')}
-                style={{
-                  flex: 1,
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  border: 'none',
-                  background: pairMode === 'web' ? 'var(--raised)' : 'transparent',
-                  color: pairMode === 'web' ? 'var(--text)' : 'var(--text-sub)',
-                  fontWeight: pairMode === 'web' ? 700 : 500,
-                  fontSize: 12,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  transition: 'all 0.15s ease',
-                  boxShadow: pairMode === 'web' ? '0 1px 4px rgba(0,0,0,0.3)' : 'none',
-                }}
-              >
-                <span>🌐</span>
-                <span>Cloudflare Web</span>
-              </button>
-            </div>
-
-            {pairMode === 'lan' ? (
-              <p className="pair-invite-hint" style={{ color: 'var(--text-sub)', marginBottom: 12 }}>
-                <strong>Recommended for Phone Controls:</strong> Ultra-low latency touchpad, media, camera feed, and terminal. Make sure your phone is connected to the same Wi-Fi network. If connection times out, allow port 8000 on your firewall (<code>sudo ufw allow 8000/tcp</code>).
-              </p>
-            ) : (
-              <p className="pair-invite-hint" style={{ color: 'var(--text-sub)', marginBottom: 12 }}>
-                <strong>Remote over Internet:</strong> Connects via Cloudflare Pages and the sync relay when you are away from home.
-              </p>
-            )}
-
-            {pairMode === 'web' && !invite.app_url ? (
-              <div
-                style={{
-                  width: '100%',
-                  maxWidth: 420,
-                  padding: '16px',
-                  borderRadius: 12,
-                  background: 'var(--bg-inset)',
-                  border: '1px dashed var(--hairline-strong)',
-                  textAlign: 'center',
-                  marginBottom: 16,
-                }}
-              >
-                <div style={{ fontSize: 28, marginBottom: 8 }}>🌐</div>
-                <strong style={{ fontSize: 13, display: 'block', marginBottom: 6 }}>Cloudflare Web URL not configured</strong>
-                <p style={{ fontSize: 12, color: 'var(--text-sub)', lineHeight: 1.5, marginBottom: 14 }}>
-                  To pair over the web when you are away from home, enter your Cloudflare Pages or Tunnel URL (<code>https://...</code>) in the field below and click <strong>Save</strong>.
-                </p>
-                <button
-                  type="button"
-                  className="set-btn-sm"
-                  onClick={() => setPairMode('lan')}
-                  style={{ background: 'var(--accent, #6366f1)', color: '#fff', fontWeight: 600, padding: '6px 14px' }}
-                >
-                  📱 Use Same Wi-Fi (Direct LAN)
-                </button>
-              </div>
-            ) : (
-              (pairMode === 'lan' ? (invite.lan_qr_svg || invite.qr_svg) : invite.web_qr_svg) ? (
-                <>
-                  <div
-                    className="qr-card"
-                    dangerouslySetInnerHTML={{
-                      __html: pairMode === 'lan' ? (invite.lan_qr_svg || invite.qr_svg) : invite.web_qr_svg,
-                    }}
-                  />
-                  <p className="pair-invite-hint">
-                    {pairMode === 'lan' ? (
-                      invite.host_url
-                        ? <>Point your phone’s camera at this. It opens <code>{invite.host_url}</code> directly over your Wi-Fi.</>
-                        : 'Point your phone’s camera at this to pair over local network.'
-                    ) : (
-                      <>Point your phone’s camera at this. It opens <code>{invite.app_url}</code> over the web.</>
-                    )}
-                  </p>
-                </>
-              ) : null
-            )}
-            <span className="set-row-desc">Or enter this code manually on the other device:</span>
-            <code className="rc-code">{invite.secret.match(/.{1,4}/g).join(' ')}</code>
-            <button
-              type="button"
-              className="set-btn-sm"
-              onClick={() => {
-                const targetLink = pairMode === 'lan' ? (invite.lan_qr || invite.qr) : invite.web_qr
-                if (!targetLink) {
-                  toast('Please configure your Cloudflare Pages URL below first', 'bad')
-                  return
-                }
-                copyText(targetLink)
-                toast('Pairing link copied', 'ok')
-              }}
-            >
-              Copy pairing link
-            </button>
-            <span className="set-row-desc">
-              All communications between your phone and PC are cryptographically sealed.
-            </span>
+            ))}
           </div>
-        ) : null}
-        <div className="set-box-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-          <div className="set-row-text">
-            <span className="set-row-title">Where your phone opens Amethyst</span>
-            <span className="set-row-desc">
-              {appUrl
-                ? 'The pairing code is a link to this address, which your phone’s camera opens by itself.'
-                : 'Enter your deployed Cloudflare Pages URL or Cloudflare Tunnel (cloudflared tunnel --url http://localhost:8000) and click Save to enable internet pairing.'}
-            </span>
-          </div>
-          <input
-            className="set-input"
-            type="url"
-            placeholder="https://amethyst.example.com"
-            value={appUrl}
-            onChange={(e) => setAppUrl(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <button
-            type="button"
-            className="set-btn-sm"
-            onClick={saveAppUrl}
-            disabled={appUrl.trim() === savedAppUrl}
-          >
-            Save
-          </button>
         </div>
       </div>
-      {activeModalRequest && (
-        <PairingApprovalModal
-          request={activeModalRequest}
-          onDismiss={() => setActiveModalRequest(null)}
-          onResolved={() => {
-            setActiveModalRequest(null)
-            refresh()
-          }}
-        />
-      )}
+
+      {/* 3. Global App Shortcuts Catalog */}
+      <div className="set-section-label">Application Navigation Shortcuts</div>
+      <div className="set-box">
+        <div className="set-box-row set-col" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 12 }}>
+          <div className="set-row-text">
+            <span className="set-row-title">Workspace Hotkeys</span>
+            <span className="set-row-desc">Quick navigation chords across views and composer:</span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10, width: '100%' }}>
+            {[
+              { name: 'Open Command Palette', key: '⌘K / Ctrl+K' },
+              { name: 'Start New Conversation', key: '⌘⇧O / Ctrl+Shift+O' },
+              { name: 'Focus Composer', key: '⌘L / Ctrl+L' },
+              { name: 'Go to Chat', key: 'Ctrl+1' },
+              { name: 'Go to Today Dashboard', key: 'Ctrl+0' },
+              { name: 'Go to Tasks', key: 'Ctrl+2' },
+              { name: 'Go to Email', key: 'Ctrl+3' },
+              { name: 'Go to Library', key: 'Ctrl+9' },
+              { name: 'Open Settings', key: '⌘, / Ctrl+,' },
+            ].map((s) => (
+              <div
+                key={s.name}
+                style={{
+                  padding: '10px 14px',
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--hairline)',
+                  borderRadius: 8,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                }}
+              >
+                <span style={{ fontSize: 13, color: 'var(--text)' }}>{s.name}</span>
+                <kbd className="kbd" style={{ background: 'var(--surface-1)', border: '1px solid var(--hairline-strong)', padding: '2px 8px', fontSize: 11 }}>{s.key}</kbd>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }
@@ -4352,12 +6077,18 @@ function Devices() {
 const PANELS = {
   profile: Profile,
   general: General,
+  configuration: Configuration,
+  storage: Storage,
+  notifications: Notifications,
+  shortcuts: Shortcuts,
   appearance: Appearance,
   models: Models,
+  integrations: Integrations,
   usage: Usage,
   activity: Activity,
   permissions: Permissions,
   devices: Devices,
+  connections: Devices,
   data: Data,
   about: About,
 }
@@ -4365,6 +6096,7 @@ const PANELS = {
 export default function Settings() {
   const { setView, theme, setTheme } = useApp()
   const [section, setSection] = useState(() => (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null) || 'general')
+  const [searchQuery, setSearchQuery] = useState('')
   const [isClosing, setIsClosing] = useState(false)
 
   const handleClose = () => {
@@ -4381,6 +6113,17 @@ export default function Settings() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
+
+  const filteredSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return SECTIONS
+    return SECTIONS.filter(
+      (s) =>
+        s.label.toLowerCase().includes(q) ||
+        (s.desc && s.desc.toLowerCase().includes(q)) ||
+        (s.group && s.group.toLowerCase().includes(q))
+    )
+  }, [searchQuery])
 
   const Panel = PANELS[section] || General
 
@@ -4403,46 +6146,101 @@ export default function Settings() {
       {/* Navigation column */}
       <nav className="set-nav" aria-label="Settings navigation">
         <div className="set-nav-header">
-          <div className="set-nav-tab">
-            <span>Settings</span>
-            <button
-              type="button"
-              className="set-nav-tab-close"
-              onClick={handleClose}
-              title="Close Settings (Esc)"
-              aria-label="Close Settings"
-            >
-              <Icon name="x" size={12} />
-            </button>
+          <h2 className="set-nav-headline" style={{ fontFamily: "var(--font-display, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)", letterSpacing: '-0.02em' }}>Settings</h2>
+        </div>
+
+        {/* Live Search Input */}
+        <div style={{ padding: '0 12px 12px 12px' }}>
+          <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+            <span style={{ position: 'absolute', left: 10, color: 'var(--text-dim)', pointerEvents: 'none', display: 'flex' }}>
+              <Icon name="search" size={13} />
+            </span>
+            <HouseInput
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search settings…"
+              className="set-input"
+              style={{
+                width: '100%',
+                paddingLeft: 30,
+                paddingRight: searchQuery ? 28 : 10,
+                height: 34,
+                fontSize: 13,
+                fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)",
+                borderRadius: 9999,
+                background: 'var(--canvas)',
+                border: '1px solid var(--hairline)',
+                color: 'var(--text)',
+              }}
+            />
+            {searchQuery && (
+              <HouseButton
+                type="button"
+                onClick={() => setSearchQuery('')}
+                style={{
+                  position: 'absolute',
+                  right: 8,
+                  padding: 3,
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-faint)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                }}
+                title="Clear search"
+              >
+                <Icon name="x" size={12} />
+              </HouseButton>
+            )}
           </div>
         </div>
 
-        {Object.entries(
-          SECTIONS.reduce((acc, item) => {
-            const grp = item.group || 'App'
-            if (!acc[grp]) acc[grp] = []
-            acc[grp].push(item)
-            return acc
-          }, {})
-        ).map(([grp, items]) => (
-          <div key={grp} className="set-nav-group">
-            <div className="set-nav-group-label">{grp}</div>
-            {items.map((item) => {
-              const isSel = section === item.id
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`set-nav-item${isSel ? ' active' : ''}`}
-                  onClick={() => setSection(item.id)}
-                >
-                  <Icon name={item.icon} size={15} />
-                  <span className="set-nav-label">{item.label}</span>
-                </button>
-              )
-            })}
+        {filteredSections.length === 0 ? (
+          <div style={{ padding: '16px 12px', fontSize: 13, color: 'var(--text-dim)', textAlign: 'center', fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)" }}>
+            No matching settings
           </div>
-        ))}
+        ) : (
+          Object.entries(
+            filteredSections.reduce((acc, item) => {
+              const grp = item.group || 'Personal'
+              if (!acc[grp]) acc[grp] = []
+              acc[grp].push(item)
+              return acc
+            }, {})
+          ).map(([grp, items]) => (
+            <div key={grp} className="set-nav-group">
+              <div className="set-nav-group-label" style={{ fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)", letterSpacing: '0.04em' }}>{grp}</div>
+              {items.map((item) => {
+                const isSel = section === item.id
+                return (
+                  <HouseButton
+                    key={item.id}
+                    type="button"
+                    data-section={item.id}
+                    className={`set-nav-item${isSel ? ' active' : ''}`}
+                    onClick={() => setSection(item.id)}
+                    style={{
+                      position: 'relative',
+                      borderRadius: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)",
+                      fontWeight: isSel ? 600 : 400,
+                      letterSpacing: '-0.01em',
+                      opacity: 1,
+                    }}
+                  >
+                    <Icon name={item.icon} size={15} />
+                    <span className="set-nav-label" style={{ opacity: 1, color: isSel ? 'var(--accent)' : 'var(--text)', fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif)", letterSpacing: '-0.01em' }}>{item.label}</span>
+                  </HouseButton>
+                )
+              })}
+            </div>
+          ))
+        )}
       </nav>
 
       {/* Main content pane */}
@@ -4455,7 +6253,7 @@ export default function Settings() {
         </div>
 
         <div className="set-panel-frame">
-          {section !== 'usage' && section !== 'activity' && (
+          {section !== 'usage' && section !== 'activity' && section !== 'profile' && section !== 'notifications' && section !== 'appearance' && section !== 'storage' && section !== 'configuration' && section !== 'devices' && section !== 'connections' && (
             <h1 className="set-panel-title">
               {SECTIONS.find((s) => s.id === section)?.label}
             </h1>
@@ -4469,7 +6267,7 @@ export default function Settings() {
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
             >
-              <Panel />
+              <Panel onNavigateSection={setSection} />
             </motion.div>
           </AnimatePresence>
         </div>

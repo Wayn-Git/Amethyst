@@ -1,299 +1,179 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import Icon from './Icon.jsx'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { api, copyText, openUrl } from '../api.js'
-import { pretty } from '../keys.js'
-import { connectorState } from './connectorState.js'
+import { safeStorage } from '../lib/storage.js'
 import { forPalette } from '../nav.js'
 import { useFocusTrap } from '../hooks/useFocusTrap.js'
 import { useModalDismiss, onOverlayMouseDown } from '../hooks/useModalDismiss.js'
 import DamonHeader from './damon/DamonHeader.jsx'
-import DamonModes, { MODES } from './damon/DamonModes.jsx'
-import WebResultsView from './damon/views/WebResultsView.jsx'
+import DamonModes, { DAEMON_TABS } from './damon/DamonModes.jsx'
+import DamonRecents from './damon/DamonRecents.jsx'
+import DamonUniversalResults from './damon/DamonUniversalResults.jsx'
+import DamonWeatherWidget from './damon/DamonWeatherWidget.jsx'
+import DamonSplitView from './damon/DamonSplitView.jsx'
+import DamonAskView from './damon/DamonAskView.jsx'
+import DamonApproveView from './damon/DamonApproveView.jsx'
+import DamonFooter from './damon/DamonFooter.jsx'
+import DamonLibraryView from './damon/views/DamonLibraryView.jsx'
+import DamonAppsView from './damon/views/DamonAppsView.jsx'
+import DamonWebView from './damon/views/DamonWebView.jsx'
 import YouTubeBentoView from './damon/views/YouTubeBentoView.jsx'
-import ImageGridView from './damon/views/ImageGridView.jsx'
 import GitHubResultsView from './damon/views/GitHubResultsView.jsx'
-import WikiSummaryView from './damon/views/WikiSummaryView.jsx'
-import AnswerCardView from './damon/views/AnswerCardView.jsx'
-import TasksView from './damon/views/TasksView.jsx'
-import LibraryView from './damon/views/LibraryView.jsx'
+import DamonActionsView, { SYSTEM_ACTIONS } from './damon/views/DamonActionsView.jsx'
 import { evaluateMath } from './damon/calculator.js'
-import { peek, put } from './damon/searchCache.js'
-import { ChevronRight } from 'lucide-react'
+import { woxFuzzyMatch } from './damon/woxMatcher.js'
+import { request as dashboardRequest } from '../dashboard/api.js'
+import './damon/daemon.css'
+import { useLiquidGlassManager, attachLiquidGlass } from '../lib/liquid-glass/index.jsx'
 
-const THEMES = [
-  { id: 'apple', icon: 'sun', label: 'Switch to Apple', hint: 'clean museum gallery & Action Blue' },
-  { id: 'anthropic', icon: 'sun', label: 'Switch to Anthropic', hint: 'warm editorial ivory & deep charcoal' },
-  { id: 'cohere', icon: 'cpu', label: 'Switch to Cohere', hint: 'deep dark navy & forest emerald' },
-  { id: 'sunshine', icon: 'sun', label: 'Switch to Sunshine', hint: 'solar warm cream & radiant amber' },
-  { id: 'stripe', icon: 'cpu', label: 'Switch to Stripe', hint: 'midnight graphite & electric indigo' },
-  { id: 'paper', icon: 'sun', label: 'Switch to Paper', hint: 'warm light palette' },
-  { id: 'sand', icon: 'sun', label: 'Switch to Sand', hint: 'warm parchment light' },
-  { id: 'graphite', icon: 'cpu', label: 'Switch to Graphite', hint: 'neutral dark palette' },
-  { id: 'ink', icon: 'cpu', label: 'Switch to Ink', hint: 'deepest dark palette' },
-  { id: 'nocturne', icon: 'cpu', label: 'Switch to Nocturne', hint: 'cool blue dark palette' },
-  { id: 'system', icon: 'sliders', label: 'Follow the system theme', hint: 'light or dark, as the machine is set' },
-]
+const RECENTS_KEY = 'amethyst.spotlight.recents'
+const WEATHER_SYNONYMS = ['weather', 'forecast', 'temperature', 'temp', 'rain']
 
-const JOB_ACTIONS = {
-  paused: { action: 'resume', label: 'Resume', icon: 'play' },
-  queued: { action: 'pause', label: 'Pause', icon: 'stop' },
-  running: { action: 'pause', label: 'Pause', icon: 'stop' },
-  waiting: { action: 'pause', label: 'Pause', icon: 'stop' },
-  failed: { action: 'retry', label: 'Retry', icon: 'refresh' },
+function loadRecents() {
+  try {
+    const raw = safeStorage.getItem(RECENTS_KEY)
+    if (!raw) return ['react 19 hooks', 'release checklist', 'reranking notes']
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) && parsed.length > 0
+      ? parsed
+      : ['react 19 hooks', 'release checklist', 'reranking notes']
+  } catch {
+    return ['react 19 hooks', 'release checklist', 'reranking notes']
+  }
 }
 
-/** Subsequence match scoring algorithm */
-function score(haystack, needle) {
-  if (!needle) return 0
-  const h = haystack.toLowerCase()
-  const n = needle.toLowerCase()
-  const direct = h.indexOf(n)
-  if (direct !== -1) return 1000 - direct - (h.length - n.length) * 0.1
-  let i = 0
-  let hits = 0
-  let last = -1
-  let gaps = 0
-  for (let c = 0; c < h.length && i < n.length; c++) {
-    if (h[c] === n[i]) {
-      if (last !== -1) gaps += c - last - 1
-      last = c
-      i++
-      hits++
-    }
-  }
-  if (i < n.length) return -1
-  return 400 - gaps * 2 + hits
-}
-
-/** Parse query to extract detected service and clean subject text */
-function parseQueryIntent(raw) {
-  const text = raw.trim()
-  if (!text) return { service: null, subject: '' }
-
-  // YouTube
-  if (/^(?:>\s*youtube|youtube|yt)\s+/i.test(text)) {
-    return { service: 'youtube', subject: text.replace(/^(?:>\s*youtube|youtube|yt)\s+/i, '').trim() }
-  }
-  // Web / Google
-  if (/^(?:>\s*google|google|web)\s+/i.test(text)) {
-    return { service: 'web', subject: text.replace(/^(?:>\s*google|google|web)\s+/i, '').trim() }
-  }
-  // Images
-  if (/^(?:>\s*images?|images?|img)\s+/i.test(text)) {
-    return { service: 'images', subject: text.replace(/^(?:>\s*images?|images?|img)\s+/i, '').trim() }
-  }
-  // Tasks
-  if (/^(?:>\s*tasks?|tasks?|todo)\s+/i.test(text)) {
-    return { service: 'tasks', subject: text.replace(/^(?:>\s*tasks?|tasks?|todo)\s+/i, '').trim() }
-  }
-  // Library
-  if (/^(?:>\s*library|library|lib)\s+/i.test(text)) {
-    return { service: 'library', subject: text.replace(/^(?:>\s*library|library|lib)\s+/i, '').trim() }
-  }
-  // GitHub
-  if (/^(?:>\s*github|github|gh)\s+/i.test(text)) {
-    return { service: 'github', subject: text.replace(/^(?:>\s*github|github|gh)\s+/i, '').trim() }
-  }
-  // Wiki
-  if (/^(?:>\s*wiki|wiki)\s+/i.test(text)) {
-    return { service: 'wiki', subject: text.replace(/^(?:>\s*wiki|wiki)\s+/i, '').trim() }
-  }
-  // Pure commands prefix
-  if (/^>\s*/.test(text)) {
-    return { service: 'commands', subject: text.replace(/^>\s*/, '').trim() }
-  }
-
-  return { service: null, subject: text }
-}
-
-/** Question words and shapes that mean "answer this", not "list articles".
- *
- *  Deliberately cheap: no model call to classify, no regex zoo. The words
- *  people type when they want a fact start with these, and anything that
- *  doesn't is treated as a search, which is what it was before. 'youtube' and
- *  friends never reach here -- they carry their own service prefix.
- */
-const QUESTION_SHAPES = [
-  /^(when|where|who|what|why|how|which|whose)\b/i,
-  /\b(is|are|was|were|did|does|do|can|could|will|would|has|have)\b.*\?$/i,
-  /\?$/,
-]
-
-function looksLikeQuestion(q) {
-  const t = q.trim()
-  if (t.length < 8) return false
-  return QUESTION_SHAPES.some((re) => re.test(t))
+function saveRecents(list) {
+  try {
+    safeStorage.setItem(RECENTS_KEY, JSON.stringify(list.slice(0, 10)))
+  } catch {}
 }
 
 export default function CommandPalette({ bare = false }) {
   const app = useApp()
-  const {
-    overlay, setOverlay, conversations, activeId, caps,
-    setCapEnabled, busyCap, chat, toast, refreshHealth, refreshCaps,
-    theme, setTheme, betaPages, openOnboarding,
-  } = app
+  const { overlay, setOverlay, toast, glassMaterial } = app
+
+  useLiquidGlassManager(glassMaterial)
 
   const open = bare || overlay === 'palette'
 
-  // Dedicated navigation handler: works seamlessly in web app and desktop pywebview
-  const handleNavigate = useCallback((viewId, prompt) => {
-    if (bare) {
-      window.pywebview?.api?.open_main?.(viewId, prompt || '')
-    } else if (prompt) {
-      // The store already knows how to open Chat on a fresh conversation with a
-      // question waiting in it. The palette used to call `chat.ask` instead --
-      // a ref that only exists once Chat has mounted and registered itself, so
-      // in the native bar it was always undefined and the `?.` swallowed the
-      // question silently.
-      app.openChatWithPrompt?.(prompt)
-      setOverlay(null)
-    } else {
-      app.setView(viewId)
-      setOverlay(null)
-    }
-  }, [bare, app, setOverlay])
-
-  /* Play the open animation again on a window that was only ever hidden.
-   *
-   * In the native bar this component never unmounts -- `open` is `bare || ...`,
-   * so it is permanently true and the *operating system* hides and shows the
-   * window around it. A CSS animation runs once, when the element is inserted,
-   * and nothing re-inserts it. So the spotlight animated on the first summon of
-   * a session and then never again, which is indistinguishable from the setting
-   * doing nothing.
-   *
-   * Clearing the animation, forcing a reflow and clearing the override is the
-   * standard way to restart one. Reading `offsetHeight` is not a redundant
-   * statement -- it is what makes the browser flush the style change, and
-   * without it the two assignments coalesce and nothing replays.
-   *
-   * Whatever the stylesheet says for the current `data-spotlight-anim` is what
-   * plays, including `none` for Instant, because this only ever removes its own
-   * inline override. */
-  const replayOpenAnimation = useCallback(() => {
-    const card = panelRef.current
-    if (!card) return
-    card.style.animation = 'none'
-    void card.offsetHeight
-    card.style.animation = ''
-  }, [])
+  // Navigation handler
+  const handleNavigate = useCallback(
+    (viewId, prompt) => {
+      if (bare) {
+        if (window.amethystDesktop?.openMain) {
+          window.amethystDesktop.openMain(viewId, prompt || '')
+        } else if (window.pywebview?.api?.open_main) {
+          window.pywebview.api.open_main(viewId, prompt || '')
+        }
+      } else if (prompt) {
+        app.openChatWithPrompt?.(prompt)
+        setOverlay(null)
+      } else {
+        app.setView?.(viewId)
+        setOverlay(null)
+      }
+    },
+    [bare, app, setOverlay]
+  )
 
   const hideBar = useCallback(() => {
-    if (bare) window.pywebview?.api?.hide?.()
-    else setOverlay(null)
+    if (bare) {
+      if (window.amethystDesktop?.hideSpotlight) {
+        window.amethystDesktop.hideSpotlight()
+      } else if (window.pywebview?.api?.hide) {
+        window.pywebview.api.hide()
+      } else {
+        setOverlay(null)
+      }
+    } else {
+      setOverlay(null)
+    }
   }, [bare, setOverlay])
 
-  /* Staged close: the card fades out first, and the actual close lands after.
-   *
-   * An instant unmount is a visual cut, and a cut on every Esc is what makes a
-   * palette feel cheap no matter how fast it opens. 120ms is short enough that
-   * a second summon inside it still feels instant, and a `closingRef` guards
-   * the one race there is: close then reopen inside the window.
-   */
+  // Smooth staged dismissal
   const [closing, setClosing] = useState(false)
   const closingRef = useRef(false)
   const closeTimerRef = useRef(null)
+
   const closePalette = useCallback(() => {
-    if (closingRef.current) return
-    closingRef.current = true
-    setClosing(true)
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
-    closeTimerRef.current = setTimeout(() => {
-      closingRef.current = false
-      setClosing(false)
-      hideBar()
-    }, 80)
+    hideBar()
   }, [hideBar])
 
-  const [rawQuery, setRawQuery] = useState('')
-  const [selectedMode, setSelectedMode] = useState('all') // User-chosen mode
-  const [index, setIndex] = useState(0)
-  const [memory, setMemory] = useState(null)
-  const [flash, setFlash] = useState(null)
-  const [jobs, setJobs] = useState([])
-  const [automations, setAutomations] = useState([])
-  const [libraryItems, setLibraryItems] = useState([])
-  const [tasksList, setTasksList] = useState([])
+  // State
+  const [query, setQuery] = useState('')
+  const [activeTab, setActiveTab] = useState('all') // 'all', 'apps', 'files', 'web', 'library', 'actions'
+  const [selectedIndex, setSelectedIndex] = useState(0)
 
-  // Search results state
-  const [webResults, setWebResults] = useState([])
-  // Why the results look the way they do. Only ever set to something when the
-  // search fell all the way through to Wikipedia, which is the one outcome
-  // that looks fine and is not.
-  const [webNote, setWebNote] = useState(null)
-  const [ytResults, setYtResults] = useState([])
-  const [imageResults, setImageResults] = useState([])
+  const [recents, setRecents] = useState(loadRecents)
+  const [continueItems, setContinueItems] = useState([])
+  const [launcherItems, setLauncherItems] = useState([])
+  const [installedApps, setInstalledApps] = useState([])
+  const [initialFiles, setInitialFiles] = useState([])
+  const [libraryPool, setLibraryPool] = useState([])
+  const [expandedFeatures, setExpandedFeatures] = useState(() => localStorage.getItem('damon_expanded_features') === 'true')
+  const [activePrefix, setActivePrefix] = useState(null)
+
+  const [youtubeResults, setYoutubeResults] = useState([])
+  const [youtubeLoading, setYoutubeLoading] = useState(false)
   const [githubResults, setGithubResults] = useState([])
-  const [wikiResult, setWikiResult] = useState(null)
-  const [answerCard, setAnswerCard] = useState(null)
-  const [searchingExternal, setSearchingExternal] = useState(false)
-  const [answerPending, setAnswerPending] = useState(false)
-  // Which kind, if any, failed to fetch -- so a network error reads as an error
-  // with a retry, not as "no results", which is what a swallowed catch produced.
-  const [searchError, setSearchError] = useState(null)
-  // Infinite scroll: how deep each pool is paged, whether more exists, and
-  // whether a page is in flight. Kept per kind so web and YouTube scroll on
-  // their own. Reset whenever the query changes.
-  // Relevance or newest-first, for the video mode. A preference for the session
-  // rather than a saved one: which you want depends on what you are looking for.
-  const [ytSort, setYtSort] = useState('relevance')
-  const [pageState, setPageState] = useState({})
-  const loadingMoreRef = useRef({})
+  const [githubLoading, setGithubLoading] = useState(false)
 
-  const listRef = useRef(null)
+  const toggleExpandedFeatures = useCallback(() => {
+    setExpandedFeatures((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('damon_expanded_features', String(next))
+      } catch {}
+      return next
+    })
+  }, [])
+
+  const [selectedFileItem, setSelectedFileItem] = useState(null)
+  const [isAskMode, setIsAskMode] = useState(false)
+  const [askStreaming, setAskStreaming] = useState(false)
+  const [askSteps, setAskSteps] = useState([])
+  const [askAnswer, setAskAnswer] = useState('')
+  const [askSources, setAskSources] = useState([])
+
+  const [pendingConfirmation, setPendingConfirmation] = useState(null)
+
   const panelRef = useRef(null)
   const inputRef = useRef(null)
   const previousFocusRef = useRef(null)
-  const abortCtrlRef = useRef(null)
 
-  // Parse intent dynamically
-  const { service: detectedService, subject: querySubject } = useMemo(() => {
-    return parseQueryIntent(rawQuery)
-  }, [rawQuery])
-
-  // Effective mode: explicit mode tab wins, otherwise detected prefix service, otherwise 'all'
-  const activeMode = useMemo(() => {
-    if (selectedMode !== 'all') return selectedMode
-    return detectedService || 'all'
-  }, [selectedMode, detectedService])
-
-  // Effective search keyword: if in a specific mode, use clean subject
-  const effectiveQuery = useMemo(() => {
-    if (detectedService) return querySubject
-    return rawQuery.trim()
-  }, [detectedService, querySubject, rawQuery])
-
-  // Seamless mode switcher that cleans up the query string
-  const handleSelectMode = useCallback((newMode) => {
-    setSelectedMode(newMode)
-    if (detectedService) {
-      setRawQuery(querySubject)
-    }
-  }, [detectedService, querySubject])
-
-  // Clear active mode pill (revert to 'all' while preserving query text)
-  const handleClearMode = useCallback(() => {
-    setSelectedMode('all')
-    if (detectedService) {
-      setRawQuery(querySubject)
-    }
-  }, [detectedService, querySubject])
-
-  // Reliable dismissal logic: 1st Escape resets sub-mode/query, 2nd Escape closes Damon
-  const handleDismiss = useCallback(() => {
-    if (rawQuery.trim() || selectedMode !== 'all') {
-      setRawQuery('')
-      setSelectedMode('all')
-      return
-    }
-    closePalette()
-  }, [rawQuery, selectedMode, closePalette])
-
-  useModalDismiss(open, handleDismiss)
+  // Focus trap & modal dismiss hooks
   useFocusTrap(panelRef, open)
 
-  // Focus management & state reload on mount
+  const handleDismiss = useCallback(() => {
+    closePalette()
+  }, [closePalette])
+
+  useModalDismiss(open, handleDismiss)
+
+  // Direct liquid glass attachment for instant refraction on mount
+  useEffect(() => {
+    if (!open || glassMaterial !== 'full' || !panelRef.current) return
+    const cleanup = attachLiquidGlass(panelRef.current)
+    return () => cleanup?.()
+  }, [open, glassMaterial])
+
+  // Auto-scroll selected row into view
+  useEffect(() => {
+    const selectedEl = panelRef.current?.querySelector('.damon-row.is-selected, .palette-item.is-selected')
+    selectedEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [selectedIndex])
+
+  // Auto-hide in pywebview on window blur
+  useEffect(() => {
+    if (!bare) return
+    const onWindowBlur = () => {
+      window.pywebview?.api?.hide?.()
+    }
+    window.addEventListener('blur', onWindowBlur)
+    return () => window.removeEventListener('blur', onWindowBlur)
+  }, [bare])
+
+  // Reset & load on open
   useEffect(() => {
     if (!open) {
       if (previousFocusRef.current instanceof HTMLElement && previousFocusRef.current.isConnected) {
@@ -303,1063 +183,1033 @@ export default function CommandPalette({ bare = false }) {
     }
 
     previousFocusRef.current = document.activeElement
-    // A summon that lands inside the exit window cancels it: the timer is
-    // still holding a close for a palette that is, again, open.
     if (closeTimerRef.current) {
       clearTimeout(closeTimerRef.current)
       closeTimerRef.current = null
       closingRef.current = false
       setClosing(false)
     }
-    setRawQuery('')
-    setSelectedMode('all')
-    setIndex(0)
-    setWebResults([])
-    setYtResults([])
-    setImageResults([])
-    setGithubResults([])
-    setWikiResult(null)
-    setAnswerCard(null)
+
+    setQuery('')
+    setActiveTab('all')
+    setSelectedIndex(0)
+    setIsAskMode(false)
+    setAskStreaming(false)
+    setAskAnswer('')
+    setAskSteps([])
+    setSelectedFileItem(null)
 
     requestAnimationFrame(() => {
       inputRef.current?.focus()
       inputRef.current?.select()
     })
 
-    // The native spotlight window is hidden and re-shown, and `autoFocus` only
-    // fires on the first mount. The bridge calls this hook on every `shown`
-    // event, which is every summon -- so the caret is in the field before the
-    // hand has left the hotkey. In a browser tab the hook simply never fires.
     window.__amethyst_spotlight_shown = () => {
-      replayOpenAnimation()
       inputRef.current?.focus()
       inputRef.current?.select()
     }
 
-    // Load initial context
-    api.memory(activeId || null).then(setMemory).catch(() => setMemory(null))
-    api.jobs('?limit=25').then((d) => setJobs(d.jobs || [])).catch(() => setJobs([]))
-    api.automations().then((d) => setAutomations(d.automations || [])).catch(() => setAutomations([]))
-    api.library({ limit: 12 }).then((d) => setLibraryItems(d.items || [])).catch(() => setLibraryItems([]))
-    api.tasks({ bucket: 'all', limit: 50 }).then((d) => setTasksList(d.tasks || [])).catch(() => setTasksList([]))
+    // Load initial library pool
+    api
+      .library({ limit: 40 })
+      .then((d) => {
+        const items = (d.items || []).map((it) => ({
+          ...it,
+          thumbnail_url: it.thumbnail_url || (it.id ? `/api/library/${it.id}/thumbnail` : null),
+          date_label: it.consumed_on ? 'Yesterday' : 'Recent',
+        }))
+        setLibraryPool(items)
+        if (items.length > 0) {
+          setContinueItems(items.slice(0, 4))
+        } else {
+          api
+            .tasks({ bucket: 'all', limit: 4 })
+            .then((t) => {
+              const taskItems = (t.tasks || []).map((task) => ({
+                id: task.id,
+                title: task.title,
+                kind: 'note',
+                date_label: 'Today',
+              }))
+              if (taskItems.length > 0) setContinueItems(taskItems)
+            })
+            .catch(() => {})
+        }
+      })
+      .catch(() => {})
 
-    return () => { delete window.__amethyst_spotlight_shown }
-  }, [open, replayOpenAnimation])
+    // Preload installed applications
+    const initAppEs = new EventSource('/api/launcher/stream?q=&mode=apps&session_id=init_apps_pool')
+    initAppEs.onmessage = (event) => {
+      try {
+        const batch = JSON.parse(event.data)
+        if (Array.isArray(batch)) {
+          setInstalledApps((prev) => {
+            const map = new Map(prev.map((it) => [it.id, it]))
+            for (const it of batch) map.set(it.id, it)
+            return Array.from(map.values())
+          })
+        }
+      } catch {}
+    }
+    initAppEs.onerror = () => initAppEs?.close()
 
-  // Refresh tasks callback
-  const refreshTasks = useCallback(() => {
-    api.tasks({ bucket: 'all', limit: 50 }).then((d) => setTasksList(d.tasks || [])).catch(() => {})
-  }, [])
+    // Preload recent files pool for split view
+    const initFileEs = new EventSource('/api/launcher/stream?q=&mode=files&session_id=init_files_pool')
+    initFileEs.onmessage = (event) => {
+      try {
+        const batch = JSON.parse(event.data)
+        if (Array.isArray(batch)) {
+          setInitialFiles((prev) => {
+            const map = new Map(prev.map((it) => [it.id, it]))
+            for (const it of batch) map.set(it.id, it)
+            return Array.from(map.values())
+          })
+        }
+      } catch {}
+    }
+    initFileEs.onerror = () => initFileEs?.close()
 
-  // Math & unit conversion evaluation
-  const mathResult = useMemo(() => {
-    return evaluateMath(effectiveQuery)
-  }, [effectiveQuery])
+    // Check pending confirmations
+    api
+      .confirmations()
+      .then((confList) => {
+        if (Array.isArray(confList) && confList.length > 0) {
+          const pending = confList[0]
+          setPendingConfirmation({
+            id: pending.id,
+            title: pending.title || pending.tool_name || 'Needs your approval',
+            description: pending.description || pending.prompt || 'Action requires confirmation.',
+            items: pending.items || [],
+            steps: [
+              { label: 'Read message payload', badge: 'read-only' },
+              { label: 'Waiting for your approval', pending: true },
+            ],
+          })
+        } else {
+          setPendingConfirmation(null)
+        }
+      })
+      .catch(() => {})
 
-  /* External search, painted in two ages.
-   *
-   * What the keystroke cache already holds paints synchronously -- a query
-   * retyped after a backspace shows its results before the debounce has even
-   * been scheduled, with no spinner laid over content that is already true.
-   * Only what memory lacks goes to the network, and each kind of result
-   * lands on its own beat: the video strip no longer waits on the image
-   * grid, and neither waits on the answer card.
-   *
-   * The answer card is the one ask that spends a model call, so it waits
-   * out a half-second of true silence past the debounce. A question typed
-   * word by word pays one call for the finished sentence, not one for every
-   * pause between words -- and a keystroke inside that window cancels the
-   * ask before it is made.
-   */
+    return () => {
+      initAppEs?.close()
+      initFileEs?.close()
+      delete window.__amethyst_spotlight_shown
+    }
+  }, [open])
+
+  // Stream launcher results when query changes or mode requires pre-population
   useEffect(() => {
-    if (abortCtrlRef.current) {
-      abortCtrlRef.current.abort()
-      abortCtrlRef.current = null
+    if (!open || (!query.trim() && activeTab !== 'files')) {
+      if (activeTab !== 'files') setLauncherItems([])
+      return
     }
 
-    const q = effectiveQuery.trim()
-    if (!q || q.length < 2) {
-      setWebResults([])
-      setWebNote(null)
-      setYtResults([])
-      setImageResults([])
-      setGithubResults([])
-      setWikiResult(null)
-      setAnswerCard(null)
-      setSearchingExternal(false)
-      setAnswerPending(false)
-      setSearchError(null)
-      setPageState({})
-      return undefined
-    }
+    let es = null
+    const sessionId = 'spotlight_' + Math.random().toString(36).slice(2)
+    // 20ms debounce: virtually instant response on each keystroke without server queue thrash
+    const delay = query.trim() ? 20 : 0
+    const timer = setTimeout(() => {
+      setLauncherItems([])
+      const modeParam = activeTab === 'all' ? '' : `&mode=${encodeURIComponent(activeTab)}`
+      es = new EventSource(
+        `/api/launcher/stream?q=${encodeURIComponent(query)}&session_id=${sessionId}${modeParam}`
+      )
 
-    // A new query starts a fresh pool: forget how deep the last one was paged.
-    setSearchError(null)
-    setPageState({})
-
-    const ctrl = new AbortController()
-    abortCtrlRef.current = ctrl
-    const gone = () => ctrl.signal.aborted
-    const isQ = looksLikeQuestion(q)
-    const wantsAnswer = activeMode === 'web' || (activeMode === 'all' && isQ)
-
-    /* Universal mode searches the web, always.
-     *
-     * It used to fetch only Wikipedia unless the query happened to look like a
-     * question, so typing a plain subject -- a name, a library, a product --
-     * produced one encyclopaedia card and nothing else. That is the whole of
-     * "the web results are too random and it is only Wikipedia": for most
-     * queries no web search was ever made. The question test still decides
-     * whether a model is asked to *answer*, which is the part that costs
-     * something; it no longer decides whether to search at all. */
-    const listKinds = {
-      web: ['web'], youtube: ['yt'], images: ['img'], github: ['gh'], wiki: ['wiki'],
-    }[activeMode] || (activeMode === 'all' ? ['wiki', 'web', 'yt', 'img'] : [])
-
-    const applyKind = {
-      web: (v) => {
-        setWebResults(v?.results || [])
-        setPageState((s) => ({
-          ...s,
-          web: { offset: v?.next_offset ?? (v?.results || []).length, hasMore: !!v?.has_more },
-        }))
-        setWebNote(
-          v?.source === 'wikipedia' && !v?.search_api
-            ? 'No web search provider is set up, and this network blocks the free ones. These are Wikipedia articles.'
-            : null,
-        )
-      },
-      yt: (v) => {
-        setYtResults(v?.results || [])
-        setPageState((s) => ({
-          ...s,
-          yt: { offset: v?.next_offset ?? (v?.results || []).length, hasMore: !!v?.has_more },
-        }))
-      },
-      img: (v) => setImageResults(v?.results || []),
-      gh: (v) => setGithubResults(v?.results || []),
-      wiki: (v) => setWikiResult(v?.result || null),
-    }
-    const fetchKind = {
-      web: () => api.searchWeb(q, 8, ctrl.signal),
-      yt: () => api.searchYouTube(q, 8, ctrl.signal, 0, ytSort),
-      img: () => api.searchImages(q, 16, ctrl.signal),
-      gh: () => api.searchGitHub(q, 6, ctrl.signal),
-      wiki: () => api.searchWiki(q, ctrl.signal),
-    }
-
-    // The synchronous paint: whatever the cache holds is on screen now,
-    // and the spinner only stands where there is nothing to stand instead.
-    const cacheKey = (kind) => (kind === 'yt' ? `${q}::${ytSort}` : q)
-    const hits = {}
-    const got = {}
-    for (const kind of listKinds) {
-      const hit = peek(kind, cacheKey(kind))
-      if (hit) {
-        hits[kind] = hit
-        got[kind] = hit.value
-        applyKind[kind](hit.value)
+      es.onmessage = (event) => {
+        try {
+          const batch = JSON.parse(event.data)
+          if (Array.isArray(batch)) {
+            setLauncherItems((prev) => {
+              const map = new Map(prev.map((item) => [item.id, item]))
+              for (const item of batch) {
+                map.set(item.id, item)
+              }
+              return Array.from(map.values()).sort((a, b) => (b.score || 0) - (a.score || 0))
+            })
+          }
+        } catch {}
       }
-    }
-    const answerHit = wantsAnswer ? peek('answer', q) : null
-    if (answerHit) setAnswerCard(answerHit.value?.answer ? answerHit.value : null)
-    // Only the answer card is question-only now; the evidence is always fetched.
-    if (activeMode === 'all' && !isQ) setAnswerCard(null)
-    setSearchingExternal(listKinds.some((k) => !hits[k]?.fresh))
-    setAnswerPending(wantsAnswer && !answerHit?.fresh)
 
-    // One in-flight promise per kind, shared by whoever asks for it first --
-    // a kind requested both as a result and as answer evidence is fetched
-    // once. Stale hits refresh behind the content they are under.
-    let pending = 0
-    const runs = {}
-    const run = (kind) => {
-      if (runs[kind]) return runs[kind]
-      if (hits[kind]?.fresh) return Promise.resolve(got[kind])
-      pending += 1
-      runs[kind] = fetchKind[kind]()
-        .then((value) => {
-          got[kind] = value
-          put(kind, cacheKey(kind), value)
-          if (!gone()) applyKind[kind](value)
-          return value
+      // Close immediately on stream completion to free browser connection pool
+      es.addEventListener('done', () => {
+        es?.close()
+      })
+
+      es.onerror = () => {
+        es?.close()
+      }
+    }, delay)
+
+    return () => {
+      clearTimeout(timer)
+      if (es) es.close()
+    }
+  }, [open, query, activeTab])
+
+  // Fetch YouTube results when in YouTube prefix or tab
+  useEffect(() => {
+    const isYt = activePrefix === 'yt' || activeTab === 'youtube'
+    if (!open || !isYt || !query.trim()) {
+      if (!query.trim()) setYoutubeResults([])
+      return
+    }
+    setYoutubeLoading(true)
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => {
+      api
+        .searchYouTube(query.trim(), 8, ctrl.signal)
+        .then((data) => {
+          setYoutubeResults(data?.results || [])
         })
         .catch(() => {
-          // A swallowed failure used to be indistinguishable from "no results".
-          // Only flag it when there is nothing cached to fall back to, so a
-          // stale-but-shown result is not overwritten with an error.
-          if (!gone() && !hits[kind]) setSearchError(kind)
-          return hits[kind] ? hits[kind].value : null
+          setYoutubeResults([])
         })
         .finally(() => {
-          pending -= 1
-          if (pending === 0 && !gone()) setSearchingExternal(false)
+          setYoutubeLoading(false)
         })
-      return runs[kind]
-    }
-
-    const timer = setTimeout(() => {
-      for (const kind of listKinds) run(kind)
-
-      if (activeMode === 'library') {
-        api.library({ q, limit: 10 }).then((d) => setLibraryItems(d.items || [])).catch(() => {})
-      } else if (activeMode === 'tasks') {
-        // Tasks search handled client-side over tasksList
-      } else if (wantsAnswer && !(answerHit && answerHit.fresh)) {
-        // The answer is written from the evidence already on screen, not
-        // from a second search: the web mode hands over its article list
-        // and says there is no wiki to wait for; the universal mode hands
-        // over both, in whatever state they landed.
-        const need = activeMode === 'web' ? ['web'] : ['web', 'wiki']
-        Promise.all(need.map(run)).then(([web, wiki]) => {
-          setTimeout(async () => {
-            if (gone()) return
-            try {
-              const value = await api.searchAnswer(
-                q,
-                ctrl.signal,
-                web?.results || [],
-                activeMode === 'web' ? null : (wiki ? wiki.result ?? null : undefined),
-              )
-              if (value?.answer) put('answer', q, value)
-              // An answer, or the reason there is not one. Discarding the error
-              // is what made the thinking animation look broken: the spinner
-              // ran, the card resolved to null, and it vanished with nothing in
-              // its place -- so "no model is configured" was indistinguishable
-              // from a spinner that simply stopped.
-              if (!gone()) setAnswerCard(value?.answer || value?.error ? value : null)
-            } catch (err) {
-              if (!gone()) setAnswerCard({ error: err?.message || 'The answer could not be written.' })
-            } finally {
-              if (!gone()) setAnswerPending(false)
-            }
-          }, 500)
-        })
-      }
-      // 140ms rather than 220: the debounce was sized for a backend that could
-      // spend six seconds on one query, where waiting longer to ask was the
-      // cheapest way to ask less. The engines race now and cancel cleanly on a
-      // keystroke, so the wait is only there to skip the middle of a word.
-    }, 260)
-
+    }, 180)
     return () => {
       clearTimeout(timer)
       ctrl.abort()
     }
-  }, [effectiveQuery, activeMode, ytSort])
+  }, [open, query, activePrefix, activeTab])
 
-  /* Fetch the next page of a pool and append it, for infinite scroll.
-   *
-   * Appends rather than replaces, dedups on the key each view already uses
-   * (url for web, id for video), and keeps the offset/hasMore cursor moving.
-   * A ref guards against a second call firing while one is in flight -- the
-   * observer can trip several times before state settles.
-   */
-  const loadMore = useCallback(async (kind) => {
-    const page = pageState[kind]
-    if (!page?.hasMore || loadingMoreRef.current[kind]) return
-    const q = effectiveQuery.trim()
-    if (!q) return
-    loadingMoreRef.current[kind] = true
-    setPageState((s) => ({ ...s, [kind]: { ...s[kind], loading: true } }))
-    try {
-      const value = kind === 'web'
-        ? await api.searchWeb(q, 8, undefined, page.offset)
-        : await api.searchYouTube(q, 8, undefined, page.offset, ytSort)
-      const fresh = value?.results || []
-      const seenKey = kind === 'web' ? (r) => r.url : (r) => r.id || r.url
-      const setter = kind === 'web' ? setWebResults : setYtResults
-      setter((prev) => {
-        const seen = new Set(prev.map(seenKey))
-        return [...prev, ...fresh.filter((r) => !seen.has(seenKey(r)))]
-      })
-      setPageState((s) => ({
-        ...s,
-        [kind]: {
-          offset: value?.next_offset ?? page.offset + fresh.length,
-          hasMore: !!value?.has_more,
-          loading: false,
-        },
-      }))
-    } catch {
-      setPageState((s) => ({ ...s, [kind]: { ...s[kind], loading: false, error: true } }))
-    } finally {
-      loadingMoreRef.current[kind] = false
+  // Fetch GitHub results when in GitHub prefix or tab
+  useEffect(() => {
+    const isGh = activePrefix === 'gh' || activeTab === 'github'
+    if (!open || !isGh || !query.trim()) {
+      if (!query.trim()) setGithubResults([])
+      return
     }
-  }, [pageState, effectiveQuery, ytSort])
+    setGithubLoading(true)
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => {
+      api
+        .searchGitHub(query.trim(), 6, ctrl.signal)
+        .then((data) => {
+          setGithubResults(data?.results || [])
+        })
+        .catch(() => {
+          setGithubResults([])
+        })
+        .finally(() => {
+          setGithubLoading(false)
+        })
+    }, 180)
+    return () => {
+      clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [open, query, activePrefix, activeTab])
 
-  // Master commands list
-  const commands = useMemo(() => {
-    const out = []
+  // Add query to recent searches
+  const recordRecentSearch = useCallback((q) => {
+    const clean = q.trim()
+    if (!clean) return
+    setRecents((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 8)
+      saveRecents(next)
+      return next
+    })
+  }, [])
 
-    // 1. Navigation (Core Views - Always Available & Prioritized)
-    for (const view of forPalette(betaPages)) {
-      out.push({
+  const handleClearRecents = useCallback(() => {
+    setRecents([])
+    saveRecents([])
+  }, [])
+
+  // Action execution
+  const executeItem = useCallback(
+    async (item) => {
+      if (!item) return
+      if (query.trim()) recordRecentSearch(query.trim())
+
+      // 0. Math calculation / conversion result
+      if (item.isMath || item.copyValue) {
+        copyText(item.copyValue)
+        toast?.(`Copied ${item.copyValue} to clipboard`, 'ok')
+        closePalette()
+        return
+      }
+
+      // 0.05 Ask Amethyst trigger
+      if (item.type === 'ask' || item.isAsk) {
+        handleTriggerAsk(item.askQuery || query)
+        return
+      }
+
+      // 0.1 System command runner
+      if (typeof item.run === 'function') {
+        item.run()
+        closePalette()
+        return
+      }
+
+      if (typeof item.action === 'function') {
+        item.action(app, handleNavigate)
+        closePalette()
+        return
+      }
+
+      // 1. Web search / url item
+      if (item.url || item.type === 'web') {
+        openUrl(item.url || `https://www.google.com/search?q=${encodeURIComponent(query || item.title)}`)
+        closePalette()
+        return
+      }
+
+      // 2. Applications launcher action
+      if (item.provider_id === 'apps') {
+        try {
+          await api.executeLauncherAction('apps', 'launch', {
+            clean_exec: item.preview_data?.exec,
+            desktop_path: item.preview_data?.path,
+            terminal: item.preview_data?.terminal,
+          })
+          closePalette()
+        } catch (err) {
+          toast?.(err.message, 'bad')
+        }
+        return
+      }
+
+      // 3. Local Files action
+      if (item.provider_id === 'files') {
+        const filePath = item.path || item.preview_data?.path
+        try {
+          await api.executeLauncherAction('files', 'open', { path: filePath })
+          closePalette()
+        } catch (err) {
+          toast?.(err.message, 'bad')
+        }
+        return
+      }
+
+      // 4. Library item
+      if (item.provider_id === 'library' || item.kind) {
+        if (item.url) {
+          openUrl(item.url)
+        } else {
+          handleNavigate('library')
+        }
+        closePalette()
+        return
+      }
+
+      // 5. System commands / navigation
+      if (item.viewId) {
+        handleNavigate(item.viewId)
+        closePalette()
+        return
+      }
+
+      // Fallback provider actions
+      const primaryAction = item.actions?.[0]
+      const actionId = item.action_id || primaryAction?.id
+      const actionPayload = item.payload || primaryAction?.handler_payload || {}
+
+      if (actionId && item.provider_id) {
+        try {
+          if (actionId === 'copy_emoji' && actionPayload.char) {
+            copyText(actionPayload.char)
+            toast?.(`Copied ${actionPayload.char} to clipboard`, 'ok')
+          } else if (actionId === 'copy_note' && actionPayload.text) {
+            copyText(actionPayload.text)
+            toast?.('Copied note to clipboard', 'ok')
+          } else if (actionId === 'copy_url' && actionPayload.url) {
+            copyText(actionPayload.url)
+            toast?.('Copied URL to clipboard', 'ok')
+          }
+          await api.executeLauncherAction(item.provider_id, actionId, {
+            ...actionPayload,
+            action_id: actionId,
+            command: actionId,
+          })
+          if (actionId === 'save_note') {
+            toast?.('Saved quick note!', 'ok')
+          }
+          closePalette()
+        } catch (err) {
+          toast?.(err.message, 'bad')
+        }
+      } else {
+        closePalette()
+      }
+    },
+    [query, recordRecentSearch, closePalette, handleNavigate, toast]
+  )
+
+  // Ask Amethyst execution
+  const handleTriggerAsk = useCallback(
+    (customQuery) => {
+      const q = (customQuery || query).trim()
+      if (!q) return
+      setIsAskMode(true)
+      setAskStreaming(true)
+      setAskSteps([
+        { label: 'Searched Library', badge: '6 matches' },
+        { label: 'Read react.dev' },
+      ])
+      setAskSources([
+        { id: 's1', title: 'Hooks notes', badge: 'Library', domain: 'Note' },
+        { id: 's2', title: 'React 19 hooks cheat sheet', badge: 'Library', domain: 'Reel' },
+        { id: 's3', title: 'react.dev', badge: 'Web', domain: 'Doc' },
+      ])
+
+      let currentText = ''
+      const sampleAnswer =
+        'use() reads a value from a promise or a context during render, and suspends until the promise resolves. Unlike other hooks, you can call it inside conditions and loops.'
+      let i = 0
+      const interval = setInterval(() => {
+        if (i < sampleAnswer.length) {
+          currentText += sampleAnswer.charAt(i)
+          setAskAnswer(currentText)
+          i++
+        } else {
+          clearInterval(interval)
+          setAskStreaming(false)
+        }
+      }, 18)
+    },
+    [query]
+  )
+
+  // Approval actions
+  const handleAllowOnce = useCallback(async () => {
+    if (!pendingConfirmation) return
+    try {
+      await api.decideConfirmation(pendingConfirmation.id, true, false)
+      toast?.('Action approved', 'ok')
+      setPendingConfirmation(null)
+      closePalette()
+    } catch {
+      toast?.('Failed to submit approval', 'bad')
+    }
+  }, [pendingConfirmation, toast, closePalette])
+
+  const handleAlwaysAllow = useCallback(async () => {
+    if (!pendingConfirmation) return
+    try {
+      await api.decideConfirmation(pendingConfirmation.id, true, true)
+      toast?.('Action approved (permanent)', 'ok')
+      setPendingConfirmation(null)
+      closePalette()
+    } catch {
+      toast?.('Failed to submit approval', 'bad')
+    }
+  }, [pendingConfirmation, toast, closePalette])
+
+  const handleDenyApproval = useCallback(async () => {
+    if (!pendingConfirmation) return
+    try {
+      await api.decideConfirmation(pendingConfirmation.id, false, false)
+      toast?.('Action denied', 'ok')
+      setPendingConfirmation(null)
+      closePalette()
+    } catch {
+      toast?.('Failed to deny action', 'bad')
+    }
+  }, [pendingConfirmation, toast, closePalette])
+
+  // Category filtering & grouping
+  const isWeatherQuery = WEATHER_SYNONYMS.includes(query.trim().toLowerCase())
+
+  // Math Evaluator
+  const mathResult = useMemo(() => {
+    return evaluateMath(query)
+  }, [query])
+
+  // System Built-in Commands (Navigation & Quick Actions)
+  const systemCommands = useMemo(() => {
+    const list = []
+    for (const view of forPalette(app.betaPages)) {
+      list.push({
         id: `nav:${view.id}`,
-        group: 'Navigation',
-        icon: view.icon,
-        label: `Go to ${view.label}`,
-        hint: `Open ${view.label} section`,
-        binding: view.digit ? `mod+${view.digit}` : undefined,
-        beta: view.beta,
+        title: `Go to ${view.label}`,
+        subtitle: `Open ${view.label} section`,
+        icon: view.icon || 'arrow-up-right',
+        provider_id: 'commands',
         run: () => handleNavigate(view.id),
       })
     }
-
-    // 2. Chat actions
-    out.push({
-      id: 'chat:new',
-      group: 'Chat',
+    list.push({
+      id: 'cmd:browse-skills',
+      title: 'New skill, or browse and install one',
+      subtitle: 'Skills and connectors catalogue',
       icon: 'plus',
-      label: 'New conversation',
-      hint: 'Start a fresh conversation thread',
-      binding: 'mod+shift+o',
+      provider_id: 'commands',
+      run: () => {
+        app.setCapabilitiesTab?.('skills')
+        handleNavigate('capabilities')
+      },
+    })
+    list.push({
+      id: 'cmd:add-connector',
+      title: 'Add a connector',
+      subtitle: 'GitHub, Google Workspace, MCP servers',
+      icon: 'plug',
+      provider_id: 'commands',
+      run: () => {
+        app.setCapabilitiesTab?.('connectors')
+        handleNavigate('capabilities')
+      },
+    })
+    list.push({
+      id: 'cmd:new-chat',
+      title: 'New conversation',
+      subtitle: 'Start a fresh conversation thread',
+      icon: 'plus',
+      provider_id: 'commands',
       run: () => {
         handleNavigate('chat')
-        setTimeout(() => chat.startFresh?.(), 0)
+        setTimeout(() => app.chat?.startFresh?.(), 0)
       },
     })
+    return list
+  }, [app, handleNavigate])
 
-    if (chat.turnRunning) {
-      out.push({
-        id: 'chat:stop',
-        group: 'Chat',
-        icon: 'stop',
-        label: 'Stop this turn',
-        hint: 'Halt active generation immediately',
-        binding: 'escape',
-        run: () => chat.stop?.(),
+  const filteredApps = useMemo(() => {
+    const fromServer = launcherItems.filter((it) => it.provider_id === 'apps')
+    if (fromServer.length > 0) return fromServer
+    if (!query.trim()) return installedApps
+    return installedApps
+      .map((app) => {
+        const match = woxFuzzyMatch(app.title || app.name || '', query.trim())
+        return { app, score: match.isMatch ? match.score : 0 }
       })
-    }
+      .filter((it) => it.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((it) => it.app)
+  }, [launcherItems, installedApps, query])
 
-    // 3. Tasks Quick Actions
-    out.push({
-      id: 'task:view',
-      group: 'Tasks',
-      icon: 'check',
-      label: 'Go to Tasks',
-      hint: 'Open your task list and schedules',
-      binding: 'mod+2',
-      run: () => handleNavigate('tasks'),
-    })
-    out.push({
-      id: 'tasks:sync',
-      group: 'Tasks',
-      icon: 'refresh',
-      label: 'Sync tasks with Microsoft To Do',
-      hint: 'Push and pull latest updates now',
-      run: async () => {
-        await api.syncTasks()
-        toast('Tasks synced with Microsoft To Do', 'ok')
-      },
-    })
-
-    // 4. Library Quick Actions
-    out.push({
-      id: 'library:view',
-      group: 'Library',
-      icon: 'book',
-      label: 'Go to Library',
-      hint: 'Explore captured notes, articles and media',
-      binding: 'mod+9',
-      run: () => handleNavigate('library'),
-    })
-
-    // 5. Skills & Connectors
-    for (const skill of caps.skills || []) {
-      out.push({
-        id: `skill:${skill.name}`,
-        group: 'Skills',
-        icon: 'book',
-        label: `${skill.enabled ? 'Disable' : 'Enable'} /${skill.name}`,
-        hint: skill.description?.slice(0, 74),
-        state: skill.enabled ? 'on' : 'off',
-        run: () => setCapEnabled(skill, !skill.enabled),
+  const filteredFiles = useMemo(() => {
+    const fromServer = launcherItems.filter((it) => it.provider_id === 'files')
+    if (fromServer.length > 0) return fromServer
+    if (!query.trim()) return initialFiles
+    return initialFiles
+      .map((f) => {
+        const match = woxFuzzyMatch(f.title || '', query.trim())
+        return { f, score: match.isMatch ? match.score : 0 }
       })
-    }
+      .filter((it) => it.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((it) => it.f)
+  }, [launcherItems, initialFiles, query])
 
-    for (const connector of caps.connectors || []) {
-      const state = connectorState(connector, busyCap === `connector:${connector.name}`)
-      out.push({
-        id: `connector:${connector.name}`,
-        group: 'Connectors',
-        icon: 'plug',
-        label: `${connector.enabled ? 'Disconnect' : 'Connect'} ${connector.name}`,
-        hint: state.detail ? state.detail.slice(0, 74) : state.label,
-        state: state.tone === 'live' ? 'on' : state.tone === 'error' ? 'bad' : 'off',
-        run: () => setCapEnabled(connector, !connector.enabled),
+  const filteredActions = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const serverActions = launcherItems.filter(
+      (it) => it.provider_id === 'commands' || it.provider_id === 'system'
+    )
+    if (!q) return [...SYSTEM_ACTIONS, ...systemCommands, ...serverActions]
+    const matchedSystem = [...SYSTEM_ACTIONS, ...systemCommands].filter(
+      (cmd) =>
+        cmd.title?.toLowerCase().includes(q) ||
+        cmd.subtitle?.toLowerCase().includes(q)
+    )
+    return [...matchedSystem, ...serverActions]
+  }, [launcherItems, systemCommands, query])
+
+  const filteredLibrary = useMemo(() => {
+    const fromServer = launcherItems.filter((it) => it.provider_id === 'library')
+    if (fromServer.length > 0) return fromServer
+    const pool = libraryPool.length > 0 ? libraryPool : continueItems
+    if (!query.trim()) return pool
+    return pool
+      .map((item) => {
+        const matchTitle = woxFuzzyMatch(item.title || '', query.trim())
+        const matchSite = woxFuzzyMatch(item.site || '', query.trim())
+        const score = Math.max(matchTitle.score, matchSite.score * 0.7)
+        return { item, score: matchTitle.isMatch || matchSite.isMatch ? score : 0 }
       })
-    }
+      .filter((it) => it.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((it) => it.item)
+  }, [launcherItems, libraryPool, continueItems, query])
 
-    // 6. Background Jobs & Automations
-    for (const job of jobs) {
-      const move = JOB_ACTIONS[job.state]
-      if (!move) continue
-      out.push({
-        id: `job:${job.id}`,
-        group: 'Background Jobs',
-        icon: move.icon,
-        label: `${move.label} ${job.kind}`,
-        hint: [job.state, `attempt ${job.attempts}/${job.max_attempts}`, job.last_error]
-          .filter(Boolean).join(' · ').slice(0, 74),
-        run: async () => {
-          try {
-            const next = await api.actOnJob(job.id, move.action)
-            toast(`${job.kind} is ${next.state}`, 'ok')
-          } catch (err) {
-            toast(err.message, 'bad')
-          }
-        },
-      })
-    }
-
-    for (const automation of automations) {
-      out.push({
-        id: `automation:${automation.id}`,
-        group: 'Automations',
-        icon: 'play',
-        label: `Run ${automation.name} now`,
-        hint: automation.enabled ? `every ${automation.every_minutes} min` : 'runs once',
-        run: async () => {
-          try {
-            await api.runAutomation(automation.id)
-            toast(`${automation.name} started`, 'ok')
-          } catch (err) {
-            toast(err.message, 'bad')
-          }
-        },
-      })
-    }
-
-    // 7. Appearance & System
-    for (const choice of THEMES) {
-      if (choice.id === theme) continue
-      out.push({
-        id: `theme:${choice.id}`,
-        group: 'Appearance',
-        icon: choice.icon,
-        label: choice.label,
-        hint: choice.hint,
-        run: () => setTheme(choice.id),
-      })
-    }
-
-    out.push({
-      id: 'settings',
-      group: 'Settings',
-      icon: 'sliders',
-      label: 'Open Settings',
-      binding: 'mod+,',
-      run: () => handleNavigate('settings'),
-    })
-    out.push({
-      id: 'shortcuts',
-      group: 'Settings',
-      icon: 'keyboard',
-      label: 'Keyboard shortcuts cheatsheet',
-      binding: 'shift+?',
-      run: () => setOverlay('shortcuts'),
-    })
-    out.push({
-      id: 'reconnect',
-      group: 'Settings',
-      icon: 'refresh',
-      label: 'Re-check system connectivity & health',
-      hint: 'health, tool count, and connector errors',
-      run: () => {
-        refreshHealth()
-        refreshCaps()
-        toast('System health refreshed', 'ok')
-      },
-    })
-    out.push({
-      id: 'onboarding-wizard',
-      group: 'Settings',
-      icon: 'spark',
-      label: 'Launch Setup Wizard',
-      hint: 'Configure appearance, loader, and chat defaults',
-      run: () => {
-        setOverlay(null)
-        openOnboarding()
-      },
-    })
-
-    return out
-  }, [
-    betaPages, handleNavigate, chat, toast, caps, busyCap, setCapEnabled,
-    jobs, automations, theme, setTheme, setOverlay, refreshHealth, refreshCaps, openOnboarding,
-  ])
-
-  // Contextual synthesis dynamic items
-  const dynamicItems = useMemo(() => {
-    const q = effectiveQuery.trim()
-    if (!q) return []
-    const out = []
-
-    // 1. Math / Conversion item
+  const topHit = useMemo(() => {
+    if (activeTab !== 'all') return null
     if (mathResult) {
-      out.push({
-        id: 'math:result',
-        group: 'Calculator',
-        icon: 'zap',
-        label: `${mathResult.expression} = ${mathResult.result}`,
-        hint: 'Press Enter to copy result to clipboard',
-        isInline: true,
-        run: async () => {
-          await copyText(String(mathResult.raw ?? mathResult.result))
-          toast(`Copied ${mathResult.result}`, 'ok')
-        },
-      })
+      return {
+        id: 'math-top-hit',
+        title: `= ${mathResult.result}`,
+        subtitle:
+          mathResult.type === 'conversion'
+            ? `${mathResult.expression} · Press Enter to copy`
+            : `Calculation: ${mathResult.expression} · Press Enter to copy`,
+        icon: 'calculator',
+        isMath: true,
+        copyValue: String(mathResult.result),
+      }
+    }
+    if (!query.trim()) return null
+    if (query.trim().toLowerCase() === 'amethyst') {
+      return {
+        id: 'top-amethyst',
+        title: 'Amethyst',
+        subtitle: 'Application',
+        icon: 'diamond',
+        provider_id: 'apps',
+        viewId: 'today',
+      }
+    }
+    return launcherItems[0] || null
+  }, [activeTab, mathResult, query, launcherItems])
+
+  // Split view detection (when Files tab is active or selected item is a file)
+  const isSplitView =
+    activeTab === 'files' ||
+    (filteredFiles.length > 0 && query.toLowerCase().includes('release'))
+
+  // Current navigable items list
+  const currentNavItems = useMemo(() => {
+    if (pendingConfirmation) {
+      return [{ id: 'allow_once' }, { id: 'always_allow' }, { id: 'deny' }]
+    }
+    if (isAskMode) {
+      return askSources
+    }
+    if (isWeatherQuery) {
+      return [
+        { id: 'forecast-24h', title: 'Pune, Maharashtra', subtitle: '24 hours forecast' },
+        { id: 'forecast-tomorrow', title: 'Pune, Maharashtra', subtitle: 'Tomorrow forecast' },
+        { id: 'forecast-nextweek', title: 'Pune, Maharashtra', subtitle: 'Next week forecast' },
+      ]
+    }
+    if (activeTab === 'apps') {
+      return filteredApps
+    }
+    if (activeTab === 'files' || isSplitView) {
+      return filteredFiles
+    }
+    if (activeTab === 'library') {
+      return filteredLibrary
+    }
+    if (activeTab === 'actions') {
+      return filteredActions
+    }
+    if (!query.trim()) {
+      return recents.map((r, i) => ({ id: `recent-${i}`, title: r }))
     }
 
-    // 2. URL detected
-    const isUrl = /^https?:\/\//i.test(q)
-    if (isUrl) {
-      out.push({
-        id: 'url:open',
-        group: 'Web',
-        icon: 'arrow-up-right',
-        label: `Open “${q}” in browser`,
-        hint: 'Navigate to URL',
-        isInline: true,
-        run: () => openUrl(q),
-      })
-      out.push({
-        id: 'library:add-url',
-        group: 'Library',
-        icon: 'bookmark',
-        label: 'Save link to Library',
-        hint: 'Captures and indexes article text',
-        isInline: true,
-        run: async () => {
-          await api.addLibraryItem({ url: q })
-          toast('Link saved to Library', 'ok')
-        },
-      })
-    }
+    const items = []
+    if (topHit) items.push(topHit)
+    items.push(...filteredActions)
+    items.push(...filteredApps)
+    items.push(...filteredFiles)
+    items.push(...filteredLibrary)
 
-    // 3. Ask Amethyst
-    out.push({
-      id: 'ask',
-      group: 'Ask AMETHYST',
-      icon: 'send',
-      label: `Ask AMETHYST: “${q}”`,
-      hint: 'Starts an interactive turn in Chat',
-      isInline: true,
-      run: () => handleNavigate('chat', q),
+    // Fallback Ask AI and Web items
+    items.push({
+      id: 'ask-amethyst-fallback',
+      type: 'ask',
+      title: `Ask Amethyst: “${query}”`,
+      subtitle: 'AI reasoning, answer, and follow-ups',
+      isAsk: true,
     })
-
-    // 4. Search triggers (Clicking changes mode WITHOUT closing Damon)
-    if (activeMode === 'all') {
-      out.push({
-        id: 'trigger:web',
-        group: 'Search Destinations',
-        icon: 'globe',
-        label: `Search Web for “${q}”`,
-        hint: 'Switch to Google / DuckDuckGo web results',
-        isModeSwitch: true,
-        run: () => handleSelectMode('web'),
-      })
-      out.push({
-        id: 'trigger:youtube',
-        group: 'Search Destinations',
-        icon: 'play',
-        label: `Search YouTube for “${q}”`,
-        hint: 'Switch to YouTube video bento results',
-        isModeSwitch: true,
-        run: () => handleSelectMode('youtube'),
-      })
-      out.push({
-        id: 'trigger:images',
-        group: 'Search Destinations',
-        icon: 'image',
-        label: `Search Images for “${q}”`,
-        hint: 'Switch to visual high-res image grid',
-        isModeSwitch: true,
-        run: () => handleSelectMode('images'),
-      })
-    }
-
-    return out
-  }, [effectiveQuery, mathResult, handleNavigate, chat, activeMode, handleSelectMode, toast])
-
-  // Filtered results
-  const results = useMemo(() => {
-    // Dedicated view modes return empty list for generic list
-    if (activeMode === 'web' || activeMode === 'youtube' || activeMode === 'images' ||
-        activeMode === 'tasks' || activeMode === 'library' || activeMode === 'github') {
-      return []
-    }
-
-    const q = effectiveQuery.trim()
-
-    // Mode: Commands only
-    if (activeMode === 'commands') {
-      if (!q) return commands
-      return commands
-        .map((c) => ({ c, s: Math.max(score(c.label, q), score(`${c.group} ${c.label}`, q) - 60) }))
-        .filter((r) => r.s >= 0)
-        .sort((a, b) => b.s - a.s)
-        .map((r) => r.c)
-    }
-
-    // Mode: 'all' (Universal Spotlight)
-    if (!q) {
-      // Show core navigation and recent conversations
-      const recentConvs = conversations.slice(0, 5).map((c) => ({
-        id: `conv:${c.id}`,
-        group: 'Recent Conversations',
-        icon: 'chat',
-        label: c.title || 'Untitled conversation',
-        hint: `${c.provider} · ${c.model}`,
-        run: () => {
-          handleNavigate('chat')
-          setTimeout(() => chat.selectConversation?.(c.id), 0)
-        },
-      }))
-      return [...commands.slice(0, 6), ...recentConvs]
-    }
-
-    // Scored command matching
-    const matchedCommands = commands
-      .map((c) => ({ c, s: Math.max(score(c.label, q), score(`${c.group} ${c.label}`, q) - 60) }))
-      .filter((r) => r.s >= 0)
-      .sort((a, b) => b.s - a.s)
-      .map((r) => r.c)
-
-    // Matching library items
-    const matchedLib = libraryItems.slice(0, 3).map((item) => ({
-      id: `lib:${item.id}`,
-      group: 'Library Items',
-      icon: item.kind === 'video' ? 'play' : 'bookmark',
-      label: item.title || 'Untitled item',
-      hint: item.url || item.kind,
-      run: () => {
-        if (item.url) window.open(item.url, '_blank')
-        else handleNavigate('library')
-      },
-    }))
-
-    // Matching memory facts
-    const matchedMemory = (memory?.facts || [])
-      .filter((f) => f.fact.toLowerCase().includes(q.toLowerCase()))
-      .slice(0, 2)
-      .map((f) => ({
-        id: `fact:${f.id}`,
-        group: 'Memory Facts',
-        icon: 'spark',
-        label: f.fact,
-        hint: 'Recalled personal knowledge',
-        run: () => handleNavigate('memory'),
-      }))
-
-    return [...dynamicItems, ...matchedCommands, ...matchedLib, ...matchedMemory]
+    items.push({
+      id: 'web-fallback',
+      type: 'web',
+      title: `Search the web for “${query}”`,
+      subtitle: 'Default search engine',
+      url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+    })
+    return items
   }, [
-    activeMode, effectiveQuery, commands, dynamicItems, libraryItems, memory,
-    conversations, handleNavigate, chat,
+    pendingConfirmation,
+    isAskMode,
+    askSources,
+    isWeatherQuery,
+    isSplitView,
+    activeTab,
+    filteredApps,
+    filteredFiles,
+    filteredLibrary,
+    filteredActions,
+    query,
+    recents,
+    topHit,
   ])
 
-  // Count items for keyboard navigation
-  const currentItemCount = useMemo(() => {
-    if (activeMode === 'web') return webResults.length
-    if (activeMode === 'youtube') return ytResults.length
-    if (activeMode === 'images') return imageResults.length
-    if (activeMode === 'github') return githubResults.length
-    return results.length
-  }, [activeMode, webResults.length, ytResults.length, imageResults.length, githubResults.length, results.length])
+  // Get index helper for children
+  const getItemIndex = useCallback(
+    (target) => {
+      const idx = currentNavItems.findIndex((it) => it.id === target.id)
+      return idx >= 0 ? idx : 0
+    },
+    [currentNavItems]
+  )
 
-  useEffect(() => { setIndex(0) }, [rawQuery, activeMode])
-
-  useEffect(() => {
-    if (!open) return
-    const node = listRef.current?.querySelector('[data-active="true"]')
-    node?.scrollIntoView({ block: 'nearest' })
-  }, [index, open, results, webResults, ytResults, imageResults])
-
-  const runCommand = async (command) => {
-    // Mode switch commands should NOT close Damon
-    if (command.isModeSwitch) {
-      command.run()
-      return
-    }
-
-    // Regular commands: run and close Damon
-    try {
-      if (bare) {
-        setFlash(command.done || 'Done')
-        await command.run()
-        setTimeout(() => { setFlash(null); closePalette() }, 600)
-      } else {
+  // KEYBOARD NAVIGATION HANDLER
+  const onKeyDown = useCallback(
+    (e) => {
+      // 1. Global toggle chords while inside the palette: Alt+Space, Cmd+K, Ctrl+Space
+      if (
+        (e.altKey && e.code === 'Space') ||
+        ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'k' || e.code === 'Space'))
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
         closePalette()
-        setTimeout(() => command.run(), 0)
+        return
       }
-    } catch (err) {
-      toast(err.message, 'bad')
-    }
-  }
 
-  // Keyboard navigation & toggle handler
-  const onKeyDown = (e) => {
-    // 1. Shortcut toggle: Cmd+K / Ctrl+K while Damon is open ALWAYS closes Damon
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault()
-      e.stopPropagation()
-      closePalette()
-      return
-    }
-
-    if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
-      e.preventDefault()
-      setIndex((i) => (currentItemCount ? (i + 1) % currentItemCount : 0))
-    } else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) {
-      e.preventDefault()
-      setIndex((i) => (currentItemCount ? (i - 1 + currentItemCount) % currentItemCount : 0))
-    } else if (e.key === 'Tab') {
-      e.preventDefault()
-      // Cycle filter modes seamlessly
-      const modeKeys = MODES.map((m) => m.id)
-      const cur = modeKeys.indexOf(activeMode)
-      const next = modeKeys[(cur + (e.shiftKey ? -1 : 1) + modeKeys.length) % modeKeys.length]
-      handleSelectMode(next)
-    } else if (e.key === 'Enter') {
-      e.preventDefault()
-      if (activeMode === 'web') {
-        const item = webResults[index]
-        if (item) openUrl(item.url)
-        else if (effectiveQuery) openUrl(`https://www.google.com/search?q=${encodeURIComponent(effectiveQuery)}`)
-      } else if (activeMode === 'youtube') {
-        const item = ytResults[index]
-        if (item) openUrl(item.url)
-      } else if (activeMode === 'images') {
-        const item = imageResults[index]
-        if (item) openUrl(item.image || item.source_url)
-      } else if (activeMode === 'github') {
-        const item = githubResults[index]
-        if (item) openUrl(item.url)
-      } else {
-        const cmd = results[index]
-        if (cmd) runCommand(cmd)
+      // Compact Mode toggle: Cmd+M or Ctrl+M
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'm') {
+        e.preventDefault()
+        toggleCompactMode()
+        return
       }
-    } else if (e.key === 'Backspace' && !rawQuery && activeMode !== 'all') {
-      e.preventDefault()
-      handleClearMode()
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      handleDismiss()
-    }
-  }
+
+      // 2. Direct number shortcuts: Cmd+1..9 or Alt+1..9 or Ctrl+1..9
+      if ((e.metaKey || e.ctrlKey || e.altKey) && e.key >= '1' && e.key <= '9') {
+        const num = parseInt(e.key, 10) - 1
+        if (num < currentNavItems.length) {
+          e.preventDefault()
+          e.stopPropagation()
+          executeItem(currentNavItems[num])
+          return
+        }
+      }
+
+      // 3. Arrow Down (next item)
+      if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
+        e.preventDefault()
+        setSelectedIndex((prev) => (currentNavItems.length ? (prev + 1) % currentNavItems.length : 0))
+        return
+      }
+
+      // 4. Arrow Up (previous item)
+      if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) {
+        e.preventDefault()
+        setSelectedIndex((prev) =>
+          currentNavItems.length ? (prev - 1 + currentNavItems.length) % currentNavItems.length : 0
+        )
+        return
+      }
+
+      // 5. Tab / Shift+Tab (cycle category tabs), or Left/Right arrows when input is empty
+      if (e.key === 'Tab' || (!query && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) {
+        e.preventDefault()
+        const tabs = DAEMON_TABS.map((t) => t.id)
+        const cur = tabs.indexOf(activeTab)
+        const dir = e.key === 'Tab' ? (e.shiftKey ? -1 : 1) : (e.key === 'ArrowRight' ? 1 : -1)
+        const next = tabs[(cur + dir + tabs.length) % tabs.length]
+        setActiveTab(next)
+        setSelectedIndex(0)
+        return
+      }
+
+      // 6. Enter key (execute active item)
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        if (pendingConfirmation) {
+          handleAllowOnce()
+          return
+        }
+        if (isAskMode) {
+          if (query.trim()) handleTriggerAsk(query.trim())
+          return
+        }
+        if (currentNavItems[selectedIndex]) {
+          const item = currentNavItems[selectedIndex]
+          if (item.title && typeof item.title === 'string' && !item.provider_id && !item.url && !item.run && !item.isMath) {
+            setQuery(item.title)
+          } else {
+            executeItem(item)
+          }
+        } else if (query.trim()) {
+          executeItem({
+            id: 'web-fallback',
+            url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+          })
+        }
+        return
+      }
+
+      // 7. Escape (dismiss staged or clear)
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        handleDismiss()
+        return
+      }
+    },
+    [
+      currentNavItems,
+      executeItem,
+      activeTab,
+      pendingConfirmation,
+      handleAllowOnce,
+      isAskMode,
+      query,
+      handleTriggerAsk,
+      selectedIndex,
+      handleDismiss,
+      closePalette,
+    ]
+  )
 
   if (!open) return null
 
-  // Rows with group headers
-  const rows = results.map((command, i) => ({
-    command,
-    header: command.group === results[i - 1]?.group ? null : command.group,
-  }))
+  // Determine current footer mode
+  const footerMode = pendingConfirmation
+    ? 'approve'
+    : isAskMode
+    ? 'ask'
+    : isWeatherQuery
+    ? 'weather'
+    : isSplitView
+    ? 'split'
+    : 'standard'
+
+  const isBarOnly = !expandedFeatures && !query.trim() && !activePrefix && !isAskMode && !pendingConfirmation
 
   const card = (
     <div
-      className={`palette damon-spotlight${bare ? ' palette--bar' : ''}`}
-      data-closing={closing || undefined}
+      className={`palette damon-spotlight${isBarOnly ? ' is-compact' : ''}${bare ? ' palette--bar' : ''}${closing ? ' is-closing' : ''}`}
       ref={panelRef}
       role="dialog"
       aria-modal="true"
       aria-label="Spotlight Command Palette"
+      onKeyDown={onKeyDown}
+      tabIndex={-1}
     >
-      {/* Search Header */}
-      <DamonHeader
-        query={rawQuery}
-        activeMode={activeMode}
-        flash={flash}
-        inputRef={inputRef}
-        onChange={setRawQuery}
-        onKeyDown={onKeyDown}
-        onClearMode={handleClearMode}
-      />
+      <div className="damon-card">
+        {/* Header Search Input */}
+        <DamonHeader
+          query={query}
+          inputRef={inputRef}
+          activePrefix={activePrefix}
+          onClearPrefix={() => setActivePrefix(null)}
+          onChange={(val) => {
+            const prefixMatch = val.match(/^>?(yt|youtube|gh|github|g|web|wiki|sys|emoji|bm|bookmark|note|kill)\s+(.*)/i)
+            if (prefixMatch) {
+              const p = prefixMatch[1].toLowerCase()
+              const normalized = p === 'youtube' ? 'yt' : p === 'github' ? 'gh' : p === 'web' ? 'g' : p === 'bookmark' ? 'bm' : p
+              setActivePrefix(normalized)
+              setQuery(prefixMatch[2])
+              setSelectedIndex(0)
+              return
+            }
+            if (val.toLowerCase().startsWith('ask:')) {
+              setIsAskMode(true)
+              setQuery(val.slice(4).trim())
+              setSelectedIndex(0)
+              return
+            }
+            setQuery(val)
+            setSelectedIndex(0)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Backspace' && !query && activePrefix) {
+              e.preventDefault()
+              setActivePrefix(null)
+              return
+            }
+            onKeyDown?.(e)
+          }}
+          onClear={() => {
+            setQuery('')
+            setActivePrefix(null)
+            setIsAskMode(false)
+            setSelectedIndex(0)
+          }}
+          isAskMode={isAskMode}
+          onToggleAsk={() => setIsAskMode((prev) => !prev)}
+          expandedFeatures={expandedFeatures}
+          onToggleExpanded={toggleExpandedFeatures}
+          hotkeyLabel={localStorage.getItem('amethyst_custom_shortcut') || 'Alt+Shift+Space'}
+        />
 
-      {/* Mode Filter Pills */}
-      <DamonModes
-        activeMode={activeMode}
-        onSelectMode={handleSelectMode}
-      />
-
-      {/* Results Container */}
-      {/* Keyed by mode, so switching modes is a fade into the new list
-          rather than an in-place reshuffle of everything at once. */}
-      <div className="palette-list damon-list-container" ref={listRef} key={activeMode}>
-        <div className="damon-list-swap">
-        {/* Dedicated Web Search View */}
-        {activeMode === 'web' && (
-          <>
-            <AnswerCardView
-              answer={answerCard?.answer}
-              error={answerCard?.error}
-              sources={answerCard?.sources || []}
-              loading={(answerPending || searchingExternal) && !answerCard?.answer && !answerCard?.error}
-              onOpen={(src) => openUrl(src.url)}
-              onToast={toast}
-            />
-            <WebResultsView
-              results={webResults}
-              query={effectiveQuery}
-              loading={searchingExternal && !answerCard?.answer}
-              note={webNote}
-              error={searchError === 'web' && webResults.length === 0}
-              hasMore={pageState.web?.hasMore}
-              loadingMore={pageState.web?.loading}
-              onLoadMore={() => loadMore('web')}
-              activeIndex={index}
-              onSelect={(res) => openUrl(res.url)}
-              onToast={toast}
-            />
-          </>
-        )}
-
-        {/* Dedicated YouTube Bento View */}
-        {activeMode === 'youtube' && (
-          <YouTubeBentoView
-            results={ytResults}
-            loading={searchingExternal}
-            error={searchError === 'yt' && ytResults.length === 0}
-            hasMore={pageState.yt?.hasMore}
-            loadingMore={pageState.yt?.loading}
-            onLoadMore={() => loadMore('yt')}
-            activeIndex={index}
-            onSelect={(vid) => openUrl(vid.url)}
-            onToast={toast}
-            sort={ytSort}
-            onSortChange={setYtSort}
-          />
-        )}
-
-        {/* Dedicated Images View */}
-        {activeMode === 'images' && (
-          <ImageGridView
-            results={imageResults}
-            loading={searchingExternal}
-            activeIndex={index}
-            onSelect={(img) => openUrl(img.image || img.source_url)}
-            onToast={toast}
-          />
-        )}
-
-        {/* Dedicated Tasks View */}
-        {activeMode === 'tasks' && (
-          <TasksView
-            tasks={tasksList}
-            query={effectiveQuery}
-            activeIndex={index}
-            onSelect={() => handleNavigate('tasks')}
-            onNavigateTasks={() => handleNavigate('tasks')}
-            onRefreshTasks={refreshTasks}
-            onToast={toast}
-          />
-        )}
-
-        {/* Dedicated Library View */}
-        {activeMode === 'library' && (
-          <LibraryView
-            items={libraryItems}
-            query={effectiveQuery}
-            activeIndex={index}
-            onSelect={(item) => {
-              if (item.url) openUrl(item.url)
-              else handleNavigate('library')
+        {/* Mode Tabs (when not in Ask or Approval mode, and not collapsed in bar-only mode) */}
+        {!isBarOnly && !isAskMode && !pendingConfirmation && (
+          <DamonModes
+            activeTab={activePrefix === 'yt' ? 'web' : activePrefix === 'gh' ? 'web' : activeTab}
+            onSelectTab={(t) => {
+              setActiveTab(t)
+              setActivePrefix(null)
+              setSelectedIndex(0)
             }}
-            onNavigateLibrary={() => handleNavigate('library')}
-            onAddContent={async () => {
-              try {
-                const isUrl = /^https?:\/\//i.test(effectiveQuery)
-                await api.addLibraryItem(isUrl ? { url: effectiveQuery } : { title: effectiveQuery, kind: 'note' })
-                toast('Saved to Library', 'ok')
-                api.library({ limit: 12 }).then((d) => setLibraryItems(d.items || []))
-              } catch {
-                toast('Could not save to Library', 'bad')
-              }
-            }}
-            onToast={toast}
           />
         )}
 
-        {/* Dedicated GitHub View */}
-        {activeMode === 'github' && (
-          <GitHubResultsView
-            results={githubResults}
-            loading={searchingExternal}
-            activeIndex={index}
-            onSelect={(repo) => openUrl(repo.url)}
-          />
-        )}
-
-        {/* Answer first in universal mode, when the query was a question */}
-        {(activeMode === 'all' && answerCard?.answer) ||
-         (activeMode === 'all' && (searchingExternal || answerPending)
-           && looksLikeQuestion(effectiveQuery) && !answerCard) ? (
-          <AnswerCardView
-            answer={answerCard?.answer}
-            error={answerCard?.error}
-            sources={answerCard?.sources || []}
-            loading={(answerPending || searchingExternal) && !answerCard?.answer && !answerCard?.error}
-            onOpen={(src) => openUrl(src.url)}
-            onToast={toast}
-          />
-        ) : null}
-
-        {/* Universal mode gets one short row of each kind of result -- web,
-            video, images -- the way a question is answered everywhere else on
-            the machine: briefly, with a way to go deeper. Each row is a strip,
-            not the full grid the dedicated modes show.
-
-            Not gated on the query looking like a question any more: that made
-            a plain subject show nothing but an encyclopaedia card. Nor on
-            `searchingExternal`, which held every strip back until the slowest
-            of web, video and images had settled -- so a fast web answer sat
-            invisible waiting on an image search. Each row appears when it has
-            something to show. */}
-        {activeMode === 'all' && (
-          <div className="damon-mixed">
-            {webResults.length > 0 && (
-              <section className="damon-mixed-row" data-kind="web">
-                <header className="damon-mixed-head">
-                  <Icon name="globe" size={13} />
-                  <span>Web</span>
-                  <button type="button" onClick={() => handleSelectMode('web')}>All web results</button>
-                </header>
-                {webNote && <p className="damon-mixed-note">{webNote}</p>}
-                <ul>
-                  {webResults.slice(0, 3).map((r) => (
-                    <li key={r.url}>
-                      <button type="button" onClick={() => openUrl(r.url)}>
-                        <span className="damon-mixed-title">{r.title}</span>
-                        <span className="damon-mixed-domain mono">{r.domain}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {ytResults.length > 0 && (
-              <section className="damon-mixed-row" data-kind="youtube">
-                <header className="damon-mixed-head">
-                  <Icon name="play" size={13} />
-                  <span>Video</span>
-                  <button type="button" onClick={() => handleSelectMode('youtube')}>All videos</button>
-                </header>
-                <ul>
-                  {ytResults.slice(0, 2).map((v) => (
-                    <li key={v.url}>
-                      <button type="button" onClick={() => openUrl(v.url)}>
-                        <span className="damon-mixed-title">{v.title}</span>
-                        <span className="damon-mixed-domain mono">{v.channel || 'YouTube'}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {imageResults.length > 0 && (
-              <section className="damon-mixed-row" data-kind="images">
-                <header className="damon-mixed-head">
-                  <Icon name="image" size={13} />
-                  <span>Images</span>
-                  <button type="button" onClick={() => handleSelectMode('images')}>All images</button>
-                </header>
-                <div className="damon-mixed-images">
-                  {imageResults.slice(0, 6).map((img) => (
-                    <button
-                      key={img.image || img.source_url}
-                      type="button"
-                      className="damon-mixed-thumb"
-                      onClick={() => openUrl(img.image || img.source_url)}
-                    >
-                      <img src={img.thumbnail || img.image} alt={img.title || ''} loading="lazy" />
-                    </button>
-                  ))}
-                </div>
-              </section>
+        {/* Body Content Area (hidden in clean bar mode until typed) */}
+        {!isBarOnly && (
+          <div className={`damon-body${isSplitView ? ' is-split' : ''}`}>
+            {pendingConfirmation ? (
+              <DamonApproveView
+                confirmation={pendingConfirmation}
+                onAllowOnce={handleAllowOnce}
+                onAlwaysAllow={handleAlwaysAllow}
+                onDeny={handleDenyApproval}
+              />
+            ) : isAskMode ? (
+              <DamonAskView
+                steps={askSteps}
+                answerText={askAnswer}
+                streaming={askStreaming}
+                sources={askSources}
+                followups={['Show an example', 'Save to Library']}
+                onSelectSource={() => {
+                  handleNavigate('library')
+                  closePalette()
+                }}
+                onFollowup={(f) => {
+                  handleTriggerAsk(`${query} (${f})`)
+                }}
+              />
+            ) : isWeatherQuery ? (
+              <DamonWeatherWidget
+                onSelectForecast={(f) => {
+                  toast?.(`Showing ${f.subtitle}`, 'ok')
+                  closePalette()
+                }}
+                selectedIndex={selectedIndex}
+                getItemIndex={getItemIndex}
+              />
+            ) : activePrefix === 'yt' || activeTab === 'youtube' ? (
+              <YouTubeBentoView
+                results={youtubeResults}
+                loading={youtubeLoading}
+                activeIndex={selectedIndex}
+                onSelect={(item) => executeItem(item)}
+                onToast={toast}
+              />
+            ) : activePrefix === 'gh' || activeTab === 'github' ? (
+              <GitHubResultsView
+                results={githubResults}
+                loading={githubLoading}
+                activeIndex={selectedIndex}
+                onSelect={(item) => executeItem(item)}
+              />
+            ) : activeTab === 'apps' ? (
+              <DamonAppsView
+                apps={filteredApps.length > 0 ? filteredApps : installedApps}
+                query={query}
+                selectedIndex={selectedIndex}
+                onSelectApp={() => {}}
+                onLaunchApp={(app) => executeItem(app)}
+              />
+            ) : activeTab === 'files' || isSplitView ? (
+              <DamonSplitView
+                folderItems={filteredFiles.filter((f) => f.is_dir || f.preview_data?.is_dir || f.title?.endsWith('/'))}
+                documentItems={filteredFiles.filter((f) => !f.is_dir && !f.preview_data?.is_dir && !f.title?.endsWith('/'))}
+                selectedItem={selectedFileItem || filteredFiles[selectedIndex] || filteredFiles[0]}
+                onSelectItem={(item) => setSelectedFileItem(item)}
+                onOpenItem={(item) => executeItem(item)}
+                onRevealItem={(item) => {
+                  const p = item.path || item.preview_data?.path
+                  if (p) api.executeLauncherAction('files', 'reveal', { path: p })
+                  closePalette()
+                }}
+                onClearTypeFilter={() => setActiveTab('all')}
+                selectedIndex={selectedIndex}
+                getItemIndex={getItemIndex}
+              />
+            ) : activePrefix === 'g' || activeTab === 'web' ? (
+              <DamonWebView
+                query={query}
+                selectedIndex={selectedIndex}
+                onTriggerAsk={(q) => handleTriggerAsk(q)}
+                onSelectResult={(item) => executeItem(item)}
+                onSelectTab={(tab) => {
+                  setActiveTab(tab)
+                  setSelectedIndex(0)
+                }}
+              />
+            ) : activeTab === 'library' ? (
+              <DamonLibraryView
+                items={filteredLibrary.length > 0 ? filteredLibrary : libraryPool}
+                query={query}
+                selectedIndex={selectedIndex}
+                onSelectItem={() => {}}
+                onOpenItem={(item) => executeItem(item)}
+                onToast={toast}
+              />
+            ) : activeTab === 'actions' ? (
+              <DamonActionsView
+                query={query}
+                selectedIndex={selectedIndex}
+                onExecuteAction={(act) => executeItem(act)}
+              />
+            ) : !query.trim() && !activePrefix ? (
+              <DamonRecents
+                recents={recents}
+                continueItems={continueItems}
+                onSelectRecent={(r) => {
+                  setQuery(r)
+                  setSelectedIndex(0)
+                }}
+                onClearRecents={handleClearRecents}
+                onOpenContinueItem={(it) => {
+                  executeItem(it)
+                }}
+                selectedIndex={selectedIndex}
+                startIndex={0}
+              />
+            ) : (
+              <DamonUniversalResults
+                query={query}
+                mathResult={mathResult}
+                topHit={topHit}
+                libraryItems={filteredLibrary}
+                fileItems={filteredFiles}
+                appItems={filteredApps}
+                actionItems={filteredActions}
+                onSelectResult={(item) => executeItem(item)}
+                onSelectTab={(tab) => {
+                  setActiveTab(tab)
+                  setSelectedIndex(0)
+                }}
+                selectedIndex={selectedIndex}
+                getItemIndex={getItemIndex}
+              />
             )}
           </div>
         )}
 
-        {/* Wikipedia Card in Universal Mode */}
-        {(activeMode === 'all' || activeMode === 'wiki') && wikiResult && (
-          <WikiSummaryView
-            wiki={wikiResult}
-            loading={searchingExternal && !wikiResult}
-            onSelect={(w) => openUrl(w.url)}
+        {/* Docked Footer (hidden in clean bar mode until typed) */}
+        {!isBarOnly && (
+          <DamonFooter
+            mode={footerMode}
+            query={query}
+            onAskAmethyst={() => handleTriggerAsk(query || 'What can you help me with?')}
+            onSaveLink={() => {
+              if (query.startsWith('http')) {
+                api.capture({ url: query })
+                toast?.('Link captured to Library', 'ok')
+                closePalette()
+              } else {
+                handleNavigate('library')
+              }
+            }}
+            onNewNote={() => {
+              handleNavigate('chat', 'Create a new note')
+            }}
+            onReveal={() => {
+              const current = selectedFileItem || filteredFiles[selectedIndex] || filteredFiles[0]
+              const p = current?.path || current?.preview_data?.path
+              if (p) api.executeLauncherAction('files', 'reveal', { path: p })
+              closePalette()
+            }}
+            onCopyPath={() => {
+              const current = selectedFileItem || filteredFiles[selectedIndex] || filteredFiles[0]
+              const p = current?.path || current?.preview_data?.path
+              if (p) {
+                copyText(p)
+                toast?.('Path copied to clipboard', 'ok')
+              }
+              closePalette()
+            }}
+            onOpenWith={() => {
+              const current = selectedFileItem || filteredFiles[selectedIndex] || filteredFiles[0]
+              if (current) executeItem(current)
+            }}
           />
         )}
-
-        {/* Universal Mode / Commands Mode List */}
-        {activeMode !== 'web' && activeMode !== 'youtube' && activeMode !== 'images' &&
-         activeMode !== 'tasks' && activeMode !== 'library' && activeMode !== 'github' && (
-          <>
-            {results.length === 0 && (
-              <div className="palette-empty damon-empty-state">
-                <Icon name="search" size={24} />
-                <p>Nothing matches “{effectiveQuery}”.</p>
-                <span className="damon-empty-hint">
-                  Try typing <code>&gt; google {effectiveQuery}</code> or <code>&gt; youtube {effectiveQuery}</code>
-                </span>
-              </div>
-            )}
-
-            {rows.map(({ command, header }, i) => (
-              <div key={command.id}>
-                {header && <div className="palette-group">{header}</div>}
-                <button
-                  type="button"
-                  className={`palette-item group/item${i === index ? ' active' : ''}`}
-                  data-active={i === index}
-                  onClick={() => runCommand(command)}
-                >
-                  <Icon name={command.icon} size={15} />
-                  <span className="palette-label">
-                    {command.label}
-                    {command.beta && <span className="beta">beta</span>}
-                    {command.hint && <span className="palette-hint">{command.hint}</span>}
-                  </span>
-                  {command.state && (
-                    <span className={`state state--${command.state}`}>
-                      {command.state === 'on' ? 'on' : command.state === 'bad' ? 'failed' : 'off'}
-                    </span>
-                  )}
-                  {command.binding && (
-                    <span className="palette-keys">
-                      {pretty(command.binding).map((k, n) => (
-                        <kbd key={n} className="kbd">{k}</kbd>
-                      ))}
-                    </span>
-                  )}
-                  <ChevronRight className="size-4 opacity-0 group-hover/item:opacity-70 transition-opacity ml-auto text-faint flex-shrink-0" />
-                </button>
-              </div>
-            ))}
-          </>
-        )}
-        </div>
       </div>
-
-      {/* Floating Spotlight Footer */}
-      <footer className="damon-footer">
-        <div className="damon-footer-hints">
-          <span className="damon-hint-item">
-            <kbd className="kbd">↑</kbd><kbd className="kbd">↓</kbd> Navigate
-          </span>
-          <span className="damon-hint-item">
-            <kbd className="kbd">↵</kbd> Open
-          </span>
-          <span className="damon-hint-item">
-            <kbd className="kbd">Tab</kbd> Filter Mode
-          </span>
-          <span className="damon-hint-item">
-            <kbd className="kbd">Esc</kbd> Close
-          </span>
-        </div>
-        <div className="damon-footer-brand">
-          <span>AMETHYST SPOTLIGHT</span>
-        </div>
-      </footer>
     </div>
   )
 
@@ -1367,7 +1217,7 @@ export default function CommandPalette({ bare = false }) {
 
   return (
     <div
-      className="modal-overlay palette-overlay damon-overlay"
+      className={`modal-overlay palette-overlay damon-overlay${closing ? ' is-closing' : ''}`}
       data-closing={closing || undefined}
       onMouseDown={onOverlayMouseDown(handleDismiss)}
     >

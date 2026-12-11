@@ -96,6 +96,8 @@ async def _run(argv: list[str], cwd: Path) -> tuple[int, str]:
         cwd=str(cwd),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        # Not the server's process group -- see the same line in shell.py.
+        start_new_session=True,
     )
     out, _ = await proc.communicate()
     return proc.returncode or 0, out.decode(errors="replace")
@@ -147,7 +149,8 @@ def _resolve(context: ToolContext, raw: str) -> tuple[Path, bool]:
 
 
 async def view_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    path, _ = _resolve(ctx, args["path"])
+    path_arg = args.get("path") or args.get("filePath") or args.get("file_path") or ""
+    path, _ = _resolve(ctx, path_arg)
     if not path.exists():
         return ToolResult.error(f"no such file: {path}")
     if path.is_dir():
@@ -258,7 +261,8 @@ async def view_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 async def list_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    path, _ = _resolve(ctx, args.get("path") or ".")
+    path_arg = args.get("path") or args.get("filePath") or args.get("dirPath") or args.get("file_path") or "."
+    path, _ = _resolve(ctx, path_arg)
     if not path.exists():
         return ToolResult.error(f"no such directory: {path}")
     if not path.is_dir():
@@ -318,7 +322,8 @@ def _skip_note(skipped: int) -> str:
 
 
 async def grep_files(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    root, _ = _resolve(ctx, args.get("path") or ".")
+    path_arg = args.get("path") or args.get("filePath") or args.get("file_path") or "."
+    root, _ = _resolve(ctx, path_arg)
     try:
         re.compile(args["pattern"])
     except re.error as exc:
@@ -454,7 +459,8 @@ def _invalidate_index(path: Path) -> None:
 
 
 async def write_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    path, escaped = _resolve(ctx, args["path"])
+    path_arg = args.get("path") or args.get("filePath") or args.get("file_path") or ""
+    path, escaped = _resolve(ctx, path_arg)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         path.write_text(args.get("content") or "")
@@ -516,7 +522,8 @@ async def create_artifact(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if result.is_error:
         return result
 
-    path, _ = _resolve(ctx, args["path"])
+    path_arg = args.get("path") or args.get("filePath") or args.get("file_path") or ""
+    path, _ = _resolve(ctx, path_arg)
     media_type, language = artifact_type(path)
     title = (args.get("title") or "").strip() or path.name
     # Reported back to the model in its own terms. It has no panel to look at,
@@ -537,10 +544,13 @@ async def create_artifact(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    path, _ = _resolve(ctx, args["path"])
+    path_arg = args.get("path") or args.get("filePath") or args.get("file_path") or ""
+    path, _ = _resolve(ctx, path_arg)
     if not path.exists():
         return ToolResult.error(f"no such file: {path}")
-    old, new = args["old_string"], args["new_string"]
+    old = args.get("old_string") if "old_string" in args else args.get("oldString", "")
+    new = args.get("new_string") if "new_string" in args else args.get("newString", "")
+    replace_all = args.get("replace_all") if "replace_all" in args else args.get("replaceAll", False)
     try:
         text = path.read_text()
     except OSError as exc:
@@ -549,13 +559,13 @@ async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     count = text.count(old)
     if count == 0:
         return ToolResult.error(f"old_string not found in {path}")
-    if count > 1 and not args.get("replace_all"):
+    if count > 1 and not replace_all:
         return ToolResult.error(
             f"old_string appears {count} times in {path}; pass replace_all or use a longer,"
             " unique string"
         )
     path.write_text(
-        text.replace(old, new) if args.get("replace_all") else text.replace(old, new, 1)
+        text.replace(old, new) if replace_all else text.replace(old, new, 1)
     )
     _invalidate_index(path)
     return ToolResult.ok(
@@ -564,7 +574,8 @@ async def edit_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 async def delete_file(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    path, _ = _resolve(ctx, args["path"])
+    path_arg = args.get("path") or args.get("filePath") or args.get("file_path") or ""
+    path, _ = _resolve(ctx, path_arg)
     if not path.exists():
         return ToolResult.error(f"no such file: {path}")
     if path.is_dir():
@@ -582,18 +593,10 @@ def tools(workspace_root: str | None = None) -> list[Tool]:
         Tool(
             name="view_file",
             description=(
-                "Read a file and return its line-numbered content.\n"
-                "WHEN TO USE: before editing any file (edit_file needs the exact"
-                " current text); when a grep hit needs surrounding context; when"
-                " you need to know what a file actually contains rather than"
-                " guessing from its name.\n"
-                "OUTPUT: one line per line of the file, as `<number>\\t<text>`.\n"
-                "TIPS: use offset and limit to page through a long file instead of"
-                " reading it whole. PDF, .docx, .xlsx and .pptx are extracted to"
-                " markdown automatically, keeping page numbers, sheet names and"
-                " slide numbers so a passage can be cited.\n"
-                "LIMITS: 400KB of text, 40MB for a document; a directory is an"
-                " error -- use list_files."
+                "WHAT IT DOES: Reads a local file from disk and returns its line-numbered text content.\n"
+                "WHEN TO USE: Inspecting file contents, viewing code before editing, reading config files, or retrieving context around grep search hits.\n"
+                "WHEN NOT TO USE: Do not use on directories (use list_files). Do not use to search text across multiple files (use grep_files). Do not use if you only need file existence (use list_files).\n"
+                'EXAMPLE: {"path": "backend/agent/director.py", "offset": 100, "limit": 50}'
             ),
             parameters={
                 "type": "object",
@@ -611,16 +614,10 @@ def tools(workspace_root: str | None = None) -> list[Tool]:
         Tool(
             name="list_files",
             description=(
-                "List files in a directory.\n"
-                "WHEN TO USE: to learn a project's shape before changing it, and"
-                " to find a real path instead of guessing one.\n"
-                "OUTPUT: one name per line; directories end in `/`. Recursive"
-                " listings are paths relative to the directory listed.\n"
-                "TIPS: set recursive for a whole tree and pattern to filter"
-                " (e.g. '*.py'). Build caches and VCS metadata (node_modules,"
-                " .venv, .git) are skipped, so the listing is the project.\n"
-                "LIMITS: recursive listings stop at 2000 entries. To search file"
-                " *contents* rather than names, use grep_files."
+                "WHAT IT DOES: Lists files and subdirectories in a workspace directory with optional glob matching and recursive traversal.\n"
+                "WHEN TO USE: Exploring directory structures, checking project layout, discovering file paths before opening them, or finding files matching a pattern.\n"
+                "WHEN NOT TO USE: Do not use to search the contents/text of files (use grep_files). Do not use if you already know the exact file path you want to read (use view_file).\n"
+                'EXAMPLE: {"path": "backend/agent", "recursive": false, "pattern": "*.py"}'
             ),
             parameters={
                 "type": "object",
@@ -637,16 +634,10 @@ def tools(workspace_root: str | None = None) -> list[Tool]:
         Tool(
             name="grep_files",
             description=(
-                "Search file contents with a regular expression.\n"
-                "WHEN TO USE: first, on almost any question about a codebase --"
-                " to find where something is defined, used, or configured before"
-                " reading or editing anything. Prefer this over guessing paths.\n"
-                "OUTPUT: `path:line: matching text`, one hit per line.\n"
-                "TIPS: narrow with glob (e.g. '*.py') and path. Raise max_results"
-                " when a broad pattern matters. Follow a hit with view_file to"
-                " read around it. Build caches and VCS metadata are skipped.\n"
-                "LIMITS: 200 hits by default. Binary documents (PDF, .docx) are"
-                " not grepped -- search_documents indexes those."
+                "WHAT IT DOES: Searches file contents for regex or literal patterns across the workspace and returns matching lines with file paths and line numbers.\n"
+                "WHEN TO USE: Locating symbol definitions, function calls, imports, error messages, or config keys when the containing file is unknown.\n"
+                "WHEN NOT TO USE: Do not use if you already know the exact file and line number (use view_file). Do not use to list filenames without inspecting content (use list_files).\n"
+                'EXAMPLE: {"pattern": "def resolve_tool", "path": "backend", "glob": "*.py", "max_results": 10}'
             ),
             parameters={
                 "type": "object",
@@ -665,15 +656,10 @@ def tools(workspace_root: str | None = None) -> list[Tool]:
         Tool(
             name="write_file",
             description=(
-                "Write text to a file, creating it or overwriting it whole.\n"
-                "WHEN TO USE: for a new file, or a rewrite so complete that"
-                " editing would be pointless. To change part of an existing"
-                " file use edit_file instead.\n"
-                "WHEN NOT TO USE: when the file is the thing the user asked you"
-                " to produce -- a document, README, script or report they will"
-                " read. Use create_artifact so it opens in the side panel.\n"
-                "LIMITS: overwrites without warning; parent directories are"
-                " created for you."
+                "WHAT IT DOES: Writes content to a file on disk, creating parent directories and overwriting existing files completely.\n"
+                "WHEN TO USE: Creating brand-new code files, scripts, or tests, or completely overwriting a file whose contents are being replaced wholesale.\n"
+                "WHEN NOT TO USE: Do not use to modify a small portion of an existing file (use edit_file). Do not use when the user asked for a document, report, or dashboard meant to open in the UI (use create_artifact).\n"
+                'EXAMPLE: {"path": "backend/agent/new_module.py", "content": "# Module implementation\\n..."}'
             ),
             parameters={
                 "type": "object",
@@ -687,16 +673,10 @@ def tools(workspace_root: str | None = None) -> list[Tool]:
         Tool(
             name="create_artifact",
             description=(
-                "Write a file AND show it to the user in the side panel. Use this"
-                " instead of write_file whenever the file IS the thing the user"
-                " asked for -- a document, a README, an email draft, a script, a"
-                " report, a config they asked you to produce. Use plain write_file"
-                " for files you are only touching along the way. The panel renders"
-                " markdown as markdown and code with highlighting; HTML files run"
-                " live in a sandboxed iframe with full JavaScript and CDN access,"
-                " so charts, diagrams and interactive visualizations should use"
-                " Chart.js, D3, or Plotly from a CDN rather than hand-drawn SVG."
-                " Follow the interactive-artifacts skill for quality requirements."
+                "WHAT IT DOES: Creates a document or code artifact that is saved and displayed prominently to the user in the Amethyst side panel.\n"
+                "WHEN TO USE: Delivering user-requested documents, standalone scripts, markdown reports, interactive HTML/JS widgets, diagrams, or deliverables.\n"
+                "WHEN NOT TO USE: Do not use for internal project file edits, helper code, or temporary scratch files (use write_file or edit_file).\n"
+                'EXAMPLE: {"path": "summary_report.md", "title": "Quarterly Analysis", "content": "# Summary\\n..."}'
             ),
             parameters={
                 "type": "object",
@@ -721,17 +701,10 @@ def tools(workspace_root: str | None = None) -> list[Tool]:
         Tool(
             name="edit_file",
             description=(
-                "Replace an exact string in a file.\n"
-                "WHEN TO USE: for every change to an existing file. Prefer this"
-                " over write_file, which replaces the whole file and loses"
-                " anything you did not reproduce.\n"
-                "TIPS: read the file with view_file first and copy old_string"
-                " from what you read, including its indentation. Include enough"
-                " surrounding text to make it unique; set replace_all only when"
-                " you mean every occurrence.\n"
-                "LIMITS: old_string must appear exactly once unless replace_all"
-                " is set, and must match the file byte for byte -- a near miss"
-                " is an error, not a fuzzy match."
+                "WHAT IT DOES: Replaces an exact string in an existing file.\n"
+                "WHEN TO USE: Making targeted modifications, bug fixes, or incremental refactors in existing code files.\n"
+                "WHEN NOT TO USE: Do not use to create new files (use write_file). Do not use for complete file rewrites where replacing the entire content is cleaner (use write_file). Do not guess old_string; read the file with view_file first.\n"
+                'EXAMPLE: {"path": "backend/agent/config.py", "old_string": "timeout: float = 10.0", "new_string": "timeout: float = 15.0"}'
             ),
             parameters={
                 "type": "object",

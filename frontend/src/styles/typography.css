@@ -1,430 +1,410 @@
-.prose:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    --tw-prose-body: var(--color-text-tertiary);
-    --tw-prose-headings: var(--color-text-primary);
-    --tw-prose-lead: var(--color-text-tertiary);
-    --tw-prose-links: var(--color-text-tertiary);
-    --tw-prose-bold: var(--color-text-primary);
-    --tw-prose-counters: var(--color-text-tertiary);
-    --tw-prose-bullets: var(--color-text-tertiary);
-    --tw-prose-hr: var(--color-border-secondary);
-    --tw-prose-quotes: var(--color-text-primary);
-    --tw-prose-quote-borders: var(--color-fg-brand-primary_alt);
-    --tw-prose-captions: var(--color-text-tertiary);
-    --tw-prose-code: var(--color-text-tertiary);
-    --tw-prose-pre-code: var(--color-text-tertiary);
-    --tw-prose-pre-bg: var(--color-bg-primary);
-    --tw-prose-th-borders: var(--color-border-primary);
-    --tw-prose-td-borders: var(--color-border-secondary);
+/**
+ * Amethyst Typography System — 1:1 Figma Type Scale
+ *
+ * 13 style families × 4 weights (Regular 400, Medium 500, Semibold 600, Bold 700).
+ * Set in Inter. Every class is a composite token setting font-size, line-height,
+ * letter-spacing, and font-weight together.
+ */
 
-    /* Base */
-    color: var(--tw-prose-body);
-    font-size: var(--text-md);
-    line-height: var(--text-md--line-height);
-}
+@layer utilities {
+  /* =========================================================================
+     Large Title — 64px / 80px
+     Hero numerals and marketing-scale headings.
+     ========================================================================= */
+  .text-large-title-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 64px;
+    line-height: 80px;
+    font-weight: 400;
+  }
+  .text-large-title-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 64px;
+    line-height: 80px;
+    font-weight: 500;
+  }
+  .text-large-title-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 64px;
+    line-height: 80px;
+    font-weight: 600;
+  }
+  .text-large-title-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 64px;
+    line-height: 80px;
+    font-weight: 700;
+  }
 
-.prose :not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    /* Text */
-    &:where(p) {
-        margin-top: calc(var(--spacing) * 4);
-        margin-bottom: calc(var(--spacing) * 4);
-    }
+  /* =========================================================================
+     Display 1 — 56px / 72px
+     Full-page hero headings.
+     ========================================================================= */
+  .text-display-1-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 56px;
+    line-height: 72px;
+    font-weight: 400;
+  }
+  .text-display-1-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 56px;
+    line-height: 72px;
+    font-weight: 500;
+  }
+  .text-display-1-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 56px;
+    line-height: 72px;
+    font-weight: 600;
+  }
+  .text-display-1-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 56px;
+    line-height: 72px;
+    font-weight: 700;
+  }
 
-    &:where([class~="lead"]) {
-        font-size: var(--text-md);
-        line-height: var(--text-md--line-height);
-        margin-top: 1.2em;
-        margin-bottom: 1.2em;
-    }
+  /* =========================================================================
+     Display 2 — 48px / 64px
+     Large section heroes.
+     ========================================================================= */
+  .text-display-2-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 48px;
+    line-height: 64px;
+    font-weight: 400;
+  }
+  .text-display-2-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 48px;
+    line-height: 64px;
+    font-weight: 500;
+  }
+  .text-display-2-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 48px;
+    line-height: 64px;
+    font-weight: 600;
+  }
+  .text-display-2-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 48px;
+    line-height: 64px;
+    font-weight: 700;
+  }
 
-    /* Lists */
-    &:where(ol) {
-        list-style-type: decimal;
+  /* =========================================================================
+     Display 3 — 40px / 54px
+     Prominent stats and page heroes.
+     ========================================================================= */
+  .text-display-3-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 40px;
+    line-height: 54px;
+    font-weight: 400;
+  }
+  .text-display-3-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 40px;
+    line-height: 54px;
+    font-weight: 500;
+  }
+  .text-display-3-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 40px;
+    line-height: 54px;
+    font-weight: 600;
+  }
+  .text-display-3-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 40px;
+    line-height: 54px;
+    font-weight: 700;
+  }
 
-        margin-top: calc(var(--spacing) * 4);
-        margin-bottom: calc(var(--spacing) * 4);
-        padding-inline-start: calc(var(--spacing) * 5.75);
-    }
-    &:where(ul) {
-        list-style-type: disc;
+  /* =========================================================================
+     Display 4 — 32px / 44px
+     Page titles; the largest style used inside the app shell.
+     ========================================================================= */
+  .text-display-4-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 32px;
+    line-height: 44px;
+    font-weight: 400;
+  }
+  .text-display-4-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 32px;
+    line-height: 44px;
+    font-weight: 500;
+  }
+  .text-display-4-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 32px;
+    line-height: 44px;
+    font-weight: 600;
+  }
+  .text-display-4-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 32px;
+    line-height: 44px;
+    font-weight: 700;
+  }
 
-        margin-top: calc(var(--spacing) * 4);
-        margin-bottom: calc(var(--spacing) * 4);
-        padding-inline-start: calc(var(--spacing) * 5.75);
-    }
-    &:where(li) {
-        margin-top: calc(var(--spacing) * 2);
-        margin-bottom: calc(var(--spacing) * 2);
-    }
-    &:where(ol > li) {
-        padding-inline-start: 1px;
-        margin-top: 0;
-        margin-bottom: 0;
-    }
-    &:where(ul > li) {
-        padding-inline-start: 1px;
-        margin-top: 0;
-        margin-bottom: 0;
-    }
+  /* =========================================================================
+     Title 1 — 24px / 34px
+     Card headline figures (step totals, earnings).
+     ========================================================================= */
+  .text-title-1-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 24px;
+    line-height: 34px;
+    font-weight: 400;
+  }
+  .text-title-1-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 24px;
+    line-height: 34px;
+    font-weight: 500;
+  }
+  .text-title-1-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 24px;
+    line-height: 34px;
+    font-weight: 600;
+  }
+  .text-title-1-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 24px;
+    line-height: 34px;
+    font-weight: 700;
+  }
 
-    /* Horizontal rules */
-    &:where(hr) {
-        margin-top: calc(var(--spacing) * 8);
-        margin-bottom: calc(var(--spacing) * 8);
-    }
+  /* =========================================================================
+     Title 2 — 20px / 26px
+     Section headings inside pages and panels.
+     ========================================================================= */
+  .text-title-2-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 400;
+  }
+  .text-title-2-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 500;
+  }
+  .text-title-2-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 600;
+  }
+  .text-title-2-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 700;
+  }
 
-    /* Quotes */
-    &:where(blockquote) {
-        color: var(--tw-prose-quotes);
+  /* =========================================================================
+     Title 3 — 18px / 26px (24–26px)
+     Sub-section headings, calendar month titles.
+     ========================================================================= */
+  .text-title-3-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 400;
+  }
+  .text-title-3-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 500;
+  }
+  .text-title-3-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 600;
+  }
+  .text-title-3-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 700;
+  }
 
-        border-left-width: 2px;
-        border-left-color: var(--tw-prose-quote-borders);
+  /* =========================================================================
+     Headline — 16px / 22px
+     Emphasized body copy and lead paragraphs.
+     ========================================================================= */
+  .text-headline-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 400;
+  }
+  .text-headline-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 500;
+  }
+  .text-headline-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 600;
+  }
+  .text-headline-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 700;
+  }
 
-        padding-inline-start: 0;
-        margin-top: calc(var(--spacing) * 10);
-        margin-bottom: calc(var(--spacing) * 10);
-    }
-    &:where(blockquote p) {
-        margin: 0;
-        font-weight: 500;
-        font-style: italic;
+  /* =========================================================================
+     Body — 14px / 20px
+     The default UI text: labels, table cells, nav items.
+     ========================================================================= */
+  .text-body-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 400;
+  }
+  .text-body-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+  }
+  .text-body-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 600;
+  }
+  .text-body-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 700;
+  }
 
-        font-size: var(--text-xl);
-        line-height: var(--text-xl--line-height);
-    }
-    &:where(blockquote p:first-of-type::before) {
-        content: open-quote;
-    }
-    &:where(blockquote p:last-of-type::after) {
-        content: close-quote;
-    }
+  /* =========================================================================
+     Body 2 — 13px / 18px
+     Dense contexts: compact tables, secondary descriptions.
+     ========================================================================= */
+  .text-body-2-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 400;
+  }
+  .text-body-2-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 500;
+  }
+  .text-body-2-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 600;
+  }
+  .text-body-2-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 700;
+  }
 
-    /* Headings */
-    &:where(h1) {
-        color: var(--tw-prose-headings);
-        font-weight: 600;
+  /* =========================================================================
+     Caption 1 — 12px / 16px · tracking 0.15px
+     Axis labels, unit suffixes, timestamps.
+     ========================================================================= */
+  .text-caption-1-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 12px;
+    line-height: 16px;
+    letter-spacing: 0.15px;
+    font-weight: 400;
+  }
+  .text-caption-1-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 12px;
+    line-height: 16px;
+    letter-spacing: 0.15px;
+    font-weight: 500;
+  }
+  .text-caption-1-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 12px;
+    line-height: 16px;
+    letter-spacing: 0.15px;
+    font-weight: 600;
+  }
+  .text-caption-1-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 12px;
+    line-height: 16px;
+    letter-spacing: 0.15px;
+    font-weight: 700;
+  }
 
-        font-size: var(--text-display-sm);
-        line-height: var(--text-display-sm--line-height);
-        margin-bottom: calc(var(--spacing) * 5);
-        margin-top: calc(var(--spacing) * 10);
-    }
-    &:where(h2) {
-        color: var(--tw-prose-headings);
-        font-weight: 600;
+  /* =========================================================================
+     Caption 2 — 11px / 15px · tracking 0.2px
+     The smallest legible annotations (badges, fine print).
+     ========================================================================= */
+  .text-caption-2-regular {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 11px;
+    line-height: 15px;
+    letter-spacing: 0.2px;
+    font-weight: 400;
+  }
+  .text-caption-2-medium {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 11px;
+    line-height: 15px;
+    letter-spacing: 0.2px;
+    font-weight: 500;
+  }
+  .text-caption-2-semibold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 11px;
+    line-height: 15px;
+    letter-spacing: 0.2px;
+    font-weight: 600;
+  }
+  .text-caption-2-bold {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 11px;
+    line-height: 15px;
+    letter-spacing: 0.2px;
+    font-weight: 700;
+  }
 
-        font-size: var(--text-display-xs);
-        line-height: var(--text-display-xs--line-height);
-        margin-bottom: calc(var(--spacing) * 4);
-        margin-top: calc(var(--spacing) * 8);
-    }
-    &:where(h3) {
-        color: var(--tw-prose-headings);
-        font-weight: 600;
-
-        font-size: var(--text-xl);
-        line-height: var(--text-xl--line-height);
-        margin-bottom: calc(var(--spacing) * 3);
-        margin-top: calc(var(--spacing) * 8);
-    }
-    &:where(h4) {
-        color: var(--tw-prose-headings);
-        font-weight: 600;
-
-        font-size: var(--text-lg);
-        line-height: var(--text-lg--line-height);
-        margin-bottom: calc(var(--spacing) * 2);
-        margin-top: calc(var(--spacing) * 5);
-    }
-
-    &:where(h2 + *) {
-        margin-top: 0;
-    }
-    &:where(h3 + *) {
-        margin-top: 0;
-    }
-    &:where(h4 + *) {
-        margin-top: 0;
-    }
-
-    &:where(h1 strong) {
-        font-weight: 900;
-        color: inherit;
-    }
-    &:where(h2 strong) {
-        font-weight: 800;
-        color: inherit;
-    }
-    &:where(h3 strong) {
-        font-weight: 700;
-        color: inherit;
-    }
-    &:where(h4 strong) {
-        font-weight: 700;
-        color: inherit;
-    }
-
-    /* Media */
-
-    &:where(img) {
-        border-radius: var(--radius-xl);
-        width: 100%;
-        object-fit: cover;
-
-        margin-top: calc(var(--spacing) * 8);
-        margin-bottom: calc(var(--spacing) * 8);
-    }
-    &:where(video) {
-        margin-top: calc(var(--spacing) * 8);
-        margin-bottom: calc(var(--spacing) * 8);
-    }
-    &:where(figure) {
-        margin-top: calc(var(--spacing) * 10);
-        margin-bottom: calc(var(--spacing) * 10);
-    }
-    &:where(figure > *) {
-        margin-top: 0;
-        margin-bottom: 0;
-    }
-    &:where(figure:has(> blockquote)) {
-        border-left-width: 2px;
-        border-left-color: var(--tw-prose-quote-borders);
-        padding-top: calc(var(--spacing) * 2);
-        padding-bottom: calc(var(--spacing) * 2);
-
-        padding-inline-start: calc(var(--spacing) * 4);
-    }
-    &:where(figure:has(> blockquote) blockquote) {
-        padding-inline-start: 0;
-        border: none;
-    }
-    &:where(img + figcaption) {
-        display: flex;
-        align-items: center;
-        gap: calc(var(--spacing) * 1.5);
-    }
-    &:where(figcaption) {
-        color: var(--tw-prose-captions);
-
-        font-size: var(--text-sm);
-        line-height: var(--text-sm--line-height);
-        margin-top: calc(var(--spacing) * 3);
-    }
-    &:where(cite) {
-        font-style: normal;
-    }
-
-    /* Inline elements */
-    &:where(a:not(h1 a, h2 a, h3 a, h4 a, h5 a, h6 a)) {
-        font-weight: 400;
-        text-decoration: underline;
-        text-underline-offset: 3px;
-    }
-
-    &:where(a:focus-visible) {
-        border-radius: var(--radius-sm);
-        outline: 2px solid var(--color-focus-ring);
-        outline-offset: 2px;
-    }
-    &:where(:is(h1, h2, h3) a) {
-        color: var(--tw-prose-headings);
-        font-weight: inherit;
-        text-decoration: none;
-    }
-
-    /* Inline code element */
-    &:where(code:not(pre code)) {
-        font-size: 0.875rem;
-        line-height: 1.25rem;
-        font-weight: 700;
-        border-radius: 6px;
-        padding: calc(var(--spacing) * 0.5) calc(var(--spacing) * 1.5);
-        margin: calc(var(--spacing) * -0.5) 0px;
-        background: var(--color-bg-secondary);
-        box-shadow: 0 0 0 1px var(--color-border-secondary);
-
-        &::before,
-        &::after {
-            content: "";
-        }
-    }
-}
-
-.prose.prose-centered-quote :not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    &:where(blockquote) {
-        padding-inline-start: 0px !important;
-        border-left: none;
-        text-align: center;
-    }
-    &:where(figure:has(> blockquote)) {
-        border-left: none;
-        padding-inline-start: 0px !important;
-        padding-top: 0px !important;
-        padding-bottom: 0px !important;
-        text-align: center;
-    }
-}
-
-.prose.prose-minimal-quote :not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    &:where(blockquote) {
-        border-left: none;
-        padding-inline-start: 0px !important;
-    }
-    &:where(figure:has(> blockquote)) {
-        border-left: none;
-        padding-inline-start: 0px !important;
-    }
-}
-
-.prose.md\:prose-lg:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    @media (width >= 48rem /* 768px */) {
-        /* Base */
-        font-size: var(--text-lg);
-        line-height: var(--text-lg--line-height);
-    }
-}
-
-.prose.md\:prose-lg :not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    @media (width >= 48rem /* 768px */) {
-        /* Text */
-        &:where(p) {
-            margin-top: calc(var(--spacing) * 4.5);
-            margin-bottom: calc(var(--spacing) * 4.5);
-        }
-
-        &:where([class~="lead"]) {
-            font-size: var(--text-xl);
-            line-height: var(--text-xl--line-height);
-            margin-top: 1.09em;
-            margin-bottom: 1.09em;
-        }
-
-        /* Lists */
-        &:where(ol) {
-            margin-top: calc(var(--spacing) * 4.5);
-            margin-bottom: calc(var(--spacing) * 4.5);
-            padding-inline-start: calc(var(--spacing) * 6.5);
-        }
-        &:where(ul) {
-            margin-top: calc(var(--spacing) * 4.5);
-            margin-bottom: calc(var(--spacing) * 4.5);
-            padding-inline-start: calc(var(--spacing) * 6.5);
-        }
-
-        &:where(ol > li) {
-            padding-inline-start: 1px;
-            margin-top: 0;
-            margin-bottom: 0;
-        }
-        &:where(ul > li) {
-            padding-inline-start: 1px;
-            margin-top: 0;
-            margin-bottom: 0;
-        }
-
-        /* Horizontal rules */
-        &:where(hr) {
-            margin-top: calc(var(--spacing) * 8);
-            margin-bottom: calc(var(--spacing) * 8);
-        }
-
-        /* Quotes */
-        &:where(blockquote) {
-            padding-inline-start: 0;
-            margin-top: calc(var(--spacing) * 12);
-            margin-bottom: calc(var(--spacing) * 12);
-        }
-        &:where(blockquote p) {
-            margin: 0;
-
-            font-size: var(--text-display-xs);
-            line-height: var(--text-display-xs--line-height);
-        }
-
-        /* Headings */
-        &:where(h1) {
-            font-size: var(--text-display-md);
-            line-height: var(--text-display-md--line-height);
-            margin-bottom: calc(var(--spacing) * 6);
-            margin-top: calc(var(--spacing) * 12);
-        }
-        &:where(h2) {
-            font-size: var(--text-display-sm);
-            line-height: var(--text-display-sm--line-height);
-            margin-bottom: calc(var(--spacing) * 5);
-            margin-top: calc(var(--spacing) * 10);
-        }
-        &:where(h3) {
-            font-size: var(--text-display-xs);
-            line-height: var(--text-display-xs--line-height);
-            margin-bottom: calc(var(--spacing) * 4);
-            margin-top: calc(var(--spacing) * 8);
-        }
-        &:where(h4) {
-            font-size: var(--text-xl);
-            line-height: var(--text-xl--line-height);
-            margin-bottom: calc(var(--spacing) * 3);
-            margin-top: calc(var(--spacing) * 8);
-        }
-        &:where(h2 + *) {
-            margin-top: 0;
-        }
-        &:where(h3 + *) {
-            margin-top: 0;
-        }
-        &:where(h4 + *) {
-            margin-top: 0;
-        }
-
-        &:where(figure) {
-            margin-top: calc(var(--spacing) * 12);
-            margin-bottom: calc(var(--spacing) * 12);
-        }
-        &:where(figure > *) {
-            margin-top: 0;
-            margin-bottom: 0;
-        }
-        &:where(figure:has(> blockquote)) {
-            padding-inline-start: calc(var(--spacing) * 5);
-        }
-        &:where(figure > blockquote + figcaption) {
-            font-size: var(--text-md);
-            line-height: var(--text-md--line-height);
-        }
-
-        &:where(figcaption) {
-            margin-top: calc(var(--spacing) * 4);
-        }
-
-        /* Inline elements */
-        &:where(a:not(h1 a, h2 a, h3 a, h4 a, h5 a, h6 a)) {
-            font-weight: 400;
-            text-decoration: underline;
-            text-underline-offset: 3px;
-        }
-        &:where(:is(h1, h2, h3) a) {
-            color: var(--tw-prose-headings);
-            font-weight: inherit;
-            text-decoration: none;
-        }
-
-        /* Inline code element */
-        &:where(code:not(pre code)) {
-            font-size: 0.875rem;
-            line-height: 1.25rem;
-            font-weight: 700;
-            border-radius: 6px;
-            padding: calc(var(--spacing) * 0.5) calc(var(--spacing) * 1.5);
-            margin: calc(var(--spacing) * -0.5) 0px;
-            background: var(--color-bg-secondary);
-            box-shadow: 0 0 0 1px var(--color-border-secondary);
-        }
-    }
-}
-
-/* Remove top margin from first element */
-.prose > :first-child:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    margin-top: 0;
-}
-.prose > :last-child:not(:where([class~="not-prose"], [class~="not-prose"] *)) {
-    margin-bottom: 0;
+  /* =========================================================================
+     Semantic Text Color Tokens
+     ========================================================================= */
+  .text-text-primary {
+    color: var(--text-primary, var(--text, #ffffff));
+  }
+  .text-text-secondary {
+    color: var(--text-secondary, var(--text-dim, rgba(255, 255, 255, 0.7)));
+  }
+  .text-text-tertiary {
+    color: var(--text-tertiary, var(--text-faint, rgba(255, 255, 255, 0.45)));
+  }
+  .text-text-quaternary {
+    color: var(--text-quaternary, var(--text-faint, rgba(255, 255, 255, 0.35)));
+  }
 }

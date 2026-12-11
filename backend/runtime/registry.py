@@ -51,7 +51,10 @@ def model_lister(config: ProviderConfig):
     """
     adapter_key = config.provider or config.name
     module = PROVIDER_REGISTRY_MODULES.get(adapter_key, openai_compat)
-    headers = getattr(module, "auth_headers", None) or _bearer
+    if hasattr(module, "auth_headers_for_config"):
+        headers = module.auth_headers_for_config(config)
+    else:
+        headers = getattr(module, "auth_headers", None) or _bearer
     parse = getattr(module, "list_models", None) or openai_compat.list_models
     return headers, parse
 
@@ -139,7 +142,7 @@ def default_chain(*, tier: str = "fast", limit: int | None = None) -> list:
     configured = configured_providers()
     head: Link | None = None
 
-    entry = load_tiers().get(tier)
+    entry = load_tiers().get(tier) or load_tiers().get("default")
     routed = route_for_tier(tier)
     if entry is not None and entry.provider in configured:
         # A configured tier still wins. A tier is somebody's stated choice about

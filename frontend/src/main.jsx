@@ -1,4 +1,6 @@
-import { StrictMode } from 'react'
+// build: 2026-11-07-v3
+import './dev/widgets/transport.js'
+import { StrictMode, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 /* The faces are bundled, not fetched.
@@ -13,13 +15,23 @@ import { BrowserRouter } from 'react-router-dom'
    Latin subsets only: the variable Sans covers 400-700 in one file, and Mono
    is pulled at the two weights the interface actually sets. */
 import './styles/fonts.css'
+import './styles/typography.css'
+import '@tugan/widgets/styles.css'
 import './globals.css'
 import './index.css'
 import './styles/sidebar.css'
 import './views/library/library.css'
+import './styles/converter.css'
+import './components/nexus-ui/questions.css'
+import './styles/ui-system.css'
+import './lib/liquid-glass/liquid-glass.css'
 import App from './App.jsx'
+import ErrorBoundary from './components/ErrorBoundary.jsx'
+import { initializeCredentials, isNativeMobile } from './lib/credentials.js'
+import { initializeNative } from './mobile/native.js'
 import CommandPalette from './components/CommandPalette.jsx'
 import { AppProvider } from './store.jsx'
+import { ToastStackProvider } from './components/arc/toast-stack/toast-stack'
 
 /* One bundle, two shapes.
 
@@ -30,8 +42,19 @@ import { AppProvider } from './store.jsx'
 
    The window behind it is transparent so the card keeps its rounded corners,
    which means this page must not paint a background of its own. */
+const DevUI = import.meta.env.DEV ? lazy(() => import('./dev/UI.jsx')) : null
+const DevWidgets = import.meta.env.DEV ? lazy(() => import('./dev/Widgets.jsx')) : null
+const isDevWidgets = import.meta.env.DEV && window.location.pathname === '/dev/widgets'
+const isDevUI = import.meta.env.DEV && window.location.pathname === '/dev/ui'
+
 const params = new URLSearchParams(window.location.search)
-const SPOTLIGHT = params.get('spotlight') === '1'
+const SPOTLIGHT = params.get('spotlight') === '1' || params.get('cmd') === 'palette' || params.get('mode') === 'spotlight'
+if (SPOTLIGHT) {
+  document.documentElement.classList.add('spotlight-only-mode')
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.style.background = 'transparent'
+  }
+}
 
 /* Inside AMETHYST's own window rather than a browser tab.
 
@@ -42,17 +65,24 @@ const SPOTLIGHT = params.get('spotlight') === '1'
    stand them all down without touching how the same build looks in a browser. */
 if (params.get('native') === '1') document.documentElement.dataset.native = '1'
 
+async function mount() {
+await initializeCredentials()
+await initializeNative()
+if (isNativeMobile()) document.documentElement.dataset.mobile = '1'
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     {/* Outside AppProvider: the store reads useNavigate/useLocation to make
         the URL the source of truth for which view is open. */}
-    <BrowserRouter>
-      <AppProvider>
+    {isDevWidgets ? <Suspense fallback={null}><DevWidgets /></Suspense> : isDevUI ? <Suspense fallback={null}><DevUI /></Suspense> : <BrowserRouter>
+      <ErrorBoundary><ToastStackProvider><AppProvider>
         {SPOTLIGHT ? <CommandPalette bare /> : <App />}
-      </AppProvider>
-    </BrowserRouter>
+      </AppProvider></ToastStackProvider></ErrorBoundary>
+    </BrowserRouter>}
   </StrictMode>,
 )
+
+}
+export const appReady = mount()
 
 /* Tell the desktop shell the interface is mounted and safe to show.
 

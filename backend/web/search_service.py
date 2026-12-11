@@ -15,9 +15,10 @@ import contextlib
 import html
 import json
 import logging
+import os
 import re
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -124,8 +125,8 @@ _EMPTY_FRESH = 90.0
 _CACHE_MAX = 200
 
 _results: dict[str, tuple[float, Any, float]] = {}
-_inflight: dict[str, "asyncio.Task[Any]"] = {}
-_background: set["asyncio.Task[Any]"] = set()
+_inflight: dict[str, asyncio.Task[Any]] = {}
+_background: set[asyncio.Task[Any]] = set()
 
 
 def _cache_put(key: str, value: Any) -> None:
@@ -147,11 +148,11 @@ async def _fetch_and_store(key: str, fetch) -> Any:
     return value
 
 
-def _begin_fetch(key: str, fetch, *, background: bool = False) -> "asyncio.Task[Any]":
+def _begin_fetch(key: str, fetch, *, background: bool = False) -> asyncio.Task[Any]:
     task = asyncio.ensure_future(_fetch_and_store(key, fetch))
     _inflight[key] = task
 
-    def _settled(t: "asyncio.Task[Any]") -> None:
+    def _settled(t: asyncio.Task[Any]) -> None:
         if _inflight.get(key) is t:
             _inflight.pop(key, None)
         _background.discard(t)
@@ -365,17 +366,28 @@ def _merge_rank_dedup(
     return merged
 
 
-async def search_web(query: str, limit: int = 8, offset: int = 0) -> list[dict[str, Any]]:
+async def search_web(
+    query: str,
+    limit: int = 8,
+    offset: int = 0,
+    options: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """One page of a ranked, cached pool. `offset` pages without re-fetching.
 
     The pool is cached by query alone (not by limit/offset), so scrolling is
     free: every page after the first is a slice of results already in memory.
     """
-    pool = await _cached(f"webpool:{query.strip().lower()}", lambda: _build_web_pool(query))
+    cache_key = f"webpool:{query.strip().lower()}"
+    if options and options.get("preferred"):
+        cache_key += f":{options.get('preferred')}"
+    pool = await _cached(cache_key, lambda: _build_web_pool(query, options=options))
     return pool[offset : offset + limit] if offset < len(pool) else []
 
 
-async def _build_web_pool(query: str) -> list[dict[str, Any]]:
+async def _build_web_pool(
+    query: str,
+    options: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Ask every engine at once, then merge, dedup and rank what answers.
 
     This used to be a chain, then a race that kept the *first* honest answer and
@@ -395,7 +407,18 @@ async def _build_web_pool(query: str) -> list[dict[str, Any]]:
     passes, so merging it in would drown genuine results under encyclopaedia
     articles. It is used only when nothing else cleared the gate.
     """
-    engines = {"api": _search_api, "bing": _search_bing, "duckduckgo": _search_ddg_lite}
+    async def _call_api(q: str, n: int) -> list[dict[str, Any]]:
+        import inspect
+        sig = inspect.signature(_search_api)
+        if "options" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            return await _search_api(q, n, options=options)
+        return await _search_api(q, n)
+
+    engines = {
+        "api": _call_api,
+        "duckduckgo": _search_ddg_html,
+        "bing": _search_bing,
+    }
     tasks = {
         asyncio.create_task(engine(query, _WEB_POOL_FETCH)): name
         for name, engine in engines.items()
@@ -421,7 +444,11 @@ async def _build_web_pool(query: str) -> list[dict[str, Any]]:
                     # failures; this guards a new one that forgets to.
                     continue
                 if results and _relevance(results, query) >= 0.2:
-                    passed[tasks[task]] = results
+                    engine_name = tasks[task]
+                    passed[engine_name] = results
+                    if engine_name == "api" and len(results) >= 3:
+                        pending.clear()
+                        break
     finally:
         # Stragglers are let go, not cancelled -- see the long note this used to
         # carry: the DDG scraper only learns it is blocked by *finishing*, and
@@ -436,7 +463,7 @@ async def _build_web_pool(query: str) -> list[dict[str, Any]]:
 
     # Best-first for dedup: keyed API, then Bing, then DDG. Whoever links a URL
     # first keeps the slot; ranking then reorders the union by relevance.
-    ordered = [passed[name] for name in ("api", "bing", "duckduckgo") if name in passed]
+    ordered = [passed[name] for name in ("api", "duckduckgo", "bing") if name in passed]
     if ordered:
         pool = _merge_rank_dedup(ordered, query)
         source = "mixed" if len(ordered) > 1 else next(iter(passed))
@@ -490,56 +517,136 @@ _RACE_BUDGET = 2.5
 #: three functions.
 _SEARCH_APIS = (
     {
-        "name": "tavily",
-        "ref": "amethyst-mcp/tavily.api_key",
-        "env": "TAVILY_API_KEY",
-        "url": "https://api.tavily.com/search",
-        "headers": lambda key: {"Authorization": f"Bearer {key}"},
-        "body": lambda q, n: {"query": q, "max_results": n, "include_answer": False,
-                              "search_depth": "basic"},
-        "rows": lambda d: d.get("results") or [],
-        "fields": ("title", "url", "content"),
+        "name": "langsearch",
+        "ref": "amethyst/langsearch",
+        "refs": (
+            "amethyst/langsearch",
+            "amethyst-mcp/langsearch.api_key",
+            "psok/langsearch",
+            "psok-mcp/langsearch.api_key",
+        ),
+        "env": "LANGSEARCH_API_KEY",
+        "url": "https://api.langsearch.com/v1/web-search",
+        "headers": lambda key: {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        "body": lambda q, n: {
+            "query": q,
+            "count": max(1, min(n, 50)),
+            "freshness": "noLimit",
+            "contents": {"text": {"maxCharacters": 3500}},
+        },
+        "rows": lambda d: ((d.get("data") or {}).get("webPages") or {}).get("value") or [],
+        "fields": ("name", "url", "snippet"),
     },
     {
-        "name": "brave",
-        "ref": "amethyst/brave-search",
-        "url": "https://api.search.brave.com/res/v1/web/search",
-        "headers": lambda key: {"X-Subscription-Token": key, "Accept": "application/json"},
-        "query": lambda q, n: {"q": q, "count": n},
-        "rows": lambda d: ((d.get("web") or {}).get("results")) or [],
+        "name": "exa",
+        "ref": "amethyst/exa",
+        "refs": (
+            "amethyst/exa",
+            "amethyst-mcp/exa.api_key",
+            "psok-mcp/exa.api_key",
+            "psok/exa",
+        ),
+        "env": "EXA_API_KEY",
+        "url": "https://api.exa.ai/search",
+        "headers": lambda key: {"x-api-key": key, "Content-Type": "application/json"},
+        "body": lambda q, n: {
+            "query": q,
+            "numResults": max(1, min(n, 25)),
+            "type": "auto",
+            "contents": {"highlights": True, "text": {"maxCharacters": 2500}},
+        },
+        "rows": lambda d: d.get("results") or [],
+        "fields": ("title", "url", "text"),
+    },
+    {
+        "name": "firecrawl",
+        "ref": "amethyst/firecrawl",
+        "refs": (
+            "amethyst/firecrawl",
+            "amethyst-mcp/firecrawl.api_key",
+            "psok-mcp/firecrawl.api_key",
+            "psok/firecrawl",
+        ),
+        "env": "FIRECRAWL_API_KEY",
+        "url": "https://api.firecrawl.dev/v2/search",
+        "headers": lambda key: {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        "body": lambda q, n: {
+            "query": q,
+            "limit": max(1, min(n, 10)),
+            "scrapeOptions": {"formats": ["markdown"]},
+        },
+        "rows": lambda d: d.get("data") or [],
         "fields": ("title", "url", "description"),
     },
     {
-        "name": "serper",
-        "ref": "amethyst/serper",
-        "url": "https://google.serper.dev/search",
-        "headers": lambda key: {"X-API-KEY": key, "Content-Type": "application/json"},
-        "body": lambda q, n: {"q": q, "num": n},
-        "rows": lambda d: d.get("organic") or [],
-        "fields": ("title", "link", "snippet"),
+        "name": "tavily",
+        "ref": "amethyst-mcp/tavily.api_key",
+        "refs": (
+            "amethyst-mcp/tavily.api_key",
+            "amethyst/tavily",
+            "psok-mcp/tavily.api_key",
+            "psok/tavily",
+        ),
+        "env": "TAVILY_API_KEY",
+        "url": "https://api.tavily.com/search",
+        "headers": lambda key: {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        "body": lambda q, n: {
+            "query": q,
+            "max_results": max(1, min(n, 20)),
+            "include_answer": False,
+            "search_depth": "basic",
+        },
+        "rows": lambda d: d.get("results") or [],
+        "fields": ("title", "url", "content"),
     },
 )
+
+
+def get_api_key_for_entry(api: dict[str, Any]) -> str | None:
+    """Resolve an API key checking candidate keychain references and environment variables."""
+    from backend.secrets import get_secret
+
+    refs = api.get("refs") or (api["ref"],)
+    for r in refs:
+        try:
+            val = get_secret(r)
+            if val:
+                return val
+        except Exception:
+            pass
+    if api.get("env"):
+        val = os.environ.get(api["env"])
+        if val:
+            return val
+    return None
 
 
 def search_api_catalogue() -> list[dict[str, str]]:
     """The keyed search APIs, for a settings screen to offer.
 
-    Names and where to get a key, not the request machinery. Exists because
-    until there was a way to set one of these from the interface, the only
-    documented route was editing the keychain by hand -- so almost nobody had a
-    search provider, and almost every search fell through to Wikipedia.
+    Names and where to get a key, not the request machinery.
     """
-    # Presentation only. The keychain ref comes from `_SEARCH_APIS`, which is
-    # what actually makes the request -- two lists of refs would drift, and a
-    # settings screen writing a key to a ref nothing reads is the worst version
-    # of this feature.
     shown = {
-        "tavily": ("Tavily", "https://tavily.com",
-                   "Free tier, no card. Shared with the Tavily connector."),
-        "brave": ("Brave Search", "https://brave.com/search/api/",
-                  "Free tier, no card."),
-        "serper": ("Serper (Google)", "https://serper.dev",
-                   "Google results. Free credits to start."),
+        "langsearch": (
+            "LangSearch",
+            "https://langsearch.com/dashboard",
+            "Default general search. Fast hybrid search with full webpage text. Free plan.",
+        ),
+        "exa": (
+            "Exa",
+            "https://dashboard.exa.ai",
+            "Semantic & neural search for research and source discovery. Free credits to start.",
+        ),
+        "firecrawl": (
+            "Firecrawl",
+            "https://firecrawl.dev",
+            "Web crawling, deep documentation, and clean markdown extraction.",
+        ),
+        "tavily": (
+            "Tavily",
+            "https://tavily.com",
+            "Fact-checking, claim verification, and research workflows. Free tier.",
+        ),
     }
     out = []
     for api in _SEARCH_APIS:
@@ -562,50 +669,67 @@ def configured_search_api() -> str | None:
     on the next query, not after a restart. `get_secret` is a keychain lookup,
     which is microseconds and happens once per search.
     """
-    from backend.secrets import get_secret
+    from backend.web.circuit_breaker import get_circuit_breaker
 
-    import os
+    cb = get_circuit_breaker()
+    # 1. Prefer an active and healthy provider
     for api in _SEARCH_APIS:
+        name = str(api["name"])
         try:
-            if get_secret(api["ref"]) or (api.get("env") and os.environ.get(api["env"])):
-                return str(api["name"])
+            key = get_api_key_for_entry(api)
+            if key and cb.is_available(name):
+                return name
+        except Exception:
+            continue
+
+    # 2. If all configured providers are temporarily in cooldown, still return the configured one
+    for api in _SEARCH_APIS:
+        name = str(api["name"])
+        try:
+            if get_api_key_for_entry(api):
+                return name
         except Exception:
             continue
     return None
 
 
-async def _search_api(query: str, limit: int) -> list[dict[str, Any]]:
-    """A real search API, when there is a key for one.
-
-    The free scrapers below are a good answer to "no key, no account, no cost"
-    and a bad answer to "this network is blocked" -- which, increasingly, is
-    every network. On the machine this was written for, DuckDuckGo resolves to
-    an ISP holding page with 443 closed and Bing answers every query with
-    results for its first word only. Neither is a bug anything here can fix,
-    and an engine that is *allowed* to answer beats two that are not.
-
-    Called over REST rather than through an MCP server on purpose: this is a
-    fixed query against a fixed endpoint with no decision in it, and standing
-    up an MCP session with a tool schema and a model to make it would be the
-    expensive way to send one POST.
-
-    No key is not an error. It loses the race in the time a keychain read takes.
-    """
-    from backend.secrets import get_secret
+async def _search_api(
+    query: str,
+    limit: int,
+    options: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """A real search API, using task-aware routing, circuit breaker, and intelligent fallback."""
+    from backend.web.circuit_breaker import get_circuit_breaker
+    from backend.web.router import route_search_task
 
     q = query.strip()
     if not q:
         return []
     limit = max(1, min(limit, 20))
 
-    import os
-    for api in _SEARCH_APIS:
+    cb = get_circuit_breaker()
+    pref = options.get("preferred") if options else None
+    primary, fallbacks = route_search_task(q, preferred=pref, options=options)
+    candidate_names = [primary] + [f for f in fallbacks if f != primary]
+    for a in _SEARCH_APIS:
+        if a["name"] not in candidate_names:
+            candidate_names.append(a["name"])
+
+    for prov_name in candidate_names:
+        if not cb.is_available(prov_name):
+            continue
+
+        api = next((a for a in _SEARCH_APIS if a["name"] == prov_name), None)
+        if not api:
+            continue
+
         try:
-            key = get_secret(api["ref"]) or (os.environ.get(api["env"]) if "env" in api else None)
+            key = get_api_key_for_entry(api)
         except Exception:
             key = None
         if not key:
             continue
+
         try:
             client = await _pool_client()
             if "body" in api:
@@ -619,10 +743,12 @@ async def _search_api(query: str, limit: int) -> list[dict[str, Any]]:
                     headers=api["headers"](key), timeout=8.0,
                 )
             if resp.status_code != 200:
+                cb.record_failure(prov_name, status_code=resp.status_code, error_msg=getattr(resp, "text", ""))
                 logger.warning("%s search returned %s", api["name"], resp.status_code)
                 continue
             payload = resp.json()
         except Exception as exc:
+            cb.record_failure(prov_name, status_code=500, error_msg=str(exc))
             logger.warning("%s search failed for %s: %s", api["name"], query, exc)
             continue
 
@@ -630,18 +756,112 @@ async def _search_api(query: str, limit: int) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for row in api["rows"](payload)[:limit]:
             url = str(row.get(url_key) or "")
-            title = _clean_html(row.get(title_key))
+            title = _clean_html(row.get(title_key) or row.get("title") or row.get("name"))
             if not url or not title:
                 continue
+            highlights = row.get("highlights")
+            snippet_candidate = (
+                row.get(snippet_key)
+                or (highlights[0] if isinstance(highlights, list) and highlights else None)
+                or row.get("text")
+                or row.get("description")
+                or row.get("markdown")
+                or row.get("content")
+                or ""
+            )
+            raw_text = str(row.get("text") or row.get("markdown") or (highlights[0] if isinstance(highlights, list) and highlights else "") or "")
+            pub_date = row.get("datePublished") or row.get("publishedDate") or row.get("published_date")
+            item: dict[str, Any] = {
+                "title": title,
+                "url": url,
+                "snippet": _clean_html(str(snippet_candidate))[:400],
+                "domain": _extract_domain(url),
+            }
+            if raw_text:
+                item["text"] = raw_text[:4000]
+            if pub_date:
+                item["published_date"] = pub_date
+            results.append(item)
+        if results:
+            cb.record_success(prov_name)
+            return results
+    return []
+
+
+async def _search_ddg_html(query: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Parse DuckDuckGo HTML with standard browser headers and lxml extraction.
+    
+    Acts as high-priority public web search fallback when no external API key is set.
+    """
+    q = query.strip()
+    if not q:
+        return []
+    limit = max(1, min(limit, 20))
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://duckduckgo.com/",
+        "Sec-Ch-Ua": '"Not/A)Brand";v="8", "Chromium";v="126", "Google Chrome";v="126"',
+        "Sec-Ch-Ua-Mobile": "?0",
+        "Sec-Ch-Ua-Platform": '"Linux"',
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-User": "?1",
+        "Upgrade-Insecure-Requests": "1",
+    }
+
+    try:
+        client = await _pool_client()
+        resp = await client.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": q},
+            headers=headers,
+            timeout=5.0,
+        )
+        if resp.status_code != 200 or "web-result" not in resp.text:
+            return await _search_ddg_lite(query, limit)
+
+        from lxml import html
+        tree = html.fromstring(resp.text)
+        results: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+
+        for res in tree.xpath('//div[contains(@class, "web-result")]'):
+            t_el = res.xpath('.//h2/a[contains(@class, "result__a")] | .//a[contains(@class, "result__url")]')
+            s_el = res.xpath('.//a[contains(@class, "result__snippet")]')
+            if not t_el:
+                continue
+
+            raw_href = t_el[0].get("href", "")
+            m = re.search(r"uddg=([^&]+)", raw_href)
+            import urllib.parse
+            url = urllib.parse.unquote(m.group(1)) if m else raw_href
+            title = _clean_html(t_el[0].text_content().strip())
+            snippet = _clean_html(s_el[0].text_content().strip()) if s_el else ""
+
+            if not url or not title or url in seen_urls:
+                continue
+            seen_urls.add(url)
+
             results.append({
                 "title": title,
                 "url": url,
-                "snippet": _clean_html(row.get(snippet_key))[:400],
+                "snippet": snippet,
                 "domain": _extract_domain(url),
+                "source": "duckduckgo",
             })
+            if len(results) >= limit:
+                break
+
         if results:
             return results
-    return []
+        return await _search_ddg_lite(query, limit)
+    except Exception as exc:
+        logger.warning("ddg html search failed for %s: %s; falling back to lite", query, exc)
+        return await _search_ddg_lite(query, limit)
 
 
 async def _search_ddg_lite(query: str, limit: int) -> list[dict[str, Any]]:
@@ -1024,13 +1244,180 @@ async def search_images(query: str, limit: int = 12) -> list[dict[str, Any]]:
     )
 
 
+_IMAGE_JUNK_DOMAINS = (
+    "youtube.com", "ytimg.com", "pinterest.com", "tiktok.com", "instagram.com", "facebook.com",
+    "x.com", "twitter.com", "4kwallpapers.com", "alphacoders.com", "uhdpaper.com",
+    "wallpaperflare.com", "wallpapersden.com", "hdqwalls.com", "getwallpapers.com",
+    "wallpapercave.com", "wallpaperaccess.com", "wallpapersafari.com", "besthdwallpaper.com",
+    "wallpapercrafter.com", "wallpapermug.com", "wallpapershome.com", "mocah.org",
+    "hdwallpapers.in", "desktopnexus.com", "wallhaven.cc",
+    # Valnet SEO network & clickbait thumbnails (often 310px downscaled crops)
+    "gamerant.com", "gamerantimages.com", "screenrant.com", "srcdn.com",
+    "cbr.com", "cbrimages.com", "thegamer.com", "thegamerimages.com",
+    "dualshockers.com", "dexerto.com", "fandomwire.com",
+    # Unofficial fan wikis, mod aggregators, and uncurated uploads
+    "rockstarintel.com", "igrandtheftauto.com", "gtavice.net", "gtavimods.com",
+    "libertycity.net", "wikigta.org", "meetthevoiceactors.com", "leonidaverse.com",
+    "gtaintel.com", "fiz-x.com",
+    # E-commerce, merch & price scrapers
+    "teepublic.com", "redbubble.com", "aliexpress.com", "ebay.com", "etsy.com", "amazon.com",
+    "society6.com", "zazzle.com", "displate.com", "picclick.com", "worthpoint.com",
+    "pricerunner.com", "idealo.de", "twenga.com", "shopzilla.com",
+    "fity.club", "ceb.ie", "ifo-records.de", "inspiredpencil.com", "cwwda.go.ke",
+    "animalia-life.club", "medienhome.de",
+)
+
+_IMAGE_JUNK_TITLES = (
+    "fan made", "concept art", "leak gameplay", "fake trailer", "clickbait", "phone case",
+    "hardcase", "t-shirt", "hoodie", "sticker", "poster print", "coloring page", "clipart",
+    "vector icon", "mod download", "stock photo", "wallpaper", "transparent png",
+    "silhouette", "coloring sheet", "custom case", "iphone case", "skin wrap", "decal",
+    "fan edit", "fan poster", "leak footage", "fake leak", "meme", "parody",
+)
+
+_IMAGE_AUTHORITATIVE_DOMAINS = (
+    "reuters.com", "apnews.com", "bloomberg.com", "nytimes.com", "theverge.com", "wired.com",
+    "arstechnica.com", "ign.com", "gamespot.com", "polygon.com", "eurogamer.com", "topgear.com",
+    "carmagazine.co.uk", "motortrend.com", "caranddriver.com", "evo.co.uk", "autoblog.com",
+    "motor1.com", "autocar.co.uk", "roadandtrack.com", "apple.com", "space.com", "nasa.gov",
+    "spacex.com", "rockstargames.com", "gtabase.com", "wikimedia.org", "wikipedia.org",
+    "playstation.com", "xbox.com", "nintendo.com", "flickr.com", "bbc.com",
+    "nbcnews.com", "cnn.com", "cnet.com", "engadget.com", "nature.com", "techcrunch.com",
+    "variety.com", "hollywoodreporter.com", "deadline.com", "nationalgeographic.com",
+)
+
+
+def _score_image_candidate(
+    *,
+    domain: str,
+    title: str,
+    page_url: str,
+    width: int | None,
+    height: int | None,
+    query_tokens: list[str],
+    query_lower: str,
+    img_url: str = "",
+) -> float | None:
+    """Score an image candidate for relevance and quality. Returns None to discard."""
+    # 1. Filter junk domains
+    if any(junk in domain for junk in _IMAGE_JUNK_DOMAINS):
+        return None
+
+    # 2. Filter junk titles (unless the user specifically asked for that term in their query)
+    low_title = title.lower()
+    if any(junk in low_title for junk in _IMAGE_JUNK_TITLES if junk not in query_lower):
+        return None
+
+    # 3. Filter tiny dimensions or extreme aspect ratios (reject ultra-tall sprites/cutouts)
+    if width and height:
+        ar = width / height
+        if ar < 0.75 or ar > 2.8:
+            return None
+        if width < 300 or height < 200:
+            return None
+
+    # 4. Check image URL parameters and path artifacts if provided
+    img_filename = ""
+    if img_url:
+        parsed_img = urlparse(img_url)
+        img_path = parsed_img.path.lower()
+        img_qs = parsed_img.query.lower()
+        img_filename = os.path.basename(img_path)
+
+        # Reject explicit low-res thumbnail query parameters (e.g. w=310, width=250, q=40)
+        m_w = re.search(r"(?:^|[&?])(?:w|width)=(\d+)", img_qs)
+        if m_w and int(m_w.group(1)) < 500:
+            return None
+        m_h = re.search(r"(?:^|[&?])(?:h|height)=(\d+)", img_qs)
+        if m_h and int(m_h.group(1)) < 350:
+            return None
+        m_q = re.search(r"(?:^|[&?])(?:q|quality)=(\d+)", img_qs)
+        if m_q and int(m_q.group(1)) < 60:
+            return None
+
+        # Reject explicit low-res video/downscaled resolution markers in path
+        if re.search(r"[-_](?:144|240|360|480)p?\.(?:jpe?g|png|webp|avif)$", img_path):
+            return None
+
+    # 5. Relevance and domain authority scoring
+    score = 0.0
+    purl_low = page_url.lower()
+
+    if any(auth in domain for auth in _IMAGE_AUTHORITATIVE_DOMAINS):
+        score += 35.0
+
+    if query_tokens:
+        matched_tokens = sum(
+            1 for tok in query_tokens if tok in low_title or tok in purl_low
+        )
+        if len(query_tokens) >= 2:
+            if matched_tokens == 0:
+                return None
+            ratio = matched_tokens / len(query_tokens)
+            if ratio < 0.5:
+                return None
+            if ratio >= 1.0:
+                score += 45.0
+            else:
+                score += ratio * 20.0
+        else:
+            if matched_tokens:
+                score += 25.0
+            else:
+                score -= 20.0
+
+    # Distinctive model/code token check (e.g. f80, m4, ps5, rtx)
+    for tok in query_tokens:
+        if any(c.isdigit() for c in tok) and len(tok) <= 6:
+            if tok in low_title or tok in purl_low:
+                score += 25.0
+            else:
+                score -= 35.0
+
+    # Favor standard high-res landscape / editorial dimensions
+    if width and height:
+        ar = width / height
+        if 1.2 <= ar <= 2.2:
+            score += 25.0
+        elif 0.85 <= ar < 1.2:
+            score += 5.0
+        if width >= 800 and height >= 450:
+            score += 20.0
+
+    # URL path & filename semantic inspection
+    if img_filename:
+        # Penalize generic uncurated CMS uploads (e.g. image_45.jpeg, screenshot-28.webp)
+        if re.match(
+            r"^(?:image|img|screenshot|photo|picture|pic|download|upload)[-_]?\d{1,4}\.[a-z0-9]+$",
+            img_filename,
+        ):
+            score -= 30.0
+
+        # Reward semantic query tokens found in filename slug
+        matched_tokens = sum(
+            1 for tok in query_tokens if len(tok) >= 3 and tok in img_filename
+        )
+        if matched_tokens:
+            score += min(25.0, matched_tokens * 12.0)
+
+        # Reward high-res tags in filename
+        if any(res in img_filename for res in ("1080", "2160", "4k", "uhd", "fhd", "highres")):
+            score += 15.0
+
+    return score
+
+
 async def _search_images_live(query: str, limit: int) -> list[dict[str, Any]]:
     """Search high-relevance images via Bing Images with Openverse fallback.
 
-    Applies query cleanup, relevance prioritization, and duplicate filtering.
+    Applies query cleanup, relevance prioritization, domain authority scoring,
+    and duplicate filtering.
     """
-    # Clean query: strip image keywords/prefixes
+    # Clean query: strip image keywords/prefixes and normalize common typos
     q = query.strip()
+    q = re.sub(r"\bfrmo\b", "from", q, flags=re.IGNORECASE)
+    q = re.sub(r"\bgta6\b", "gta 6", q, flags=re.IGNORECASE)
+    q = re.sub(r"\bmc\b", "minecraft", q, flags=re.IGNORECASE)
     q = re.sub(r"^(?:>\s*images?|images?|img)\s+", "", q, flags=re.IGNORECASE).strip()
     if not q:
         return []
@@ -1042,51 +1429,100 @@ async def _search_images_live(query: str, limit: int) -> list[dict[str, Any]]:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
     }
 
+    _stopwords = {
+        "the", "a", "an", "of", "in", "for", "and", "to", "with", "on", "at", "by", "from",
+        "latest", "official", "photo", "image", "images", "screenshot", "artwork", "news",
+    }
+    query_tokens = [
+        tok for tok in re.findall(r"\b[a-zA-Z0-9_\-]+\b", q.lower())
+        if tok not in _stopwords and len(tok) >= 2
+    ]
+    query_lower = q.lower()
+
+    # Optimized search query for engine (removes prepositions that dilute Bing Image ranking)
+    bing_query = re.sub(r"\b(?:from|in|at|for|about|with)\b", " ", q, flags=re.IGNORECASE)
+    bing_query = " ".join(bing_query.split())
+
     # 1. Primary: High-Relevance Bing Image Search
     try:
         client = await _pool_client()
         resp = await client.get(
-            f"https://www.bing.com/images/search?q={quote(q)}&form=HDRSC2&first=1",
+            f"https://www.bing.com/images/async?q={quote(bing_query)}&first=1&count=40&mmasync=1",
             headers=headers,
             timeout=10.0,
         )
         if resp.status_code == 200:
-            matches = re.findall(r'class="iusc"[^>]+m="([^"]+)"', resp.text)
-            results = []
+            tag_blocks = re.findall(r'<a[^>]+class=[\'\"]iusc[\'\"][^>]+>', resp.text)
+            if not tag_blocks:
+                tag_blocks = re.findall(r'\sm=[\'\"](\{[^\'\"]+\})[\'\"]', resp.text)
+
+            candidates: list[tuple[float, dict[str, Any]]] = []
             seen_urls = set()
 
-            for raw_m in matches:
+            for raw_tag in tag_blocks:
                 try:
-                    data = json.loads(html.unescape(raw_m))
+                    m_json = re.search(r'\sm=[\'\"](\{[^\'\"]+\})[\'\"]', raw_tag)
+                    if m_json:
+                        data = json.loads(html.unescape(m_json.group(1)))
+                    else:
+                        data = json.loads(html.unescape(raw_tag))
+
                     img_url = data.get("murl")
-                    thumb_url = data.get("turl")
+                    thumb_url = data.get("turl") or img_url
                     page_url = data.get("purl") or img_url
                     title = data.get("t") or data.get("desc") or "Image"
 
-                    if not img_url or not thumb_url or img_url in seen_urls:
+                    if not img_url or img_url in seen_urls:
                         continue
                     seen_urls.add(img_url)
 
-                    domain = urlparse(page_url).netloc.replace("www.", "")
+                    domain = urlparse(page_url).netloc.replace("www.", "").lower()
+                    
+                    # Extract real dimensions from Bing anchor attributes
+                    m_expw = re.search(r"[?&;]expw=(\d+)", raw_tag)
+                    m_exph = re.search(r"[?&;]exph=(\d+)", raw_tag)
+                    if not m_expw:
+                        m_expw = re.search(r"width:(\d+)px", raw_tag)
+                    if not m_exph:
+                        m_exph = re.search(r"height:(\d+)px", raw_tag)
 
-                    results.append({
-                        "id": f"bing_{len(results)}",
-                        "title": title,
-                        "thumbnail": thumb_url,
-                        "image": img_url,
-                        "source_url": page_url,
-                        "creator": domain or "Web",
-                        "width": data.get("width"),
-                        "height": data.get("height"),
-                    })
+                    width = int(m_expw.group(1)) if m_expw else None
+                    height = int(m_exph.group(1)) if m_exph else None
 
-                    if len(results) >= limit:
-                        break
+                    cand_score = _score_image_candidate(
+                        domain=domain,
+                        title=title,
+                        page_url=page_url,
+                        width=width,
+                        height=height,
+                        query_tokens=query_tokens,
+                        query_lower=query_lower,
+                        img_url=img_url,
+                    )
+                    if cand_score is None:
+                        continue
+
+                    candidates.append((
+                        cand_score,
+                        {
+                            "id": f"bing_{len(candidates)}",
+                            "title": title,
+                            "thumbnail": thumb_url,
+                            "image": img_url,
+                            "source_url": page_url,
+                            "creator": domain or "Web",
+                            "width": width,
+                            "height": height,
+                        },
+                    ))
                 except Exception:
                     continue
 
-            if results:
-                return results
+            if candidates:
+                candidates.sort(key=lambda c: c[0], reverse=True)
+                positive = [c[1] for c in candidates if c[0] >= 0.0]
+                pool = positive if positive else [c[1] for c in candidates]
+                return pool[:limit]
     except Exception as exc:
         logger.warning(f"Bing image search failed for {q}: {exc}")
 

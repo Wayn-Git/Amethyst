@@ -6,12 +6,14 @@ import asyncio
 import base64
 import json
 import logging
+import os
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
+from backend.remote import actions
 from backend.remote.audio import SpeakerPlayer, get_audio_state, set_mic_active
 from backend.remote.camera import (
     capture_camera_frame,
@@ -50,7 +52,9 @@ from backend.remote.power import (
     suspend_pc,
 )
 from backend.remote.screen import capture_screenshot, screen_stream_generator
+from backend.security.remote_access import frame_capability, socket_allowed
 from backend.remote.system import (
+    find_application_icon_path,
     get_system_status,
     kill_process,
     launch_application,
@@ -62,6 +66,84 @@ from backend.remote.system import (
 log = logging.getLogger("amethyst.remote")
 
 router = APIRouter(prefix="/api/remote", tags=["remote"])
+
+
+@router.get("/capabilities")
+def remote_capabilities(request: Request) -> dict[str, Any]:
+    import os
+    import shutil
+    from backend.sync.devices import DEFAULT_PERMISSIONS
+
+    device = request.scope.get("device")
+    permissions = device.permissions if device else {key: True for key in DEFAULT_PERMISSIONS}
+    return {
+        "protocol_version": 1,
+        "device_id": device.id if device else None,
+        "permissions": permissions,
+        "screen_available": os.environ.get("XDG_SESSION_TYPE") != "wayland"
+        and bool(os.environ.get("DISPLAY")) and bool(shutil.which("ffmpeg")),
+        "terminal_persistence": "backend-process",
+        "wake_available": False,
+    }
+
+
+@router.get("/credentials/bundle")
+def remote_credentials_bundle(request: Request) -> dict[str, Any]:
+    """Return complete credentials and configuration bundle for authenticated companion device."""
+    device = request.scope.get("device")
+    if not device:
+        raise HTTPException(403, "Device authentication required")
+    if getattr(device, "revoked_at", None):
+        raise HTTPException(403, "Device has been revoked")
+
+    from backend.pairing.network import get_lan_ipv4_addresses
+    from backend.pairing.service import build_credentials_bundle
+
+    hosts = get_lan_ipv4_addresses()
+    return build_credentials_bundle(device_id=device.id, hosts=hosts)
+
+
+@router.post("/revoke")
+def remote_revoke_self(request: Request) -> dict[str, Any]:
+    """Revoke the calling companion device from the host and invalidate its token."""
+    device = request.scope.get("device")
+    if not device:
+        raise HTTPException(403, "Device authentication required")
+    from backend.db.connection import get_connection, transaction
+    from backend.sync import devices as sync_devices
+
+    conn = get_connection()
+    with transaction(conn):
+        gone = sync_devices.revoke(conn, device.id)
+    return {"revoked": device.id}
+
+
+@router.get("/audit")
+def remote_audit_log(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    """Retrieve audit log of remote actions executed on the PC."""
+    from backend.db.connection import get_connection
+
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, arguments, result_summary, error, confirmation_decision, duration_ms, created_at "
+        "FROM execution_logs WHERE tool_name = 'remote_pc_action' ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+
+    records = []
+    for r in rows:
+        args = json.loads(r["arguments"]) if r["arguments"] else {}
+        records.append({
+            "id": r["id"],
+            "device_id": args.get("device_id"),
+            "action": args.get("action"),
+            "draft_id": args.get("draft_id"),
+            "decision": r["confirmation_decision"],
+            "error": r["error"],
+            "duration_ms": r["duration_ms"],
+            "created_at": r["created_at"],
+        })
+    return {"audit": records}
 
 
 # -- System telemetry & Processes --
@@ -82,11 +164,10 @@ class KillProcessRequest(BaseModel):
 
 
 @router.post("/processes/kill")
-def remote_kill_process(req: KillProcessRequest) -> dict[str, Any]:
-    res = kill_process(req.pid, signal_type=req.signal)
-    if not res.get("ok"):
-        raise HTTPException(400, res.get("error", "Failed to kill process"))
-    return res
+def remote_kill_process(req: KillProcessRequest, request: Request) -> dict[str, Any]:
+    if req.pid <= 1 or req.signal not in {"SIGTERM", "SIGKILL", "SIGINT"}:
+        raise HTTPException(422, "Choose a process and a supported signal")
+    return actions.prepare(request, "kill", {"pid": req.pid, "signal_type": req.signal}, "terminal")
 
 
 @router.get("/applications")
@@ -94,27 +175,38 @@ def remote_applications() -> dict[str, Any]:
     return {"applications": list_applications()}
 
 
+@router.get("/applications/icon")
+def remote_application_icon(name: str):
+    path = find_application_icon_path(name)
+    if path and os.path.isfile(path):
+        media_type = "image/svg+xml" if path.endswith(".svg") else "image/png"
+        return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
+    svg_fallback = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#6E6E73" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 9 6 6m0-6-6 6"/></svg>'
+    return Response(content=svg_fallback, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
 class LaunchAppRequest(BaseModel):
     target: str
 
 
 @router.post("/applications/launch")
-def remote_launch_application(req: LaunchAppRequest) -> dict[str, Any]:
-    res = launch_application(req.target)
-    if not res.get("ok"):
-        raise HTTPException(400, res.get("error", "Failed to launch application"))
-    return res
+def remote_launch_application(req: LaunchAppRequest, request: Request) -> dict[str, Any]:
+    return actions.prepare(request, "launch", {"target": req.target}, "terminal")
 
 
 class RunCommandRequest(BaseModel):
-    command: str
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(min_length=1, max_length=10000)
     elevated: bool = False
-    timeout: float = 30.0
+    timeout: float = Field(default=30.0, ge=1, le=120)
 
 
 @router.post("/command")
-def remote_command(req: RunCommandRequest) -> dict[str, Any]:
-    return run_terminal_command(req.command, elevated=req.elevated, timeout=req.timeout)
+def remote_command(req: RunCommandRequest, request: Request) -> dict[str, Any]:
+    device = request.scope.get("device")
+    if req.elevated and device and device.permissions.get("root") is not True:
+        raise HTTPException(403, "Device lacks root permission")
+    return actions.prepare(request, "command", req.model_dump(), "root" if req.elevated else "terminal")
 
 
 # -- Media controls --
@@ -163,17 +255,21 @@ def remote_sink(req: SetSinkRequest) -> dict[str, Any]:
 # -- Power & Wake --
 
 @router.post("/power/{action}")
-def remote_power(action: str) -> dict[str, Any]:
-    action_lower = action.lower()
-    if action_lower == "lock":
-        return lock_screen()
-    elif action_lower in ("sleep", "suspend"):
-        return suspend_pc()
-    elif action_lower == "reboot":
-        return reboot_pc()
-    elif action_lower in ("shutdown", "poweroff"):
-        return poweroff_pc()
-    raise HTTPException(400, f"Unknown power action: {action}")
+def remote_power(action: str, request: Request) -> dict[str, Any]:
+    normalized = {"suspend": "sleep", "poweroff": "shutdown"}.get(action.lower(), action.lower())
+    if normalized not in {"lock", "sleep", "reboot", "shutdown"}:
+        raise HTTPException(400, "Unknown power action")
+    return actions.prepare(request, normalized, {}, "power")
+
+
+class ActionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    approved: bool
+
+
+@router.post("/actions/{draft_id}/decision")
+async def remote_action_decision(draft_id: str, body: ActionDecision, request: Request):
+    return await actions.decide(request, draft_id, body.approved)
 
 
 @router.get("/power/wake")
@@ -348,10 +444,43 @@ def remote_files_delete(filename: str) -> dict[str, Any]:
 
 # -- WebSocket for Real-Time Multiplexing --
 
+_connected_remote_websockets: set[WebSocket] = set()
+
+
+async def broadcast_remote_event(event_type: str, data: dict[str, Any] | None = None) -> None:
+    """Broadcast an event to all connected companion devices instantly over LAN."""
+    if not _connected_remote_websockets:
+        return
+    msg = json.dumps({"type": "sync_event", "event": event_type, "data": data or {}})
+    dead = []
+    for ws in list(_connected_remote_websockets):
+        try:
+            await ws.send_text(msg)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        _connected_remote_websockets.discard(ws)
+
+
+async def broadcast_credentials_updated() -> None:
+    """Notify all connected companion devices that credentials were updated."""
+    await broadcast_remote_event("credentials_updated", {})
+
+
+def notify_credentials_updated() -> None:
+    """Best-effort trigger for credentials_updated broadcast from sync or async contexts."""
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(broadcast_credentials_updated())
+    except RuntimeError:
+        pass
+
+
 @router.websocket("/ws")
 async def remote_websocket(websocket: WebSocket, token: str | None = None):
     """Multiplexed real-time WebSocket for trackpad, virtual keys, audio, and live status."""
     await websocket.accept()
+    _connected_remote_websockets.add(websocket)
 
     speaker = SpeakerPlayer()
     speaker_started = False
@@ -364,6 +493,9 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None):
 
             # Handle binary audio from phone mic to PC speaker
             if "bytes" in msg and msg["bytes"]:
+                if not socket_allowed(websocket.scope, "mic"):
+                    await websocket.close(code=1008)
+                    break
                 if not speaker_started:
                     await speaker.start()
                     speaker_started = True
@@ -374,6 +506,10 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None):
             if "text" in msg and msg["text"]:
                 try:
                     payload = json.loads(msg["text"])
+                    permission = frame_capability(payload)
+                    if permission is None or not socket_allowed(websocket.scope, permission):
+                        await websocket.close(code=1008)
+                        break
                     cmd_type = payload.get("type")
 
                     if cmd_type == "ping":
@@ -408,5 +544,6 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None):
     except (WebSocketDisconnect, asyncio.CancelledError):
         pass
     finally:
+        _connected_remote_websockets.discard(websocket)
         if speaker_started:
             await speaker.close()

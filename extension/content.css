@@ -1,0 +1,51 @@
+/* Amethyst Browser Extension - Light-DOM Inline Highlights & Shadow Host Reset */
+
+#amethyst-ext-root {
+  all: initial;
+}
+
+.amethyst-saved-mark {
+  background: rgba(250, 204, 21, 0.45);
+  color: inherit;
+  border-radius: 2px;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.18);
+}
+
+.amethyst-saved-pill {
+  position: static;
+  top: auto;
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  text-decoration: none;
+  letter-spacing: normal;
+  color: #ffffff;
+  background: #3B82F6;
+  border-radius: 6px;
+  padding: 1px 5px;
+  margin-left: 4px;
+  cursor: pointer;
+  vertical-align: super;
+  line-height: 1;
+  user-select: none;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.amethyst-saved-pill:hover {
+  opacity: 0.88;
+}
+
+.amethyst-saved-pill:focus-visible {
+  outline: 2px solid #7AA9FA;
+  outline-offset: 2px;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amethyst-saved-mark,
+  .amethyst-saved-pill {
+    animation: none;
+    transition: none;
+  }
+}
