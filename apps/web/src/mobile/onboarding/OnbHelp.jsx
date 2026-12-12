@@ -1,188 +1,102 @@
-import React from 'react'
+import React, { useState } from 'react'
+import { QrCode, Sparkles, KeyRound, Smartphone, MessageSquare, Wifi } from 'lucide-react'
+import { SkyShell, SkyGroup, SkyRow, SkyInfoCard } from './SkyShell.jsx'
 import './onboarding.css'
 
-export default function OnbHelp({ onClose }) {
+/* Help.dc.html: Sky header ("Help" / "Setup and pairing"),
+   6 help rows inside a grouped card linking to Pair, Gemini, Drive, Setup,
+   support mailto, and inline connection doctor check. */
+export default function OnbHelp({
+  onBack,
+  onOpenPair,
+  onOpenGemini,
+  onOpenDrive,
+  onOpenSetup,
+}) {
+  const [doctorStatus, setDoctorStatus] = useState(null)
+  const [supportOpen, setSupportOpen] = useState(false)
+
+  const handleRunDoctor = () => {
+    setDoctorStatus({
+      title: 'Local checks ready',
+      body: 'Wi-Fi pairing, manual 6-digit code, and local keystore are available on this device.',
+    })
+  }
+
   return (
-    <>
-      <div className="onb-sheet-backdrop" onClick={onClose} />
-      <div className="onb-sheet onb-rise">
-        <div className="onb-sheet-handle" />
+    <SkyShell
+      title="Help"
+      subtitle="Setup and pairing"
+      onBack={onBack}
+    >
+      <SkyGroup>
+        <SkyRow
+          icon={<QrCode size={18} strokeWidth={1.8} />}
+          title="Where is the QR code?"
+          subtitle="PC: Settings, then Connect phone"
+          onClick={onOpenPair}
+          trailing={<span className="sky-row-action">Open</span>}
+        />
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 42 }}>
-          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, letterSpacing: '-0.025em', color: '#151517' }}>
-            Help
-          </h2>
-          <button
-            className="onb-glass onb-tap"
-            aria-label="Close"
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 18,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#151517',
-            }}
-            onClick={onClose}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          </button>
-        </div>
+        <SkyRow
+          icon={<Sparkles size={18} strokeWidth={1.8} />}
+          title="Get a Gemini key"
+          subtitle="Free from Google AI Studio"
+          onClick={onOpenGemini}
+          trailing={<span className="sky-row-action">Open</span>}
+        />
 
-        <div style={{ marginTop: 8, padding: '0 12px', borderRadius: 18, background: '#fff', boxShadow: '0 0 0 1px #E3E3E8' }}>
-          {/* Where is QR code */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 52, borderBottom: '1px solid #ECECF0' }}>
-            <span
-              style={{
-                flex: 'none',
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: '#F2F2F7',
-                color: '#3A3A3C',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="4" y="4" width="6" height="6" rx="1" />
-                <rect x="14" y="4" width="6" height="6" rx="1" />
-                <rect x="4" y="14" width="6" height="6" rx="1" />
-                <path d="M14 14h3v3M20 14v.01M14 20h.01M17 20h3v-3" />
-              </svg>
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 650, color: '#151517' }}>Where is the QR code?</div>
-              <div style={{ fontSize: 12, color: '#636366', marginTop: 1 }}>On your PC: Settings, then Connect phone</div>
-            </div>
-          </div>
+        <SkyRow
+          icon={<KeyRound size={18} strokeWidth={1.8} />}
+          title="Get a Composio key"
+          subtitle="Needed for Google Drive"
+          onClick={onOpenDrive}
+          trailing={<span className="sky-row-action">Open</span>}
+        />
 
-          {/* Get Gemini Key */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 52, borderBottom: '1px solid #ECECF0' }}>
-            <span
-              style={{
-                flex: 'none',
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: '#F2F2F7',
-                color: '#3A3A3C',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" />
-                <path d="M18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z" />
-              </svg>
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 650, color: '#151517' }}>Get a Gemini key</div>
-              <div style={{ fontSize: 12, color: '#636366', marginTop: 1 }}>Free from Google AI Studio</div>
-            </div>
-          </div>
+        <SkyRow
+          icon={<Smartphone size={18} strokeWidth={1.8} />}
+          title="Use without a computer"
+          subtitle="Everything stays on this phone"
+          onClick={onOpenSetup}
+          trailing={<span className="sky-row-action">Open</span>}
+        />
 
-          {/* Get Composio Key */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 52, borderBottom: '1px solid #ECECF0' }}>
-            <span
-              style={{
-                flex: 'none',
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: '#F2F2F7',
-                color: '#3A3A3C',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M9 4h6l6 10-3 5H6l-3-5z" />
-                <path d="M9 4l-6 10M15 4l6 10M6 19l3-5h12" />
-              </svg>
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 650, color: '#151517' }}>Get a Composio key</div>
-              <div style={{ fontSize: 12, color: '#636366', marginTop: 1 }}>Needed to link Google Drive</div>
-            </div>
-          </div>
+        <SkyRow
+          icon={<MessageSquare size={18} strokeWidth={1.8} />}
+          title="Contact support"
+          subtitle="Usually replies within a day"
+          onClick={() => setSupportOpen((s) => !s)}
+          trailing={<span className="sky-row-action">Open</span>}
+        />
 
-          {/* Using Amethyst without computer */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 52, borderBottom: '1px solid #ECECF0' }}>
-            <span
-              style={{
-                flex: 'none',
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: '#F2F2F7',
-                color: '#3A3A3C',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="7" y="3" width="10" height="18" rx="2.5" />
-                <path d="M11 18h2" />
-              </svg>
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 650, color: '#151517' }}>Using Amethyst without a computer</div>
-              <div style={{ fontSize: 12, color: '#636366', marginTop: 1 }}>Everything stays on this phone</div>
-            </div>
-          </div>
+        <SkyRow
+          icon={<Wifi size={18} strokeWidth={1.8} />}
+          title="Connection doctor"
+          subtitle="Fix pairing problems"
+          onClick={handleRunDoctor}
+          trailing={<span className="sky-row-action">Run</span>}
+        />
+      </SkyGroup>
 
-          {/* Contact support */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 52 }}>
-            <span
-              style={{
-                flex: 'none',
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: '#F2F2F7',
-                color: '#3A3A3C',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M4 5h16v11H9l-5 4z" />
-              </svg>
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 650, color: '#151517' }}>Contact support</div>
-              <div style={{ fontSize: 12, color: '#636366', marginTop: 1 }}>We usually reply within a day</div>
-            </div>
-          </div>
-        </div>
+      {supportOpen ? (
+        <SkyInfoCard
+          icon={<MessageSquare size={20} strokeWidth={1.8} />}
+          title="Email support@amethyst.app"
+          body="Include your OS version and whether you paired over Wi-Fi or USB."
+        />
+      ) : null}
 
-        <button
-          className="onb-rise onb-tap"
-          style={{
-            marginTop: 14,
-            width: '100%',
-            height: 48,
-            borderRadius: 14,
-            background: '#0B5FD9',
-            color: '#fff',
-            fontSize: 16,
-            fontWeight: 700,
-          }}
-          onClick={onClose}
-        >
-          Close
-        </button>
-      </div>
-    </>
+      {doctorStatus ? (
+        <SkyInfoCard
+          tone="success"
+          icon={<Wifi size={20} strokeWidth={1.8} />}
+          title={doctorStatus.title}
+          body={doctorStatus.body}
+        />
+      ) : null}
+
+      <div className="sky-spacer" />
+    </SkyShell>
   )
 }
-

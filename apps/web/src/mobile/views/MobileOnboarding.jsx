@@ -1,10 +1,18 @@
-import React, { useState, useEffect, useCallback } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion'
 import { safeStorage } from '../../lib/storage.js'
-import { getSecureKey, setSecureKey } from '../secureStorage.js'
+import { getSecureKey } from '../secureStorage.js'
 import { getBundle, saveBundle } from '../bundle.js'
-import { decodeAndValidateQr, pairDevice } from '../pairingClient.js'
-import { storedIdentity, saveIdentity } from '../../lib/credentials.js'
+import { decodeAndValidateQr } from '../pairingClient.js'
+import { isReducedMotionActive } from '../motionTokens.js'
+import { applyAppearanceToDocument, loadPhase5State } from '../phase5/phase5Data.js'
+
+import {
+  loadOnboardingState,
+  saveOnboardingState,
+  clearOnboardingState,
+} from '../onboarding/onboardingState.js'
+import { SkyToast } from '../onboarding/SkyShell.jsx'
 
 import OnbWelcome from '../onboarding/OnbWelcome.jsx'
 import OnbHub from '../onboarding/OnbHub.jsx'
@@ -12,39 +20,45 @@ import OnbScan from '../onboarding/OnbScan.jsx'
 import OnbCamera from '../onboarding/OnbCamera.jsx'
 import OnbScanError from '../onboarding/OnbScanError.jsx'
 import OnbEnterCode from '../onboarding/OnbEnterCode.jsx'
-import OnbImported from '../onboarding/OnbImported.jsx'
+import OnbConnecting from '../onboarding/OnbConnecting.jsx'
 import OnbDrive from '../onboarding/OnbDrive.jsx'
 import OnbMicrosoft from '../onboarding/OnbMicrosoft.jsx'
 import OnbGemini from '../onboarding/OnbGemini.jsx'
 import OnbModels from '../onboarding/OnbModels.jsx'
-import OnbHelp from '../onboarding/OnbHelp.jsx'
 import OnbAllSet from '../onboarding/OnbAllSet.jsx'
+import OnbPermissions from '../onboarding/OnbPermissions.jsx'
+import OnbHelp from '../onboarding/OnbHelp.jsx'
 import '../onboarding/onboarding.css'
+import '../phase5/phase5.css'
+import '../phase5/mobileMotion.css'
+
+const pageEase = { duration: 0.25, ease: [0.22, 1, 0.36, 1] }
+const reducedEase = { duration: 0.12 }
+
+const reducedStepVariants = {
+  enter: { opacity: 0, zIndex: 2 },
+  center: { opacity: 1, zIndex: 2, transition: reducedEase },
+  exit: { opacity: 0, zIndex: 1, pointerEvents: 'none', transition: reducedEase },
+}
 
 const stepVariants = {
   enter: (dir) => ({
-    opacity: 0,
-    x: dir > 0 ? 32 : -32,
-    transition: {
-      duration: 0.22,
-      ease: [0.22, 1, 0.36, 1],
-    },
+    x: dir > 0 ? '100%' : '-100%',
+    opacity: 1,
+    zIndex: 2,
   }),
   center: {
-    opacity: 1,
     x: 0,
-    transition: {
-      duration: 0.22,
-      ease: [0.22, 1, 0.36, 1],
-    },
+    opacity: 1,
+    zIndex: 2,
+    transition: pageEase,
   },
   exit: (dir) => ({
-    opacity: 0,
-    x: dir > 0 ? -24 : 24,
-    transition: {
-      duration: 0.18,
-      ease: [0.22, 1, 0.36, 1],
-    },
+    x: dir > 0 ? '-24%' : '24%',
+    opacity: 0.4,
+    zIndex: 1,
+    pointerEvents: 'none',
+    transition: pageEase,
   }),
 }
 
@@ -53,58 +67,105 @@ const pageStyle = {
   inset: 0,
   width: '100%',
   height: '100%',
-  willChange: 'transform, opacity',
   overflow: 'hidden',
+  backfaceVisibility: 'hidden',
 }
 
 export default function MobileOnboarding({
   onGetStarted,
-  onHaveCode,
   onPaired,
   onComplete,
   direction: initialDirection = 1,
+  initialStep,
 }) {
-  // Steps: 'welcome' | 'hub' | 'scan' | 'camera_off' | 'scan_error' | 'enter_code' | 'imported' | 'gemini' | 'drive' | 'microsoft' | 'models' | 'all_set'
-  const [step, setStep] = useState('welcome')
+  const [state, setState] = useState(() => {
+    const loaded = loadOnboardingState()
+    if (initialStep) loaded.step = initialStep
+    return loaded
+  })
   const [navDirection, setNavDirection] = useState(initialDirection)
-  const [helpOpen, setHelpOpen] = useState(false)
-
-  // Setup state for standalone / phone hub
+  const [helpReturnStep, setHelpReturnStep] = useState('welcome')
   const [geminiKey, setGeminiKeyState] = useState('')
   const [driveKey, setDriveKeyState] = useState('')
-  const [msConnected, setMsConnected] = useState(false)
-  const [modelsAdded, setModelsAdded] = useState(0)
+  const [toast, setToast] = useState(null)
+  const [appearance] = useState(() => loadPhase5State().appearance)
+  const reducedMotion = isReducedMotionActive(appearance?.reducedMotion)
+  const toastTimerRef = useRef(null)
 
-  // PC pairing state
-  const [scanErrorMsg, setScanErrorMsg] = useState('')
-  const [pairedBundle, setPairedBundle] = useState(null)
-  const [pcLabel, setPcLabel] = useState("Your Computer")
+  useEffect(() => {
+    applyAppearanceToDocument(appearance)
+  }, [appearance])
 
-  // Load existing credentials on mount if present
+  const showToast = useCallback((message, tone = 'status') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    setToast({ message, tone })
+    toastTimerRef.current = setTimeout(() => setToast(null), 2400)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    }
+  }, [])
+
+  // Persist non-secret Phase 1 progress so closing/reloading resumes cleanly.
+  useEffect(() => {
+    saveOnboardingState(state)
+  }, [state])
+
+  // Load any previously saved keys from secureStorage (zero network calls).
   useEffect(() => {
     let active = true
-    const checkExisting = async () => {
+    const loadKeys = async () => {
       try {
-        const gk = await getSecureKey('GEMINI_API_KEY')
-        const dk = await getSecureKey('COMPOSIO_API_KEY')
-        if (active) {
-          if (gk) setGeminiKeyState(gk)
-          if (dk) setDriveKeyState(dk)
-        }
-      } catch {}
+        const [gk, dk] = await Promise.all([
+          getSecureKey('GEMINI_API_KEY'),
+          getSecureKey('COMPOSIO_API_KEY'),
+        ])
+        if (!active) return
+        if (gk) setGeminiKeyState(gk)
+        if (dk) setDriveKeyState(dk)
+      } catch {
+        // non-blocking
+      }
     }
-    checkExisting()
+    loadKeys()
     return () => { active = false }
   }, [])
 
-  const goTo = useCallback((nextStep, dir = 1) => {
+  const goTo = useCallback((nextStep, dir = 1, patch = null) => {
     setNavDirection(dir)
-    setStep(nextStep)
+    setState((prev) => ({
+      ...prev,
+      ...(patch || {}),
+      step: nextStep,
+    }))
   }, [])
 
-  // Completion handler (called by AllSet or Imported)
-  const handleFinish = async () => {
+  const openHelpFrom = useCallback((fromStep) => {
+    setHelpReturnStep(fromStep)
+    goTo('help', 1)
+  }, [goTo])
+
+  const handleQrScanned = useCallback((rawCode) => {
+    try {
+      const qrPayload = decodeAndValidateQr(rawCode)
+      goTo('connecting', 1, {
+        path: 'pc',
+        pcName: qrPayload.hosts?.[0] || 'Desktop PC',
+        pairingTransport: 'wifi',
+      })
+    } catch (err) {
+      goTo('pair_fail', 1, {
+        pairErrorTitle: err?.code === 'EXPIRED_QR' ? 'QR code expired' : 'Couldn’t read QR code',
+        pairErrorBody: err?.message || 'The PC didn’t answer in time.',
+      })
+    }
+  }, [goTo])
+
+  const handleFinish = useCallback(async () => {
     safeStorage.setItem('amethyst.onboarding_seen', '1')
+    clearOnboardingState()
 
     try {
       let b = await getBundle()
@@ -112,15 +173,15 @@ export default function MobileOnboarding({
         const gk = geminiKey || (await getSecureKey('GEMINI_API_KEY')) || ''
         const dk = driveKey || (await getSecureKey('COMPOSIO_API_KEY')) || ''
         b = {
-          device_id: `phone_${Math.random().toString(36).slice(2, 10)}`,
+          device_id: `phone_${Date.now().toString(36)}`,
           llm: {
             provider: 'gemini',
-            model: 'gemini-2.0-flash',
+            model: 'gemini-2.5-flash',
             api_key: gk,
             providers: [
               {
                 provider: 'gemini',
-                model: 'gemini-2.0-flash',
+                model: 'gemini-2.5-flash',
                 api_key: gk,
               },
             ],
@@ -128,13 +189,13 @@ export default function MobileOnboarding({
           },
           composio: dk ? { api_key: dk, user_id: 'default' } : {},
           drive: { root_folder_id: 'amethyst-library', inbox_folder_id: 'amethyst-inbox' },
-          microsoft: { connected: msConnected },
+          microsoft: { connected: state.todoConnected },
           prompts: { summary: 'Summarize concisely with key takeaways and actions.' },
         }
         await saveBundle(b)
       }
-    } catch (err) {
-      console.warn('[Onboarding] Error preparing bundle on finish:', err)
+    } catch {
+      // non-blocking in UI-only phase
     }
 
     if (onComplete) {
@@ -144,107 +205,37 @@ export default function MobileOnboarding({
     } else if (onGetStarted) {
       onGetStarted()
     }
-  }
+  }, [driveKey, geminiKey, onComplete, onGetStarted, onPaired, state.todoConnected])
 
-  // Handle QR scan detection
-  const handleQrScanned = async (rawCode) => {
-    setScanErrorMsg('')
-
-    let qrPayload
-    try {
-      qrPayload = decodeAndValidateQr(rawCode)
-    } catch (err) {
-      setScanErrorMsg(err.message || 'Invalid QR code. Please scan the pairing code shown on your PC.')
-      goTo('scan_error', 1)
-      return
-    }
-
-    try {
-      const result = await pairDevice({
-        qrPayload,
-      })
-
-      const bundle = await getBundle()
-      setPairedBundle(bundle)
-      if (qrPayload.hosts?.[0]) {
-        setPcLabel(qrPayload.hosts[0])
-      }
-      goTo('imported', 1)
-    } catch (err) {
-      const code = err.code || 'UNKNOWN'
-      const port = err.port || qrPayload?.port
-      let msg = err.message || "Couldn't reach your computer."
-
-      if (code === 'CONNECTION_REFUSED') {
-        msg = `Could not connect to PC on port ${port}. Computer refused connection.`
-      } else if (code === 'CONNECT_TIMEOUT') {
-        msg = 'Connection timed out. Make sure phone and PC are connected to the same Wi-Fi network.'
-      } else if (code === 'DENIED') {
-        msg = 'Pairing was denied on your PC.'
-      } else if (code === 'APPROVAL_TIMEOUT') {
-        msg = 'Pairing window expired before approval was granted.'
-      }
-
-      setScanErrorMsg(msg)
-      goTo('scan_error', 1)
-    }
-  }
+  const step = state.step
 
   return (
-    <div className="onb-shell">
-      <AnimatePresence mode="popLayout" custom={navDirection} initial={false}>
-        {/* Phase 1: Welcome */}
+    <MotionConfig reducedMotion={reducedMotion ? 'always' : 'user'}>
+      <div className="onb-shell">
+        <AnimatePresence mode="sync" custom={navDirection} initial={false}>
         {step === 'welcome' && (
           <motion.div
             key="welcome"
             style={pageStyle}
             custom={navDirection}
-            variants={stepVariants}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
             initial="enter"
             animate="center"
             exit="exit"
           >
             <OnbWelcome
-              onScanPc={() => goTo('scan', 1)}
-              onSetupPhone={() => goTo('hub', 1)}
+              onScanPc={() => goTo('pair', 1, { path: 'pc' })}
+              onSetupPhone={() => goTo('setup', 1, { path: 'phone' })}
             />
           </motion.div>
         )}
 
-        {/* Phase 2: Hub */}
-        {step === 'hub' && (
+        {step === 'pair' && (
           <motion.div
-            key="hub"
+            key="pair"
             style={pageStyle}
             custom={navDirection}
-            variants={stepVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-          >
-            <OnbHub
-              geminiConfigured={Boolean(geminiKey)}
-              driveConfigured={Boolean(driveKey)}
-              msConfigured={msConnected}
-              modelsCount={modelsAdded}
-              onBack={() => goTo('welcome', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onOpenGemini={() => goTo('gemini', 1)}
-              onOpenDrive={() => goTo('drive', 1)}
-              onOpenMicrosoft={() => goTo('microsoft', 1)}
-              onOpenModels={() => goTo('models', 1)}
-              onContinue={() => goTo('all_set', 1)}
-            />
-          </motion.div>
-        )}
-
-        {/* Phase 3: QR Camera Scanner */}
-        {step === 'scan' && (
-          <motion.div
-            key="scan"
-            style={pageStyle}
-            custom={navDirection}
-            variants={stepVariants}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
             initial="enter"
             animate="center"
             exit="exit"
@@ -252,218 +243,308 @@ export default function MobileOnboarding({
             <OnbScan
               onScan={handleQrScanned}
               onClose={() => goTo('welcome', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onEnterCode={() => goTo('enter_code', 1)}
-              onCameraOff={() => goTo('camera_off', 1)}
+              onOpenHelp={() => openHelpFrom('pair')}
+              onEnterCode={() => goTo('code', 1, { path: 'pc', pairingTransport: 'wifi' })}
+              onNotify={(msg) => showToast(msg)}
             />
           </motion.div>
         )}
 
-        {/* Phase 3: Camera Off Error */}
         {step === 'camera_off' && (
           <motion.div
             key="camera_off"
             style={pageStyle}
             custom={navDirection}
-            variants={stepVariants}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
             initial="enter"
             animate="center"
             exit="exit"
           >
             <OnbCamera
-              onBack={() => goTo('welcome', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onRetry={() => goTo('scan', 1)}
-              onEnterCode={() => goTo('enter_code', 1)}
+              onBack={() => goTo('pair', -1)}
+              onOpenHelp={() => openHelpFrom('camera_off')}
+              onRetry={() => goTo('pair', -1)}
+              onEnterCode={() => goTo('code', 1)}
             />
           </motion.div>
         )}
 
-        {/* Phase 3: Scan / Connection Error */}
-        {step === 'scan_error' && (
+        {step === 'code' && (
           <motion.div
-            key="scan_error"
+            key="code"
             style={pageStyle}
             custom={navDirection}
-            variants={stepVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-          >
-            <OnbScanError
-              errorMessage={scanErrorMsg}
-              onBack={() => goTo('scan', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onScanAgain={() => goTo('scan', 1)}
-              onSetupPhone={() => goTo('hub', 1)}
-            />
-          </motion.div>
-        )}
-
-        {/* Phase 3: Enter 6-digit Code */}
-        {step === 'enter_code' && (
-          <motion.div
-            key="enter_code"
-            style={pageStyle}
-            custom={navDirection}
-            variants={stepVariants}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
             initial="enter"
             animate="center"
             exit="exit"
           >
             <OnbEnterCode
+              code={state.pairingCode}
+              pcFound
+              pcSubtitle={state.pairingTransport === 'usb' ? 'Connected over USB cable' : 'Same Wi-Fi network'}
+              onBack={() => goTo('pair', -1)}
+              onNoMatch={() => goTo('pair_fail', 1, {
+                pairErrorTitle: 'Pairing timed out',
+                pairErrorBody: 'The PC didn’t answer in time.',
+              })}
+              onCodesMatch={() => goTo('connecting', 1, { path: 'pc' })}
+            />
+          </motion.div>
+        )}
+
+        {step === 'connecting' && (
+          <motion.div
+            key="connecting"
+            style={pageStyle}
+            custom={navDirection}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            <OnbConnecting
+              pcName={state.pcName}
+              onBack={() => goTo('code', -1)}
+              onCancel={() => goTo('welcome', -1, { path: null })}
+              onCompleteImport={() => {
+                setState((prev) => ({
+                  ...prev,
+                  geminiConfigured: true,
+                  driveConfigured: true,
+                }))
+              }}
+              onContinue={() => goTo('permissions', 1)}
+            />
+          </motion.div>
+        )}
+
+        {step === 'pair_fail' && (
+          <motion.div
+            key="pair_fail"
+            style={pageStyle}
+            custom={navDirection}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            <OnbScanError
+              errorTitle={state.pairErrorTitle}
+              errorMessage={state.pairErrorBody}
+              onBack={() => goTo('pair', -1)}
+              onOpenHelp={() => openHelpFrom('pair_fail')}
+              onTryAgain={() => goTo('pair', -1)}
+              onSkipPc={() => goTo('setup', 1, { path: 'phone' })}
+              onStartUsb={() => goTo('code', 1, { pairingTransport: 'usb', path: 'pc' })}
+            />
+          </motion.div>
+        )}
+
+        {step === 'setup' && (
+          <motion.div
+            key="setup"
+            style={pageStyle}
+            custom={navDirection}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            <OnbHub
+              geminiConfigured={state.geminiConfigured}
+              driveConfigured={state.driveConfigured}
+              driveSkipped={state.driveSkipped}
+              msConfigured={state.todoConnected}
+              msSkipped={state.todoSkipped}
+              modelsCount={state.connectedModels.length}
               onBack={() => goTo('welcome', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onScanCode={() => goTo('scan', -1)}
-              onPaired={(bundle) => {
-                setPairedBundle(bundle)
-                goTo('imported', 1)
-              }}
-              onSetupPhone={() => goTo('hub', 1)}
+              onOpenHelp={() => openHelpFrom('setup')}
+              onOpenGemini={() => goTo('gemini', 1)}
+              onOpenDrive={() => goTo('drive', 1)}
+              onOpenMicrosoft={() => goTo('todo', 1)}
+              onOpenModels={() => goTo('models', 1)}
+              onContinue={() => goTo('permissions', 1)}
             />
           </motion.div>
         )}
 
-        {/* Phase 3: Imported from PC */}
-        {step === 'imported' && (
-          <motion.div
-            key="imported"
-            style={pageStyle}
-            custom={navDirection}
-            variants={stepVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-          >
-            <OnbImported
-              pcName={pcLabel}
-              bundleData={pairedBundle}
-              onBack={() => goTo('welcome', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onContinue={handleFinish}
-              onSetupMicrosoft={() => goTo('microsoft', 1)}
-            />
-          </motion.div>
-        )}
-
-        {/* Phase 4: Google Drive */}
-        {step === 'drive' && (
-          <motion.div
-            key="drive"
-            style={pageStyle}
-            custom={navDirection}
-            variants={stepVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-          >
-            <OnbDrive
-              initialKey={driveKey}
-              onBack={() => goTo('hub', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onSaved={(key) => {
-                setDriveKeyState(key)
-                goTo('hub', -1)
-              }}
-            />
-          </motion.div>
-        )}
-
-        {/* Phase 4: Microsoft To Do */}
-        {step === 'microsoft' && (
-          <motion.div
-            key="microsoft"
-            style={pageStyle}
-            custom={navDirection}
-            variants={stepVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-          >
-            <OnbMicrosoft
-              onBack={() => goTo('hub', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onSkip={() => goTo('hub', -1)}
-              onConnected={() => {
-                setMsConnected(true)
-                goTo('hub', -1)
-              }}
-            />
-          </motion.div>
-        )}
-
-        {/* Phase 5: Gemini Key */}
         {step === 'gemini' && (
           <motion.div
             key="gemini"
             style={pageStyle}
             custom={navDirection}
-            variants={stepVariants}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
             initial="enter"
             animate="center"
             exit="exit"
           >
             <OnbGemini
               initialKey={geminiKey}
-              onBack={() => goTo('hub', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
+              onBack={() => goTo('setup', -1)}
+              onOpenHelp={() => openHelpFrom('gemini')}
+              onNotify={(msg) => showToast(msg)}
               onSaved={(key) => {
                 setGeminiKeyState(key)
-                goTo('hub', -1)
+                goTo('drive', 1, { geminiConfigured: true })
               }}
             />
           </motion.div>
         )}
 
-        {/* Phase 5: Chat Models */}
+        {step === 'drive' && (
+          <motion.div
+            key="drive"
+            style={pageStyle}
+            custom={navDirection}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            <OnbDrive
+              initialKey={driveKey}
+              onBack={() => goTo('gemini', -1)}
+              onOpenHelp={() => openHelpFrom('drive')}
+              onNotify={(msg) => showToast(msg)}
+              onSaved={(key) => {
+                setDriveKeyState(key)
+                goTo('todo', 1, { driveConfigured: true, driveSkipped: false })
+              }}
+              onSkip={() => goTo('todo', 1, { driveSkipped: true })}
+            />
+          </motion.div>
+        )}
+
+        {step === 'todo' && (
+          <motion.div
+            key="todo"
+            style={pageStyle}
+            custom={navDirection}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            <OnbMicrosoft
+              connected={state.todoConnected}
+              onBack={() => goTo('drive', -1)}
+              onOpenHelp={() => openHelpFrom('todo')}
+              onSkip={() => goTo('models', 1, { todoSkipped: true })}
+              onConnected={() => {
+                setState((prev) => ({ ...prev, todoConnected: true, todoSkipped: false }))
+                showToast('Microsoft To Do connected')
+              }}
+              onContinue={() => goTo('models', 1)}
+            />
+          </motion.div>
+        )}
+
         {step === 'models' && (
           <motion.div
             key="models"
             style={pageStyle}
             custom={navDirection}
-            variants={stepVariants}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
             initial="enter"
             animate="center"
             exit="exit"
           >
             <OnbModels
-              onBack={() => goTo('hub', -1)}
-              onOpenHelp={() => setHelpOpen(true)}
-              onDone={() => {
-                setModelsAdded((prev) => Math.max(prev, 1))
-                goTo('hub', -1)
+              connectedProviders={state.connectedModels}
+              onBack={() => goTo('todo', -1)}
+              onOpenHelp={() => openHelpFrom('models')}
+              onProviderConnected={(providerId) => {
+                setState((prev) => ({
+                  ...prev,
+                  connectedModels: prev.connectedModels.includes(providerId)
+                    ? prev.connectedModels
+                    : [...prev.connectedModels, providerId],
+                }))
               }}
+              onDone={() => goTo('done', 1)}
             />
           </motion.div>
         )}
 
-        {/* Phase 6: You're All Set */}
-        {step === 'all_set' && (
+        {step === 'done' && (
           <motion.div
-            key="all_set"
+            key="done"
             style={pageStyle}
             custom={navDirection}
-            variants={stepVariants}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
             initial="enter"
             animate="center"
             exit="exit"
           >
             <OnbAllSet
-              geminiReady={Boolean(geminiKey)}
-              driveReady={Boolean(driveKey)}
-              msReady={msConnected}
-              modelsReady={true}
-              onOpenHelp={() => setHelpOpen(true)}
+              geminiReady={state.geminiConfigured}
+              driveReady={state.driveConfigured}
+              msReady={state.todoConnected}
+              modelsReady
+              pcPaired={state.path === 'pc'}
+              onBack={() => goTo('models', -1)}
+              onPairPc={() => goTo('pair', 1, { path: 'pc' })}
               onFinish={handleFinish}
+            />
+          </motion.div>
+        )}
+
+        {step === 'permissions' && (
+          <motion.div
+            key="permissions"
+            style={pageStyle}
+            custom={navDirection}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            <OnbPermissions
+              permissions={state.permissions}
+              onUpdatePermission={(key, nextState) => {
+                setState((prev) => ({
+                  ...prev,
+                  permissions: prev.permissions.map((p) => (
+                    p.key === key ? { ...p, state: nextState } : p
+                  )),
+                }))
+              }}
+              onBack={() => goTo(state.path === 'pc' ? 'connecting' : 'setup', -1)}
+              onDone={() => {
+                if (state.path === 'pc') {
+                  handleFinish()
+                } else {
+                  goTo('done', 1)
+                }
+              }}
+            />
+          </motion.div>
+        )}
+
+        {step === 'help' && (
+          <motion.div
+            key="help"
+            style={pageStyle}
+            custom={navDirection}
+            variants={reducedMotion ? reducedStepVariants : stepVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            <OnbHelp
+              onBack={() => goTo(helpReturnStep || 'welcome', -1)}
+              onOpenPair={() => goTo('pair', 1, { path: 'pc' })}
+              onOpenGemini={() => goTo('gemini', 1, { path: 'phone' })}
+              onOpenDrive={() => goTo('drive', 1, { path: 'phone' })}
+              onOpenSetup={() => goTo('setup', 1, { path: 'phone' })}
             />
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Global Help Bottom Sheet */}
-      {helpOpen && (
-        <OnbHelp onClose={() => setHelpOpen(false)} />
-      )}
-    </div>
+      <SkyToast toast={toast} />
+      </div>
+    </MotionConfig>
   )
 }

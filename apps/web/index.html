@@ -46,6 +46,12 @@
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       overflow-x: hidden;
     }
+    /* The native launch theme is the SkySplash blue. Match it on phone-shaped
+       viewports so the first HTML paint cannot flash the light desktop canvas
+       between the native splash and the in-app splash. */
+    @media (max-width: 599.98px), (max-height: 429.98px) and (orientation: landscape) {
+      body { background: #1766CF; }
+    }
     @media (max-width: 768px), (pointer: coarse) {
       * {
         scrollbar-width: none !important;

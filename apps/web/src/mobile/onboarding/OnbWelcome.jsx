@@ -1,198 +1,88 @@
 import React from 'react'
 import { motion } from 'framer-motion'
+import { QrCode, Smartphone, ChevronRight } from 'lucide-react'
+import AppButton from '../../components/ui/AppButton.jsx'
+import NovaMark from '../../components/NovaMark.jsx'
 import './onboarding.css'
 
+/* SkyOnboarding.dc.html: #F3F5F9 canvas, 68x68 #0A5FE0 Nova tile,
+   32px Inter Tight heading, two flat white choice cards, footer reassurance. */
 export default function OnbWelcome({ onScanPc, onSetupPhone }) {
   return (
-    <div className="onb-shell">
-      <div className="onb-bg" />
-
-      <div className="onb-content" style={{ padding: 'max(68px, calc(env(safe-area-inset-top, 24px) + 36px)) 20px max(28px, calc(env(safe-area-inset-bottom, 24px) + 12px))' }}>
-        {/* Top Logo Badge */}
-        <div
-          style={{
-            width: 58,
-            height: 58,
-            borderRadius: 18,
-            background: '#0B5FD9',
-            color: '#fff',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: '0 6px 16px rgba(11,95,217,0.24)',
-          }}
+    <div className="onb-shell onb-welcome">
+      <main className="onb-welcome-content">
+        <motion.div
+          className="onb-welcome-tile"
+          initial={{ scale: 0.85, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={{ type: 'spring', stiffness: 360, damping: 26, mass: 0.8 }}
         >
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6 4h12l4 6-10 11L2 10z" />
-            <path d="M2 10h20M9 4l-2 6 5 11 5-11-2-6" />
-          </svg>
-        </div>
+          <NovaMark size={34} />
+        </motion.div>
 
-        {/* Headline & Subtitle */}
-        <h1
-          className="onb-rise"
-          style={{
-            margin: '24px 0 0',
-            fontSize: 34,
-            lineHeight: '39px',
-            fontWeight: 800,
-            letterSpacing: '-0.035em',
-            color: '#151517',
-          }}
+        <motion.h1
+          className="onb-welcome-title"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.06, ease: [0.23, 1, 0.32, 1] }}
         >
-          Welcome to<br />Amethyst
-        </h1>
-        <p
-          style={{
-            margin: '10px 0 0',
-            fontSize: 16,
-            lineHeight: '23px',
-            color: '#636366',
-          }}
+          Welcome to Amethyst
+        </motion.h1>
+
+        <motion.p
+          className="onb-welcome-sub"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.12, ease: [0.23, 1, 0.32, 1] }}
         >
           Everything you save, ask and plan, in one place.
-        </p>
+        </motion.p>
 
-        {/* Choices at bottom */}
-        <div style={{ marginTop: 'auto', paddingTop: 28 }}>
-          {/* Card 1: Scan from your computer */}
-          <motion.div
-            className="onb-rise onb-tap"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 14,
-              padding: 16,
-              borderRadius: 22,
-              background: '#fff',
-              boxShadow: '0 1px 2px rgba(0,0,0,0.05), 0 4px 14px rgba(0,0,0,0.05)',
-              cursor: 'pointer',
-            }}
-            onClick={onScanPc}
-          >
-            <span
-              style={{
-                flex: 'none',
-                width: 48,
-                height: 48,
-                borderRadius: 15,
-                background: '#0B5FD9',
-                color: '#fff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="4" y="4" width="6" height="6" rx="1" />
-                <rect x="14" y="4" width="6" height="6" rx="1" />
-                <rect x="4" y="14" width="6" height="6" rx="1" />
-                <path d="M14 14h3v3M20 14v.01M14 20h.01M17 20h3v-3" />
-              </svg>
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 17, fontWeight: 700, letterSpacing: '-0.01em', color: '#151517' }}>
-                  Scan from your computer
-                </span>
-              </div>
-              <div style={{ marginTop: 2, fontSize: 14, lineHeight: '18px', color: '#636366' }}>
-                Import your keys and accounts from your PC.
-              </div>
-              <div style={{ marginTop: 6 }}>
-                <span
-                  style={{
-                    display: 'inline-block',
-                    padding: '2px 8px',
-                    borderRadius: 7,
-                    background: '#E4EDFC',
-                    color: '#0A55C4',
-                    fontSize: 10,
-                    fontWeight: 700,
-                    letterSpacing: '0.04em',
-                  }}
-                >
-                  RECOMMENDED
-                </span>
-              </div>
-            </div>
-            <span style={{ color: '#8E8E93' }}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M9 5l7 7-7 7" />
-              </svg>
-            </span>
-          </motion.div>
+        <div className="onb-welcome-spacer" />
 
-          {/* Card 2: Set up on this phone */}
-          <motion.div
-            className="onb-rise onb-tap"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 14,
-              padding: 16,
-              marginTop: 12,
-              borderRadius: 22,
-              background: '#fff',
-              boxShadow: '0 1px 2px rgba(0,0,0,0.05), 0 4px 14px rgba(0,0,0,0.05)',
-              cursor: 'pointer',
-            }}
-            onClick={onSetupPhone}
-          >
-            <span
-              style={{
-                flex: 'none',
-                width: 48,
-                height: 48,
-                borderRadius: 15,
-                background: '#F2F2F7',
-                color: '#3A3A3C',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="7" y="3" width="10" height="18" rx="2.5" />
-                <path d="M11 18h2" />
-              </svg>
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 17, fontWeight: 700, letterSpacing: '-0.01em', color: '#151517' }}>
-                Set up on this phone
-              </div>
-              <div style={{ marginTop: 2, fontSize: 14, lineHeight: '18px', color: '#636366' }}>
-                Add your own keys. Works without a computer.
-              </div>
-            </div>
-            <span style={{ color: '#8E8E93' }}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M9 5l7 7-7 7" />
-              </svg>
-            </span>
-          </motion.div>
-        </div>
-
-        {/* Security note */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            marginTop: 18,
-            fontSize: 13,
-            color: '#636366',
-          }}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.42, delay: 0.16, ease: [0.23, 1, 0.32, 1] }}
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="5" y="11" width="14" height="9" rx="2" />
-            <path d="M8 11V8a4 4 0 018 0v3" />
-          </svg>
+          <AppButton variant="plain" className="onb-wcard" onClick={onScanPc}>
+            <span className="onb-wcard-icon" aria-hidden="true">
+              <QrCode size={26} strokeWidth={1.8} />
+            </span>
+            <span className="onb-wcard-copy">
+              <b>Scan from your computer</b>
+              <span>Recommended. Imports keys and accounts.</span>
+            </span>
+            <ChevronRight size={22} strokeWidth={1.8} className="onb-wcard-chevron" aria-hidden="true" />
+          </AppButton>
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.42, delay: 0.22, ease: [0.23, 1, 0.32, 1] }}
+        >
+          <AppButton variant="plain" className="onb-wcard" onClick={onSetupPhone}>
+            <span className="onb-wcard-icon" aria-hidden="true">
+              <Smartphone size={26} strokeWidth={1.8} />
+            </span>
+            <span className="onb-wcard-copy">
+              <b>Set up on this phone</b>
+              <span>No computer needed. Add a PC later.</span>
+            </span>
+            <ChevronRight size={22} strokeWidth={1.8} className="onb-wcard-chevron" aria-hidden="true" />
+          </AppButton>
+        </motion.div>
+
+        <motion.p
+          className="onb-welcome-footer"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.36, delay: 0.28 }}
+        >
           Your keys stay on this phone.
-        </div>
-      </div>
+        </motion.p>
+      </main>
     </div>
   )
 }
-
