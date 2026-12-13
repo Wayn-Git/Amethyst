@@ -936,7 +936,6 @@ export function BottomSheet({
               boxSizing: 'border-box',
               paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 20px)',
               overflow: 'hidden',
-              willChange: 'transform',
               transform: 'translateZ(0)',
               touchAction: 'pan-y',
             }}

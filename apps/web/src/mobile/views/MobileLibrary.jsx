@@ -1057,7 +1057,6 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
               boxShadow: '0 2px 8px rgba(0,0,0,.12), inset 0 0 0 1px rgba(255,255,255,.9)',
               transform: `translate3d(${mainTab === 'collections' ? '100%' : '0%'}, 0, 0)`,
               transition: 'transform 0.28s cubic-bezier(0.2, 0, 0, 1)',
-              willChange: 'transform',
               zIndex: 1,
             }}
           />
@@ -1214,7 +1213,6 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
                   boxShadow: '0 2px 6px rgba(0,0,0,.12), inset 0 0 0 0.5px rgba(0,0,0,0.04)',
                   transform: `translate3d(${viewMode === 'grid' ? '46px' : '0px'}, 0, 0)`,
                   transition: 'transform 0.25s cubic-bezier(0.2, 0, 0, 1)',
-                  willChange: 'transform',
                   zIndex: 1,
                 }}
               />
@@ -1299,7 +1297,6 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
                     flexDirection: 'column',
                     gap: 2,
                     transformOrigin: 'top left',
-                    willChange: 'transform, opacity',
                   }}
                 >
                   <button

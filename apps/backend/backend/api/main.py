@@ -9988,7 +9988,7 @@ def toggle_library_privacy(provider: str, body: PrivacyToggleBody) -> dict[str, 
     return {"provider": provider, "enabled": body.enabled}
 
 
-@app.get("/api/library/{item_id}")
+@app.get("/api/library/{item_id:int}")
 def get_library_item(item_id: int, response: Response) -> dict[str, Any]:
     from backend.library.service import as_dict
     from backend.library.store import LibraryStore
@@ -10001,7 +10001,7 @@ def get_library_item(item_id: int, response: Response) -> dict[str, Any]:
     return as_dict(row)
 
 
-@app.patch("/api/library/{item_id}")
+@app.patch("/api/library/{item_id:int}")
 def update_library_item(
     item_id: int,
     body: LibraryPatch,
@@ -10108,7 +10108,7 @@ def get_library_job_status(item_id: int) -> dict[str, Any]:
     }
 
 
-@app.delete("/api/library/{item_id}")
+@app.delete("/api/library/{item_id:int}")
 def delete_library_item(item_id: int, soft: bool = False) -> dict[str, Any]:
     from backend.library.service import LibraryService
 

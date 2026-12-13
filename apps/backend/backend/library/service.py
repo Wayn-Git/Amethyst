@@ -493,7 +493,15 @@ def as_dict(
         data["summary_fields"] = sum_fields
 
     extra = data.get("extra_data") or {}
+    if isinstance(extra, str):
+        extra = _json_dict(extra) or {}
     overview = extra.get("overview_block") or {}
+    if isinstance(overview, str):
+        # Older rows can store the nested block as a JSON string; parsing it
+        # here keeps list endpoints from failing on a single legacy row.
+        overview = _json_dict(overview) or {}
+    elif not isinstance(overview, dict):
+        overview = {}
     data["overview_block"] = overview
     takeaways = overview.get("takeaways") or extra.get("key_points") or extra.get("takeaways") or (
         [ing.get("name") for ing in overview.get("ingredients", []) if ing.get("name")]

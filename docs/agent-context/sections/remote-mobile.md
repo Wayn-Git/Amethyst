@@ -129,6 +129,35 @@ Companion tabs: `today`, `tasks`, `library`, `agent`, `pc`, `terminal`, `setting
 through the sync replica and the remote API, caches snapshots in native
 storage, and queues captures when offline.
 
+### Boot splash and handoff
+
+There is exactly one visible brand mark at launch: the in-app SkySplash.
+
+- The Android launch theme paints the same `#1766CF` canvas and uses a fully
+  transparent `windowSplashScreenAnimatedIcon`
+  (`android/app/src/main/res/drawable/splash_icon_empty.xml`). Both the
+  `android:` and androidx `windowSplashScreenAnimatedIcon` attributes must point
+  at that transparent drawable; a leftover `splash_icon_card` there produces the
+  second mark the new flow removed.
+- `MainActivity` hands off immediately and sets the WebView/decor background to
+  `#1766CF`, so the native fade and the first WebView paint are both blue.
+  `index.html` and the phone-viewport rule in `index.css` hold that same blue on
+  `html`, `body`, and `#root` until the in-app splash paints, so no dark or light
+  frame can slip between the two layers.
+- `MobileSplash.jsx` / `MobileSplash.css` own the animated Nova and wordmark
+  (`#1766CF → #3F8AE6`, white mark, 40px Inter Tight wordmark). `PhoneApp` holds
+  the flows underneath for 1500 ms (500 ms reduced motion), then opens a radial
+  mask hole in the splash out of the Nova centre (660 ms CSS `@property`
+  animation on `.m-splash.is-blooming`). Only the simple splash layer is masked,
+  so the app is never clipped or re-layered. The splash unmounts at 720 ms, once
+  fully transparent.
+- `AndroidBridge.onSplashFinished()` fires 480 ms into the bloom, when the light
+  surface reaches the system bars, and flips them to dark icons. It is not a
+  signal to unmount the WebView splash.
+- New-flow transitions are spring page pushes inside `MobileOnboarding.jsx` and
+  `App.jsx`; tab roots are instant, with a sliding dock indicator in
+  `Companion.jsx`. Do not reintroduce fade/slide splash exits.
+
 - `frontend/src/components/AmethystLogo.jsx` — authentic Amethyst crystal facet vector icon.
 - `frontend/src/mobile/companion.css` — Liquid-Glass tokens (`#F2F2F7` surface, `#FFFFFF` rounded-3xl cards, `#111113` dark blocks, `#0071E3` accent, `.glass` blur/saturate, `.pill` dock).
 - `frontend/src/mobile/views/MobileToday.jsx` — live profile, quick telemetry carousel, day schedule, agent activity heatmap, background jobs, unread mail, PR status, and audio playback.

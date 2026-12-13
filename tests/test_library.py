@@ -7,6 +7,7 @@ of what the item could have been, and must never lose the fact that it was read.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -572,6 +573,32 @@ def test_category_counts_count_the_whole_shelf(client, db):
 
     assert counts["movie"] == 600
     assert counts["tool"] == 1
+
+
+def test_a_legacy_string_overview_block_does_not_break_the_whole_shelf(client, db):
+    """One row stored `overview_block` as JSON text, and every list request 500'd.
+
+    The serializer assumed the nested block was already a dict, so a single
+    legacy row took down `GET /api/library` for the entire library.
+    """
+    item = _shelve(client, "A legacy capture", category="movie")
+    store = LibraryStore()
+    store.update(
+        item["id"],
+        extra_data=json.dumps(
+            {
+                "overview_block": json.dumps(
+                    {"type": "takeaways", "takeaways": ["Survived the parse"]}
+                )
+            }
+        ),
+    )
+
+    items = LibraryService().recent(limit=2000)
+
+    legacy = next(i for i in items if i["id"] == item["id"])
+    assert legacy["overview_block"]["takeaways"] == ["Survived the parse"]
+    assert legacy["takeaways"] == ["Survived the parse"]
 
 
 async def test_a_library_scoped_search_is_not_starved_by_the_vault(db, workspace, monkeypatch):

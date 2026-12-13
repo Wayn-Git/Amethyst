@@ -178,6 +178,7 @@ Rules:
 
 ## Extractive summaries and grounding
 
+- `LibraryService.as_dict` normalizes `extra_data.overview_block` whether it is already a dict or a legacy JSON string, so one old row can never fail the whole `GET /api/library` list.
 - Extractive fallback summarization in `backend/library/enrich.py` and `backend/library/enrichment/summarizer.py` eliminates synthetic `Executive Overview:` prefixes and strictly deduplicates takeaways against the summary narrative.
 - `summarizer.py` and `backend/library/service.py` generate informative topic-first `suggested_title` headlines for generic captures while preserving user-edited titles via `extra_data.title_edited`.
 - Entity grounding filters out hallucinated links against document text and `<known_links>`, and `backend/library/enrich.py` deduplicates store/product resources via `dedupe_resources` and `consolidate_single_product_links`.
@@ -266,4 +267,4 @@ Thumbnails across Mobile Library, Jump Back In cards, grid items, and collection
 - `POST /api/library` (`backend/api/main.py`) skips automatic URL extraction (`is_note_with_body`) when `kind: "note"` or `extra_data.capture_mode` is sent with non-URL text (preserving `Source: [...](url)` markdown on extension highlights/quotes/notes for `LibraryService.log_manual`) and persists `extra_data`.
 - Game metadata & UI skeletons (`GameScreen.jsx`, `PcGameDetail.jsx`, `PcLibraryCard.jsx`, `libraryUi.jsx`, `providers/game.py`, `providers/steam.py`): release status is derived from `release_status`/parsed `released` date instead of defaulting `unstarted` items to `'Upcoming'`; non-movie re-enrichment strips stale movie attributes; `links_resolver.py` discovers official tool/library URLs via `search_web` when `allow_web_search=True`.
 
-_Last verified: 2026-12-09 · Ephemeral multi-frame reel extraction, exhaustive breakdown note cards, `buildFoundItemsForPost`, non-movie routing, game status inference, enrichment shimmers, and web-search link resolution._
+_Last verified: 2026-12-12 · Legacy string `overview_block` normalization, integer item-id route converters, ephemeral multi-frame reel extraction, exhaustive breakdown note cards, `buildFoundItemsForPost`, non-movie routing, game status inference, enrichment shimmers, and web-search link resolution._

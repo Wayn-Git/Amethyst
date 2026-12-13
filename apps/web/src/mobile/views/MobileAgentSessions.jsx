@@ -98,10 +98,6 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
   return (
     <motion.div
       className="b"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.16, ease: 'easeOut' }}
     >
       {/* Header */}
       <div className="r sp">
@@ -271,7 +267,7 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
               className="r"
               whileTap={{ scale: 0.98 }}
               transition={{ type: 'spring', stiffness: 450, damping: 28 }}
-              style={{ padding: '12px 0', gap: 12, cursor: 'pointer', willChange: 'transform' }}
+              style={{ padding: '12px 0', gap: 12, cursor: 'pointer' }}
               onClick={() => onSelectSession(conv)}
             >
               <span className="it" style={{ background: '#E3F5E8', color: '#1E7A3D' }}>
@@ -321,7 +317,7 @@ export default function MobileAgentSessions({ onSelectSession, onCreateSession }
                   className="r"
                   whileTap={{ scale: 0.98 }}
                   transition={{ type: 'spring', stiffness: 450, damping: 28 }}
-                  style={{ padding: '12px 0', gap: 12, cursor: 'pointer', willChange: 'transform' }}
+                  style={{ padding: '12px 0', gap: 12, cursor: 'pointer' }}
                   onClick={() => onSelectSession(conv)}
                 >
                   <span className="it" style={{ background: '#F2F2F7', color: '#1D1D1F' }}>

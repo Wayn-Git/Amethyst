@@ -158,7 +158,6 @@ export default function LibrarySearchScreen({
         flexDirection: 'column',
         boxSizing: 'border-box',
         overflowX: 'hidden',
-        willChange: 'transform, opacity',
       }}
     >
       {/* Top Search Header: shifted higher up to top with max(14px) and safe area */}
