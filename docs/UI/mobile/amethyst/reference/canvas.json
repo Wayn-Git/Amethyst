@@ -1,0 +1,614 @@
+{
+ "artboards": [
+  {
+   "file": "phases/01-start-and-setup/SkySplash.dc.html",
+   "x": 0,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "SkySplash",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/SkyOnboarding.dc.html",
+   "x": 470,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "SkyOnboarding",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Pair.dc.html",
+   "x": 940,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Pair",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Code.dc.html",
+   "x": 1410,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Code",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Connecting.dc.html",
+   "x": 1880,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Connecting",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/PairFail.dc.html",
+   "x": 2350,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "PairFail",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Setup.dc.html",
+   "x": 2820,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Setup",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Gemini.dc.html",
+   "x": 3290,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Gemini",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Drive.dc.html",
+   "x": 3760,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Drive",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Todo.dc.html",
+   "x": 4230,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Todo",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Models.dc.html",
+   "x": 4700,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Models",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Done.dc.html",
+   "x": 5170,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Done",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Permissions.dc.html",
+   "x": 5640,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Permissions",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/01-start-and-setup/Help.dc.html",
+   "x": 6110,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Help",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/02-four-tabs/Main.dc.html",
+   "x": 0,
+   "y": 1100,
+   "w": 390,
+   "h": 844,
+   "title": "Main",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/02-four-tabs/MainNoPC.dc.html",
+   "x": 470,
+   "y": 1100,
+   "w": 390,
+   "h": 844,
+   "title": "MainNoPC",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/02-four-tabs/Library.dc.html",
+   "x": 940,
+   "y": 1100,
+   "w": 390,
+   "h": 844,
+   "title": "Library",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/02-four-tabs/Ask.dc.html",
+   "x": 1410,
+   "y": 1100,
+   "w": 390,
+   "h": 844,
+   "title": "Ask",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/02-four-tabs/Tasks.dc.html",
+   "x": 1880,
+   "y": 1100,
+   "w": 390,
+   "h": 844,
+   "title": "Tasks",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Disconnected.dc.html",
+   "x": 0,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Disconnected",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Clipboard.dc.html",
+   "x": 470,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Clipboard",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Timeline.dc.html",
+   "x": 940,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Timeline",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Files.dc.html",
+   "x": 1410,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Files",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Photos.dc.html",
+   "x": 1880,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Photos",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Alerts.dc.html",
+   "x": 2350,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Alerts",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Messages.dc.html",
+   "x": 2820,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Messages",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Chat.dc.html",
+   "x": 3290,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Chat",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Calls.dc.html",
+   "x": 3760,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Calls",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Recorder.dc.html",
+   "x": 4230,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Recorder",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Guide.dc.html",
+   "x": 4700,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Guide",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Camera.dc.html",
+   "x": 0,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Camera",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Scanner.dc.html",
+   "x": 470,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Scanner",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Mirror.dc.html",
+   "x": 940,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Mirror",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Remote.dc.html",
+   "x": 1410,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Remote",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/PCScreen.dc.html",
+   "x": 1880,
+   "y": 3300,
+   "w": 844,
+   "h": 390,
+   "title": "PCScreen",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Deck.dc.html",
+   "x": 2804,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Deck",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Gamepad.dc.html",
+   "x": 3274,
+   "y": 3300,
+   "w": 844,
+   "h": 390,
+   "title": "Gamepad",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Desk.dc.html",
+   "x": 4198,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Desk",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Banking.dc.html",
+   "x": 4668,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Banking",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/05-settings-toasts-states/Settings.dc.html",
+   "x": 0,
+   "y": 4400,
+   "w": 390,
+   "h": 844,
+   "title": "Settings",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/05-settings-toasts-states/Doctor.dc.html",
+   "x": 470,
+   "y": 4400,
+   "w": 390,
+   "h": 844,
+   "title": "Doctor",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/05-settings-toasts-states/Toasts.dc.html",
+   "x": 940,
+   "y": 4400,
+   "w": 390,
+   "h": 844,
+   "title": "Toasts",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/05-settings-toasts-states/States.dc.html",
+   "x": 1410,
+   "y": 4400,
+   "w": 390,
+   "h": 844,
+   "title": "States",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Apps.dc.html",
+   "x": 5138,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Apps",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/05-settings-toasts-states/Shortcuts.dc.html",
+   "x": 1880,
+   "y": 4400,
+   "w": 390,
+   "h": 844,
+   "title": "Shortcuts",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Contacts.dc.html",
+   "x": 5170,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Contacts",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Dial.dc.html",
+   "x": 5640,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Dial",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/EditDeck.dc.html",
+   "x": 5608,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "EditDeck",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/02-four-tabs/Confirm.dc.html",
+   "x": 6078,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Confirm",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/FilesPC.dc.html",
+   "x": 6110,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "FilesPC",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/03-pc-and-sharing/Nearby.dc.html",
+   "x": 6580,
+   "y": 2200,
+   "w": 390,
+   "h": 844,
+   "title": "Nearby",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/AirMouse.dc.html",
+   "x": 6548,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "AirMouse",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/Present.dc.html",
+   "x": 7018,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "Present",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/DeckApps.dc.html",
+   "x": 7488,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "DeckApps",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/DeckStream.dc.html",
+   "x": 7958,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "DeckStream",
+   "is_interactive": true,
+   "radius": 32
+  },
+  {
+   "file": "phases/04-camera-mirroring-control/DeckSystem.dc.html",
+   "x": 8428,
+   "y": 3300,
+   "w": 390,
+   "h": 844,
+   "title": "DeckSystem",
+   "is_interactive": true,
+   "radius": 32
+  }
+ ],
+ "annotations": [
+  {
+   "id": "t0",
+   "x": 0,
+   "y": -220,
+   "w": 240,
+   "maxW": 2800,
+   "text": "1. Start and setup",
+   "kind": "title1"
+  },
+  {
+   "id": "t1",
+   "x": 0,
+   "y": 880,
+   "w": 240,
+   "maxW": 2800,
+   "text": "2. The four tabs",
+   "kind": "title1"
+  },
+  {
+   "id": "t2",
+   "x": 0,
+   "y": 1980,
+   "w": 240,
+   "maxW": 2800,
+   "text": "3. PC and sharing",
+   "kind": "title1"
+  },
+  {
+   "id": "t3",
+   "x": 0,
+   "y": 3080,
+   "w": 240,
+   "maxW": 2800,
+   "text": "4. Camera, mirroring and control",
+   "kind": "title1"
+  },
+  {
+   "id": "t4",
+   "x": 0,
+   "y": 4180,
+   "w": 240,
+   "maxW": 2800,
+   "text": "5. Settings, toasts and states",
+   "kind": "title1"
+  }
+ ],
+ "launch": {
+  "view": "canvas"
+ }
+}
