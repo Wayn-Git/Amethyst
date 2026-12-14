@@ -163,3 +163,72 @@ def stop_camera() -> dict[str, Any]:
         _active_camera_proc = None
     _notify_camera_state(False)
     return {"ok": True, "active": False}
+
+
+# -- Live Phone-as-Webcam Stream Buffer --
+
+import time as _time
+
+_phone_cam_frame: bytes | None = None
+_phone_cam_seq: int = 0
+_phone_cam_updated_at: float = 0.0
+_phone_cam_active: bool = False
+_phone_cam_meta: dict[str, Any] = {}
+
+
+def update_phone_camera_frame(jpeg_bytes: bytes, *, facing: str = "back") -> dict[str, Any]:
+    """Store latest JPEG frame pushed from the paired phone camera."""
+    global _phone_cam_frame, _phone_cam_seq, _phone_cam_updated_at, _phone_cam_active, _phone_cam_meta
+    if not jpeg_bytes:
+        return {"ok": False, "error": "Empty camera frame"}
+    _phone_cam_frame = jpeg_bytes
+    _phone_cam_seq += 1
+    _phone_cam_updated_at = _time.time()
+    _phone_cam_active = True
+    _phone_cam_meta = {"facing": facing, "bytes": len(jpeg_bytes)}
+    return {"ok": True, "seq": _phone_cam_seq}
+
+
+def stop_phone_camera() -> dict[str, Any]:
+    """Mark the phone camera stream as stopped."""
+    global _phone_cam_active
+    _phone_cam_active = False
+    return {"ok": True, "active": False}
+
+
+def get_phone_camera_status() -> dict[str, Any]:
+    fresh = _phone_cam_active and (_time.time() - _phone_cam_updated_at < 8.0)
+    return {
+        "active": fresh,
+        "has_frame": _phone_cam_frame is not None,
+        "seq": _phone_cam_seq,
+        "updated_at": _phone_cam_updated_at,
+        **_phone_cam_meta,
+    }
+
+
+def get_phone_camera_snapshot() -> bytes | None:
+    if _phone_cam_frame and (_time.time() - _phone_cam_updated_at < 30.0):
+        return _phone_cam_frame
+    return None
+
+
+async def phone_camera_stream_generator() -> AsyncGenerator[bytes, None]:
+    """Yield multipart MJPEG frames as the phone pushes them."""
+    last_seq = -1
+    idle_since = _time.monotonic()
+    while True:
+        if _phone_cam_frame is not None and _phone_cam_seq != last_seq:
+            last_seq = _phone_cam_seq
+            idle_since = _time.monotonic()
+            frame = _phone_cam_frame
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n"
+                b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n"
+                + frame + b"\r\n"
+            )
+        else:
+            if not _phone_cam_active and (_time.monotonic() - idle_since > 5.0):
+                break
+            await asyncio.sleep(0.05)

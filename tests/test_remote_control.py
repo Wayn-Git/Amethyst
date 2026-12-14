@@ -419,3 +419,81 @@ def test_remote_audit_log_endpoint(remote_client, paired_phone):
     assert any(entry["draft_id"] == draft_id for entry in audit_data["audit"])
 
 
+def test_phone_camera_stream_buffer_and_capabilities(remote_client, paired_phone):
+    import base64
+    from backend.security.remote_access import frame_capability
+    from backend.remote.camera import get_phone_camera_snapshot, get_phone_camera_status
+
+    assert frame_capability({"type": "gamepad_state"}) == "input"
+    assert frame_capability({"type": "webcam_frame"}) == "webcam"
+    assert frame_capability({"type": "webcam_stop"}) == "webcam"
+
+    _, token = paired_phone
+    headers = {"Authorization": f"Bearer {token}"}
+    sample_jpg = b"\xff\xd8\xff\xe0TEST_JPEG\xff\xd9"
+    b64 = "data:image/jpeg;base64," + base64.b64encode(sample_jpg).decode("ascii")
+
+    push = remote_client.post(
+        "/api/remote/phone-camera/frame",
+        json={"image": b64, "facing": "front"},
+        headers=headers,
+    )
+    assert push.status_code == 200
+    assert push.json()["ok"] is True
+
+    st = get_phone_camera_status()
+    assert st["active"] is True
+    assert st["facing"] == "front"
+    assert get_phone_camera_snapshot() == sample_jpg
+
+    snap = remote_client.get("/api/remote/phone-camera/snapshot?format=binary", headers=headers)
+    assert snap.status_code == 200
+    assert snap.content == sample_jpg
+
+    stop = remote_client.post("/api/remote/phone-camera/stop", headers=headers)
+    assert stop.status_code == 200
+    assert stop.json()["active"] is False
+
+
+def test_gamepad_and_mic_endpoints(remote_client, paired_phone, monkeypatch):
+    import sys
+    _, token = paired_phone
+    headers = {"Authorization": f"Bearer {token}"}
+    remote_router_mod = sys.modules["backend.remote.router"]
+
+    monkeypatch.setattr(
+        remote_router_mod,
+        "gamepad_state",
+        lambda st: {"ok": True, "pressed": st.get("pressed", [])},
+    )
+    gp = remote_client.post(
+        "/api/remote/input/gamepad",
+        json={"pressed": ["A", "RB"], "left": {"x": 0.5, "y": -0.25}, "right": {"x": 0, "y": 0}, "lt": 0, "rt": 1},
+        headers=headers,
+    )
+    assert gp.status_code == 200
+    assert gp.json() == {"ok": True, "pressed": ["A", "RB"]}
+
+    monkeypatch.setattr(remote_router_mod, "set_mic_mute", lambda muted: {"ok": True, "muted": bool(muted)})
+    mic = remote_client.post("/api/remote/media/mic", json={"muted": True}, headers=headers)
+    assert mic.status_code == 200
+    assert mic.json() == {"ok": True, "muted": True}
+
+
+def test_pairing_v2_approve_grants_phone_and_webcam_permissions():
+    from backend.pairing.service import pairing_service
+
+    started = pairing_service.start_pairing()
+    assert started.get("code")
+    claimed = pairing_service.claim_code(started["code"], device_label="Test Phone")
+    assert claimed["status"] == "waiting_approval"
+    approved = pairing_service.approve_pairing("Test Phone")
+    assert approved["ok"] is True
+    dev = devices.get_device(get_connection(), approved["device_id"])
+    assert dev is not None
+    assert dev.permissions.get("phone") is True
+    assert dev.permissions.get("webcam") is True
+    assert dev.permissions.get("mic") is True
+    pairing_service.cancel_pairing()
+
+

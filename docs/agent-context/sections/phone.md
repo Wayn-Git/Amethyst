@@ -20,9 +20,7 @@ natively. NectarLink remains the source of the older catalog in
 [phone-features.md](phone-features.md), but the new path needs no CLI and no
 third-party APK.
 
-- **Transport.** The existing LAN pairing and device token. The phone presents
-  the same bearer it already holds for sync; `RemoteCallerGuard` maps
-  `/api/phone/*` to the new `phone` device permission (default `false`).
+- **Transport.** The existing LAN pairing and device token over a persistent RFC 6455 WebSocket (`WS /api/phone/ws`, `AmethystPhoneSocket.java`) with REST fallback (`/api/phone/commands/next`, `/api/phone/events`). The phone presents the same bearer it holds for sync plus `X-Amethyst-Client: app.amethyst.companion`; `RemoteCallerGuard` maps `/api/phone/*` to the `phone` permission and rejects external NectarLink clients (`nectarlink/0`, `User-Agent`/`X-Client` NectarLink probes). External `nectarlink` CLI network listeners are disabled by default unless `AMETHYST_ALLOW_LEGACY_NECTARLINK=1` is set.
 - **Host → phone.** `backend/phone/store.py` is a durable queue.
   `POST /api/phone/commands` enqueues a whitelisted operation;
   `GET /api/phone/commands/next` lets one phone claim it; the phone posts the
@@ -33,11 +31,9 @@ third-party APK.
   kinds (battery, notification, clipboard, connectivity, ...). The host drains
   them with `GET /api/phone/events`; drain deletes, and retention is one hour or
   2,000 rows, whichever comes first.
+- **Desktop Phone Hub (`/today`, `PhoneHub.jsx`):** Uses a floating bottom pill dock (`apps/web/src/views/phonehub/PhoneDock.jsx`) leaving Amethyst's main desktop `<Sidebar />` intact while switching across `Home`, `Notifications`, `Messages`, `Calls`, `Photos`, `Apps`, `Deck`, `Guide`, and `Settings` (`apps/web/src/views/phonehub/`), backed by `WS /api/remote/ws`, `SSE /api/phone/events/stream`, and `WS /api/phone/ws`.
 - **Android.** `apps/web/android/app/src/main/java/app/amethyst/companion/NativePhonePlugin.java`
-  runs the operations (status, ring, clipboard, notifications, files, controls)
-  and owns the poll loop. `NotificationRelayService.java` is a
-  `NotificationListenerService` that keeps a bounded snapshot and can dismiss or
-  reply to a notification by key. `MainActivity` registers the plugin.
+  runs the operations (status, ring, clipboard, notifications + reply, files + `content://media` download, controls, `sms.*`, `calls.*`, `contacts.list`, `photos.list`/`photos.thumbnail`, `apps.list`/`apps.icons`/`apps.launch`, and remote `audio.speaker`/`audio.mic` toggles) over `WS /api/phone/ws` (`AmethystPhoneSocket.java`) with REST fallback. `NotificationRelayService.java` keeps a bounded snapshot, emits `notification_sound` events gated by `/api/phone/sound`, and dismisses/replies by key. `MainActivity` registers the plugin.
 - **JS.** `apps/web/src/lib/phone/native.js` configures the plugin from the
   stored sync identity and starts it. `Companion.jsx` starts it when paired;
   `MobileSettings` → Phone bridge shows the permission prompts. The desktop

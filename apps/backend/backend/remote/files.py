@@ -96,3 +96,66 @@ def delete_transfer_file(filename: str) -> bool:
         except Exception:
             pass
     return False
+
+
+_HOME_ROOT = Path.home().resolve()
+
+
+def _resolve_pc_path(rel_path: str) -> Path:
+    """Resolve a relative PC folder/file path confined strictly inside the user's home directory."""
+    clean = (rel_path or "/").strip().lstrip("/")
+    candidate = (_HOME_ROOT / clean).resolve() if clean else _HOME_ROOT
+    if not (candidate == _HOME_ROOT or candidate.is_relative_to(_HOME_ROOT)):
+        raise ValueError("Path escapes home directory")
+    return candidate
+
+
+def list_pc_directory(rel_path: str = "/") -> dict[str, Any]:
+    """List visible directories and files under a home-confined relative path."""
+    target = _resolve_pc_path(rel_path)
+    if not target.is_dir():
+        raise FileNotFoundError("Directory not found")
+    entries: list[dict[str, Any]] = []
+    for child in target.iterdir():
+        if child.name.startswith("."):
+            continue
+        try:
+            resolved = child.resolve()
+            if not (resolved == _HOME_ROOT or resolved.is_relative_to(_HOME_ROOT)):
+                continue
+            st = resolved.stat()
+        except OSError:
+            continue
+        is_dir = resolved.is_dir()
+        rel = "/" + resolved.relative_to(_HOME_ROOT).as_posix()
+        ext = resolved.suffix.lower()
+        kind = "image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"} else (
+            "video" if ext in {".mp4", ".mov", ".webm", ".mkv"} else (
+                "doc" if ext in {".pdf", ".md", ".txt", ".doc", ".docx", ".csv", ".json"} else "file"
+            )
+        )
+        entries.append({
+            "id": f"pc-{rel}",
+            "path": rel,
+            "name": child.name,
+            "type": "folder" if is_dir else "file",
+            "kind": "folder" if is_dir else kind,
+            "bytes": 0 if is_dir else st.st_size,
+            "meta": "Folder" if is_dir else _human_size(st.st_size),
+            "modifiedAt": int(st.st_mtime * 1000),
+            "selectable": not is_dir,
+        })
+    entries.sort(key=lambda item: (0 if item["type"] == "folder" else 1, item["name"].lower()))
+    rel_cur = "/" if target == _HOME_ROOT else "/" + target.relative_to(_HOME_ROOT).as_posix()
+    return {"path": rel_cur, "entries": entries}
+
+
+def get_pc_file_path(rel_path: str) -> Path | None:
+    """Resolve a home-confined readable file for download."""
+    try:
+        target = _resolve_pc_path(rel_path)
+    except ValueError:
+        return None
+    if target.is_file() and not any(part.startswith(".") for part in target.relative_to(_HOME_ROOT).parts):
+        return target
+    return None

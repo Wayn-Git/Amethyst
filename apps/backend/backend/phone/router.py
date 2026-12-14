@@ -13,14 +13,21 @@ here -- an unlisted name is a 400, not a generic dispatcher.
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+import base64
+import io
+import json
+import os
+import shutil
+import subprocess
+from typing import Any, AsyncGenerator
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.db.connection import get_connection
-from backend.phone import store
+from backend.phone import store, sync_hub
 from backend.remote.files import get_transfer_path, list_transfer_files, save_transfer_file
 from backend.sync import devices
 
@@ -40,6 +47,21 @@ _ALLOWED_OPS: dict[str, dict[str, tuple[str, int, int] | None]] = {
     "files.download": {"uri": ("str", 1, 2_048)},
     "control.get": {},
     "control.set": {"name": ("str", 1, 32), "value": ("any", 0, 0)},
+    "perm.check": {},
+    "perm.ask": {"permission": ("str", 1, 64), "reason": ("str", 0, 256)},
+    "apps.list": {"limit": ("int", 1, 200)},
+    "apps.icons": {"packages": ("str", 1, 4_096)},
+    "apps.launch": {"package": ("str", 1, 256)},
+    "photos.list": {"limit": ("int", 1, 120), "album": ("str", 0, 128)},
+    "photos.thumbnail": {"id": ("str", 1, 128), "size": ("int", 64, 512)},
+    "sms.threads": {"limit": ("int", 1, 50)},
+    "sms.messages": {"thread_id": ("str", 1, 128), "limit": ("int", 1, 100)},
+    "sms.send": {"address": ("str", 1, 64), "text": ("str", 1, 2_000)},
+    "contacts.list": {"limit": ("int", 1, 200)},
+    "calls.recents": {"limit": ("int", 1, 50)},
+    "calls.dial": {"number": ("str", 1, 64)},
+    "audio.speaker": {"on": ("bool", 0, 1)},
+    "audio.mic": {"on": ("bool", 0, 1)},
 }
 
 _CONTROL_NAMES = frozenset({"dnd", "volume", "brightness", "flashlight", "wifi", "bluetooth"})
@@ -51,11 +73,14 @@ _ALLOWED_EVENTS = frozenset(
         "battery",
         "notification",
         "notification_removed",
+        "notification_sound",
         "clipboard",
         "connectivity",
         "status",
         "permissions",
         "device",
+        "sms",
+        "call",
     }
 )
 
@@ -158,69 +183,389 @@ class EventBatch(BaseModel):
     events: list[EventBody] = Field(default_factory=list, max_length=MAX_EVENTS_PER_POST)
 
 
+_cmd_waiters: dict[str, set[asyncio.Event]] = {}
+_res_waiters: dict[str, set[asyncio.Event]] = {}
+_phone_sockets: dict[str, WebSocket] = {}
+
+
+def _wake_waiters(pool: dict[str, set[asyncio.Event]], key: str) -> None:
+    waiters = pool.get(key)
+    if not waiters:
+        return
+    for evt in list(waiters):
+        evt.set()
+
+
+async def _push_command_over_ws(device_id: str, command: dict[str, Any]) -> bool:
+    ws = _phone_sockets.get(device_id)
+    if ws is None:
+        return False
+    try:
+        await ws.send_text(json.dumps({"type": "command", "command": command}, separators=(",", ":")))
+        return True
+    except Exception:
+        _phone_sockets.pop(device_id, None)
+        return False
+
+
+async def _handle_inbound_phone_events(device_id: str, events: list[dict[str, Any]]) -> None:
+    if not events:
+        return
+    sync_hub.record_events(device_id, events)
+    for ev in events:
+        kind = str(ev.get("kind") or "")
+        payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+        if kind == "clipboard" and payload.get("text"):
+            text = str(payload["text"])
+            from backend.remote.clipboard import set_clipboard
+            from backend.remote.router import broadcast_remote_event
+
+            await asyncio.to_thread(set_clipboard, text)
+            await broadcast_remote_event("clipboard_changed", {"text": text, "source": "phone"})
+        elif kind == "notification_sound":
+            sound_prefs = sync_hub.get_sound_prefs()
+            if sound_prefs.get("enabled", True) and int(sound_prefs.get("volume", 100)) > 0:
+                from backend.remote.audio import play_notification_chime
+
+                await asyncio.to_thread(play_notification_chime, int(sound_prefs.get("volume", 100)))
+
+
 @router.post("/commands")
-def enqueue_command(request: Request, body: CommandBody) -> dict[str, Any]:
+async def enqueue_command(request: Request, body: CommandBody) -> dict[str, Any]:
     if not _local(request):
         raise HTTPException(status_code=403, detail="Only this machine may queue phone commands")
-    conn = get_connection()
-    device = devices.get_device(conn, body.device_id)
-    if device is None or device.revoked_at is not None:
-        raise HTTPException(status_code=404, detail="No such paired phone")
-    if device.permissions.get("phone") is not True:
-        raise HTTPException(status_code=403, detail="This phone has not been granted phone access")
-    payload = _validate(body.op, body.payload)
-    try:
-        command = store.enqueue(conn, device.id, body.op, payload, ttl=body.ttl)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    return {"command": command}
+
+    def _do() -> dict[str, Any]:
+        conn = get_connection()
+        device = devices.get_device(conn, body.device_id)
+        if device is None or device.revoked_at is not None:
+            raise HTTPException(status_code=404, detail="No such paired phone")
+        if device.permissions.get("phone") is not True:
+            raise HTTPException(status_code=403, detail="This phone has not been granted phone access")
+        payload = _validate(body.op, body.payload)
+        try:
+            command = store.enqueue(store.get_phone_connection(), device.id, body.op, payload, ttl=body.ttl)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"device_id": device.id, "command": command}
+
+    out = await asyncio.to_thread(_do)
+    pushed = await _push_command_over_ws(out["device_id"], out["command"])
+    if not pushed:
+        _wake_waiters(_cmd_waiters, out["device_id"])
+    return {"command": out["command"]}
 
 
 @router.get("/commands/next")
-def next_command(request: Request) -> dict[str, Any]:
+async def next_command(
+    request: Request,
+    wait: float = Query(default=0.0, ge=0.0, le=15.0),
+) -> dict[str, Any]:
     device = _device(request)
-    command = store.claim_next(get_connection(), device.id)
+    command = await asyncio.to_thread(lambda: store.claim_next(store.get_phone_connection(), device.id))
+    if command is None and wait > 0:
+        evt = asyncio.Event()
+        bucket = _cmd_waiters.setdefault(device.id, set())
+        bucket.add(evt)
+        try:
+            command = await asyncio.to_thread(lambda: store.claim_next(store.get_phone_connection(), device.id))
+            if command is None:
+                try:
+                    await asyncio.wait_for(evt.wait(), timeout=wait)
+                except TimeoutError:
+                    pass
+                command = await asyncio.to_thread(lambda: store.claim_next(store.get_phone_connection(), device.id))
+        finally:
+            bucket.discard(evt)
+            if not bucket:
+                _cmd_waiters.pop(device.id, None)
     return {"command": command}
 
 
 @router.get("/commands/{command_id}")
-def command_status(request: Request, command_id: str) -> dict[str, Any]:
+async def command_status(
+    request: Request,
+    command_id: str,
+    wait: float = Query(default=0.0, ge=0.0, le=15.0),
+) -> dict[str, Any]:
     if not _local(request):
         raise HTTPException(status_code=403, detail="Only this machine may inspect phone commands")
-    command = store.get(get_connection(), command_id)
+    command = await asyncio.to_thread(lambda: store.get(store.get_phone_connection(), command_id))
+    if command is None:
+        raise HTTPException(status_code=404, detail="No such command")
+    if wait > 0 and command.get("state") in {"pending", "running"}:
+        evt = asyncio.Event()
+        bucket = _res_waiters.setdefault(command_id, set())
+        bucket.add(evt)
+        try:
+            command = await asyncio.to_thread(lambda: store.get(store.get_phone_connection(), command_id))
+            if command is not None and command.get("state") in {"pending", "running"}:
+                try:
+                    await asyncio.wait_for(evt.wait(), timeout=wait)
+                except TimeoutError:
+                    pass
+                command = await asyncio.to_thread(lambda: store.get(store.get_phone_connection(), command_id))
+        finally:
+            bucket.discard(evt)
+            if not bucket:
+                _res_waiters.pop(command_id, None)
     if command is None:
         raise HTTPException(status_code=404, detail="No such command")
     return {"command": command}
 
 
 @router.post("/commands/{command_id}/result")
-def command_result(request: Request, command_id: str, body: ResultBody) -> dict[str, Any]:
+async def command_result(request: Request, command_id: str, body: ResultBody) -> dict[str, Any]:
     device = _device(request)
-    try:
-        ok = store.complete(
-            get_connection(), device.id, command_id, result=body.result, error=body.error
-        )
-    except ValueError as error:
-        raise HTTPException(status_code=413, detail=str(error)) from error
+
+    def _complete() -> tuple[bool, dict[str, Any] | None]:
+        conn = store.get_phone_connection()
+        try:
+            ok = store.complete(
+                conn, device.id, command_id, result=body.result, error=body.error
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=413, detail=str(error)) from error
+        cmd = store.get(conn, command_id) if ok and not body.error else None
+        return ok, cmd
+
+    ok, cmd = await asyncio.to_thread(_complete)
     if not ok:
         raise HTTPException(status_code=404, detail="No such live command for this phone")
+    if cmd is not None and not body.error:
+        sync_hub.record_command_result(device.id, str(cmd.get("op") or ""), body.result)
+    _wake_waiters(_res_waiters, command_id)
     return {"ok": True}
 
 
 @router.post("/events")
-def post_events(request: Request, body: EventBatch) -> dict[str, Any]:
+async def post_events(request: Request, body: EventBatch) -> dict[str, Any]:
     device = _device(request)
-    conn = get_connection()
-    accepted = 0
-    for event in body.events:
-        if event.kind not in _ALLOWED_EVENTS:
-            continue
+
+    def _store_batch() -> list[dict[str, Any]]:
+        conn = store.get_phone_connection()
+        stored: list[dict[str, Any]] = []
+        for event in body.events:
+            if event.kind not in _ALLOWED_EVENTS:
+                continue
+            try:
+                store.push_event(conn, device.id, event.kind, event.payload)
+            except ValueError as error:
+                raise HTTPException(status_code=413, detail=str(error)) from error
+            stored.append({"kind": event.kind, "payload": event.payload})
+        return stored
+
+    stored = await asyncio.to_thread(_store_batch)
+    if stored:
+        await _handle_inbound_phone_events(device.id, stored)
+    return {"accepted": len(stored)}
+
+
+@router.websocket("/ws")
+async def phone_websocket(websocket: WebSocket, token: str | None = None, client: str | None = None):
+    """Persistent <20ms WebSocket replacing NativePhonePlugin's 50ms HTTP poll loop."""
+    from backend.security.remote_access import current_device, socket_allowed
+
+    if client and "nectarlink" in client.lower():
+        await websocket.close(code=1008)
+        return
+    if not socket_allowed(websocket.scope, "phone"):
+        await websocket.close(code=1008)
+        return
+    device = await asyncio.to_thread(lambda: current_device(websocket.scope))
+    if device is None:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    _phone_sockets[device.id] = websocket
+
+    # Flush any pending command queued right before connect.
+    pending = await asyncio.to_thread(lambda: store.claim_next(store.get_phone_connection(), device.id))
+    if pending is not None:
         try:
-            store.push_event(conn, device.id, event.kind, event.payload)
-        except ValueError as error:
-            raise HTTPException(status_code=413, detail=str(error)) from error
-        accepted += 1
-    return {"accepted": accepted}
+            await websocket.send_text(
+                json.dumps({"type": "command", "command": pending}, separators=(",", ":"))
+            )
+        except Exception:
+            pass
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            if not socket_allowed(websocket.scope, "phone"):
+                await websocket.close(code=1008)
+                break
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            msg_type = msg.get("type")
+            if msg_type == "ping":
+                await websocket.send_text(
+                    json.dumps({"type": "pong", "time": msg.get("time")}, separators=(",", ":"))
+                )
+            elif msg_type == "command_result":
+                cmd_id = str(msg.get("id") or "")
+                if not cmd_id:
+                    continue
+                res_val = msg.get("result")
+                err_val = msg.get("error")
+
+                def _complete_ws() -> tuple[bool, dict[str, Any] | None]:
+                    conn = store.get_phone_connection()
+                    try:
+                        ok = store.complete(conn, device.id, cmd_id, result=res_val, error=err_val)
+                    except ValueError:
+                        return False, None
+                    cmd = store.get(conn, cmd_id) if ok and not err_val else None
+                    return ok, cmd
+
+                ok, cmd = await asyncio.to_thread(_complete_ws)
+                if ok and cmd is not None and not err_val:
+                    sync_hub.record_command_result(device.id, str(cmd.get("op") or ""), res_val)
+                _wake_waiters(_res_waiters, cmd_id)
+            elif msg_type == "events":
+                raw_events = msg.get("events")
+                if not isinstance(raw_events, list):
+                    continue
+                candidate_events: list[tuple[str, dict[str, Any]]] = []
+                for ev in raw_events[:MAX_EVENTS_PER_POST]:
+                    if not isinstance(ev, dict):
+                        continue
+                    kind = str(ev.get("kind") or "")
+                    if kind not in _ALLOWED_EVENTS:
+                        continue
+                    payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                    candidate_events.append((kind, payload))
+
+                def _push_events_ws() -> list[dict[str, Any]]:
+                    conn = store.get_phone_connection()
+                    stored: list[dict[str, Any]] = []
+                    for kind, payload in candidate_events:
+                        try:
+                            store.push_event(conn, device.id, kind, payload)
+                            stored.append({"kind": kind, "payload": payload})
+                        except ValueError:
+                            continue
+                    return stored
+
+                if candidate_events:
+                    accepted = await asyncio.to_thread(_push_events_ws)
+                    if accepted:
+                        await _handle_inbound_phone_events(device.id, accepted)
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    finally:
+        if _phone_sockets.get(device.id) is websocket:
+            _phone_sockets.pop(device.id, None)
+
+
+class SoundPrefsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    volume: int | None = Field(default=None, ge=0, le=100)
+
+
+@router.get("/sound")
+def get_phone_sound_prefs(request: Request) -> dict[str, Any]:
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may inspect phone sound prefs")
+    return sync_hub.get_sound_prefs()
+
+
+@router.post("/sound")
+def set_phone_sound_prefs(request: Request, body: SoundPrefsBody) -> dict[str, Any]:
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may update phone sound prefs")
+    return sync_hub.set_sound_prefs(enabled=body.enabled, volume=body.volume)
+
+
+@router.get("/state")
+def phone_live_state(
+    request: Request,
+    device_id: str | None = Query(default=None, max_length=128),
+) -> dict[str, Any]:
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may inspect live phone state")
+    return sync_hub.get_snapshot(device_id)
+
+
+@router.get("/events/stream")
+async def stream_phone_events(
+    request: Request,
+    device_id: str | None = Query(default=None, max_length=128),
+    once: bool = Query(default=False),
+) -> StreamingResponse:
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may stream phone events")
+
+    async def _gen() -> AsyncGenerator[str, None]:
+        queue = sync_hub.subscribe()
+        try:
+            snap = sync_hub.get_snapshot(device_id)
+            yield f"event: snapshot\ndata: {json.dumps(snap, separators=(',', ':'))}\n\n"
+            if once:
+                return
+            idle_ticks = 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=0.5)
+                    idle_ticks = 0
+                except TimeoutError:
+                    idle_ticks += 1
+                    if idle_ticks >= 30:
+                        idle_ticks = 0
+                        yield ": keepalive\n\n"
+                    continue
+                if device_id and msg.get("device_id") and msg.get("device_id") != device_id:
+                    continue
+                yield f"event: sync\ndata: {json.dumps(msg, separators=(',', ':'))}\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            sync_hub.unsubscribe(queue)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+class PermissionAskBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_id: str = Field(min_length=1, max_length=128)
+    permission: str = Field(min_length=1, max_length=64)
+    reason: str = Field(default="", max_length=256)
+
+
+@router.post("/permissions/ask")
+async def ask_phone_permission(request: Request, body: PermissionAskBody) -> dict[str, Any]:
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may request phone permissions")
+
+    def _do() -> dict[str, Any]:
+        conn = get_connection()
+        device = devices.get_device(conn, body.device_id)
+        if device is None or device.revoked_at is not None:
+            raise HTTPException(status_code=404, detail="No such paired phone")
+        if device.permissions.get("phone") is not True:
+            raise HTTPException(status_code=403, detail="This phone has not been granted phone access")
+        payload = {"permission": body.permission, "reason": body.reason}
+        command = store.enqueue(store.get_phone_connection(), device.id, "perm.ask", payload, ttl=60.0)
+        return {"device_id": device.id, "command": command}
+
+    out = await asyncio.to_thread(_do)
+    _wake_waiters(_cmd_waiters, out["device_id"])
+    sync_hub.publish(
+        "permission_requested",
+        {"permission": body.permission, "reason": body.reason},
+        device_id=out["device_id"],
+    )
+    return {"command": out["command"]}
 
 
 @router.get("/events")
@@ -231,7 +576,7 @@ def drain_events(
 ) -> dict[str, Any]:
     if not _local(request):
         raise HTTPException(status_code=403, detail="Only this machine may read phone events")
-    return {"events": store.drain_events(get_connection(), device_id=device_id, limit=limit)}
+    return {"events": store.drain_events(store.get_phone_connection(), device_id=device_id, limit=limit)}
 
 
 @router.get("/status")
@@ -249,7 +594,8 @@ def phone_status(request: Request) -> dict[str, Any]:
         }
         for device in devices.live(conn)
     ]
-    row = conn.execute(
+    pconn = store.get_phone_connection()
+    row = pconn.execute(
         "SELECT COUNT(*) FROM phone_commands WHERE state IN ('pending', 'running')"
     ).fetchone()
     return {"devices": peers, "in_flight": int(row[0]) if row else 0}
@@ -263,12 +609,14 @@ def upload_file(request: Request, file: UploadFile = File(...), name: str | None
     JSON document and would either truncate a photo or turn a 40 MB upload into
     a base64 string inside SQLite. The phone uploads, then reports the name.
     """
-    _device(request)
+    device = _device(request)
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File is too large")
     filename = name or file.filename or "phone-file.bin"
-    return save_transfer_file(filename, data)
+    saved = save_transfer_file(filename, data)
+    sync_hub.publish("file_received", saved, device_id=device.id)
+    return saved
 
 
 @router.get("/files")
@@ -286,3 +634,144 @@ def download_file(request: Request, filename: str) -> FileResponse:
     if path is None:
         raise HTTPException(status_code=404, detail="No such file")
     return FileResponse(path, filename=path.name)
+
+
+_scrcpy_proc: subprocess.Popen | None = None
+
+
+def _first_adb_serial() -> str | None:
+    adb_bin = shutil.which("adb")
+    if not adb_bin:
+        return None
+    try:
+        out = subprocess.run([adb_bin, "devices"], capture_output=True, text=True, timeout=3).stdout
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device":
+                return parts[0]
+    except Exception:
+        pass
+    return None
+
+
+def _capture_adb_jpeg(serial: str, max_width: int = 540, quality: int = 72) -> bytes | None:
+    adb_bin = shutil.which("adb")
+    if not adb_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True,
+            timeout=5,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return None
+        from PIL import Image
+        im = Image.open(io.BytesIO(res.stdout)).convert("RGB")
+        if im.width > max_width:
+            ratio = max_width / float(im.width)
+            im = im.resize((max_width, max(1, int(im.height * ratio))), Image.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
+@router.get("/screen/snapshot")
+def phone_screen_snapshot(request: Request, format: str = Query("json")) -> Any:
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may view the phone screen")
+    serial = _first_adb_serial()
+    if not serial:
+        raise HTTPException(status_code=404, detail="No ADB phone connected for live screen capture")
+    data = _capture_adb_jpeg(serial)
+    if not data:
+        raise HTTPException(status_code=502, detail="Could not capture phone screen over ADB")
+    if format == "binary":
+        return Response(content=data, media_type="image/jpeg")
+    b64 = base64.b64encode(data).decode("utf-8")
+    return {"image": f"data:image/jpeg;base64,{b64}", "serial": serial, "size_bytes": len(data)}
+
+
+async def _adb_screen_stream(serial: str) -> AsyncGenerator[bytes, None]:
+    while True:
+        frame = await asyncio.to_thread(_capture_adb_jpeg, serial, 480, 68)
+        if not frame:
+            break
+        yield (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n"
+            b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n"
+            + frame + b"\r\n"
+        )
+        await asyncio.sleep(0.25)
+
+
+@router.get("/screen/stream")
+def phone_screen_stream(request: Request) -> StreamingResponse:
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may stream the phone screen")
+    serial = _first_adb_serial()
+    if not serial:
+        raise HTTPException(status_code=404, detail="No ADB phone connected for screen streaming")
+    return StreamingResponse(_adb_screen_stream(serial), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+@router.post("/mirror")
+def phone_launch_mirror(request: Request) -> dict[str, Any]:
+    global _scrcpy_proc
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may open the mirror window")
+    serial = _first_adb_serial()
+    scrcpy_bin = shutil.which("scrcpy")
+    if not serial or not scrcpy_bin:
+        raise HTTPException(status_code=400, detail="USB/ADB connection and scrcpy are required to open a mirror window")
+    if _scrcpy_proc and _scrcpy_proc.poll() is None:
+        return {"ok": True, "already_running": True, "serial": serial, "via": "scrcpy"}
+    env = os.environ.copy()
+    _scrcpy_proc = subprocess.Popen(
+        [scrcpy_bin, "-s", serial, "--window-title", "Amethyst Phone Mirror"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,
+    )
+    return {"ok": True, "serial": serial, "via": "scrcpy", "pid": _scrcpy_proc.pid}
+
+
+_ADB_KEYEVENTS = {
+    "back": "4",
+    "home": "3",
+    "enter": "66",
+    "volume_up": "24",
+    "volume_down": "25",
+}
+
+
+class PhoneInputBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str | None = Field(default=None, max_length=32)
+    text: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/input")
+def phone_adb_input(request: Request, body: PhoneInputBody) -> dict[str, Any]:
+    """Send key event or typed text directly to USB-connected ADB phone."""
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may drive phone input")
+    serial = _first_adb_serial()
+    adb_bin = shutil.which("adb")
+    if not serial or not adb_bin:
+        raise HTTPException(status_code=404, detail="No USB ADB phone connected")
+    if body.key:
+        code = _ADB_KEYEVENTS.get(body.key.lower())
+        if not code:
+            raise HTTPException(status_code=400, detail=f"Unsupported key: {body.key}")
+        res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "keyevent", code], capture_output=True, text=True, timeout=4)
+        return {"ok": res.returncode == 0, "key": body.key, "via": "adb"}
+    if body.text is not None:
+        safe_txt = body.text.replace(" ", "%s").replace('"', '\\"').replace("'", "\\'")
+        res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "text", safe_txt], capture_output=True, text=True, timeout=5)
+        return {"ok": res.returncode == 0, "via": "adb"}
+    raise HTTPException(status_code=400, detail="Provide key or text")

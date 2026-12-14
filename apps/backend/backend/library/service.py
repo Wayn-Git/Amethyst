@@ -3767,7 +3767,7 @@ class LibraryService:
             _SWEEP_ATTEMPTS.pop(item_id, None)
 
         recent_ids = tuple(_SWEEP_ATTEMPTS.keys())
-        rows = self.store.unsummarized(limit=max_items, exclude_ids=recent_ids, include_stale=True)
+        rows = await asyncio.to_thread(self.store.unsummarized, limit=max_items, exclude_ids=recent_ids, include_stale=True)
         if not rows:
             return 0
 

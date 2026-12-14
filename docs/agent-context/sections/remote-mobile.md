@@ -3,7 +3,7 @@
 The phone companion and remote-control surfaces: `/pair`, `/remote`, the
 Capacitor app, and the `/api/remote/*` backend.
 
-**Verified 2026-12-10 · commit `915f2e12` · GitHub-first Android updates.**
+**Verified 2026-12-14 · Phase 1–5 live companion wiring + Rust NectarLink binary staging.**
 
 ## Entry points
 
@@ -79,16 +79,18 @@ call and re-reads it so an open socket does not retain a revoked permission:
 |---|---|
 | Credentials | `GET /credentials/bundle` |
 | Capabilities | `GET /capabilities` |
-| System | `GET /status`, `/processes`, `/applications`, `POST /command` |
-| Media | `GET /media`, `POST /media/*` |
+| System | `GET /status`, `/system/radios`, `POST /system/radios`, `/processes`, `/applications`, `POST /command` |
+| Media | `GET /media`, `GET /media/artwork`, `POST /media/{volume,mute,mic,action,seek,sink}` |
+| Remote WS | `WS /ws` (JSON RPC + binary PCM `0x01`/`0x02` + `HostTelemetryHub` push) |
 | Power | `POST /power/{action}`, `GET /power/wake` |
 | Input | `POST /input/mouse`, `/input/keyboard` |
 | Clipboard | `GET/POST /clipboard` |
 | Screen | `GET /screenshot`, `GET /screen/stream` |
 | Camera | `GET /camera/*` |
-| Files | `GET/POST/DELETE /files*` |
+| Files | `GET/POST/DELETE /files*`, `GET /fs/list`, `GET /fs/download` |
 | Drafts | `POST /actions/{draft_id}/decision` |
-| Terminal | `WS /ws` |
+| Terminal | `WS /ws` (`/api/terminal/ws`) |
+| Phone bridge WS | `WS /api/phone/ws` |
 
 Every route requires an authenticated device token and the matching permission.
 `RemoteCallerGuard` rejects non-loopback callers without a token. The terminal
@@ -280,4 +282,4 @@ Rules:
 - [FRONTEND.md](../FRONTEND.md)
 - [sections/settings.md](settings.md)
 
-_Last verified: 2026-12-10 · commit `915f2e12` · GitHub-first Android updates._
+_Last verified: 2026-12-14 · Phase 1–5 live companion integration & Rust NectarLink staging._

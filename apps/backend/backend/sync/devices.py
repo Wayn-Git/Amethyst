@@ -67,6 +67,18 @@ MAX_FAILURES = 50
 FAILURE_WINDOW_SECONDS = 300.0
 
 _failures: list[float] = []
+_last_seen_written: dict[str, float] = {}
+_auth_cache: dict[str, tuple[float, "Device"]] = {}
+_AUTH_CACHE_TTL_SECONDS = 5.0
+
+
+def invalidate_auth_cache(device_id: str | None = None) -> None:
+    if device_id is None:
+        _auth_cache.clear()
+        return
+    for tok, (_, dev) in list(_auth_cache.items()):
+        if dev.id == device_id:
+            _auth_cache.pop(tok, None)
 
 #: This device's own identity, in `app_settings`. Deliberately not on the sync
 #: allowlist in `registry.py`: two devices answering to one id is the one piece
@@ -191,6 +203,12 @@ def authenticate(conn: sqlite3.Connection, token: str) -> Device | None:
     """
     if not token or _rate_limited():
         return None
+    cached = _auth_cache.get(token)
+    if cached is not None:
+        exp, cached_dev = cached
+        if time.monotonic() < exp:
+            return cached_dev
+        _auth_cache.pop(token, None)
     _ensure_schema(conn)
     presented = _hash(token)
     for row in conn.execute(
@@ -198,12 +216,20 @@ def authenticate(conn: sqlite3.Connection, token: str) -> Device | None:
         " FROM devices WHERE revoked_at IS NULL"
     ):
         if hmac.compare_digest(presented, row[5]):
-            conn.execute(
-                "UPDATE devices SET last_seen_at = datetime('now') WHERE id = ?", (row[0],)
-            )
-            conn.commit()
+            now_mono = time.monotonic()
+            dev_id = row[0]
+            if now_mono - _last_seen_written.get(dev_id, 0.0) >= 15.0:
+                try:
+                    conn.execute(
+                        "UPDATE devices SET last_seen_at = datetime('now') WHERE id = ?", (dev_id,)
+                    )
+                    conn.commit()
+                    _last_seen_written[dev_id] = now_mono
+                except sqlite3.OperationalError:
+                    # Heartbeat write is best-effort; never fail auth with 500 on write lock contention.
+                    pass
             perms = _read_permissions(row[6])
-            return Device(
+            dev = Device(
                 id=row[0],
                 name=row[1],
                 role=row[2],
@@ -211,6 +237,8 @@ def authenticate(conn: sqlite3.Connection, token: str) -> Device | None:
                 last_seen_at=row[4],
                 permissions=perms,
             )
+            _auth_cache[token] = (now_mono + _AUTH_CACHE_TTL_SECONDS, dev)
+            return dev
     _failures.append(time.monotonic())
     return None
 
@@ -246,6 +274,7 @@ def update_permissions(conn: sqlite3.Connection, device_id: str, permissions: di
         (json.dumps(perms), device_id),
     )
     conn.commit()
+    invalidate_auth_cache(device_id)
     return True
 
 
@@ -275,6 +304,8 @@ def revoke(conn: sqlite3.Connection, device_id: str) -> bool:
             log.info("refused %d queued request(s) from the revoked device %s",
                      dropped, device_id)
     conn.commit()
+    if revoked:
+        invalidate_auth_cache(device_id)
     return revoked
 
 

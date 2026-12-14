@@ -140,3 +140,50 @@ def test_the_desktop_can_still_open_the_terminal(local):
         # Whatever it says first, it accepted -- which is the difference being
         # asserted here.
         assert ws.receive_json() is not None
+
+
+def test_remote_fs_confinement_and_newly_allowed_companion_routes(remote, monkeypatch, tmp_path):
+    from backend.db.connection import get_connection
+    from backend.remote import files as remote_files
+    from backend.sync import crypto
+
+    home = tmp_path.resolve()
+    docs = home / "Documents"
+    docs.mkdir()
+    sample = docs / "note.txt"
+    sample.write_text("hello amethyst", encoding="utf-8")
+    hidden = home / ".secret"
+    hidden.write_text("hidden", encoding="utf-8")
+    monkeypatch.setattr(remote_files, "_HOME_ROOT", home)
+
+    secret, _ = devices.open_pairing(name_hint="phone")
+    req = remote.post("/api/pair/claim", json=devices.build_request(secret, "phone")).json()
+    devices.approve_pending(
+        get_connection(),
+        req["request_id"],
+        permissions={"agent": True, "library": True, "files": True},
+    )
+    poll = remote.get(f"/api/pair/claim?request_id={req['request_id']}").json()
+    creds = devices.read_response(secret, poll)
+    headers = {"Authorization": f"Bearer {creds['token']}"}
+
+    # Companion routes for Phase 2 tabs & preferences
+    assert remote.get("/api/preferences", headers=headers).status_code == 200
+    assert remote.get("/api/auth/microsoft/status", headers=headers).status_code == 200
+    assert remote.get("/api/tasks", headers=headers).status_code == 200
+    assert remote.get("/api/library/lists", headers=headers).status_code == 200
+
+    # Remote filesystem browse & download inside home
+    listed = remote.get("/api/remote/fs/list?path=/", headers=headers)
+    assert listed.status_code == 200
+    names = [e["name"] for e in listed.json()["entries"]]
+    assert "Documents" in names
+    assert ".secret" not in names
+
+    dl = remote.get("/api/remote/fs/download?path=/Documents/note.txt", headers=headers)
+    assert dl.status_code == 200
+    assert dl.content == b"hello amethyst"
+
+    # Path traversal & dotfile escape fail closed
+    assert remote.get("/api/remote/fs/download?path=/../../etc/passwd", headers=headers).status_code in (400, 404)
+    assert remote.get("/api/remote/fs/download?path=/.secret", headers=headers).status_code == 404

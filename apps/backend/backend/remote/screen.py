@@ -13,6 +13,13 @@ log = logging.getLogger(__name__)
 
 def capture_screenshot(quality: int = 4, video_size: str = "1280x720") -> bytes | None:
     """Capture a single PC screenshot and return JPEG bytes."""
+    from backend.remote.wayland_portal import capture_wayland_screenshot, is_wayland_portal_available
+
+    if is_wayland_portal_available():
+        frame = capture_wayland_screenshot(video_size=video_size)
+        if frame:
+            return frame
+
     display = os.environ.get("DISPLAY", ":0")
     cmd = [
         "ffmpeg",
@@ -37,6 +44,17 @@ def capture_screenshot(quality: int = 4, video_size: str = "1280x720") -> bytes 
 
 async def screen_stream_generator(fps: int = 15, video_size: str = "1280x720", quality: int = 5) -> AsyncGenerator[bytes, None]:
     """Continuous low-latency MJPEG multipart stream from PC display."""
+    from backend.remote.wayland_portal import is_wayland_portal_available, wayland_screen_stream_generator
+
+    if is_wayland_portal_available():
+        async for frame_chunk in wayland_screen_stream_generator(
+            fps=fps,
+            video_size=video_size,
+            quality=max(45, min(90, 95 - int(quality) * 2)),
+        ):
+            yield frame_chunk
+        return
+
     display = os.environ.get("DISPLAY", ":0")
     cmd = [
         "ffmpeg",

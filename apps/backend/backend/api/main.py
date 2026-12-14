@@ -802,6 +802,9 @@ async def _lifespan(_: FastAPI):
             log.exception("the boot-time connector start failed")
 
     _boot_connectors = asyncio.create_task(_start_connectors())
+    from backend.remote.host_hub import host_hub
+
+    await host_hub.start()
     # Pre-warm launcher engine and provider indexes in background thread for instant sub-millisecond search
     asyncio.create_task(asyncio.to_thread(get_launcher_engine))
     # Stale subagent cleanup: runs every 60s, marks heartbeated-out subagents as failed
@@ -810,6 +813,7 @@ async def _lifespan(_: FastAPI):
     # First: these are the only responses that would otherwise still be open when
     # the grace period expires.
     close_control_streams()
+    await host_hub.stop()
     await nectarlink_service.close()
     await nectarlink_session.stop()
     _stale_cleanup_task.cancel()
@@ -871,7 +875,13 @@ async def _lifespan(_: FastAPI):
 #: proxy is where authentication belongs in it. This defends the case the proxy
 #: is not there for: somebody on their own network, with no proxy, who wanted
 #: their phone to reach this.
-_PUBLIC_PATHS = frozenset({"/api/ping", "/api/pair/claim"})
+_PUBLIC_PATHS = frozenset({
+    "/api/ping",
+    "/api/pair/claim",
+    "/api/pairing/v2/claim-code",
+    "/api/pairing/v2/claim-code-status",
+    "/api/pairing/v2/ack",
+})
 
 #: Set by `amethyst serve` to the address it bound, before uvicorn starts.
 #:
@@ -954,6 +964,29 @@ def _is_local(host: str | None) -> bool:
     return False
 
 
+_ALLOWED_AMETHYST_CLIENTS = frozenset(
+    {"app.amethyst.companion", "amethyst-web", "amethyst-desktop", "amethyst-link-v2"}
+)
+
+
+def _is_rejected_external_client(headers: dict[bytes, bytes], query_string: bytes) -> bool:
+    """Reject official NectarLink clients or spoofed non-Amethyst client headers."""
+    ua = headers.get(b"user-agent", b"").decode("latin1").lower()
+    x_client = headers.get(b"x-client", b"").decode("latin1").lower()
+    if "nectarlink" in ua or "nectarlink" in x_client:
+        return True
+    amethyst_client = headers.get(b"x-amethyst-client", b"").decode("latin1").strip().lower()
+    if amethyst_client and amethyst_client not in _ALLOWED_AMETHYST_CLIENTS:
+        return True
+    if query_string:
+        from urllib.parse import parse_qs
+
+        qs_client = (parse_qs(query_string.decode("latin1")).get("client", [""])[0] or "").strip().lower()
+        if qs_client and ("nectarlink" in qs_client or qs_client not in _ALLOWED_AMETHYST_CLIENTS):
+            return True
+    return False
+
+
 class RemoteCallerGuard:
     """Refuse an unauthenticated non-local caller anything but the interface and pairing.
 
@@ -971,11 +1004,20 @@ class RemoteCallerGuard:
         from urllib.parse import parse_qs
 
         headers = dict(scope.get("headers", []))
+        query_bytes = scope.get("query_string", b"")
+        if _is_rejected_external_client(headers, query_bytes):
+            if scope["type"] == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
+            response = JSONResponse(
+                {"detail": "Only the official Amethyst app is permitted to connect to this backend."},
+                status_code=403,
+            )
+            return await response(scope, receive, send)
         auth_header = headers.get(b"authorization", b"").decode("latin1")
         token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
         token = token or headers.get(b"x-amethyst-device-token", b"").decode("latin1").strip()
         if not token:
-            token = parse_qs(scope.get("query_string", b"").decode("latin1")).get("token", [""])[0]
+            token = parse_qs(query_bytes.decode("latin1")).get("token", [""])[0]
         forwarded_raw = headers.get(b"x-forwarded-for", b"") or headers.get(b"x-real-ip", b"")
         forwarded_ips = [ip.strip().decode("latin1") for ip in forwarded_raw.split(b",") if ip.strip()]
         forwarded = any(not _is_local(ip) for ip in forwarded_ips) if forwarded_ips else (b"forwarded" in headers)
@@ -1000,8 +1042,7 @@ class RemoteCallerGuard:
             from backend.db.connection import get_connection
             from backend.sync import devices as sync_devices
 
-            conn = get_connection()
-            device = sync_devices.authenticate(conn, token)
+            device = await asyncio.to_thread(lambda: sync_devices.authenticate(get_connection(), token))
             if device and device.revoked_at is None:
                 scope["device"] = device
                 method = "WS" if scope["type"] == "websocket" else scope.get("method", "GET")
