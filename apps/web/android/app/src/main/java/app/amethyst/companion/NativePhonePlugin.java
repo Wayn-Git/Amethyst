@@ -1,15 +1,36 @@
 package app.amethyst.companion;
 
 import android.Manifest;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.location.LocationManager;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.AudioTrack;
+import android.media.MediaRecorder;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -19,8 +40,17 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.CallLog;
+import android.provider.ContactsContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
+import android.provider.Telephony;
+import android.telephony.SmsManager;
 import android.util.Log;
+
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -39,10 +69,16 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Native phone operations for the Amethyst companion.
@@ -56,18 +92,79 @@ import java.util.UUID;
 public class NativePhonePlugin extends Plugin {
 
     private static final String TAG = "AmethystNativePhone";
+    private static final String PERM_CHANNEL_ID = "amethyst_permissions";
     private static final int MAX_TEXT = 4000;
     private static final int MAX_FILE_BYTES = 64 * 1024 * 1024;
-    private static final long POLL_INTERVAL_MS = 1500;
+    private static final long POLL_INTERVAL_MS = 1000;
+    private static final long ERROR_BACKOFF_MS = 1500;
     private static final long EVENT_INTERVAL_MS = 15000;
+    private static final int AUDIO_SAMPLE_RATE = 24000;
+    private static final Object EVENT_LOCK = new Object();
+    private static final List<JSONObject> QUEUED_EVENTS = new ArrayList<>();
+    private static volatile boolean eventsDirty = false;
+    private static volatile boolean playPhoneSoundOnPc = false;
 
     private String hostUrl = "";
     private String token = "";
     private volatile boolean running = false;
     private Thread poller;
+    private Thread eventPusher;
+    private Thread phoneWsThread;
+    private volatile AmethystPhoneSocket phoneWs;
+    private volatile boolean phoneWsConnected = false;
+    private final ExecutorService wsExec = Executors.newCachedThreadPool();
     private Ringtone ringtone;
-    private long lastEventAt = 0;
     private volatile boolean executing = false;
+    private volatile String lastPcClipboardText = "";
+    private volatile String lastObservedClipboardText = "";
+    private volatile String lastPermissionSnapshot = "";
+    private ClipboardManager.OnPrimaryClipChangedListener clipListener;
+    private BroadcastReceiver stateReceiver;
+
+    // Native low-latency audio streaming over /api/remote/ws
+    private volatile AmethystPhoneSocket audioWs;
+    private volatile boolean speakerStreamActive = false;
+    private volatile boolean micStreamActive = false;
+    private AudioTrack speakerTrack;
+    private AudioRecord micRecord;
+    private Thread micCaptureThread;
+
+    public static boolean isPlayPhoneSoundOnPc() {
+        return playPhoneSoundOnPc;
+    }
+
+    @PluginMethod
+    public void setPlayPhoneSoundOnPc(PluginCall call) {
+        playPhoneSoundOnPc = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        JSObject res = new JSObject();
+        res.put("enabled", playPhoneSoundOnPc);
+        call.resolve(res);
+    }
+
+    public static void notifyEventsAvailable() {
+        synchronized (EVENT_LOCK) {
+            eventsDirty = true;
+            EVENT_LOCK.notifyAll();
+        }
+    }
+
+    private static void enqueueLocalEvent(String kind, JSONObject payload) {
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("kind", kind);
+            ev.put("payload", payload != null ? payload : new JSONObject());
+            synchronized (EVENT_LOCK) {
+                QUEUED_EVENTS.add(ev);
+                if (QUEUED_EVENTS.size() > 64) {
+                    QUEUED_EVENTS.remove(0);
+                }
+                eventsDirty = true;
+                EVENT_LOCK.notifyAll();
+            }
+        } catch (Exception ignored) {
+            // Best-effort event enqueue.
+        }
+    }
 
     @PluginMethod
     public void configure(PluginCall call) {
@@ -85,6 +182,7 @@ public class NativePhonePlugin extends Plugin {
     @PluginMethod
     public void start(PluginCall call) {
         if (running) {
+            notifyEventsAvailable();
             call.resolve();
             return;
         }
@@ -92,28 +190,47 @@ public class NativePhonePlugin extends Plugin {
             call.reject("Call configure before start", "NOT_CONFIGURED");
             return;
         }
+        ensurePermissionNotificationChannel();
+        registerClipboardMonitor();
+        registerStateBroadcastReceiver();
         running = true;
+        phoneWsThread = new Thread(this::phoneWsLoop, "amethyst-phone-ws");
+        phoneWsThread.setDaemon(true);
+        phoneWsThread.start();
         poller = new Thread(this::pollLoop, "amethyst-phone-poll");
         poller.setDaemon(true);
         poller.start();
+        eventPusher = new Thread(this::eventLoop, "amethyst-phone-events");
+        eventPusher.setDaemon(true);
+        eventPusher.start();
+        notifyEventsAvailable();
         call.resolve();
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
         running = false;
+        unregisterClipboardMonitor();
+        unregisterStateBroadcastReceiver();
+        closePhoneSocket();
+        stopNativeAudioInternal();
+        synchronized (EVENT_LOCK) {
+            EVENT_LOCK.notifyAll();
+        }
         stopRinging();
         call.resolve();
     }
 
     @PluginMethod
     public void getCapabilities(PluginCall call) {
+        JSObject perms = permissionsSummary();
         JSObject result = new JSObject();
         result.put("native", true);
-        result.put("notifications", notificationsEnabled());
-        result.put("notificationListenerConnected", NotificationRelayService.connected());
-        result.put("dnd", hasDndAccess());
-        result.put("writeSettings", canWriteSettings());
+        result.put("notifications", perms.optBoolean("notificationAccess", false));
+        result.put("notificationListenerConnected", perms.optBoolean("notificationListenerConnected", false));
+        result.put("dnd", perms.optBoolean("dndAccess", false));
+        result.put("writeSettings", perms.optBoolean("writeSettings", false));
+        result.put("permissions", perms);
         result.put("flashlight", hasFlash());
         result.put("hostUrl", hostUrl);
         result.put("polling", running);
@@ -124,11 +241,20 @@ public class NativePhonePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void requestFeaturePermissions(PluginCall call) {
+        String which = call.getString("which", "all");
+        String reason = call.getString("reason", "");
+        JSObject result = requestPermissionOrNotify(which, reason);
+        call.resolve(result);
+    }
+
+    @PluginMethod
     public void openPermission(PluginCall call) {
         String which = call.getString("which", "");
         Intent intent;
         switch (which) {
             case "notifications":
+            case "notification_access":
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
                 } else {
@@ -140,6 +266,13 @@ public class NativePhonePlugin extends Plugin {
                 break;
             case "write":
                 intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                break;
+            case "camera":
+            case "microphone":
+            case "post_notifications":
+            case "media":
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
                 intent.setData(Uri.parse("package:" + getContext().getPackageName()));
                 break;
             case "wifi":
@@ -189,35 +322,181 @@ public class NativePhonePlugin extends Plugin {
     // ------------------------------------------------------------------
     // Relay loop
 
-    private void pollLoop() {
+    private void phoneWsLoop() {
+        long backoff = 500;
         while (running) {
-            try {
-                pollOnce();
-            } catch (Exception error) {
-                Log.w(TAG, "poll failed: " + error.getMessage());
+            if (hostUrl.isEmpty() || token.isEmpty()) {
+                try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                continue;
             }
-            long now = SystemClock.elapsedRealtime();
-            if (now - lastEventAt > EVENT_INTERVAL_MS) {
-                lastEventAt = now;
-                try {
-                    flushEvents();
-                } catch (Exception error) {
-                    Log.w(TAG, "events failed: " + error.getMessage());
+            try {
+                String wsUrl = buildWsEndpoint("/api/phone/ws");
+                Map<String, String> hdrs = new HashMap<>();
+                hdrs.put("Authorization", "Bearer " + token);
+                hdrs.put("X-Amethyst-Device-Token", token);
+                hdrs.put("X-Amethyst-Client", "app.amethyst.companion");
+                hdrs.put("X-Amethyst-Protocol", "amethyst-link/2");
+
+                final Object closeWait = new Object();
+                final boolean[] socketClosed = new boolean[]{false};
+                AmethystPhoneSocket sock = new AmethystPhoneSocket(wsUrl, hdrs, new AmethystPhoneSocket.Listener() {
+                    @Override
+                    public void onOpen() {
+                        phoneWsConnected = true;
+                        notifyEventsAvailable();
+                    }
+
+                    @Override
+                    public void onText(String text) {
+                        wsExec.execute(() -> handleWsMessage(text));
+                    }
+
+                    @Override
+                    public void onBinary(byte[] data) {}
+
+                    @Override
+                    public void onClose(int code, String reason) {
+                        phoneWsConnected = false;
+                        synchronized (closeWait) {
+                            socketClosed[0] = true;
+                            closeWait.notifyAll();
+                        }
+                    }
+
+                    @Override
+                    public void onError(Exception error) {
+                        Log.w(TAG, "phone ws error: " + error.getMessage());
+                    }
+                });
+                phoneWs = sock;
+                sock.connect();
+                backoff = 500;
+                synchronized (closeWait) {
+                    while (running && !socketClosed[0] && sock.isOpen()) {
+                        closeWait.wait(10000);
+                        if (running && sock.isOpen()) {
+                            sock.sendText("{\"type\":\"ping\",\"time\":" + System.currentTimeMillis() + "}");
+                        }
+                    }
                 }
+            } catch (InterruptedException interrupted) {
+                return;
+            } catch (Exception err) {
+                phoneWsConnected = false;
+                Log.w(TAG, "phone ws connect failed: " + err.getMessage());
             }
+            closePhoneSocket();
+            if (!running) return;
             try {
-                Thread.sleep(POLL_INTERVAL_MS);
+                Thread.sleep(backoff);
+                backoff = Math.min(8000, backoff * 2);
             } catch (InterruptedException interrupted) {
                 return;
             }
         }
     }
 
-    private void pollOnce() throws Exception {
-        if (executing) return;
-        String body = request("GET", "/api/phone/commands/next", null);
+    private void closePhoneSocket() {
+        phoneWsConnected = false;
+        AmethystPhoneSocket sock = phoneWs;
+        phoneWs = null;
+        if (sock != null) {
+            sock.close();
+        }
+    }
+
+    private void handleWsMessage(String text) {
+        try {
+            JSONObject msg = new JSONObject(text);
+            if (!"command".equals(msg.optString("type"))) return;
+            JSONObject command = msg.optJSONObject("command");
+            if (command == null) return;
+            String id = command.optString("id");
+            String op = command.optString("op");
+            JSONObject payload = command.optJSONObject("payload");
+            JSONObject reply = new JSONObject();
+            reply.put("type", "command_result");
+            reply.put("id", id);
+            try {
+                JSObject result = perform(op, jsObject(payload));
+                reply.put("result", new JSONObject(result.toString()));
+            } catch (Exception error) {
+                reply.put("error", trim(error.getMessage(), 2000));
+            }
+            AmethystPhoneSocket sock = phoneWs;
+            if (sock != null && sock.isOpen()) {
+                sock.sendText(reply.toString());
+            } else {
+                JSONObject restReply = new JSONObject();
+                if (reply.has("result")) restReply.put("result", reply.get("result"));
+                if (reply.has("error")) restReply.put("error", reply.get("error"));
+                request("POST", "/api/phone/commands/" + id + "/result", restReply.toString());
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "handleWsMessage failed: " + err.getMessage());
+        }
+    }
+
+    private String buildWsEndpoint(String path) throws Exception {
+        String wsBase = hostUrl.replaceFirst("(?i)^http://", "ws://").replaceFirst("(?i)^https://", "wss://");
+        return wsBase + path + "?client=app.amethyst.companion&token=" + URLEncoder.encode(token, "UTF-8");
+    }
+
+    private void pollLoop() {
+        while (running) {
+            if (phoneWsConnected) {
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
+                continue;
+            }
+            boolean hadCommand = false;
+            boolean hadError = false;
+            try {
+                hadCommand = pollOnce();
+            } catch (Exception error) {
+                hadError = true;
+                Log.w(TAG, "poll failed: " + error.getMessage());
+            }
+            if (hadCommand) {
+                continue;
+            }
+            try {
+                Thread.sleep(hadError ? ERROR_BACKOFF_MS : POLL_INTERVAL_MS);
+            } catch (InterruptedException interrupted) {
+                return;
+            }
+        }
+    }
+
+    private void eventLoop() {
+        while (running) {
+            try {
+                flushEvents();
+            } catch (Exception error) {
+                Log.w(TAG, "events failed: " + error.getMessage());
+            }
+            synchronized (EVENT_LOCK) {
+                if (!running) return;
+                if (!eventsDirty) {
+                    try {
+                        EVENT_LOCK.wait(EVENT_INTERVAL_MS);
+                    } catch (InterruptedException interrupted) {
+                        return;
+                    }
+                }
+                eventsDirty = false;
+            }
+        }
+    }
+
+    private boolean pollOnce() throws Exception {
+        if (executing) return false;
+        String body = request("GET", "/api/phone/commands/next?wait=8", null);
         JSONObject command = new JSONObject(body).optJSONObject("command");
-        if (command == null) return;
+        if (command == null) return false;
         executing = true;
         String id = command.optString("id");
         String op = command.optString("op");
@@ -232,20 +511,44 @@ public class NativePhonePlugin extends Plugin {
             executing = false;
         }
         request("POST", "/api/phone/commands/" + id + "/result", answer.toString());
+        return true;
     }
 
     private void flushEvents() throws Exception {
         List<JSONObject> events = new ArrayList<>();
+        synchronized (EVENT_LOCK) {
+            if (!QUEUED_EVENTS.isEmpty()) {
+                events.addAll(QUEUED_EVENTS);
+                QUEUED_EVENTS.clear();
+            }
+        }
+        events.addAll(NotificationRelayService.drainEvents());
         JSONObject status = new JSONObject(perform("status.get", new JSObject()).toString());
         JSONObject battery = status.optJSONObject("battery");
         JSONObject connectivity = status.optJSONObject("connectivity");
+        JSONObject perms = status.optJSONObject("permissions");
         events.add(new JSONObject().put("kind", "battery").put("payload", battery != null ? battery : new JSONObject()));
         events.add(new JSONObject().put("kind", "connectivity").put("payload", connectivity != null ? connectivity : new JSONObject()));
-        events.addAll(NotificationRelayService.drainEvents());
+        if (perms != null) {
+            String encoded = perms.toString();
+            if (!encoded.equals(lastPermissionSnapshot)) {
+                lastPermissionSnapshot = encoded;
+                events.add(new JSONObject().put("kind", "permissions").put("payload", perms));
+            }
+        }
         if (events.isEmpty()) return;
         JSONArray batch = new JSONArray();
         for (JSONObject event : events) {
             batch.put(event);
+        }
+        AmethystPhoneSocket sock = phoneWs;
+        if (sock != null && sock.isOpen()) {
+            JSONObject wsMsg = new JSONObject();
+            wsMsg.put("type", "events");
+            wsMsg.put("events", batch);
+            if (sock.sendText(wsMsg.toString())) {
+                return;
+            }
         }
         request("POST", "/api/phone/events", new JSONObject().put("events", batch).toString());
     }
@@ -285,6 +588,36 @@ public class NativePhonePlugin extends Plugin {
                 return controls();
             case "control.set":
                 return setControl(payload.getString("name", ""), payload.get("value"));
+            case "perm.check":
+                return permissionsSummary();
+            case "perm.ask":
+                return requestPermissionOrNotify(payload.getString("permission", "all"), payload.getString("reason", ""));
+            case "apps.list":
+                return listApps(payload.getInteger("limit", 150));
+            case "apps.icons":
+                return listAppIcons(payload.getString("packages", ""));
+            case "apps.launch":
+                return launchApp(payload.getString("package", ""));
+            case "photos.list":
+                return listPhotos(payload.getInteger("limit", 60), payload.getString("album", ""));
+            case "photos.thumbnail":
+                return photoThumbnail(payload.getString("id", ""), payload.getInteger("size", 240));
+            case "sms.threads":
+                return listSmsThreads(payload.getInteger("limit", 25));
+            case "sms.messages":
+                return listSmsMessages(payload.getString("thread_id", ""), payload.getInteger("limit", 40));
+            case "sms.send":
+                return sendSmsMessage(payload.getString("address", ""), payload.getString("text", ""));
+            case "contacts.list":
+                return listContacts(payload.getInteger("limit", 120));
+            case "calls.recents":
+                return listRecentCalls(payload.getInteger("limit", 30));
+            case "calls.dial":
+                return dialCall(payload.getString("number", ""));
+            case "audio.speaker":
+                return setSpeakerRemote(toBool(payload.get("on")));
+            case "audio.mic":
+                return setMicRemote(toBool(payload.get("on")));
             default:
                 throw new Exception("Unknown phone operation: " + op);
         }
@@ -329,6 +662,7 @@ public class NativePhonePlugin extends Plugin {
         connectivity.put("wifi", isWifiEnabled());
         connectivity.put("bluetooth", isBluetoothEnabled());
         result.put("connectivity", connectivity);
+        result.put("permissions", permissionsSummary());
         return result;
     }
 
@@ -391,6 +725,7 @@ public class NativePhonePlugin extends Plugin {
     private JSObject setClipboard(JSObject payload) {
         ClipboardManager manager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         String text = payload.getString("text", "");
+        lastPcClipboardText = text;
         if (manager != null) {
             manager.setPrimaryClip(ClipData.newPlainText("Amethyst", text));
         }
@@ -406,7 +741,12 @@ public class NativePhonePlugin extends Plugin {
         }
         JSObject result = new JSObject();
         result.put("items", items);
-        result.put("listenerConnected", NotificationRelayService.connected());
+        boolean connected = NotificationRelayService.connected();
+        result.put("listenerConnected", connected);
+        if (!notificationsEnabled()) {
+            result.put("requiresPermission", "notification_access");
+            postPermissionNotification("notification_access", "Enable Notification Access so Amethyst can mirror phone notifications to your PC.");
+        }
         return result;
     }
 
@@ -444,6 +784,33 @@ public class NativePhonePlugin extends Plugin {
     }
 
     private JSObject downloadFile(String uri) throws Exception {
+        if (uri != null && uri.startsWith("content://")) {
+            Uri parsed = Uri.parse(uri);
+            String displayName = "phone-media";
+            try (Cursor c = getContext().getContentResolver().query(
+                parsed,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                null,
+                null,
+                null
+            )) {
+                if (c != null && c.moveToFirst()) {
+                    String dn = c.getString(0);
+                    if (dn != null && !dn.trim().isEmpty()) displayName = dn.trim();
+                }
+            } catch (Exception ignored) {}
+            try (InputStream is = getContext().getContentResolver().openInputStream(parsed)) {
+                if (is == null) throw new Exception("Unable to read media item");
+                byte[] content = readAll(is);
+                if (content.length > MAX_FILE_BYTES) throw new Exception("File is too large to send");
+                uploadFile(displayName, content);
+                JSObject result = new JSObject();
+                result.put("ok", true);
+                result.put("name", displayName);
+                result.put("size", content.length);
+                return result;
+            }
+        }
         File root = filesRoot();
         File target = resolve(root, uri);
         if (target == null || !target.isFile()) throw new Exception("No such file");
@@ -497,6 +864,9 @@ public class NativePhonePlugin extends Plugin {
         result.put("flashlight", isFlashOn());
         result.put("wifi", isWifiEnabled());
         result.put("bluetooth", isBluetoothEnabled());
+        result.put("location", isLocationEnabled());
+        result.put("speakerOn", speakerStreamActive);
+        result.put("micOn", micStreamActive);
         return result;
     }
 
@@ -512,13 +882,19 @@ public class NativePhonePlugin extends Plugin {
             }
             case "brightness": {
                 int level = toInt(value);
-                if (!Settings.System.canWrite(getContext())) throw new Exception("Write settings permission is not granted");
+                if (!Settings.System.canWrite(getContext())) {
+                    postPermissionNotification("write", "Allow modifying system settings so your PC can adjust screen brightness.");
+                    throw new Exception("Write settings permission is not granted");
+                }
                 Settings.System.putInt(getContext().getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
                 Settings.System.putInt(getContext().getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, Math.max(1, Math.min(255, level)));
                 break;
             }
             case "dnd": {
-                if (!hasDndAccess()) throw new Exception("Do Not Disturb access is not granted");
+                if (!hasDndAccess()) {
+                    postPermissionNotification("dnd", "Grant Do Not Disturb access so your PC can toggle DND mode.");
+                    throw new Exception("Do Not Disturb access is not granted");
+                }
                 NotificationManager manager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
                 if (manager == null) throw new Exception("No notification service");
                 boolean on = toBool(value);
@@ -591,6 +967,8 @@ public class NativePhonePlugin extends Plugin {
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Authorization", "Bearer " + token);
         connection.setRequestProperty("X-Amethyst-Device-Token", token);
+        connection.setRequestProperty("X-Amethyst-Client", "app.amethyst.companion");
+        connection.setRequestProperty("X-Amethyst-Protocol", "amethyst-link/2");
         return connection;
     }
 
@@ -631,6 +1009,1026 @@ public class NativePhonePlugin extends Plugin {
             return false;
         }
         return false;
+    }
+
+    private boolean hasRuntimePermission(String permission) {
+        return ContextCompat.checkSelfPermission(getContext(), permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private JSObject permissionsSummary() {
+        JSObject perms = new JSObject();
+        perms.put("notificationAccess", notificationsEnabled());
+        perms.put("notificationListenerConnected", NotificationRelayService.connected());
+        perms.put("dndAccess", hasDndAccess());
+        perms.put("writeSettings", canWriteSettings());
+        perms.put("camera", hasRuntimePermission(Manifest.permission.CAMERA));
+        perms.put("microphone", hasRuntimePermission(Manifest.permission.RECORD_AUDIO));
+        perms.put("postNotifications", Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasRuntimePermission(Manifest.permission.POST_NOTIFICATIONS));
+        perms.put("bluetooth", Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasRuntimePermission(Manifest.permission.BLUETOOTH_CONNECT));
+        boolean mediaOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? (hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES) || hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO))
+            : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+        perms.put("media", mediaOk);
+        perms.put("sms", hasRuntimePermission(Manifest.permission.READ_SMS));
+        perms.put("sendSms", hasRuntimePermission(Manifest.permission.SEND_SMS));
+        perms.put("contacts", hasRuntimePermission(Manifest.permission.READ_CONTACTS));
+        perms.put("callLog", hasRuntimePermission(Manifest.permission.READ_CALL_LOG));
+        perms.put("callPhone", hasRuntimePermission(Manifest.permission.CALL_PHONE));
+        return perms;
+    }
+
+    private void ensurePermissionNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            NotificationChannel channel = new NotificationChannel(
+                PERM_CHANNEL_ID,
+                "Amethyst Companion Permissions",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            channel.setDescription("Prompts when a companion feature needs an Android permission");
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    private void registerClipboardMonitor() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                ClipboardManager manager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (manager == null) return;
+                if (clipListener != null) {
+                    manager.removePrimaryClipChangedListener(clipListener);
+                }
+                clipListener = () -> {
+                    try {
+                        if (!manager.hasPrimaryClip() || manager.getPrimaryClip() == null || manager.getPrimaryClip().getItemCount() == 0) {
+                            return;
+                        }
+                        CharSequence seq = manager.getPrimaryClip().getItemAt(0).coerceToText(getContext());
+                        String text = trim(seq != null ? seq.toString() : "", 100000);
+                        if (text.isEmpty()) return;
+                        if (text.equals(lastPcClipboardText) || text.equals(lastObservedClipboardText)) {
+                            return;
+                        }
+                        lastObservedClipboardText = text;
+                        JSONObject payload = new JSONObject();
+                        payload.put("text", text);
+                        enqueueLocalEvent("clipboard", payload);
+                    } catch (Exception ignored) {
+                        // Clipboard access may be restricted while backgrounded.
+                    }
+                };
+                manager.addPrimaryClipChangedListener(clipListener);
+            } catch (Exception ignored) {
+                // Ignore listener setup failure.
+            }
+        });
+    }
+
+    private void unregisterClipboardMonitor() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                ClipboardManager manager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (manager != null && clipListener != null) {
+                    manager.removePrimaryClipChangedListener(clipListener);
+                }
+            } catch (Exception ignored) {
+                // Ignore cleanup failure.
+            }
+        });
+    }
+
+    private Intent settingsIntentForPermission(String permission) {
+        Intent intent;
+        switch (permission) {
+            case "notification_access":
+            case "notifications":
+                intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+                break;
+            case "dnd":
+                intent = new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+                break;
+            case "write":
+                intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                break;
+            case "wifi":
+                intent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? new Intent(Settings.Panel.ACTION_WIFI)
+                    : new Intent(Settings.ACTION_WIFI_SETTINGS);
+                break;
+            case "bluetooth":
+                intent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+                break;
+            default:
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                break;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return intent;
+    }
+
+    private void postPermissionNotification(String permission, String reason) {
+        try {
+            ensurePermissionNotificationChannel();
+            NotificationManager manager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            String title;
+            String defaultBody;
+            switch (permission) {
+                case "notification_access":
+                case "notifications":
+                    title = "Enable Notification Access";
+                    defaultBody = "Tap to allow Amethyst to mirror and reply to notifications on your PC.";
+                    break;
+                case "dnd":
+                    title = "Allow Do Not Disturb Control";
+                    defaultBody = "Tap to let Amethyst toggle Do Not Disturb from your PC.";
+                    break;
+                case "write":
+                    title = "Allow Screen Brightness Control";
+                    defaultBody = "Tap to allow modifying system settings for brightness sync.";
+                    break;
+                case "camera":
+                    title = "Camera Permission Needed";
+                    defaultBody = "Tap to allow Amethyst to stream your phone camera to your PC.";
+                    break;
+                case "microphone":
+                    title = "Microphone Permission Needed";
+                    defaultBody = "Tap to allow Amethyst to stream phone mic audio to your PC.";
+                    break;
+                case "media":
+                    title = "Photos & Media Permission Needed";
+                    defaultBody = "Tap to allow browsing recent photos and files from your PC.";
+                    break;
+                default:
+                    title = "Amethyst Companion Permission";
+                    defaultBody = "Tap to grant requested Android permissions so sync features work.";
+                    break;
+            }
+            String body = (reason != null && !reason.trim().isEmpty()) ? reason.trim() : defaultBody;
+            Intent intent = settingsIntentForPermission(permission);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pendingIntent = PendingIntent.getActivity(getContext(), Math.abs(permission.hashCode()), intent, flags);
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(getContext(), PERM_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent);
+            manager.notify(7100 + Math.abs(permission.hashCode() % 50), builder.build());
+        } catch (Exception error) {
+            Log.w(TAG, "permission notify failed: " + error.getMessage());
+        }
+    }
+
+    private JSObject requestPermissionOrNotify(String permission, String reason) {
+        List<String> runtimeList = new ArrayList<>();
+        boolean promptAll = "all".equals(permission) || permission.isEmpty();
+        if ((promptAll || "camera".equals(permission)) && !hasRuntimePermission(Manifest.permission.CAMERA)) {
+            runtimeList.add(Manifest.permission.CAMERA);
+        }
+        if ((promptAll || "microphone".equals(permission)) && !hasRuntimePermission(Manifest.permission.RECORD_AUDIO)) {
+            runtimeList.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            && (promptAll || "post_notifications".equals(permission))
+            && !hasRuntimePermission(Manifest.permission.POST_NOTIFICATIONS)) {
+            runtimeList.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            && (promptAll || "bluetooth".equals(permission))
+            && !hasRuntimePermission(Manifest.permission.BLUETOOTH_CONNECT)) {
+            runtimeList.add(Manifest.permission.BLUETOOTH_CONNECT);
+        }
+        if (promptAll || "media".equals(permission)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (!hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES)) {
+                    runtimeList.add(Manifest.permission.READ_MEDIA_IMAGES);
+                }
+                if (!hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO)) {
+                    runtimeList.add(Manifest.permission.READ_MEDIA_VIDEO);
+                }
+            } else if (!hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE)) {
+                runtimeList.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            }
+        }
+        if (promptAll || "sms_contacts".equals(permission) || "sms".equals(permission) || "contacts".equals(permission)) {
+            if (!hasRuntimePermission(Manifest.permission.READ_SMS)) runtimeList.add(Manifest.permission.READ_SMS);
+            if (!hasRuntimePermission(Manifest.permission.SEND_SMS)) runtimeList.add(Manifest.permission.SEND_SMS);
+            if (!hasRuntimePermission(Manifest.permission.READ_CONTACTS)) runtimeList.add(Manifest.permission.READ_CONTACTS);
+        }
+        if (promptAll || "phone_calls".equals(permission) || "calls".equals(permission)) {
+            if (!hasRuntimePermission(Manifest.permission.READ_CALL_LOG)) runtimeList.add(Manifest.permission.READ_CALL_LOG);
+            if (!hasRuntimePermission(Manifest.permission.CALL_PHONE)) runtimeList.add(Manifest.permission.CALL_PHONE);
+        }
+
+        boolean runtimeDialogTriggered = false;
+        if (!runtimeList.isEmpty() && getActivity() != null) {
+            final String[] permsArray = runtimeList.toArray(new String[0]);
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    ActivityCompat.requestPermissions(getActivity(), permsArray, 7201);
+                } catch (Exception ignored) {
+                    // Fallback handled by notification below.
+                }
+            });
+            runtimeDialogTriggered = true;
+        }
+
+        boolean notified = false;
+        if (!promptAll && ("notification_access".equals(permission) || "notifications".equals(permission) || "dnd".equals(permission) || "write".equals(permission) || !runtimeList.isEmpty())) {
+            postPermissionNotification(permission, reason);
+            notified = true;
+        } else if (promptAll) {
+            if (!notificationsEnabled()) {
+                postPermissionNotification("notification_access", reason);
+                notified = true;
+            }
+            if (!hasDndAccess()) {
+                postPermissionNotification("dnd", reason);
+                notified = true;
+            }
+            if (!canWriteSettings()) {
+                postPermissionNotification("write", reason);
+                notified = true;
+            }
+        }
+
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        out.put("requested", permission);
+        out.put("runtimeDialogTriggered", runtimeDialogTriggered);
+        out.put("notificationSent", notified);
+        out.put("permissions", permissionsSummary());
+        return out;
+    }
+
+    private JSObject listApps(Integer limit) {
+        int cap = limit == null ? 150 : Math.max(1, Math.min(limit, 200));
+        JSArray items = new JSArray();
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+            apps.sort((a, b) -> String.valueOf(pm.getApplicationLabel(a)).compareToIgnoreCase(String.valueOf(pm.getApplicationLabel(b))));
+            for (ApplicationInfo app : apps) {
+                if (items.length() >= cap) break;
+                if (pm.getLaunchIntentForPackage(app.packageName) == null) continue;
+                JSObject item = new JSObject();
+                item.put("name", String.valueOf(pm.getApplicationLabel(app)));
+                item.put("package", app.packageName);
+                items.put(item);
+            }
+        } catch (Exception error) {
+            Log.w(TAG, "apps.list failed: " + error.getMessage());
+        }
+        JSObject out = new JSObject();
+        out.put("items", items);
+        return out;
+    }
+
+    private JSObject listAppIcons(String packagesCsv) {
+        JSObject icons = new JSObject();
+        if (packagesCsv != null && !packagesCsv.trim().isEmpty()) {
+            PackageManager pm = getContext().getPackageManager();
+            String[] pkgs = packagesCsv.split(",");
+            int count = 0;
+            for (String raw : pkgs) {
+                if (count >= 24) break;
+                String pkg = raw.trim();
+                if (pkg.isEmpty()) continue;
+                try {
+                    Drawable dr = pm.getApplicationIcon(pkg);
+                    Bitmap bmp = Bitmap.createBitmap(44, 44, Bitmap.Config.ARGB_8888);
+                    Canvas canvas = new Canvas(bmp);
+                    dr.setBounds(0, 0, 44, 44);
+                    dr.draw(canvas);
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
+                    bmp.recycle();
+                    icons.put(pkg, "data:image/png;base64," + android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP));
+                    count++;
+                } catch (Exception ignored) {}
+            }
+        }
+        JSObject out = new JSObject();
+        out.put("icons", icons);
+        return out;
+    }
+
+    private JSObject launchApp(String pkg) throws Exception {
+        if (pkg == null || pkg.trim().isEmpty()) throw new Exception("Package required");
+        PackageManager pm = getContext().getPackageManager();
+        Intent launch = pm.getLaunchIntentForPackage(pkg.trim());
+        if (launch == null) throw new Exception("App cannot be launched: " + pkg);
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(launch);
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        out.put("package", pkg.trim());
+        return out;
+    }
+
+    private JSObject listPhotos(Integer limit, String albumFilter) {
+        int cap = limit == null ? 60 : Math.max(1, Math.min(limit, 120));
+        JSArray items = new JSArray();
+        JSArray albumList = new JSArray();
+        boolean imgOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES)
+            : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+        boolean vidOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO)
+            : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+        if (!imgOk && !vidOk) {
+            postPermissionNotification("media", "Allow media access so Amethyst can show your recent photos on PC.");
+            JSObject denied = new JSObject();
+            denied.put("items", items);
+            denied.put("albums", albumList);
+            denied.put("requiresPermission", "media");
+            return denied;
+        }
+        List<JSONObject> merged = new ArrayList<>();
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        int totalCount = 0;
+        String wantedAlbum = albumFilter == null ? "" : albumFilter.trim();
+
+        if (imgOk) {
+            String[] imgProj = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.SIZE,
+                MediaStore.Images.Media.DATE_MODIFIED,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            };
+            try (Cursor cursor = getContext().getContentResolver().query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                imgProj,
+                null,
+                null,
+                MediaStore.Images.Media.DATE_MODIFIED + " DESC"
+            )) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndex(MediaStore.Images.Media._ID);
+                    int nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+                    int sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE);
+                    int dateCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED);
+                    int bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
+                    int scanned = 0;
+                    while (cursor.moveToNext() && scanned < 400) {
+                        scanned++;
+                        totalCount++;
+                        String bucket = bucketCol >= 0 && cursor.getString(bucketCol) != null ? cursor.getString(bucketCol) : "Other";
+                        counts.put(bucket, counts.getOrDefault(bucket, 0) + 1);
+                        if (!wantedAlbum.isEmpty() && !wantedAlbum.equals(bucket)) continue;
+                        if (merged.size() >= cap * 2) continue;
+                        long mediaId = idCol >= 0 ? cursor.getLong(idCol) : 0L;
+                        JSONObject row = new JSONObject();
+                        row.put("id", String.valueOf(mediaId));
+                        row.put("name", nameCol >= 0 ? cursor.getString(nameCol) : "photo");
+                        row.put("size", sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L);
+                        row.put("modified", dateCol >= 0 ? cursor.getLong(dateCol) * 1000L : 0L);
+                        row.put("bucket", bucket);
+                        row.put("kind", "image");
+                        row.put("contentUri", ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId).toString());
+                        merged.add(row);
+                    }
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "photos.list images failed: " + error.getMessage());
+            }
+        }
+
+        if (vidOk) {
+            String[] vidProj = new String[]{
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.DATE_MODIFIED,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+                MediaStore.Video.VideoColumns.DURATION,
+            };
+            try (Cursor cursor = getContext().getContentResolver().query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                vidProj,
+                null,
+                null,
+                MediaStore.Video.Media.DATE_MODIFIED + " DESC"
+            )) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndex(MediaStore.Video.Media._ID);
+                    int nameCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
+                    int sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE);
+                    int dateCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED);
+                    int bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
+                    int durCol = cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION);
+                    int scanned = 0;
+                    while (cursor.moveToNext() && scanned < 150) {
+                        scanned++;
+                        totalCount++;
+                        String bucket = bucketCol >= 0 && cursor.getString(bucketCol) != null ? cursor.getString(bucketCol) : "Videos";
+                        counts.put(bucket, counts.getOrDefault(bucket, 0) + 1);
+                        if (!wantedAlbum.isEmpty() && !wantedAlbum.equals(bucket)) continue;
+                        long mediaId = idCol >= 0 ? cursor.getLong(idCol) : 0L;
+                        JSONObject row = new JSONObject();
+                        row.put("id", String.valueOf(mediaId));
+                        row.put("name", nameCol >= 0 ? cursor.getString(nameCol) : "video");
+                        row.put("size", sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L);
+                        row.put("modified", dateCol >= 0 ? cursor.getLong(dateCol) * 1000L : 0L);
+                        row.put("bucket", bucket);
+                        row.put("kind", "video");
+                        row.put("durationMs", durCol >= 0 ? cursor.getLong(durCol) : 0L);
+                        row.put("contentUri", ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, mediaId).toString());
+                        merged.add(row);
+                    }
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "photos.list videos failed: " + error.getMessage());
+            }
+        }
+
+        merged.sort((a, b) -> Long.compare(b.optLong("modified", 0L), a.optLong("modified", 0L)));
+        for (int i = 0; i < Math.min(cap, merged.size()); i++) {
+            items.put(jsonToJs(merged.get(i)));
+        }
+        List<Map.Entry<String, Integer>> albumEntries = new ArrayList<>(counts.entrySet());
+        albumEntries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        for (Map.Entry<String, Integer> entry : albumEntries) {
+            JSObject alb = new JSObject();
+            alb.put("name", entry.getKey());
+            alb.put("count", entry.getValue());
+            albumList.put(alb);
+        }
+
+        JSObject out = new JSObject();
+        out.put("items", items);
+        out.put("albums", albumList);
+        out.put("total", totalCount);
+        return out;
+    }
+
+    private JSObject photoThumbnail(String idStr, Integer sizeArg) {
+        JSObject out = new JSObject();
+        int maxSide = sizeArg == null ? 240 : Math.max(64, Math.min(sizeArg, 512));
+        boolean mediaOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? (hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES) || hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO))
+            : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+        if (!mediaOk || idStr == null || idStr.isEmpty()) {
+            out.put("ok", false);
+            return out;
+        }
+        try {
+            long mediaId = Long.parseLong(idStr);
+            Bitmap bmp = null;
+            for (Uri baseUri : new Uri[]{MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI}) {
+                Uri uri = ContentUris.withAppendedId(baseUri, mediaId);
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        bmp = getContext().getContentResolver().loadThumbnail(uri, new android.util.Size(maxSide, maxSide), null);
+                    } else if (baseUri.equals(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)) {
+                        try (InputStream is = getContext().getContentResolver().openInputStream(uri)) {
+                            BitmapFactory.Options opts = new BitmapFactory.Options();
+                            opts.inSampleSize = 4;
+                            bmp = BitmapFactory.decodeStream(is, null, opts);
+                        }
+                    }
+                    if (bmp != null) break;
+                } catch (Exception ignored) {}
+            }
+            if (bmp != null) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos);
+                bmp.recycle();
+                out.put("ok", true);
+                out.put("dataUrl", "data:image/jpeg;base64," + android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP));
+                return out;
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "photoThumbnail failed: " + err.getMessage());
+        }
+        out.put("ok", false);
+        return out;
+    }
+
+    private JSObject listSmsThreads(Integer limit) {
+        JSObject out = new JSObject();
+        JSArray items = new JSArray();
+        if (!hasRuntimePermission(Manifest.permission.READ_SMS)) {
+            out.put("items", items);
+            out.put("requiresPermission", "sms");
+            return out;
+        }
+        int cap = limit == null ? 25 : Math.max(1, Math.min(limit, 50));
+        Map<String, JSONObject> threads = new LinkedHashMap<>();
+        try (Cursor cursor = getContext().getContentResolver().query(
+            Telephony.Sms.CONTENT_URI,
+            new String[]{Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ},
+            null,
+            null,
+            Telephony.Sms.DATE + " DESC"
+        )) {
+            if (cursor != null) {
+                int thCol = cursor.getColumnIndex(Telephony.Sms.THREAD_ID);
+                int addrCol = cursor.getColumnIndex(Telephony.Sms.ADDRESS);
+                int bodyCol = cursor.getColumnIndex(Telephony.Sms.BODY);
+                int dateCol = cursor.getColumnIndex(Telephony.Sms.DATE);
+                int readCol = cursor.getColumnIndex(Telephony.Sms.READ);
+                while (cursor.moveToNext() && threads.size() < cap) {
+                    String tid = thCol >= 0 ? String.valueOf(cursor.getLong(thCol)) : "";
+                    if (tid.isEmpty() || threads.containsKey(tid)) continue;
+                    JSONObject row = new JSONObject();
+                    row.put("threadId", tid);
+                    row.put("address", addrCol >= 0 ? cursor.getString(addrCol) : "");
+                    row.put("body", trim(bodyCol >= 0 ? cursor.getString(bodyCol) : "", 300));
+                    row.put("date", dateCol >= 0 ? cursor.getLong(dateCol) : 0L);
+                    row.put("unread", readCol >= 0 && cursor.getInt(readCol) == 0);
+                    threads.put(tid, row);
+                }
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "sms.threads failed: " + err.getMessage());
+        }
+        for (JSONObject row : threads.values()) {
+            items.put(jsonToJs(row));
+        }
+        out.put("items", items);
+        return out;
+    }
+
+    private JSObject listSmsMessages(String threadId, Integer limit) {
+        JSObject out = new JSObject();
+        JSArray items = new JSArray();
+        if (!hasRuntimePermission(Manifest.permission.READ_SMS) || threadId == null || threadId.isEmpty()) {
+            out.put("items", items);
+            return out;
+        }
+        int cap = limit == null ? 40 : Math.max(1, Math.min(limit, 100));
+        try (Cursor cursor = getContext().getContentResolver().query(
+            Telephony.Sms.CONTENT_URI,
+            new String[]{Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE},
+            Telephony.Sms.THREAD_ID + " = ?",
+            new String[]{threadId},
+            Telephony.Sms.DATE + " DESC"
+        )) {
+            if (cursor != null) {
+                int idCol = cursor.getColumnIndex(Telephony.Sms._ID);
+                int bodyCol = cursor.getColumnIndex(Telephony.Sms.BODY);
+                int dateCol = cursor.getColumnIndex(Telephony.Sms.DATE);
+                int typeCol = cursor.getColumnIndex(Telephony.Sms.TYPE);
+                while (cursor.moveToNext() && items.length() < cap) {
+                    JSObject row = new JSObject();
+                    row.put("id", idCol >= 0 ? String.valueOf(cursor.getLong(idCol)) : "");
+                    row.put("body", trim(bodyCol >= 0 ? cursor.getString(bodyCol) : "", 2000));
+                    row.put("date", dateCol >= 0 ? cursor.getLong(dateCol) : 0L);
+                    int t = typeCol >= 0 ? cursor.getInt(typeCol) : 1;
+                    row.put("direction", t == Telephony.Sms.MESSAGE_TYPE_SENT ? "out" : "in");
+                    items.put(row);
+                }
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "sms.messages failed: " + err.getMessage());
+        }
+        out.put("items", items);
+        return out;
+    }
+
+    private JSObject sendSmsMessage(String address, String text) throws Exception {
+        if (!hasRuntimePermission(Manifest.permission.SEND_SMS)) {
+            throw new Exception("SEND_SMS permission is not granted");
+        }
+        if (address == null || address.trim().isEmpty() || text == null || text.trim().isEmpty()) {
+            throw new Exception("Address and text are required");
+        }
+        SmsManager sms = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            ? getContext().getSystemService(SmsManager.class)
+            : SmsManager.getDefault();
+        if (sms == null) throw new Exception("SMS service unavailable");
+        ArrayList<String> parts = sms.divideMessage(text);
+        sms.sendMultipartTextMessage(address.trim(), null, parts, null, null);
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        return out;
+    }
+
+    private JSObject listContacts(Integer limit) {
+        JSObject out = new JSObject();
+        JSArray items = new JSArray();
+        if (!hasRuntimePermission(Manifest.permission.READ_CONTACTS)) {
+            out.put("items", items);
+            out.put("requiresPermission", "contacts");
+            return out;
+        }
+        int cap = limit == null ? 120 : Math.max(1, Math.min(limit, 200));
+        try (Cursor cursor = getContext().getContentResolver().query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            new String[]{
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+            },
+            null,
+            null,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+        )) {
+            if (cursor != null) {
+                int idCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID);
+                int nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
+                int numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                while (cursor.moveToNext() && items.length() < cap) {
+                    JSObject row = new JSObject();
+                    row.put("id", idCol >= 0 ? String.valueOf(cursor.getLong(idCol)) : "");
+                    row.put("name", nameCol >= 0 ? cursor.getString(nameCol) : "");
+                    row.put("number", numCol >= 0 ? cursor.getString(numCol) : "");
+                    items.put(row);
+                }
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "contacts.list failed: " + err.getMessage());
+        }
+        out.put("items", items);
+        return out;
+    }
+
+    private JSObject listRecentCalls(Integer limit) {
+        JSObject out = new JSObject();
+        JSArray items = new JSArray();
+        if (!hasRuntimePermission(Manifest.permission.READ_CALL_LOG)) {
+            out.put("items", items);
+            out.put("requiresPermission", "call_log");
+            return out;
+        }
+        int cap = limit == null ? 30 : Math.max(1, Math.min(limit, 50));
+        try (Cursor cursor = getContext().getContentResolver().query(
+            CallLog.Calls.CONTENT_URI,
+            new String[]{CallLog.Calls._ID, CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION},
+            null,
+            null,
+            CallLog.Calls.DATE + " DESC"
+        )) {
+            if (cursor != null) {
+                int idCol = cursor.getColumnIndex(CallLog.Calls._ID);
+                int nameCol = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME);
+                int numCol = cursor.getColumnIndex(CallLog.Calls.NUMBER);
+                int typeCol = cursor.getColumnIndex(CallLog.Calls.TYPE);
+                int dateCol = cursor.getColumnIndex(CallLog.Calls.DATE);
+                int durCol = cursor.getColumnIndex(CallLog.Calls.DURATION);
+                while (cursor.moveToNext() && items.length() < cap) {
+                    int callType = typeCol >= 0 ? cursor.getInt(typeCol) : CallLog.Calls.INCOMING_TYPE;
+                    JSObject row = new JSObject();
+                    row.put("id", idCol >= 0 ? String.valueOf(cursor.getLong(idCol)) : "");
+                    row.put("name", nameCol >= 0 ? cursor.getString(nameCol) : "");
+                    row.put("number", numCol >= 0 ? cursor.getString(numCol) : "");
+                    row.put("direction", callType == CallLog.Calls.OUTGOING_TYPE ? "outgoing" : "incoming");
+                    row.put("missed", callType == CallLog.Calls.MISSED_TYPE);
+                    row.put("date", dateCol >= 0 ? cursor.getLong(dateCol) : 0L);
+                    row.put("duration", durCol >= 0 ? cursor.getLong(durCol) : 0L);
+                    items.put(row);
+                }
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "calls.recents failed: " + err.getMessage());
+        }
+        out.put("items", items);
+        return out;
+    }
+
+    private JSObject dialCall(String number) {
+        JSObject out = new JSObject();
+        if (number == null || number.trim().isEmpty()) {
+            out.put("ok", false);
+            return out;
+        }
+        String clean = number.trim();
+        boolean canDirectCall = hasRuntimePermission(Manifest.permission.CALL_PHONE);
+        Intent intent = new Intent(canDirectCall ? Intent.ACTION_CALL : Intent.ACTION_DIAL);
+        intent.setData(Uri.parse("tel:" + Uri.encode(clean)));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(intent);
+        out.put("ok", true);
+        out.put("direct", canDirectCall);
+        return out;
+    }
+
+    private void registerStateBroadcastReceiver() {
+        if (stateReceiver != null) return;
+        stateReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                notifyEventsAvailable();
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+        filter.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
+        filter.addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
+        filter.addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                getContext().registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                getContext().registerReceiver(stateReceiver, filter);
+            }
+        } catch (Exception ignored) {
+            stateReceiver = null;
+        }
+    }
+
+    private void unregisterStateBroadcastReceiver() {
+        if (stateReceiver != null) {
+            try {
+                getContext().unregisterReceiver(stateReceiver);
+            } catch (Exception ignored) {
+                // Already unregistered.
+            }
+            stateReceiver = null;
+        }
+    }
+
+    @PluginMethod
+    public void startSpeakerStream(PluginCall call) {
+        speakerStreamActive = true;
+        wsExec.execute(() -> {
+            try {
+                ensureAudioSocketOpen();
+                initSpeakerTrack();
+                if (audioWs != null && audioWs.isOpen()) {
+                    audioWs.sendText("{\"type\":\"speaker_start\"}");
+                }
+            } catch (Exception err) {
+                Log.w(TAG, "startSpeakerStream failed: " + err.getMessage());
+            }
+        });
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void stopSpeakerStream(PluginCall call) {
+        speakerStreamActive = false;
+        wsExec.execute(() -> {
+            if (audioWs != null && audioWs.isOpen()) {
+                audioWs.sendText("{\"type\":\"speaker_stop\"}");
+            }
+            releaseSpeakerTrack();
+            maybeCloseAudioSocket();
+        });
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void replaySpeakerAudio(PluginCall call) {
+        wsExec.execute(() -> {
+            try {
+                initSpeakerTrack();
+                if (speakerTrack != null) {
+                    speakerTrack.play();
+                }
+            } catch (Exception ignored) {}
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void startMicStream(PluginCall call) {
+        if (!hasRuntimePermission(Manifest.permission.RECORD_AUDIO)) {
+            call.reject("Microphone permission not granted", "PERMISSION_DENIED");
+            return;
+        }
+        micStreamActive = true;
+        wsExec.execute(() -> {
+            try {
+                ensureAudioSocketOpen();
+                if (audioWs != null && audioWs.isOpen()) {
+                    audioWs.sendText("{\"type\":\"mic_start\"}");
+                }
+                runMicCaptureLoop();
+            } catch (Exception err) {
+                Log.w(TAG, "startMicStream failed: " + err.getMessage());
+            }
+        });
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void stopMicStream(PluginCall call) {
+        micStreamActive = false;
+        wsExec.execute(() -> {
+            if (audioWs != null && audioWs.isOpen()) {
+                audioWs.sendText("{\"type\":\"mic_stop\"}");
+            }
+            releaseMicRecord();
+            maybeCloseAudioSocket();
+        });
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    private synchronized void ensureAudioSocketOpen() throws Exception {
+        if (audioWs != null && audioWs.isOpen()) return;
+        if (hostUrl.isEmpty() || token.isEmpty()) throw new Exception("Not configured");
+        String wsUrl = buildWsEndpoint("/api/remote/ws");
+        Map<String, String> hdrs = new HashMap<>();
+        hdrs.put("Authorization", "Bearer " + token);
+        hdrs.put("X-Amethyst-Device-Token", token);
+        hdrs.put("X-Amethyst-Client", "app.amethyst.companion");
+        hdrs.put("X-Amethyst-Protocol", "amethyst-link/2");
+        AmethystPhoneSocket sock = new AmethystPhoneSocket(wsUrl, hdrs, new AmethystPhoneSocket.Listener() {
+            @Override
+            public void onOpen() {}
+
+            @Override
+            public void onText(String text) {}
+
+            @Override
+            public void onBinary(byte[] data) {
+                if (!speakerStreamActive || data == null || data.length <= 1 || data[0] != 0x01) return;
+                AudioTrack track = speakerTrack;
+                if (track != null && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.write(data, 1, data.length - 1, AudioTrack.WRITE_NON_BLOCKING);
+                }
+            }
+
+            @Override
+            public void onClose(int code, String reason) {
+                audioWs = null;
+            }
+
+            @Override
+            public void onError(Exception error) {}
+        });
+        sock.connect();
+        audioWs = sock;
+    }
+
+    private synchronized void initSpeakerTrack() {
+        if (speakerTrack != null) return;
+        int minBuf = AudioTrack.getMinBufferSize(
+            AUDIO_SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        );
+        int bufSize = Math.max(minBuf, 1920);
+        AudioTrack.Builder builder = new AudioTrack.Builder()
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            .setAudioFormat(new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(AUDIO_SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build())
+            .setBufferSizeInBytes(bufSize)
+            .setTransferMode(AudioTrack.MODE_STREAM);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
+        }
+        speakerTrack = builder.build();
+        speakerTrack.play();
+    }
+
+    private synchronized void releaseSpeakerTrack() {
+        if (speakerTrack != null) {
+            try {
+                speakerTrack.stop();
+                speakerTrack.release();
+            } catch (Exception ignored) {}
+            speakerTrack = null;
+        }
+    }
+
+    private void runMicCaptureLoop() {
+        if (micCaptureThread != null && micCaptureThread.isAlive()) return;
+        micCaptureThread = new Thread(() -> {
+            int minBuf = AudioRecord.getMinBufferSize(
+                AUDIO_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            );
+            int bufSize = Math.max(minBuf, 1920);
+            try {
+                micRecord = new AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    AUDIO_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize
+                );
+                micRecord.startRecording();
+                byte[] buf = new byte[960 + 1];
+                buf[0] = 0x02;
+                while (running && micStreamActive) {
+                    int n = micRecord.read(buf, 1, 960);
+                    if (n > 0 && audioWs != null && audioWs.isOpen()) {
+                        byte[] pkt = new byte[n + 1];
+                        System.arraycopy(buf, 0, pkt, 0, n + 1);
+                        audioWs.sendBinary(pkt);
+                    }
+                }
+            } catch (SecurityException sec) {
+                Log.w(TAG, "mic permission denied: " + sec.getMessage());
+            } catch (Exception err) {
+                Log.w(TAG, "mic loop error: " + err.getMessage());
+            } finally {
+                releaseMicRecord();
+            }
+        }, "amethyst-mic-stream");
+        micCaptureThread.setDaemon(true);
+        micCaptureThread.start();
+    }
+
+    private synchronized void releaseMicRecord() {
+        if (micRecord != null) {
+            try {
+                micRecord.stop();
+                micRecord.release();
+            } catch (Exception ignored) {}
+            micRecord = null;
+        }
+    }
+
+    private synchronized void maybeCloseAudioSocket() {
+        if (!speakerStreamActive && !micStreamActive && audioWs != null) {
+            audioWs.close();
+            audioWs = null;
+        }
+    }
+
+    private void stopNativeAudioInternal() {
+        speakerStreamActive = false;
+        micStreamActive = false;
+        releaseSpeakerTrack();
+        releaseMicRecord();
+        if (audioWs != null) {
+            audioWs.close();
+            audioWs = null;
+        }
+    }
+
+    private JSObject setSpeakerRemote(boolean on) throws Exception {
+        speakerStreamActive = on;
+        if (on) {
+            ensureAudioSocketOpen();
+            initSpeakerTrack();
+            if (audioWs != null && audioWs.isOpen()) {
+                audioWs.sendText("{\"type\":\"speaker_start\"}");
+            }
+        } else {
+            if (audioWs != null && audioWs.isOpen()) {
+                audioWs.sendText("{\"type\":\"speaker_stop\"}");
+            }
+            releaseSpeakerTrack();
+            maybeCloseAudioSocket();
+        }
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("speakerOn", speakerStreamActive);
+        return res;
+    }
+
+    private JSObject setMicRemote(boolean on) throws Exception {
+        if (on && !hasRuntimePermission(Manifest.permission.RECORD_AUDIO)) {
+            throw new Exception("Microphone permission not granted");
+        }
+        micStreamActive = on;
+        if (on) {
+            ensureAudioSocketOpen();
+            if (audioWs != null && audioWs.isOpen()) {
+                audioWs.sendText("{\"type\":\"mic_start\"}");
+            }
+            runMicCaptureLoop();
+        } else {
+            if (audioWs != null && audioWs.isOpen()) {
+                audioWs.sendText("{\"type\":\"mic_stop\"}");
+            }
+            releaseMicRecord();
+            maybeCloseAudioSocket();
+        }
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("micOn", micStreamActive);
+        return res;
+    }
+
+    private boolean isLocationEnabled() {
+        try {
+            LocationManager lm = (LocationManager) getContext().getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return lm.isLocationEnabled();
+            }
+            return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private boolean isFlashOn() {
@@ -785,6 +2183,204 @@ public class NativePhonePlugin extends Plugin {
 
     private static JSObject jsObject(JSONObject source) throws Exception {
         return source == null ? new JSObject() : new JSObject(source.toString());
+    }
+
+    // Native calibrated hardware gyroscope (NectarLink AirMouseFilter)
+    private SensorManager gyroSensorManager;
+    private SensorEventListener gyroListener;
+    private volatile AmethystPhoneSocket gyroWs;
+    private volatile boolean gyroWsOpen = false;
+    private volatile float gyroSensitivity = 1.0f;
+    private float gyroSmoothX = 0f;
+    private float gyroSmoothY = 0f;
+    private float gyroRemX = 0f;
+    private float gyroRemY = 0f;
+    private int gyroAccumDx = 0;
+    private int gyroAccumDy = 0;
+    private long gyroLastNs = 0L;
+    private long gyroLastFlushNs = 0L;
+
+    private void ensureGyroWs() {
+        if (gyroWs != null && gyroWsOpen) return;
+        if (hostUrl.isEmpty() || token.isEmpty()) return;
+        try {
+            String wsBase = hostUrl.startsWith("https://")
+                    ? "wss://" + hostUrl.substring(8)
+                    : (hostUrl.startsWith("http://") ? "ws://" + hostUrl.substring(7) : hostUrl);
+            String wsUrl = wsBase + "/api/remote/ws?client=app.amethyst.companion&token=" + URLEncoder.encode(token, "UTF-8");
+            Map<String, String> hdrs = new HashMap<>();
+            hdrs.put("Authorization", "Bearer " + token);
+            hdrs.put("X-Amethyst-Device-Token", token);
+            hdrs.put("X-Amethyst-Client", "app.amethyst.companion");
+            hdrs.put("X-Amethyst-Protocol", "amethyst-link/2");
+            gyroWsOpen = false;
+            AmethystPhoneSocket sock = new AmethystPhoneSocket(wsUrl, hdrs, new AmethystPhoneSocket.Listener() {
+                @Override
+                public void onOpen() {
+                    gyroWsOpen = true;
+                }
+                @Override
+                public void onText(String text) {}
+                @Override
+                public void onBinary(byte[] data) {}
+                @Override
+                public void onClose(int code, String reason) {
+                    gyroWsOpen = false;
+                }
+                @Override
+                public void onError(Exception error) {
+                    gyroWsOpen = false;
+                }
+            });
+            gyroWs = sock;
+            sock.connect();
+        } catch (Exception ignored) {
+            gyroWsOpen = false;
+        }
+    }
+
+    @PluginMethod
+    public void startGyro(PluginCall call) {
+        Double sensObj = call.getDouble("sensitivity", 1.0);
+        gyroSensitivity = sensObj != null ? sensObj.floatValue() : 1.0f;
+
+        if (gyroSensorManager == null) {
+            gyroSensorManager = (SensorManager) getContext().getSystemService(Context.SENSOR_SERVICE);
+        }
+        Sensor gyro = gyroSensorManager != null ? gyroSensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) : null;
+        if (gyro == null) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("hasGyro", false);
+            call.resolve(res);
+            return;
+        }
+
+        stopGyroInternal();
+        resetGyroState();
+        ensureGyroWs();
+
+        gyroListener = new SensorEventListener() {
+            @Override
+            public void onSensorChanged(SensorEvent event) {
+                if (event.sensor.getType() != Sensor.TYPE_GYROSCOPE || event.values.length < 3) return;
+                float wx = event.values[0];
+                float wy = event.values[1];
+                float wz = event.values[2];
+                if (!Float.isFinite(wx) || !Float.isFinite(wy) || !Float.isFinite(wz)) return;
+
+                float dtSec = (gyroLastNs == 0L || event.timestamp <= gyroLastNs)
+                        ? 0.02f
+                        : Math.max(0.001f, Math.min(0.1f, (event.timestamp - gyroLastNs) * 1e-9f));
+                gyroLastNs = event.timestamp;
+
+                // Sensor.TYPE_GYROSCOPE is OS-calibrated in rad/s:
+                // Horizontal: pan right = -Z (flat) and -Y (upright); Vertical: tilt down = -X
+                float rawX = -(wz + wy);
+                float rawY = -wx;
+                double mag = Math.hypot(rawX, rawY);
+                float dzX = 0f;
+                float dzY = 0f;
+                if (mag > 0.035) {
+                    float factor = (float) ((mag - 0.035) / mag);
+                    dzX = rawX * factor;
+                    dzY = rawY * factor;
+                }
+
+                gyroSmoothX += 0.40f * (dzX - gyroSmoothX);
+                gyroSmoothY += 0.40f * (dzY - gyroSmoothY);
+
+                if (dzX == 0f && dzY == 0f && Math.hypot(gyroSmoothX, gyroSmoothY) < 0.005) {
+                    gyroSmoothX = 0f;
+                    gyroSmoothY = 0f;
+                    return;
+                }
+
+                float sens = Math.max(0.25f, Math.min(2.5f, gyroSensitivity));
+                float scale = dtSec * 1800f * sens;
+                gyroRemX += Math.max(-4000f, Math.min(4000f, gyroSmoothX * scale));
+                gyroRemY += Math.max(-4000f, Math.min(4000f, gyroSmoothY * scale));
+                int dx = (int) gyroRemX;
+                int dy = (int) gyroRemY;
+                gyroRemX -= dx;
+                gyroRemY -= dy;
+
+                gyroAccumDx += dx;
+                gyroAccumDy += dy;
+                if ((gyroAccumDx == 0 && gyroAccumDy == 0)) return;
+                if (gyroLastFlushNs != 0L && (event.timestamp - gyroLastFlushNs) < 8_000_000L) return;
+
+                final int sendDx = gyroAccumDx;
+                final int sendDy = gyroAccumDy;
+                gyroAccumDx = 0;
+                gyroAccumDy = 0;
+                gyroLastFlushNs = event.timestamp;
+
+                AmethystPhoneSocket ws = gyroWs;
+                if (ws != null && gyroWsOpen) {
+                    wsExec.execute(() -> {
+                        try {
+                            ws.sendText("{\"type\":\"mouse_move\",\"dx\":" + sendDx + ",\"dy\":" + sendDy + "}");
+                        } catch (Exception ignored) {
+                            gyroWsOpen = false;
+                        }
+                    });
+                } else {
+                    JSObject ev = new JSObject();
+                    ev.put("dx", sendDx);
+                    ev.put("dy", sendDy);
+                    notifyListeners("gyroDelta", ev);
+                }
+            }
+
+            @Override
+            public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+        };
+
+        gyroSensorManager.registerListener(gyroListener, gyro, SensorManager.SENSOR_DELAY_GAME);
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("hasGyro", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setGyroSensitivity(PluginCall call) {
+        Double sensObj = call.getDouble("sensitivity", 1.0);
+        gyroSensitivity = sensObj != null ? sensObj.floatValue() : 1.0f;
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopGyro(PluginCall call) {
+        stopGyroInternal();
+        call.resolve();
+    }
+
+    private void resetGyroState() {
+        gyroSmoothX = 0f;
+        gyroSmoothY = 0f;
+        gyroRemX = 0f;
+        gyroRemY = 0f;
+        gyroAccumDx = 0;
+        gyroAccumDy = 0;
+        gyroLastNs = 0L;
+        gyroLastFlushNs = 0L;
+    }
+
+    private void stopGyroInternal() {
+        if (gyroSensorManager != null && gyroListener != null) {
+            gyroSensorManager.unregisterListener(gyroListener);
+        }
+        gyroListener = null;
+        if (gyroWs != null) {
+            try {
+                gyroWs.close();
+            } catch (Exception ignored) {}
+            gyroWs = null;
+        }
+        gyroWsOpen = false;
+        resetGyroState();
     }
 
     private static JSObject jsonToJs(JSONObject source) {
