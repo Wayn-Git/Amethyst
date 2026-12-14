@@ -153,6 +153,27 @@ export function saveTransferQueue(queue) {
   }
 }
 
+export const TRANSFER_LIVE_STORAGE_KEY = 'amethyst.mobile.transfers.live.v2'
+
+export function loadLiveTransferQueue() {
+  try {
+    const raw = safeStorage.getItem(TRANSFER_LIVE_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.map((item, idx) => normalizeTransferJob(item, idx)) : []
+  } catch {
+    return []
+  }
+}
+
+export function saveLiveTransferQueue(queue) {
+  try {
+    safeStorage.setItem(TRANSFER_LIVE_STORAGE_KEY, JSON.stringify(queue))
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 function makeUniqueName(fileName, existingNames) {
   if (!existingNames.has(fileName)) return fileName
   const dot = fileName.lastIndexOf('.')

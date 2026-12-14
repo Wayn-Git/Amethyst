@@ -2,7 +2,60 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App } from '@capacitor/app'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { BookOpen, CheckCircle2, Home, Plus, Sparkles } from 'lucide-react'
+import { api } from '../api.js'
 import AppButton from '../components/ui/AppButton.jsx'
+import {
+  captureRemoteScreenshot,
+  dialLiveNumber,
+  dispatchRemoteCommand,
+  downloadPcFileToPhone,
+  ensureNativePhoneRelayRunning,
+  executeNativePhoneOp,
+  extractStatusMetrics,
+  fetchLiveCallRecents,
+  fetchLiveClips,
+  fetchLiveContacts,
+  fetchLiveNotifications,
+  fetchLivePcApps,
+  fetchLivePhotos,
+  fetchLiveSmsMessages,
+  fetchLiveSmsThreads,
+  fetchLiveTimeline,
+  fetchRemoteFilesQueue,
+  hydratePhase2Snapshot,
+  hydratePhase5Snapshot,
+  isLiveBackendAvailable,
+  normalizeLibraryList,
+  normalizeMediaPayload,
+  normalizeRadiosPayload,
+  normalizeTaskRow,
+  probePcReconnect,
+  reconnectRemoteSocket,
+  requestFeaturePermissions,
+  requestPcWake,
+  saveMobileCaptureToLibrary,
+  sendGamepadState,
+  sendLiveSms,
+  sendPhoneCameraFrame,
+  sendRemoteWsOrRest,
+  stopPhoneCameraStream,
+  subscribeRemoteSyncEvents,
+  syncAppearanceToBackend,
+  syncPcControl,
+  togglePcMicMute,
+  triggerLiveLibrarySync,
+  triggerLiveTasksSync,
+  triggerPowerAction,
+  triggerRingPc,
+  unpairFromBackend,
+  uploadFileToPc,
+} from './liveBridge.js'
+import {
+  replaySpeakerAudio,
+  setMicOn,
+  setPlayPhoneSoundOnPc,
+  setSpeakerOn,
+} from './audioBridge.js'
 import { consumePendingTab } from './tabNav.js'
 import { loadOnboardingState, saveOnboardingState } from './onboarding/onboardingState.js'
 import OnbPermissions from './onboarding/OnbPermissions.jsx'
@@ -11,8 +64,8 @@ import { getSecureKey, removeSecureKey } from './secureStorage.js'
 import {
   ASK_MODELS,
   getPermissionsSummary,
-  loadPhase2State,
-  savePhase2State,
+  loadLivePhase2State,
+  saveLivePhase2State,
 } from './phase2/phase2Data.js'
 import HomeTab from './phase2/HomeTab.jsx'
 import LibraryTab from './phase2/LibraryTab.jsx'
@@ -38,8 +91,8 @@ import {
 import {
   applyAppearanceToDocument,
   DEFAULT_ACCOUNTS_PROVIDERS,
-  loadPhase5State,
-  savePhase5State,
+  loadLivePhase5State,
+  saveLivePhase5State,
 } from './phase5/phase5Data.js'
 import { Phase5ToastHost } from './phase5/Phase5ToastHost.jsx'
 import SettingsScreen from './phase5/SettingsScreen.jsx'
@@ -55,11 +108,11 @@ import AppearanceSettingsScreen from './phase5/AppearanceSettingsScreen.jsx'
 import { HelpHubScreen, UsbHelpScreen } from './phase5/HelpHubScreen.jsx'
 import {
   getDeckForPc,
-  loadPhase4State,
+  loadLivePhase4State,
   PHASE4_MAX_APP_WINDOWS,
   resetDeckGroup,
   resolveCommandOutcome,
-  savePhase4State,
+  saveLivePhase4State,
 } from './phase4/phase4Data.js'
 import { CameraScreen } from './phase4/CameraScreen.jsx'
 import { ScannerScreen } from './phase4/ScannerScreen.jsx'
@@ -79,20 +132,20 @@ import {
   createTimelineEvent,
   formatTimer,
   loadEncryptedClips,
-  loadPhase3State,
+  loadLivePhase3State,
   persistEncryptedClips,
-  savePhase3State,
+  saveLivePhase3State,
 } from './phase3/phase3Data.js'
 import {
   cancel as cancelTransfer,
   drainOfflineQueue,
   enqueue as enqueueTransfer,
   getTransferSummary,
-  loadTransferQueue,
+  loadLiveTransferQueue,
   pause as pauseTransfer,
   resume as resumeTransfer,
   retry as retryTransfer,
-  saveTransferQueue,
+  saveLiveTransferQueue,
   tickTransfer,
 } from './phase3/transferEngine.js'
 import DisconnectedScreen from './phase3/DisconnectedScreen.jsx'
@@ -276,11 +329,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const [noPcPreview, setNoPcPreview] = useState(Boolean(initialRoute.forceNoPc))
   const [overlayStack, setOverlayStack] = useState(initialRoute.stack)
   const overlay = overlayStack[overlayStack.length - 1] || null
-  const [state, setState] = useState(() => loadPhase2State())
-  const [phase3, setPhase3] = useState(() => loadPhase3State(state.pc?.name || 'cavelinux'))
-  const [phase4, setPhase4] = useState(() => loadPhase4State())
-  const [phase5, setPhase5] = useState(() => loadPhase5State())
-  const [transferQueue, setTransferQueue] = useState(() => loadTransferQueue(state.pc?.name || 'cavelinux'))
+  const [state, setState] = useState(() => loadLivePhase2State())
+  const [phase3, setPhase3] = useState(() => loadLivePhase3State(state.pc?.name || 'Desktop PC'))
+  const [phase4, setPhase4] = useState(() => loadLivePhase4State())
+  const [phase5, setPhase5] = useState(() => loadLivePhase5State())
+  const [transferQueue, setTransferQueue] = useState(() => loadLiveTransferQueue())
   const [onboardingState, setOnboardingState] = useState(() => loadOnboardingState())
   const [toast, setToast] = useState(null)
   const [networkOnline, setNetworkOnline] = useState(() =>
@@ -291,7 +344,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const commitPhase4 = useCallback((updater) => {
     setPhase4((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater
-      savePhase4State(next)
+      saveLivePhase4State(next)
       return next
     })
   }, [])
@@ -299,7 +352,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const commitPhase5 = useCallback((updater) => {
     setPhase5((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater
-      savePhase5State(next)
+      saveLivePhase5State(next)
       return next
     })
   }, [])
@@ -362,6 +415,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
 
   const lastToastRef = useRef({ eventId: null, ts: 0 })
   const shellRef = useRef(null)
+  const lastLocalVolumeAtRef = useRef(0)
   const scrollPositionsRef = useRef({})
 
   // Live appearance propagation (text size + reduced motion override)
@@ -415,6 +469,228 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     }
   }, [refreshProviderSummary])
 
+  // Hydrate Phase 2 state (PC status, Library, Tasks, Conversations) from live backend when reachable
+  useEffect(() => {
+    let active = true
+    ensureNativePhoneRelayRunning()
+    const runHydration = async () => {
+      if (!isLiveBackendAvailable()) return
+      try {
+        const snap = await hydratePhase2Snapshot()
+        if (!active || !snap?.ok) return
+        setState((prev) => {
+          const next = {
+            ...prev,
+            pc: snap.pc ? { ...prev.pc, ...snap.pc } : prev.pc,
+            collections: Array.isArray(snap.collections) ? snap.collections : prev.collections,
+            libraryItems: Array.isArray(snap.libraryItems) ? snap.libraryItems : prev.libraryItems,
+            savedCountTotal:
+              typeof snap.libraryCounts?.total === 'number'
+                ? snap.libraryCounts.total
+                : Array.isArray(snap.libraryItems)
+                  ? snap.libraryItems.length
+                  : prev.savedCountTotal,
+            syncedLabel: snap.connected ? 'Synced just now' : prev.syncedLabel,
+            tasks: Array.isArray(snap.tasks) ? snap.tasks : prev.tasks,
+            chats: Array.isArray(snap.chats)
+              ? snap.chats.map((remoteChat) => {
+                  const cached = prev.chats.find((c) => c.id === remoteChat.id || c._remoteId === remoteChat._remoteId)
+                  return {
+                    ...remoteChat,
+                    messages: remoteChat.messages.length > 0 ? remoteChat.messages : (cached?.messages || []),
+                  }
+                })
+              : prev.chats,
+          }
+          saveLivePhase2State(next)
+          return next
+        })
+        const statusMetrics = snap.metrics
+        const pcSnap = snap.pc
+        if (statusMetrics || pcSnap) {
+          setPhase4((prev) => ({
+            ...prev,
+            metrics: {
+              ...prev.metrics,
+              ...(statusMetrics || {}),
+              ...(typeof pcSnap?.volume === 'number' ? { volume: pcSnap.volume } : {}),
+              ...(typeof pcSnap?.muted === 'boolean' ? { pcMuted: pcSnap.muted } : {}),
+              ...(typeof pcSnap?.micMuted === 'boolean' ? { pcMicMuted: pcSnap.micMuted } : {}),
+              ...(typeof pcSnap?.media?.playing === 'boolean' ? { pcPlaying: pcSnap.media.playing } : {}),
+            },
+          }))
+        }
+        if (typeof snap.todoConnected === 'boolean') {
+          setOnboardingState((prev) => {
+            if (prev.todoConnected === snap.todoConnected) return prev
+            const next = { ...prev, todoConnected: snap.todoConnected }
+            saveOnboardingState(next)
+            return next
+          })
+        }
+      } catch {
+        // Keep cached state offline
+      }
+    }
+    runHydration()
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        reconnectRemoteSocket()
+        runHydration()
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    const unsubSync = subscribeRemoteSyncEvents((msg) => {
+      if (!active) return
+      const ev = msg?.event
+      const data = msg?.data || {}
+      if (ev === 'snapshot') {
+        const mediaPatch = data.media ? normalizeMediaPayload(data.media) : null
+        const radiosPatch = data.radios ? normalizeRadiosPayload(data.radios) : null
+        const statusMetrics = extractStatusMetrics(data.status)
+        const hostName = data.status?.host?.hostname
+        const batteryCap = typeof data.status?.battery?.capacity === 'number' ? data.status.battery.capacity : undefined
+        setState((prev) => {
+          const next = {
+            ...prev,
+            pc: {
+              ...prev.pc,
+              connected: true,
+              ...(hostName ? { name: hostName } : {}),
+              ...(batteryCap !== undefined ? { battery: batteryCap } : {}),
+              ...(mediaPatch || {}),
+              ...(radiosPatch || {}),
+            },
+          }
+          saveLivePhase2State(next)
+          return next
+        })
+        setPhase4((prev) => ({
+          ...prev,
+          metrics: {
+            ...prev.metrics,
+            ...(statusMetrics || {}),
+            ...(typeof mediaPatch?.volume === 'number' ? { volume: mediaPatch.volume } : {}),
+            ...(typeof mediaPatch?.muted === 'boolean' ? { pcMuted: mediaPatch.muted } : {}),
+            ...(typeof mediaPatch?.micMuted === 'boolean' ? { pcMicMuted: mediaPatch.micMuted } : {}),
+            ...(typeof mediaPatch?.media?.playing === 'boolean' ? { pcPlaying: mediaPatch.media.playing } : {}),
+          },
+        }))
+      } else if (ev === 'status_state') {
+        const statusMetrics = extractStatusMetrics(data)
+        const batteryCap = typeof data.battery?.capacity === 'number' ? data.battery.capacity : undefined
+        if (batteryCap !== undefined) {
+          setState((prev) => ({
+            ...prev,
+            pc: { ...prev.pc, connected: true, battery: batteryCap },
+          }))
+        }
+        if (statusMetrics) {
+          setPhase4((prev) => ({
+            ...prev,
+            metrics: { ...prev.metrics, ...statusMetrics },
+          }))
+        }
+      } else if (ev === 'media_state' || (ev === 'media_changed' && data.result)) {
+        const rawMedia = ev === 'media_state' ? data : (data.result?.players || data.result?.now_playing ? data.result : { ...data.result, volume: data.result?.volume })
+        const mediaPatch = normalizeMediaPayload(rawMedia)
+        if (mediaPatch) {
+          const ignoreRemoteVol = Date.now() - lastLocalVolumeAtRef.current < 350
+          setState((prev) => {
+            const next = {
+              ...prev,
+              pc: {
+                ...prev.pc,
+                ...mediaPatch,
+                ...(ignoreRemoteVol ? { volume: prev.pc.volume } : {}),
+                media: mediaPatch.players?.length || rawMedia?.title || rawMedia?.now_playing
+                  ? mediaPatch.media
+                  : prev.pc.media,
+              },
+            }
+            saveLivePhase2State(next)
+            return next
+          })
+          setPhase4((prev) => ({
+            ...prev,
+            metrics: {
+              ...prev.metrics,
+              ...(!ignoreRemoteVol && typeof mediaPatch.volume === 'number' ? { volume: mediaPatch.volume } : {}),
+              ...(typeof mediaPatch.muted === 'boolean' ? { pcMuted: mediaPatch.muted } : {}),
+              ...(typeof mediaPatch.micMuted === 'boolean' ? { pcMicMuted: mediaPatch.micMuted } : {}),
+              ...(typeof mediaPatch.media?.playing === 'boolean' ? { pcPlaying: mediaPatch.media.playing } : {}),
+            },
+          }))
+        }
+      } else if (ev === 'radios_state' || ev === 'radios_changed') {
+        const radiosPatch = normalizeRadiosPayload(data)
+        if (radiosPatch) {
+          setState((prev) => {
+            const next = { ...prev, pc: { ...prev.pc, ...radiosPatch } }
+            saveLivePhase2State(next)
+            return next
+          })
+        }
+      } else if (ev === 'latency' && typeof data.latencyMs === 'number') {
+        setState((prev) => ({
+          ...prev,
+          pc: { ...prev.pc, connected: true, latencyMs: data.latencyMs },
+        }))
+        setPhase4((prev) => ({
+          ...prev,
+          session: { ...prev.session, latencyMs: data.latencyMs },
+        }))
+      } else if (ev === 'audio_state') {
+        setState((prev) => ({
+          ...prev,
+          pc: {
+            ...prev.pc,
+            ...(typeof data.speaker_active === 'boolean' ? { speakerOn: data.speaker_active } : {}),
+            ...(typeof data.mic_active === 'boolean' ? { micOn: data.mic_active } : {}),
+          },
+        }))
+      } else if (ev === 'clipboard_changed' && data.text) {
+        const txt = String(data.text)
+        executeNativePhoneOp('clipboard.set', { text: txt }).catch(() => {})
+        setPhase3((prev) => {
+          const rest = (prev.clips || []).filter((c) => c.fullValue !== txt && c.text !== txt)
+          const next = {
+            ...prev,
+            clips: [
+              {
+                id: `clip-pc-${Date.now()}`,
+                type: 'text',
+                preview: txt.slice(0, 120),
+                fullValue: txt,
+                text: txt,
+                sourceDevice: 'PC',
+                direction: 'pc-to-phone',
+                timeLabel: 'From PC, just now',
+                pinned: false,
+                sensitive: false,
+                createdAt: Date.now(),
+              },
+              ...rest.slice(0, 49),
+            ],
+          }
+          saveLivePhase3State(next)
+          return next
+        })
+      } else if (ev === 'files_changed') {
+        fetchRemoteFilesQueue().catch(() => {})
+      }
+    })
+    return () => {
+      active = false
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+      unsubSync()
+    }
+  }, [])
+
   const reducedMotion = isReducedMotionActive(phase5.appearance?.reducedMotion || 'system')
   const motionConfigMode =
     phase5.appearance?.reducedMotion === 'on'
@@ -437,7 +713,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const commitState = useCallback((updater) => {
     setState((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater
-      savePhase2State(next)
+      saveLivePhase2State(next)
       return next
     })
   }, [])
@@ -445,7 +721,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const commitPhase3 = useCallback((updater) => {
     setPhase3((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater
-      savePhase3State(next)
+      saveLivePhase3State(next)
       return next
     })
   }, [])
@@ -453,10 +729,135 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const commitTransfers = useCallback((updater) => {
     setTransferQueue((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater
-      saveTransferQueue(next)
+      saveLiveTransferQueue(next)
       return next
     })
   }, [])
+
+  // Hydrate Phase 3 & Phase 4 live data (PC clipboard, files, timeline, notifications, photos, SMS, contacts, calls, apps)
+  useEffect(() => {
+    let active = true
+    const runPhase3Hydration = async () => {
+      const [clipsRes, timelineRes, filesRes, alertsRes, photosRes, smsRes, contactsRes, callsRes, appsRes] = await Promise.allSettled([
+        fetchLiveClips(),
+        fetchLiveTimeline(state.pc?.name || 'cavelinux'),
+        fetchRemoteFilesQueue(state.pc?.name || 'cavelinux'),
+        fetchLiveNotifications(),
+        fetchLivePhotos(24),
+        fetchLiveSmsThreads(20),
+        fetchLiveContacts(120),
+        fetchLiveCallRecents(25),
+        fetchLivePcApps(),
+      ])
+      if (!active) return
+      commitPhase3((prev) => {
+        let nextClips = prev.clips
+        if (clipsRes.status === 'fulfilled' && Array.isArray(clipsRes.value) && clipsRes.value.length > 0) {
+          for (const c of clipsRes.value) {
+            if (!nextClips.some((x) => x.fullValue === c.fullValue)) {
+              nextClips = appendClip(nextClips, c)
+            }
+          }
+          persistEncryptedClips(nextClips)
+        }
+        const nextTimeline =
+          timelineRes.status === 'fulfilled' && Array.isArray(timelineRes.value) && timelineRes.value.length > 0
+            ? [...timelineRes.value, ...prev.timeline.filter((e) => !String(e.id).startsWith('audit-'))].slice(0, 60)
+            : prev.timeline
+        const nextAlerts =
+          alertsRes.status === 'fulfilled' && Array.isArray(alertsRes.value) && alertsRes.value.length > 0
+            ? alertsRes.value
+            : prev.notifications
+        const nextPhotos =
+          photosRes.status === 'fulfilled' && Array.isArray(photosRes.value) && photosRes.value.length > 0
+            ? photosRes.value
+            : prev.photos
+        const nextConversations =
+          smsRes.status === 'fulfilled' && Array.isArray(smsRes.value) && smsRes.value.length > 0
+            ? smsRes.value
+            : prev.conversations
+        const nextContacts =
+          contactsRes.status === 'fulfilled' && Array.isArray(contactsRes.value) && contactsRes.value.length > 0
+            ? contactsRes.value
+            : prev.contacts
+        const nextCalls =
+          callsRes.status === 'fulfilled' && Array.isArray(callsRes.value) && callsRes.value.length > 0
+            ? callsRes.value
+            : prev.callRecents
+        return {
+          ...prev,
+          clips: nextClips,
+          timeline: nextTimeline,
+          notifications: nextAlerts,
+          photos: nextPhotos,
+          conversations: nextConversations,
+          contacts: nextContacts,
+          callRecents: nextCalls,
+        }
+      })
+      if (appsRes.status === 'fulfilled' && Array.isArray(appsRes.value) && appsRes.value.length > 0) {
+        commitPhase4((prev) => ({
+          ...prev,
+          appWindows: appsRes.value,
+        }))
+      }
+      if (filesRes.status === 'fulfilled' && Array.isArray(filesRes.value) && filesRes.value.length > 0) {
+        commitTransfers((prev) => {
+          const existingNames = new Set(prev.map((j) => j.fileName))
+          const newRemote = filesRes.value.filter((f) => !existingNames.has(f.fileName))
+          return newRemote.length > 0 ? [...prev, ...newRemote] : prev
+        })
+      }
+    }
+    if (isLiveBackendAvailable()) runPhase3Hydration()
+    return () => {
+      active = false
+    }
+  }, [state.pc?.name, commitPhase3, commitPhase4, commitTransfers])
+
+  // Hydrate Phase 5 settings, PC telemetry, and appearance from backend
+  useEffect(() => {
+    let active = true
+    if (!isLiveBackendAvailable()) return undefined
+    hydratePhase5Snapshot()
+      .then((snap) => {
+        if (!active || !snap) return
+        commitPhase5((prev) => ({
+          ...prev,
+          pcDetail: snap.pcDetail ? { ...prev.pcDetail, ...snap.pcDetail } : prev.pcDetail,
+          appearance: snap.preferences
+            ? {
+                ...prev.appearance,
+                reducedMotion: snap.preferences.reduced_motion || prev.appearance.reducedMotion,
+                textSize: snap.preferences.font_size || prev.appearance.textSize,
+              }
+            : prev.appearance,
+        }))
+        if (typeof snap.pcBattery === 'number') {
+          setState((prev) => ({
+            ...prev,
+            pc: { ...prev.pc, battery: snap.pcBattery },
+          }))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [commitPhase5])
+
+  const recorderRef = useRef({ mr: null, stream: null, chunks: [] })
+  const recorderStatus = phase3.recorder?.status
+  useEffect(() => {
+    if (recorderStatus !== 'recording') return undefined
+    const id = setInterval(() => {
+      commitPhase3((prev) => ({
+        ...prev,
+        recorder: { ...prev.recorder, elapsedSec: (prev.recorder.elapsedSec || 0) + 1 },
+      }))
+    }, 1000)
+    return () => clearInterval(id)
+  }, [recorderStatus, commitPhase3])
 
   const pcNameForTimeline = state.pc.name || 'cavelinux'
   const pushTimeline = useCallback(
@@ -606,10 +1007,38 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     (patch) => {
       if (patch?.connected === true) setNoPcPreview(false)
       if (patch?.connected === false) setNoPcPreview(false)
-      commitState((prev) => ({
-        ...prev,
-        pc: { ...prev.pc, ...patch },
-      }))
+      const cleanPatch = { ...patch }
+      delete cleanPatch.replaySpeakerAudio
+      if (Object.keys(cleanPatch).length > 0) {
+        commitState((prev) => ({
+          ...prev,
+          pc: { ...prev.pc, ...cleanPatch },
+        }))
+      }
+      if (patch?.replaySpeakerAudio) {
+        replaySpeakerAudio()
+      }
+      if (typeof patch?.speakerOn === 'boolean') {
+        setSpeakerOn(patch.speakerOn)
+      }
+      if (typeof patch?.micOn === 'boolean') {
+        setMicOn(patch.micOn)
+      }
+      if (typeof patch?.playPhoneSoundOnPc === 'boolean') {
+        setPlayPhoneSoundOnPc(patch.playPhoneSoundOnPc)
+      }
+      if (
+        patch &&
+        (patch.media !== undefined ||
+          typeof patch.volume === 'number' ||
+          typeof patch.muted === 'boolean' ||
+          typeof patch.sink === 'string' ||
+          typeof patch.wifi === 'boolean' ||
+          typeof patch.bluetooth === 'boolean' ||
+          typeof patch.clipboardText === 'string')
+      ) {
+        syncPcControl(patch)
+      }
     },
     [commitState]
   )
@@ -644,16 +1073,20 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           ...prev,
           connection: { ...prev.connection, status: 'disconnected' },
         }))
+        triggerPowerAction('shutdown')
         showToast(`Sent shut down to ${pcName}`)
       } else if (actionId === 'sleep') {
         commitPhase3((prev) => ({
           ...prev,
           connection: { ...prev.connection, status: 'asleep' },
         }))
+        triggerPowerAction('sleep')
         showToast(`Putting ${pcName} to sleep…`)
       } else if (actionId === 'hibernate') {
+        triggerPowerAction('sleep')
         showToast(`Hibernating ${pcName}…`)
       } else if (actionId === 'restart') {
+        triggerPowerAction('reboot')
         showToast(`Restarting ${pcName}…`)
       } else if (actionId === 'clear-clipboard') {
         commitPhase3((prev) => ({ ...prev, clips: [] }))
@@ -663,6 +1096,13 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         commitPhase3((prev) => ({ ...prev, timeline: [] }))
         showToast('Timeline cleared (files kept)')
       } else if (actionId === 'discard-recording') {
+        try {
+          recorderRef.current.mr?.stop?.()
+          recorderRef.current.stream?.getTracks?.().forEach((t) => t.stop())
+        } catch {
+          // Ignore recorder teardown errors
+        }
+        recorderRef.current = { mr: null, stream: null, chunks: [] }
         commitPhase3((prev) => ({
           ...prev,
           recorder: { ...prev.recorder, status: 'idle', elapsedSec: 0, markers: [] },
@@ -715,6 +1155,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           ...prev,
           connection: { ...prev.connection, status: 'disconnected' },
         }))
+        unpairFromBackend().catch(() => {})
         setOverlay(null)
         showToast(`Unpaired ${pcName}`)
       } else if (actionId === 'clear-library-cache') {
@@ -724,6 +1165,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }))
         showToast({ message: 'Cleared thumbnail cache (saved items kept)', tone: 'success' })
       } else if (actionId === 'disconnect-todo') {
+        if (isLiveBackendAvailable()) {
+          api.disconnectMicrosoft().catch(() => {})
+        }
         setOnboardingState((prev) => {
           const next = { ...prev, todoConnected: false }
           saveOnboardingState(next)
@@ -737,6 +1181,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         if (keyName) {
           removeSecureKey(keyName)
             .then(() => {
+              if (isLiveBackendAvailable()) {
+                if (keyName === 'GEMINI_API_KEY') api.deletePhoneLlmSettings().catch(() => {})
+                else if (keyName === 'COMPOSIO_API_KEY') api.deletePhoneComposioSettings().catch(() => {})
+              }
               refreshProviderSummary()
               if (typeof onDone === 'function') onDone()
             })
@@ -748,9 +1196,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     [state.pc.name, state.pc.id, state.pc.connected, phase4.mirror?.recordingSec, overlay?.meta?.group, overlay?.meta?.secretKey, overlay?.meta?.providerName, overlay?.meta?.onDone, handleUpdatePc, commitPhase3, commitPhase4, commitPhase5, commitTransfers, popOverlay, setOverlay, refreshProviderSummary, showToast]
   )
 
-  // Live transfer queue progression (<= 2 updates/sec, deterministic)
+  // Offline/synthetic transfer queue progression only when no live backend upload is active
   const workingJobId = useMemo(
-    () => (state.pc.connected ? transferQueue.find((j) => j.status === 'working')?.id || null : null),
+    () => (state.pc.connected && !isLiveBackendAvailable() ? transferQueue.find((j) => j.status === 'working')?.id || null : null),
     [state.pc.connected, transferQueue]
   )
 
@@ -870,15 +1318,25 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       const current = state.tasks.find((t) => t.id === taskId)
       if (!current) return
       const nextDone = !current.done
-      commitState((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, done: nextDone } : t)),
-      }))
-      showToast(nextDone ? 'Task completed' : 'Task reopened', 'Undo', () => {
+      const applyLocal = (doneVal) =>
         commitState((prev) => ({
           ...prev,
-          tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, done: current.done } : t)),
+          tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, done: doneVal } : t)),
         }))
+      applyLocal(nextDone)
+      if (isLiveBackendAvailable() && current._remoteId) {
+        api
+          .updateTask(current._remoteId, { status: nextDone ? 'completed' : 'open' })
+          .catch(() => {
+            applyLocal(current.done)
+            showToast('Could not update task on PC')
+          })
+      }
+      showToast(nextDone ? 'Task completed' : 'Task reopened', 'Undo', () => {
+        applyLocal(current.done)
+        if (isLiveBackendAvailable() && current._remoteId) {
+          api.updateTask(current._remoteId, { status: current.done ? 'completed' : 'open' }).catch(() => {})
+        }
       })
     },
     [state.tasks, commitState, showToast]
@@ -886,8 +1344,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
 
   const handleSaveTask = useCallback(
     (draft) => {
+      const tempId = `task-${Date.now()}`
       const newTask = {
-        id: `task-${Date.now()}`,
+        id: tempId,
         title: draft.title,
         note: draft.note,
         dueLabel: draft.dueLabel,
@@ -904,14 +1363,38 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       setOverlay(null)
       setTab('tasks')
       showToast(`Added "${draft.title}"`)
+      if (isLiveBackendAvailable()) {
+        api
+          .createTask({
+            title: draft.title,
+            notes: draft.note && draft.note !== draft.list ? draft.note : null,
+            due_date_hint: draft.dueLabel || null,
+            priority: draft.priority || 'medium',
+            list: draft.list && draft.list !== 'Local' ? draft.list : null,
+            add_to_my_day: draft.bucket === 'today',
+          })
+          .then((saved) => {
+            if (saved?.id) {
+              const normalized = normalizeTaskRow(saved)
+              commitState((prev) => ({
+                ...prev,
+                tasks: prev.tasks.map((t) => (t.id === tempId ? normalized : t)),
+              }))
+            }
+          })
+          .catch((err) => {
+            showToast(err?.message || 'Saved locally (PC sync failed)')
+          })
+      }
     },
     [commitState, setOverlay, showToast]
   )
 
   const handleCreateCollection = useCallback(
     ({ name, color, icon }) => {
+      const tempId = `col-${Date.now()}`
       const nextCol = {
-        id: `col-${Date.now()}`,
+        id: tempId,
         name,
         count: 0,
         color,
@@ -923,27 +1406,53 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       }))
       setOverlay(null)
       showToast(`Created "${name}"`)
+      if (isLiveBackendAvailable()) {
+        api
+          .createLibraryList({ title: name, icon: icon || 'bookmark' })
+          .then((res) => {
+            if (res?.id) {
+              const normalized = { ...normalizeLibraryList({ ...res, title: name, icon }), color }
+              commitState((prev) => ({
+                ...prev,
+                collections: prev.collections.map((c) => (c.id === tempId ? normalized : c)),
+              }))
+            }
+          })
+          .catch(() => {
+            showToast(`Created "${name}" locally`)
+          })
+      }
     },
     [commitState, setOverlay, showToast]
   )
 
   const handleToggleSaved = useCallback(
     (itemId) => {
+      const target = state.libraryItems.find((it) => it.id === itemId)
+      const nextSaved = target ? !target.saved : true
       commitState((prev) => ({
         ...prev,
         libraryItems: prev.libraryItems.map((it) =>
           it.id === itemId ? { ...it, saved: !it.saved } : it
         ),
       }))
+      if (isLiveBackendAvailable() && target?._remoteId) {
+        if (!nextSaved) {
+          api.deleteLibraryItem(target._remoteId, { soft: true }).catch(() => {})
+        } else {
+          api.restoreLibraryItem(target._remoteId).catch(() => {})
+        }
+      }
     },
-    [commitState]
+    [state.libraryItems, commitState]
   )
 
   const handleToggleItemCollection = useCallback(
     (itemId, colId) => {
+      const targetItem = state.libraryItems.find((it) => it.id === itemId)
+      const targetCol = state.collections.find((c) => c.id === colId)
+      const alreadyIn = Boolean(targetItem && (targetItem.collections || []).includes(colId))
       commitState((prev) => {
-        const target = prev.libraryItems.find((it) => it.id === itemId)
-        const alreadyIn = Boolean(target && (target.collections || []).includes(colId))
         return {
           ...prev,
           libraryItems: prev.libraryItems.map((it) => {
@@ -959,8 +1468,15 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           }),
         }
       })
+      if (isLiveBackendAvailable() && targetItem?._remoteId && targetCol?._remoteId) {
+        if (alreadyIn) {
+          api.removeLibraryListMember(targetCol._remoteId, { itemId: targetItem._remoteId }).catch(() => {})
+        } else {
+          api.addLibraryListMember(targetCol._remoteId, { item_ids: [targetItem._remoteId] }).catch(() => {})
+        }
+      }
     },
-    [commitState]
+    [state.libraryItems, state.collections, commitState]
   )
 
   const handleUpsertChat = useCallback(
@@ -980,12 +1496,16 @@ export default function Companion({ onUnpair, onOpenPairing }) {
 
   const handleDeleteChat = useCallback(
     (chatId) => {
+      const target = state.chats.find((c) => c.id === chatId)
       commitState((prev) => ({
         ...prev,
         chats: prev.chats.filter((c) => c.id !== chatId),
       }))
+      if (isLiveBackendAvailable() && target?._remoteId) {
+        api.deleteConversation(target._remoteId).catch(() => {})
+      }
     },
-    [commitState]
+    [state.chats, commitState]
   )
 
   const handleOpenPairing = useCallback(
@@ -1015,6 +1535,20 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       saveOnboardingState(next)
       return next
     })
+    if (nextState === 'allowed') {
+      const nativeMap = {
+        notifications: 'notification_access',
+        photos_videos: 'media',
+        files: 'media',
+        camera: 'camera',
+        microphone: 'microphone',
+        nearby_devices: 'bluetooth',
+      }
+      const mapped = nativeMap[key]
+      if (mapped) {
+        requestFeaturePermissions(mapped, `Allow ${key.replace(/_/g, ' ')} so Amethyst Companion works seamlessly.`).catch(() => {})
+      }
+    }
   }, [])
 
   const selectedLibraryItem =
@@ -1051,6 +1585,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         w.id === winId ? { ...w, pending: pendingLabel } : w
       ),
     }))
+    if (!target.open && isLiveBackendAvailable()) {
+      dispatchRemoteCommand('app.focus', target.name)
+    }
     setTimeout(() => {
       commitPhase4((prev) => ({
         ...prev,
@@ -1107,8 +1644,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         ...prev,
         metrics: { ...prev.metrics, pcPlaying: next },
       }))
-      handleUpdatePc({ media: { ...state.pc.media, playing: next } })
-      showToast(next ? `Playing on ${state.pc.name}` : `Paused on ${state.pc.name}`)
+      commitState((prev) => ({
+        ...prev,
+        pc: { ...prev.pc, media: { ...prev.pc.media, playing: next } },
+      }))
+      dispatchRemoteCommand('media.playPause')
       return
     }
     if (tile.cmd === 'media.mute') {
@@ -1117,7 +1657,15 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         ...prev,
         metrics: { ...prev.metrics, pcMuted: next },
       }))
-      showToast(next ? `${state.pc.name} muted` : `${state.pc.name} unmuted`)
+      commitState((prev) => ({
+        ...prev,
+        pc: { ...prev.pc, muted: next },
+      }))
+      syncPcControl({ muted: next })
+      return
+    }
+    if (tile.cmd === 'media.next' || tile.cmd === 'media.prev') {
+      dispatchRemoteCommand(tile.cmd)
       return
     }
     if (tile.cmd === 'media.mic') {
@@ -1126,18 +1674,22 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         ...prev,
         metrics: { ...prev.metrics, pcMicMuted: next },
       }))
-      showToast(next ? 'PC microphone muted' : 'PC microphone active')
+      togglePcMicMute(next)
       return
     }
     if (tile.cmd === 'media.volUp' || tile.cmd === 'media.volDown') {
       const delta = tile.cmd === 'media.volUp' ? 10 : -10
-      const nextVol = Math.max(0, Math.min(100, phase4.metrics.volume + delta))
+      const nextVol = Math.max(0, Math.min(100, (phase4.metrics.volume ?? 0) + delta))
+      lastLocalVolumeAtRef.current = Date.now()
       commitPhase4((prev) => ({
         ...prev,
         metrics: { ...prev.metrics, volume: nextVol },
       }))
-      handleUpdatePc({ volume: nextVol })
-      showToast(`Volume ${nextVol}%`)
+      commitState((prev) => ({
+        ...prev,
+        pc: { ...prev.pc, volume: nextVol },
+      }))
+      syncPcControl({ volume: nextVol })
       return
     }
     if (tile.cmd === 'capture.record') {
@@ -1150,15 +1702,26 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'capture.screenshot') {
-      commitPhase4((prev) => ({
-        ...prev,
-        mirror: { ...prev.mirror, lastScreenshotAt: Date.now() },
-      }))
-      showToast(`Screenshot saved on ${state.pc.name}`)
+      captureRemoteScreenshot().then((shot) => {
+        commitPhase4((prev) => ({
+          ...prev,
+          mirror: {
+            ...prev.mirror,
+            lastScreenshotAt: Date.now(),
+            lastScreenshotImage: shot?.image || prev.mirror?.lastScreenshotImage,
+          },
+        }))
+        showToast(shot?.image ? `Screenshot captured on ${state.pc.name}` : `Screenshot saved on ${state.pc.name}`)
+      })
       return
     }
     if (tile.cmd === 'capture.clip') {
       handleOpenPhase3('clipboard')
+      return
+    }
+    if (tile.cmd === 'sys.lock' || tile.cmd === 'sys.ring') {
+      dispatchRemoteCommand(tile.cmd)
+      showToast(tile.cmd === 'sys.lock' ? `${state.pc.name} locked` : `Ringing ${state.pc.name}…`)
       return
     }
     if (tile.cmd === 'sys.night') {
@@ -1176,13 +1739,20 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         session: { ...prev.session, state: 'waking' },
       }))
       showToast(`Sent Wake-on-LAN to ${state.pc.name}`)
-      setTimeout(() => {
-        handleUpdatePc({ connected: true })
-        commitPhase4((prev) => ({
-          ...prev,
-          session: { ...prev.session, state: 'live' },
-        }))
-      }, 450)
+      requestPcWake().then(() => probePcReconnect()).then((probe) => {
+        if (probe?.ok) {
+          handleUpdatePc({ connected: true })
+          commitPhase4((prev) => ({
+            ...prev,
+            session: { ...prev.session, state: 'live' },
+          }))
+        } else {
+          commitPhase4((prev) => ({
+            ...prev,
+            session: { ...prev.session, state: state.pc.connected ? 'live' : 'offline' },
+          }))
+        }
+      })
       return
     }
     if (tile.cmd === 'stream.live') {
@@ -1203,9 +1773,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'app.focus') {
-      showToast(`Focused ${tile.label} on ${state.pc.name}`)
+      dispatchRemoteCommand('app.focus', tile.targetDesktopId || tile.appId || tile.label)
       return
     }
+    dispatchRemoteCommand(tile.cmd, tile.label)
     showToast(`${tile.label} sent to ${state.pc.name}`)
   }
 
@@ -1260,12 +1831,24 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 onOpenPairing={handleOpenPairing}
                 onOpenPermissions={() => setOverlay({ type: 'permissions' })}
                 onOpenPhase3={handleOpenPhase3}
-                onSendClipboardToPc={() => {
+                onSendClipboardToPc={async () => {
+                  let textToSend = `Synced snippet to ${state.pc.name}`
+                  try {
+                    if (navigator.clipboard?.readText) {
+                      const clip = await navigator.clipboard.readText()
+                      if (clip && clip.trim()) textToSend = clip.trim()
+                    }
+                  } catch {
+                    // Use fallback snippet when clipboard read permission unavailable
+                  }
+                  if (isLiveBackendAvailable()) {
+                    api.remoteClipboardSet(textToSend).catch(() => {})
+                  }
                   const nextClips = appendClip(phase3.clips, {
                     id: `clip-${Date.now()}`,
                     type: 'text',
-                    preview: `Synced snippet to ${state.pc.name}`,
-                    fullValue: `Synced snippet to ${state.pc.name}`,
+                    preview: textToSend.slice(0, 80),
+                    fullValue: textToSend,
                     sourceDevice: 'phone',
                     direction: 'phone-to-pc',
                     timeLabel: 'Text, from phone, now',
@@ -1282,6 +1865,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     detail: `Sent to ${state.pc.name}`,
                   })
                   showToast(`Clipboard sent to ${state.pc.name}`)
+                }}
+                onRingPc={async () => {
+                  showToast(`Ringing ${state.pc.name}…`)
+                  await triggerRingPc(state.pc.id)
+                }}
+                onLockPc={async () => {
+                  await triggerPowerAction('lock')
+                  showToast(`${state.pc.name} locked`)
                 }}
                 onToast={showToast}
               />
@@ -1584,16 +2175,47 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }
                   onCancel={(id) => commitTransfers((prev) => cancelTransfer(prev, id))}
                   onEnqueue={(items, opts) => {
-                    commitTransfers((prev) => {
-                      const { queue: next } = enqueueTransfer(prev, items, {
-                        pcConnected: state.pc.connected,
-                        ...opts,
-                      })
-                      return next
+                    const res = enqueueTransfer(transferQueue, items, {
+                      pcConnected: state.pc.connected,
+                      ...opts,
                     })
+                    const createdJobs = res.added
+                    commitTransfers(res.queue)
+                    if (state.pc.connected && isLiveBackendAvailable()) {
+                      createdJobs.forEach((job, idx) => {
+                        const raw = items[idx]?.rawFile
+                        if (!raw) return
+                        uploadFileToPc(raw, job.fileName)
+                          .then(() => {
+                            commitTransfers((prev) =>
+                              prev.map((j) =>
+                                j.id === job.id
+                                  ? { ...j, status: 'complete', progress: 100, transferredBytes: j.size, verified: true, rate: '' }
+                                  : j
+                              )
+                            )
+                            pushTimeline({
+                              type: 'files',
+                              icon: job.kind === 'image' ? 'img' : 'file',
+                              title: job.fileName,
+                              detail: `Sent to ${state.pc.name}`,
+                              refId: job.id,
+                            })
+                            showToast(`Sent ${job.fileName} to ${state.pc.name}`)
+                          })
+                          .catch((err) => {
+                            commitTransfers((prev) =>
+                              prev.map((j) =>
+                                j.id === job.id ? { ...j, status: 'failed', error: err?.message || 'Upload failed', rate: '' } : j
+                              )
+                            )
+                            showToast(err?.message || `Failed sending ${job.fileName}`)
+                          })
+                      })
+                    }
                     showToast(
                       state.pc.connected
-                        ? `Queued ${items[0]?.fileName || 'file'}`
+                        ? `Sending ${items[0]?.fileName || 'file'}…`
                         : 'Saved to queue — Send when reconnected'
                     )
                   }}
@@ -1620,15 +2242,50 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onDownloadEntries={(entries) => {
                     const jobs = entries.map((e) => ({
                       fileName: e.name,
+                      path: e.path,
                       size: e.bytes || 1200 * 1024,
                       kind: e.kind === 'image' ? 'image' : 'file',
                       direction: 'pc-to-phone',
                       source: state.pc.name,
                       target: 'This phone',
                     }))
-                    commitTransfers((prev) =>
-                      enqueueTransfer(prev, jobs, { pcConnected: state.pc.connected }).queue
-                    )
+                    let createdJobs = []
+                    commitTransfers((prev) => {
+                      const res = enqueueTransfer(prev, jobs, { pcConnected: state.pc.connected })
+                      createdJobs = res.added
+                      return res.queue
+                    })
+                    if (state.pc.connected && isLiveBackendAvailable()) {
+                      createdJobs.forEach((job, idx) => {
+                        const entry = entries[idx]
+                        if (!entry?.path) return
+                        downloadPcFileToPhone(entry)
+                          .then((dl) => {
+                            commitTransfers((prev) =>
+                              prev.map((j) =>
+                                j.id === job.id
+                                  ? {
+                                      ...j,
+                                      status: 'complete',
+                                      progress: 100,
+                                      size: dl.size || j.size,
+                                      transferredBytes: dl.size || j.size,
+                                      verified: true,
+                                      rate: '',
+                                    }
+                                  : j
+                              )
+                            )
+                          })
+                          .catch((err) => {
+                            commitTransfers((prev) =>
+                              prev.map((j) =>
+                                j.id === job.id ? { ...j, status: 'failed', error: err?.message || 'Download failed', rate: '' } : j
+                              )
+                            )
+                          })
+                      })
+                    }
                     showToast(`Queued ${entries.length} download${entries.length === 1 ? '' : 's'}`)
                     popOverlay()
                   }}
@@ -1771,6 +2428,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onClearNotification={(id) => {
                     const removed = phase3.notifications.find((n) => n.id === id)
                     if (!removed) return
+                    if (removed.key) {
+                      executeNativePhoneOp('notification.dismiss', { key: removed.key }).catch(() => {})
+                    }
                     commitPhase3((prev) => ({
                       ...prev,
                       notifications: prev.notifications.filter((n) => n.id !== id),
@@ -1805,12 +2465,24 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   conversations={phase3.conversations}
                   onBack={popOverlay}
                   onOpenChat={(conversationId) => {
+                    const targetConv = phase3.conversations.find((c) => c.id === conversationId)
                     commitPhase3((prev) => ({
                       ...prev,
                       conversations: prev.conversations.map((c) =>
                         c.id === conversationId ? { ...c, unreadCount: 0 } : c
                       ),
                     }))
+                    if (targetConv?.threadId) {
+                      fetchLiveSmsMessages(targetConv.threadId).then((msgs) => {
+                        if (!Array.isArray(msgs)) return
+                        commitPhase3((prev) => ({
+                          ...prev,
+                          conversations: prev.conversations.map((c) =>
+                            c.id === conversationId ? { ...c, messages: msgs } : c
+                          ),
+                        }))
+                      }).catch(() => {})
+                    }
                     pushOverlay({ type: 'chat', conversationId })
                   }}
                   onOpenContacts={() => pushOverlay({ type: 'contacts' })}
@@ -1883,9 +2555,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                       ),
                     }))
                   }
-                  onSendMessage={(convId, text, attachments) => {
+                  onSendMessage={async (convId, text, attachments) => {
                     const msgId = `cm-${Date.now()}`
                     const online = state.pc.connected
+                    const convObj = phase3.conversations.find((c) => c.id === convId)
                     const newMsg = {
                       id: msgId,
                       direction: 'out',
@@ -1908,50 +2581,38 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                           : c
                       ),
                     }))
-                    if (online) {
-                      setTimeout(() => {
-                        commitPhase3((prev) => ({
-                          ...prev,
-                          conversations: prev.conversations.map((c) =>
-                            c.id === convId
-                              ? {
-                                  ...c,
-                                  messages: c.messages.map((m) =>
-                                    m.id === msgId ? { ...m, state: 'delivered' } : m
-                                  ),
-                                }
-                              : c
-                          ),
-                        }))
-                      }, 160)
-                      setTimeout(() => {
-                        commitPhase3((prev) => ({
-                          ...prev,
-                          conversations: prev.conversations.map((c) =>
-                            c.id === convId
-                              ? {
-                                  ...c,
-                                  lastMessage: 'Got it, thanks',
-                                  messages: [
-                                    ...c.messages,
-                                    {
-                                      id: `cm-reply-${Date.now()}`,
-                                      direction: 'in',
-                                      body: 'Got it, thanks',
-                                      attachments: [],
-                                      state: 'read',
-                                      timeLabel: 'Now',
-                                      dateGroup: 'Today',
-                                    },
-                                  ],
-                                }
-                              : c
-                          ),
-                        }))
-                      }, 420)
-                    } else {
+                    let nextMsgState = online ? 'sent' : 'queued'
+                    if (online && convObj?.notificationKey) {
+                      try {
+                        const res = await executeNativePhoneOp('notification.reply', {
+                          key: convObj.notificationKey,
+                          text,
+                        })
+                        if (res?.ok) nextMsgState = 'delivered'
+                      } catch {
+                        nextMsgState = 'queued'
+                      }
+                    } else if (convObj?.threadId && convObj?.number) {
+                      try {
+                        const res = await sendLiveSms(convObj.number, text)
+                        if (res?.ok) nextMsgState = 'delivered'
+                      } catch {
+                        nextMsgState = 'queued'
+                      }
+                    } else if (!online) {
                       showToast('Message queued until online')
                     }
+                    commitPhase3((prev) => ({
+                      ...prev,
+                      conversations: prev.conversations.map((c) =>
+                        c.id === convId
+                          ? {
+                              ...c,
+                              messages: c.messages.map((m) => (m.id === msgId ? { ...m, state: nextMsgState } : m)),
+                            }
+                          : c
+                      ),
+                    }))
                   }}
                   onRetryMessage={(convId, msgId) =>
                     commitPhase3((prev) => ({
@@ -2165,7 +2826,17 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   phonePermission={permStateFor('phone_calls')}
                   simAvailable={phase3.simAvailable}
                   onBack={popOverlay}
-                  onPlaceCall={(formattedNumber, route) => {
+                  onPlaceCall={async (formattedNumber, route) => {
+                    try {
+                      if (route !== 'pc') {
+                        const dialed = await dialLiveNumber(formattedNumber).catch(() => null)
+                        if (!dialed?.ok && typeof window !== 'undefined') {
+                          window.location.href = `tel:${encodeURIComponent(formattedNumber)}`
+                        }
+                      }
+                    } catch {
+                      // Ignore tel: scheme errors in headless desktop browser
+                    }
                     commitPhase3((prev) => ({
                       ...prev,
                       activeCall: {
@@ -2214,21 +2885,43 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   micPermission={permStateFor('microphone')}
                   recorder={phase3.recorder}
                   onBack={popOverlay}
-                  onStartRecording={() =>
+                  onStartRecording={async () => {
+                    recorderRef.current = { mr: null, stream: null, chunks: [] }
+                    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
+                      try {
+                        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+                        const chunks = []
+                        const mr = new MediaRecorder(stream)
+                        mr.ondataavailable = (e) => {
+                          if (e.data && e.data.size > 0) chunks.push(e.data)
+                        }
+                        mr.start(500)
+                        recorderRef.current = { mr, stream, chunks }
+                      } catch {
+                        showToast('Microphone unavailable; timing locally')
+                      }
+                    }
                     commitPhase3((prev) => ({
                       ...prev,
                       recorder: { ...prev.recorder, status: 'recording', elapsedSec: 0, markers: [] },
                     }))
-                  }
-                  onPauseResume={() =>
+                  }}
+                  onPauseResume={() => {
+                    const isPausing = phase3.recorder.status === 'recording'
+                    try {
+                      if (isPausing) recorderRef.current.mr?.pause?.()
+                      else recorderRef.current.mr?.resume?.()
+                    } catch {
+                      // Ignore pause/resume errors
+                    }
                     commitPhase3((prev) => ({
                       ...prev,
                       recorder: {
                         ...prev.recorder,
-                        status: prev.recorder.status === 'recording' ? 'paused' : 'recording',
+                        status: isPausing ? 'paused' : 'recording',
                       },
                     }))
-                  }
+                  }}
                   onAddMarker={() =>
                     commitPhase3((prev) => {
                       const nextIdx = prev.recorder.markers.length + 1
@@ -2279,9 +2972,21 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                       }))
                     })
                   }}
-                  onStopAndSend={() => {
+                  onStopAndSend={async () => {
                     const sec = Math.max(1, phase3.recorder.elapsedSec)
-                    const fileName = `Voice-note-${new Date().toISOString().slice(11, 16).replace(':', '')}.m4a`
+                    const fileName = `Voice-note-${new Date().toISOString().slice(11, 16).replace(':', '')}.webm`
+                    let recordedBlob = null
+                    const { mr, stream, chunks } = recorderRef.current
+                    if (mr && mr.state !== 'inactive') {
+                      recordedBlob = await new Promise((resolve) => {
+                        mr.onstop = () => resolve(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }))
+                        mr.stop()
+                      })
+                    } else if (chunks?.length > 0) {
+                      recordedBlob = new Blob(chunks, { type: 'audio/webm' })
+                    }
+                    stream?.getTracks?.().forEach((t) => t.stop())
+                    recorderRef.current = { mr: null, stream: null, chunks: [] }
                     const recEntry = {
                       id: `rec-${Date.now()}`,
                       title: `Voice note (${formatTimer(sec)})`,
@@ -2291,23 +2996,45 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                       createdAt: Date.now(),
                       markers: phase3.recorder.markers,
                     }
-                    commitTransfers((prev) =>
-                      enqueueTransfer(
+                    let addedJob = null
+                    commitTransfers((prev) => {
+                      const res = enqueueTransfer(
                         prev,
                         [
                           {
                             fileName,
-                            mime: 'audio/mp4',
+                            mime: recordedBlob?.type || 'audio/webm',
                             kind: 'audio',
-                            size: sec * 32000,
+                            size: recordedBlob?.size || sec * 32000,
                             direction: 'phone-to-pc',
                             source: 'Voice recorder',
                             target: state.pc.name,
                           },
                         ],
                         { pcConnected: state.pc.connected }
-                      ).queue
-                    )
+                      )
+                      addedJob = res.added[0] || null
+                      return res.queue
+                    })
+                    if (recordedBlob && addedJob && state.pc.connected && isLiveBackendAvailable()) {
+                      uploadFileToPc(recordedBlob, fileName)
+                        .then(() => {
+                          commitTransfers((prev) =>
+                            prev.map((j) =>
+                              j.id === addedJob.id
+                                ? { ...j, status: 'complete', progress: 100, transferredBytes: recordedBlob.size, verified: true, rate: '' }
+                                : j
+                            )
+                          )
+                        })
+                        .catch((err) => {
+                          commitTransfers((prev) =>
+                            prev.map((j) =>
+                              j.id === addedJob.id ? { ...j, status: 'failed', error: err?.message || 'Upload failed', rate: '' } : j
+                            )
+                          )
+                        })
+                    }
                     commitPhase3((prev) => ({
                       ...prev,
                       recorder: {
@@ -2400,6 +3127,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onUpdateCamera={(patch) =>
                     commitPhase4((prev) => ({ ...prev, camera: { ...prev.camera, ...patch } }))
                   }
+                  onStreamFrame={(dataUrl, facing) => sendPhoneCameraFrame(dataUrl, facing)}
+                  onStopStream={() => stopPhoneCameraStream()}
                   onOpenScanner={() => pushOverlay({ type: 'scanner' })}
                   onOpenPhotos={() => handleOpenPhase3('photos')}
                   onBack={popOverlay}
@@ -2438,6 +3167,26 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                       { pcConnected: state.pc.connected }
                     )
                     commitTransfers(res.queue)
+                    const addedJob = res.added[0]
+                    if (state.pc.connected && isLiveBackendAvailable()) {
+                      const scanSummary = pages.map((p) => `${p.label} (${p.edges})`).join('\n')
+                      const scanBlob = typeof Blob !== 'undefined' ? new Blob([scanSummary], { type: 'text/plain' }) : null
+                      saveMobileCaptureToLibrary({
+                        title: fileName,
+                        text: scanSummary,
+                        blob: scanBlob,
+                      }).then((saved) => {
+                        if (addedJob && saved?.id) {
+                          commitTransfers((prev) =>
+                            prev.map((j) =>
+                              j.id === addedJob.id
+                                ? { ...j, status: 'complete', progress: 100, transferredBytes: j.size, verified: true, rate: '' }
+                                : j
+                            )
+                          )
+                        }
+                      })
+                    }
                     pushTimeline({
                       type: 'files',
                       icon: 'file',
@@ -2516,13 +3265,21 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
                   }
-                  onSendCommand={(_cmd, label) => {
-                    if (label && label !== 'Left click') showToast(`${label} sent to ${state.pc.name}`)
+                  onSendCommand={(cmd, label) => {
+                    dispatchRemoteCommand(cmd, label)
+                  }}
+                  onSendDelta={(dx, dy) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
                   }}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
-                  onReconnect={() => {
-                    handleUpdatePc({ connected: true })
-                    showToast(`Connected to ${state.pc.name}`)
+                  onReconnect={async () => {
+                    const probe = await probePcReconnect()
+                    if (probe.ok) {
+                      handleUpdatePc({ connected: true })
+                      showToast(`Connected to ${state.pc.name}`)
+                    } else {
+                      showToast(`${state.pc.name} unreachable`)
+                    }
                   }}
                   onBack={popOverlay}
                   onToast={showToast}
@@ -2541,7 +3298,12 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
                   }
-                  onSendCommand={(_cmd, label) => showToast(`${label} sent`)}
+                  onSendCommand={(cmd, label) => {
+                    dispatchRemoteCommand(cmd, label)
+                  }}
+                  onSendDelta={(dx, dy) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
                   onBack={popOverlay}
                   onToast={showToast}
@@ -2552,6 +3314,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 <PresentScreen
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
+                  session={phase4.session}
                   remote={phase4.remote}
                   onSelectMode={(mode) => {
                     if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
@@ -2560,6 +3323,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
                   }
+                  onSendDelta={(dx, dy) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
                   onEndPresentation={() => pushOverlay({ type: 'confirm', action: 'end-present' })}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
                   onBack={popOverlay}
@@ -2581,12 +3347,19 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     commitPhase4((prev) => ({ ...prev, metrics: { ...prev.metrics, ...patch } }))
                     if (typeof patch.volume === 'number') handleUpdatePc({ volume: patch.volume })
                   }}
-                  onSendCommand={(_cmd, label) => showToast(`${label} on ${state.pc.name}`)}
+                  onSendCommand={(cmd, label) => {
+                    dispatchRemoteCommand(cmd, label)
+                    showToast(`${label} on ${state.pc.name}`)
+                  }}
                   onRequestPowerAction={(actionKey) => {
                     const map = { 'sleep-pc': 'sleep', 'shutdown-pc': 'shutdown' }
                     pushOverlay({ type: 'confirm', action: map[actionKey] || 'sleep' })
                   }}
-                  onReconnect={() => handleUpdatePc({ connected: true })}
+                  onReconnect={async () => {
+                    const probe = await probePcReconnect()
+                    if (probe.ok) handleUpdatePc({ connected: true })
+                    else showToast(`${state.pc.name} unreachable`)
+                  }}
                   onBack={popOverlay}
                   onToast={showToast}
                 />
@@ -2604,6 +3377,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
+                  hasMediaPlayer={Boolean(state.pc?.media?.players?.length)}
                   session={phase4.session}
                   metrics={phase4.metrics}
                   mirror={phase4.mirror}
@@ -2614,13 +3388,34 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     replaceOverlay({ type: targetType })
                   }}
                   onOpenEditDeck={(group) => pushOverlay({ type: 'edit-deck', group })}
+                  onToggleGauges={() => {
+                    commitPhase4((prev) => {
+                      const cur = getDeckForPc(prev.deckByPc, pcDeckKey)
+                      const nextShow = cur.main?.showGauges === false
+                      return {
+                        ...prev,
+                        deckByPc: {
+                          ...(prev.deckByPc || {}),
+                          [pcDeckKey]: {
+                            ...cur,
+                            main: { ...cur.main, showGauges: nextShow },
+                          },
+                        },
+                      }
+                    })
+                  }}
                   onTileCommand={handleDeckTileCommand}
                   onVolumeChange={(vol) => {
+                    lastLocalVolumeAtRef.current = Date.now()
                     commitPhase4((prev) => ({
                       ...prev,
                       metrics: { ...prev.metrics, volume: vol },
                     }))
-                    handleUpdatePc({ volume: vol })
+                    commitState((prev) => ({
+                      ...prev,
+                      pc: { ...prev.pc, volume: vol },
+                    }))
+                    syncPcControl({ volume: vol })
                   }}
                   onStreamSliderChange={(field, val) =>
                     commitPhase4((prev) => ({
@@ -2637,6 +3432,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcName={state.pc.name}
                   initialGroup={overlay.group || 'main'}
                   deckGroups={currentDeckGroups}
+                  appDefaults={phase4.metrics?.appDefaults}
                   onSaveDeckGroups={(nextGroups) => {
                     commitPhase4((prev) => ({
                       ...prev,
@@ -2660,6 +3456,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
                   session={phase4.session}
+                  onGamepadChange={(gState) => sendGamepadState(gState)}
                   onBack={popOverlay}
                 />
               )}
@@ -2906,7 +3703,17 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                       libraryPrefs: { ...prev.libraryPrefs, ...patch },
                     }))
                   }
-                  onSyncNow={() => commitState((prev) => ({ ...prev, syncedLabel: 'Synced just now' }))}
+                  onSyncNow={async () => {
+                    const syncRes = await triggerLiveLibrarySync()
+                    commitState((prev) => ({
+                      ...prev,
+                      syncedLabel: 'Synced just now',
+                      ...(Array.isArray(syncRes?.libraryItems) ? { libraryItems: syncRes.libraryItems } : {}),
+                      ...(Array.isArray(syncRes?.collections) ? { collections: syncRes.collections } : {}),
+                      ...(typeof syncRes?.total === 'number' ? { savedCountTotal: syncRes.total } : {}),
+                    }))
+                    return syncRes?.total
+                  }}
                   onOpenCollections={() => {
                     setOverlay(null)
                     switchTab('library')
@@ -2936,6 +3743,19 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                       return next
                     })
                   }}
+                  onSyncNow={async () => {
+                    const syncRes = await triggerLiveTasksSync()
+                    if (Array.isArray(syncRes?.tasks)) {
+                      commitState((prev) => ({ ...prev, tasks: syncRes.tasks }))
+                    }
+                    if (typeof syncRes?.todoConnected === 'boolean') {
+                      setOnboardingState((prev) => {
+                        const next = { ...prev, todoConnected: syncRes.todoConnected }
+                        saveOnboardingState(next)
+                        return next
+                      })
+                    }
+                  }}
                   onRequestDisconnectTodo={() => pushOverlay({ type: 'confirm', action: 'disconnect-todo' })}
                   onBack={popOverlay}
                   onToast={showToast}
@@ -2961,10 +3781,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 <AppearanceSettingsScreen
                   appearance={phase5.appearance}
                   onUpdateAppearance={(patch) =>
-                    commitPhase5((prev) => ({
-                      ...prev,
-                      appearance: { ...prev.appearance, ...patch },
-                    }))
+                    commitPhase5((prev) => {
+                      const nextApp = { ...prev.appearance, ...patch }
+                      syncAppearanceToBackend(nextApp)
+                      return {
+                        ...prev,
+                        appearance: nextApp,
+                      }
+                    })
                   }
                   onBack={popOverlay}
                   onToast={showToast}

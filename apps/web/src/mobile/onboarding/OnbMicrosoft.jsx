@@ -1,6 +1,8 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Check, X } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { api } from '../../api.js'
+import { isLiveBackendAvailable } from '../liveBridge.js'
 import OnbMsConsent from './OnbMsConsent.jsx'
 import { MicrosoftQuadIcon } from './OnbIcons.jsx'
 import { SkyShell, SkyGroup, SkyRow, SkyCheckPill, SkyInfoCard } from './SkyShell.jsx'
@@ -19,9 +21,62 @@ export default function OnbMicrosoft({
 }) {
   const [showConsent, setShowConsent] = useState(false)
   const [connected, setConnected] = useState(initialConnected)
+  const [devicePrompt, setDevicePrompt] = useState(null)
 
-  const handleAllowConsent = () => {
+  useEffect(() => {
+    if (!isLiveBackendAvailable()) return
+    let alive = true
+    api.microsoftStatus()
+      .then((res) => {
+        if (alive && res?.connected) {
+          setConnected(true)
+          onConnected?.({ connected: true })
+        }
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [onConnected])
+
+  const handleAllowConsent = async () => {
     setShowConsent(false)
+    if (isLiveBackendAvailable()) {
+      try {
+        const st = await api.microsoftStatus()
+        if (st?.connected) {
+          setConnected(true)
+          onConnected?.({ connected: true })
+          return
+        }
+        const flow = await api.startMicrosoftDeviceAuth()
+        if (flow?.user_code && flow?.device_code) {
+          setDevicePrompt(flow)
+          const poll = async () => {
+            for (let i = 0; i < 40; i += 1) {
+              await new Promise((r) => setTimeout(r, 3000))
+              try {
+                const res = await api.pollMicrosoftDeviceAuth(flow.device_code)
+                if (res?.status === 'authorized' || res?.connected) {
+                  setDevicePrompt(null)
+                  setConnected(true)
+                  onConnected?.({ connected: true })
+                  return
+                }
+                if (res?.status === 'expired' || res?.status === 'denied') {
+                  setDevicePrompt(null)
+                  return
+                }
+              } catch {
+                // continue polling
+              }
+            }
+          }
+          poll()
+          return
+        }
+      } catch {
+        // Fallback to local consent state when backend OAuth is not configured
+      }
+    }
     setConnected(true)
     onConnected?.({ connected: true })
   }
@@ -94,6 +149,14 @@ export default function OnbMicrosoft({
             trailing={<span className="sky-row-meta">Never</span>}
           />
         </SkyGroup>
+
+        {devicePrompt ? (
+          <SkyInfoCard
+            icon={<MicrosoftQuadIcon size={18} />}
+            title={`Enter code ${devicePrompt.user_code} on Microsoft`}
+            body={devicePrompt.verification_uri || 'https://microsoft.com/devicelogin'}
+          />
+        ) : null}
 
         <div className="sky-spacer" />
       </SkyShell>

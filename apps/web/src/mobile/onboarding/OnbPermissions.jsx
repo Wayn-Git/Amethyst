@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   Bell,
   MessageSquare,
@@ -17,6 +17,7 @@ import {
 import AppButton from '../../components/ui/AppButton.jsx'
 import { SkyShell, SkyGroup, SkyRow, SkyCheckPill, SkyInfoCard } from './SkyShell.jsx'
 import { INITIAL_PERMISSIONS, countAllowedPermissions } from './onboardingState.js'
+import { getNativeCapabilities, openNativePermissionSettings } from '../liveBridge.js'
 import './onboarding.css'
 
 const ICON_MAP = {
@@ -45,8 +46,29 @@ export default function OnbPermissions({
   const [activePerm, setActivePerm] = useState(null)
   const allowedCount = countAllowedPermissions(permissions)
 
-  const handleAllow = () => {
+  useEffect(() => {
+    let alive = true
+    getNativeCapabilities().then((caps) => {
+      if (!alive || !caps?.native) return
+      if (caps.notificationListenerConnected || caps.notifications) {
+        onUpdatePermission?.('notifications', 'allowed')
+      }
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [onUpdatePermission])
+
+  const handleAllow = async () => {
     if (!activePerm) return
+    const osKeyMap = {
+      notifications: 'notifications',
+      accessibility: 'dnd',
+      usage_access: 'write',
+      nearby_devices: 'bluetooth',
+    }
+    const osTarget = osKeyMap[activePerm.key]
+    if (osTarget) {
+      await openNativePermissionSettings(osTarget)
+    }
     onUpdatePermission?.(activePerm.key, 'allowed')
     setActivePerm(null)
   }

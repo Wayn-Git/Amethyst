@@ -1,9 +1,18 @@
 import React, { useState } from 'react'
-import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, RotateCcw } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { ArrowDown, ArrowUp, ChevronRight, Eye, EyeOff, Plus, RotateCcw } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
+import { Input } from '../../components/ui/input'
 import { Phase2Switch } from '../phase2/Phase2Primitives'
 import { Phase3Segmented, Phase3SkyShell } from '../phase3/Phase3Chrome'
+import { fetchInstalledPcApps, getRemoteAppIconUrl } from '../liveBridge'
 import { EXTRA_DECK_KEYS } from './phase4Data'
+
+function AppIconThumb({ iconUrl }) {
+  const [failed, setFailed] = useState(false)
+  if (!iconUrl || failed) return null
+  return <img src={iconUrl} alt="" className="m4-app-pick-icon" onError={() => setFailed(true)} />
+}
 
 /**
  * Reorder, show/hide, add, or reset Deck shortcuts per PC (/pc/deck/edit).
@@ -12,6 +21,7 @@ export function EditDeckScreen({
   pcName,
   initialGroup = 'main',
   deckGroups,
+  appDefaults,
   onSaveDeckGroups,
   onRequestResetGroup,
   onBack,
@@ -20,6 +30,42 @@ export function EditDeckScreen({
   const [group, setGroup] = useState(initialGroup)
   const [draft, setDraft] = useState(() => JSON.parse(JSON.stringify(deckGroups)))
   const [showPicker, setShowPicker] = useState(false)
+  const [appPickerSlot, setAppPickerSlot] = useState(null)
+  const [pcApps, setPcApps] = useState([])
+  const [pcAppsLoading, setPcAppsLoading] = useState(false)
+  const [appSearch, setAppSearch] = useState('')
+
+  const openAppPicker = (sIdx, tIdx, tile) => {
+    setAppSearch('')
+    setAppPickerSlot({ sIdx, tIdx, tile })
+    if (pcApps.length === 0 && !pcAppsLoading) {
+      setPcAppsLoading(true)
+      fetchInstalledPcApps()
+        .then((list) => setPcApps(list))
+        .finally(() => setPcAppsLoading(false))
+    }
+  }
+
+  const assignAppToSlot = (app) => {
+    if (!appPickerSlot) return
+    const { sIdx, tIdx } = appPickerSlot
+    const next = JSON.parse(JSON.stringify(draft))
+    const tile = next[group]?.sections?.[sIdx]?.tiles?.[tIdx]
+    if (!tile) return
+    if (app) {
+      tile.targetDesktopId = app.id
+      tile.targetName = app.name
+      tile.targetIcon = app.icon
+    } else {
+      delete tile.targetDesktopId
+      delete tile.targetName
+      delete tile.targetIcon
+    }
+    setDraft(next)
+    onSaveDeckGroups?.(next)
+    setAppPickerSlot(null)
+    setAppSearch('')
+  }
 
   const currentGroup = draft[group] || { sections: [] }
   const totalVisible = (currentGroup.sections || []).reduce(
@@ -139,42 +185,70 @@ export function EditDeckScreen({
             <div className="m2-list-card">
               {section.tiles.map((tile, tIdx) => {
                 const isVis = tile.visible !== false
+                const isAppTile = tile.cmd === 'app.focus'
+                const assignedApp = isAppTile
+                  ? (tile.targetDesktopId
+                      ? { id: tile.targetDesktopId, name: tile.targetName, icon: tile.targetIcon }
+                      : appDefaults?.[tile.appId] || null)
+                  : null
+                const assignedIconUrl = assignedApp?.icon ? getRemoteAppIconUrl(assignedApp.icon) : ''
                 return (
-                  <div key={tile.id} className="m2-list-row">
-                    <div>
-                      <p className="m2-list-title">{tile.label}</p>
-                      <p className="m2-list-sub">
-                        {isVis ? 'Visible on Deck' : 'Hidden from Deck'}
-                      </p>
-                    </div>
-                    <div style={{ display: 'flex', gap: 6 }}>
+                  <div key={tile.id} className="m4-edit-tile-row">
+                    <div className="m4-edit-tile-top">
+                      <div className="m4-edit-tile-info">
+                        {isAppTile && <AppIconThumb iconUrl={assignedIconUrl} />}
+                        <div className="m4-edit-tile-text">
+                          <p className="m2-list-title">{tile.label}</p>
+                          <p className="m2-list-sub m4-edit-tile-sub">
+                            {isAppTile
+                              ? (assignedApp?.name ? `${assignedApp.name}${tile.targetDesktopId ? '' : ' · Default'}` : 'System default')
+                              : (isVis ? 'Visible on Deck' : 'Hidden from Deck')}
+                          </p>
+                        </div>
+                      </div>
                       <AppButton
                         variant="plain"
-                        className="m3-header-btn"
+                        className={`m4-edit-vis-pill ${isVis ? 'is-visible' : ''}`}
+                        aria-label={`${isVis ? 'Hide' : 'Show'} ${tile.label}`}
+                        onClick={() => toggleVisible(sIdx, tIdx)}
+                      >
+                        {isVis ? <Eye size={15} /> : <EyeOff size={15} />}
+                        <span>{isVis ? 'Shown' : 'Hidden'}</span>
+                      </AppButton>
+                    </div>
+
+                    <div className="m4-edit-tile-actions">
+                      <AppButton
+                        variant="plain"
+                        className="m4-edit-move-btn"
                         aria-label={`Move ${tile.label} up`}
                         disabled={tIdx === 0}
                         onClick={() => moveTile(sIdx, tIdx, -1)}
                       >
-                        <ArrowUp size={15} strokeWidth={2} />
+                        <ArrowUp size={16} strokeWidth={2.2} />
+                        <span>Up</span>
                       </AppButton>
                       <AppButton
                         variant="plain"
-                        className="m3-header-btn"
+                        className="m4-edit-move-btn"
                         aria-label={`Move ${tile.label} down`}
                         disabled={tIdx === section.tiles.length - 1}
                         onClick={() => moveTile(sIdx, tIdx, 1)}
                       >
-                        <ArrowDown size={15} strokeWidth={2} />
+                        <ArrowDown size={16} strokeWidth={2.2} />
+                        <span>Down</span>
                       </AppButton>
-                      <AppButton
-                        variant="plain"
-                        className="m4-row-pill"
-                        aria-label={`${isVis ? 'Hide' : 'Show'} ${tile.label}`}
-                        onClick={() => toggleVisible(sIdx, tIdx)}
-                      >
-                        {isVis ? <Eye size={14} /> : <EyeOff size={14} />}
-                        <span>{isVis ? 'Visible' : 'Hidden'}</span>
-                      </AppButton>
+                      {isAppTile && (
+                        <AppButton
+                          variant="plain"
+                          className="m4-edit-change-btn"
+                          aria-label={`Change app for ${tile.label}`}
+                          onClick={() => openAppPicker(sIdx, tIdx, tile)}
+                        >
+                          <span>Change app</span>
+                          <ChevronRight size={15} strokeWidth={2.2} />
+                        </AppButton>
+                      )}
                     </div>
                   </div>
                 )
@@ -213,6 +287,87 @@ export function EditDeckScreen({
           Done
         </AppButton>
       </Phase3SkyShell>
+
+      {appPickerSlot && typeof document !== 'undefined' && createPortal(
+        <div
+          className="m4-sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose default PC app"
+          onClick={() => setAppPickerSlot(null)}
+        >
+          <div className="m4-sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="m4-sheet-head">
+              <h2 className="m4-sheet-title">App for {appPickerSlot.tile.label}</h2>
+              <AppButton
+                variant="plain"
+                className="m4-row-pill"
+                onClick={() => setAppPickerSlot(null)}
+              >
+                Close
+              </AppButton>
+            </div>
+            <Input
+              type="search"
+              value={appSearch}
+              onChange={(e) => setAppSearch(e.target.value)}
+              placeholder="Search installed PC apps..."
+              aria-label="Search installed PC apps"
+              className="m4-sheet-input"
+            />
+            {appPickerSlot.tile.targetDesktopId && (
+              <AppButton
+                variant="plain"
+                className="m3-btn m3-btn--ghost"
+                onClick={() => assignAppToSlot(null)}
+              >
+                <RotateCcw size={15} strokeWidth={2} />
+                <span>Use system default</span>
+              </AppButton>
+            )}
+            <div className="m2-list-card m4-app-pick-list">
+              {pcAppsLoading ? (
+                <div className="m2-list-row">
+                  <span className="m2-list-sub">Loading installed apps from {pcName}…</span>
+                </div>
+              ) : pcApps.length === 0 ? (
+                <div className="m2-list-row">
+                  <span className="m2-list-sub">No installed apps returned from {pcName}.</span>
+                </div>
+              ) : (
+                pcApps
+                  .filter((a) => {
+                    const q = appSearch.trim().toLowerCase()
+                    if (!q) return true
+                    return a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q)
+                  })
+                  .map((app) => {
+                    const isSelected = appPickerSlot.tile.targetDesktopId === app.id
+                    return (
+                      <div key={app.id} className="m2-list-row">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                          <AppIconThumb iconUrl={app.iconUrl} />
+                          <div style={{ minWidth: 0 }}>
+                            <p className="m2-list-title">{app.name}</p>
+                            <p className="m2-list-sub" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{app.id}</p>
+                          </div>
+                        </div>
+                        <AppButton
+                          variant="plain"
+                          className={`m4-row-pill ${isSelected ? 'm4-row-pill--primary' : ''}`}
+                          onClick={() => assignAppToSlot(app)}
+                        >
+                          <span>{isSelected ? 'Selected' : 'Use'}</span>
+                        </AppButton>
+                      </div>
+                    )
+                  })
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
 
       {showPicker && (
         <div

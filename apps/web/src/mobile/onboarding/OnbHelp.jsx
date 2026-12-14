@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { QrCode, Sparkles, KeyRound, Smartphone, MessageSquare, Wifi } from 'lucide-react'
 import { SkyShell, SkyGroup, SkyRow, SkyInfoCard } from './SkyShell.jsx'
+import { probeBackendHealth } from '../liveBridge.js'
 import './onboarding.css'
 
 /* Help.dc.html: Sky header ("Help" / "Setup and pairing"),
@@ -16,10 +17,19 @@ export default function OnbHelp({
   const [doctorStatus, setDoctorStatus] = useState(null)
   const [supportOpen, setSupportOpen] = useState(false)
 
-  const handleRunDoctor = () => {
+  const handleRunDoctor = async () => {
     setDoctorStatus({
-      title: 'Local checks ready',
-      body: 'Wi-Fi pairing, manual 6-digit code, and local keystore are available on this device.',
+      title: 'Checking connection…',
+      body: 'Probing local Wi-Fi, backend reachability, and device capabilities.',
+    })
+    const health = await probeBackendHealth()
+    const lat = health.latencyMs >= 0 ? ` (${health.latencyMs} ms)` : ''
+    const hostLabel = health.hostUrl || 'not configured'
+    setDoctorStatus({
+      title: health.pingOk ? `PC reachable${lat}` : 'PC not reachable yet',
+      body: health.pingOk
+        ? `Transport: ${health.transport}, host: ${hostLabel}.`
+        : `Transport: ${health.transport}, host: ${hostLabel}. Ensure PC and phone share Wi-Fi or USB.`,
     })
   }
 

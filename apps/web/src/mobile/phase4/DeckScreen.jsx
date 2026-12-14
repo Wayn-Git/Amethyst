@@ -5,6 +5,8 @@ import {
   Camera,
   Clipboard,
   Code2,
+  Eye,
+  EyeOff,
   FileText,
   Folder,
   Globe,
@@ -40,6 +42,7 @@ import {
 import AppButton from '../../components/ui/AppButton'
 import { Input } from '../../components/ui/input'
 import { Phase3Segmented, Phase3SkyShell } from '../phase3/Phase3Chrome'
+import { getRemoteAppIconUrl } from '../liveBridge'
 import { formatDurationClock } from './phase4Data'
 
 const DECK_ICON_MAP = {
@@ -101,6 +104,32 @@ function isTileActive(tile, metrics, mirror, session) {
   return false
 }
 
+function DeckTileVisual({ iconUrl, FallbackIcon }) {
+  const [failed, setFailed] = useState(false)
+  if (iconUrl && !failed) {
+    return (
+      <img
+        src={iconUrl}
+        alt=""
+        className="m4-deck-app-icon"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  return <FallbackIcon size={20} strokeWidth={2} />
+}
+
+function isTileUnavailable(tile, pcConnected, hasMediaPlayer, streamConnected) {
+  if (!pcConnected) return tile.cmd !== 'sys.wake'
+  if (tile.cmd === 'media.playPause' || tile.cmd === 'media.next' || tile.cmd === 'media.prev') {
+    return !hasMediaPlayer
+  }
+  if (tile.cmd === 'stream.live' || tile.cmd === 'stream.scene') {
+    return !streamConnected
+  }
+  return false
+}
+
 /**
  * Shared macro Deck view for Main (/pc/deck), Apps (/pc/deck/apps),
  * Stream (/pc/deck/stream), and System (/pc/deck/system).
@@ -109,6 +138,7 @@ export function DeckScreen({
   group = 'main',
   pcName,
   pcConnected,
+  hasMediaPlayer = false,
   session,
   metrics,
   mirror,
@@ -116,18 +146,22 @@ export function DeckScreen({
   appWindows,
   onSelectGroup,
   onOpenEditDeck,
+  onToggleGauges,
   onTileCommand,
   onVolumeChange,
   onStreamSliderChange,
   onBack,
 }) {
   const [draftVolume, setDraftVolume] = useState(null)
-  const volumeTimerRef = useRef(null)
-  const sliderVal = draftVolume ?? metrics.volume
+  const volumeSettleTimerRef = useRef(null)
+  const lastVolSentAtRef = useRef(0)
+  const pendingVolRef = useRef(null)
+  const rawVol = typeof metrics.volume === 'number' && Number.isFinite(metrics.volume) ? metrics.volume : 0
+  const sliderVal = draftVolume ?? rawVol
 
   useEffect(() => {
     return () => {
-      if (volumeTimerRef.current) clearTimeout(volumeTimerRef.current)
+      if (volumeSettleTimerRef.current) clearTimeout(volumeSettleTimerRef.current)
     }
   }, [])
 
@@ -141,14 +175,38 @@ export function DeckScreen({
   const groupData = deckGroups?.[group] || { sections: [] }
   const showGauges = group === 'main' && groupData.showGauges !== false
   const showVolume = group === 'main' && groupData.showVolume !== false
+  const streamConnected = Boolean(metrics.streamConnected)
 
   const handleVolumeInput = (val) => {
     setDraftVolume(val)
-    if (volumeTimerRef.current) clearTimeout(volumeTimerRef.current)
-    volumeTimerRef.current = setTimeout(() => {
+    pendingVolRef.current = val
+    if (volumeSettleTimerRef.current) clearTimeout(volumeSettleTimerRef.current)
+    const now = Date.now()
+    if (now - lastVolSentAtRef.current >= 60) {
+      lastVolSentAtRef.current = now
+      pendingVolRef.current = null
       onVolumeChange?.(val)
+    }
+    volumeSettleTimerRef.current = setTimeout(() => {
+      if (pendingVolRef.current !== null) {
+        lastVolSentAtRef.current = Date.now()
+        onVolumeChange?.(pendingVolRef.current)
+        pendingVolRef.current = null
+      }
       setDraftVolume(null)
-    }, 150)
+    }, 220)
+  }
+
+  const flushVolumeRelease = () => {
+    if (pendingVolRef.current !== null) {
+      lastVolSentAtRef.current = Date.now()
+      onVolumeChange?.(pendingVolRef.current)
+      pendingVolRef.current = null
+    }
+    if (volumeSettleTimerRef.current) clearTimeout(volumeSettleTimerRef.current)
+    volumeSettleTimerRef.current = setTimeout(() => {
+      setDraftVolume(null)
+    }, 220)
   }
 
   const gaugeItems = [
@@ -197,15 +255,35 @@ export function DeckScreen({
         </div>
       )}
 
+      {group === 'main' && (
+        <div className="m2-section-header m4-deck-stats-head">
+          <span>PC stats</span>
+          {onToggleGauges && (
+            <AppButton
+              variant="plain"
+              className="m4-deck-stats-toggle"
+              aria-label={showGauges ? 'Hide PC stats' : 'Show PC stats'}
+              onClick={onToggleGauges}
+            >
+              {showGauges ? <EyeOff size={13} strokeWidth={2} /> : <Eye size={13} strokeWidth={2} />}
+              <span>{showGauges ? 'Hide' : 'Show'}</span>
+            </AppButton>
+          )}
+        </div>
+      )}
+
       {showGauges && (
         <div className="m4-gauge-grid" aria-label="PC performance gauges">
           {gaugeItems.map((g) => {
-            const avail = pcConnected && !metrics.stale
+            const avail = pcConnected && !metrics.stale && typeof g.pct === 'number' && Number.isFinite(g.pct)
             const scale = avail ? Math.max(0.04, Math.min(1, g.pct / 100)) : 0
             return (
-              <div key={g.id} className="m4-gauge-card">
+              <div
+                key={g.id}
+                className={`m4-gauge-card ${avail ? '' : 'm4-skeleton-grey'}`}
+              >
                 <span className="m4-gauge-label">{g.label}</span>
-                <span className="m4-gauge-val">{avail ? `${g.pct}%` : '-'}</span>
+                <span className="m4-gauge-val">{avail ? `${g.pct}%` : '--'}</span>
                 <div className="m4-gauge-track">
                   <div
                     className="m4-gauge-fill"
@@ -219,53 +297,71 @@ export function DeckScreen({
       )}
 
       {group === 'stream' && (
-        <div className="m2-list-card" style={{ padding: 14, gap: 10 }}>
-          <div className="m4-range-head">
-            <span>Desktop audio</span>
-            <span>{metrics.desktopAudio}%</span>
+        <>
+          {!streamConnected && (
+            <div className="m4-status-card m4-skeleton-grey">
+              <div>
+                <p className="m4-status-title">Stream app not connected</p>
+                <p className="m4-status-sub">
+                  Connect a streaming host on {pcName} to enable scenes and audio mix.
+                </p>
+              </div>
+            </div>
+          )}
+          <div
+            className={`m2-list-card ${streamConnected ? '' : 'm4-skeleton-grey'}`}
+            style={{ padding: 14, gap: 10 }}
+          >
+            <div className="m4-range-head">
+              <span>Desktop audio</span>
+              <span>{streamConnected && typeof metrics.desktopAudio === 'number' ? `${metrics.desktopAudio}%` : '--'}</span>
+            </div>
+            <Input
+              type="range"
+              min={0}
+              max={100}
+              value={typeof metrics.desktopAudio === 'number' ? metrics.desktopAudio : 0}
+              disabled={!streamConnected}
+              aria-label="Desktop audio level"
+              className="m4-range-input"
+              onChange={(e) =>
+                onStreamSliderChange?.('desktopAudio', Number(e.target.value))
+              }
+            />
+            <div className="m4-range-head">
+              <span>Mic</span>
+              <span>{streamConnected && typeof metrics.streamMic === 'number' ? `${metrics.streamMic}%` : '--'}</span>
+            </div>
+            <Input
+              type="range"
+              min={0}
+              max={100}
+              value={typeof metrics.streamMic === 'number' ? metrics.streamMic : 0}
+              disabled={!streamConnected}
+              aria-label="Stream microphone level"
+              className="m4-range-input"
+              onChange={(e) =>
+                onStreamSliderChange?.('streamMic', Number(e.target.value))
+              }
+            />
+            <div className="m4-range-head">
+              <span>Music</span>
+              <span>{streamConnected && typeof metrics.streamMusic === 'number' ? `${metrics.streamMusic}%` : '--'}</span>
+            </div>
+            <Input
+              type="range"
+              min={0}
+              max={100}
+              value={typeof metrics.streamMusic === 'number' ? metrics.streamMusic : 0}
+              disabled={!streamConnected}
+              aria-label="Stream music level"
+              className="m4-range-input"
+              onChange={(e) =>
+                onStreamSliderChange?.('streamMusic', Number(e.target.value))
+              }
+            />
           </div>
-          <Input
-            type="range"
-            min={0}
-            max={100}
-            value={metrics.desktopAudio}
-            aria-label="Desktop audio level"
-            className="m4-range-input"
-            onChange={(e) =>
-              onStreamSliderChange?.('desktopAudio', Number(e.target.value))
-            }
-          />
-          <div className="m4-range-head">
-            <span>Mic</span>
-            <span>{metrics.streamMic}%</span>
-          </div>
-          <Input
-            type="range"
-            min={0}
-            max={100}
-            value={metrics.streamMic}
-            aria-label="Stream microphone level"
-            className="m4-range-input"
-            onChange={(e) =>
-              onStreamSliderChange?.('streamMic', Number(e.target.value))
-            }
-          />
-          <div className="m4-range-head">
-            <span>Music</span>
-            <span>{metrics.streamMusic}%</span>
-          </div>
-          <Input
-            type="range"
-            min={0}
-            max={100}
-            value={metrics.streamMusic}
-            aria-label="Stream music level"
-            className="m4-range-input"
-            onChange={(e) =>
-              onStreamSliderChange?.('streamMusic', Number(e.target.value))
-            }
-          />
-        </div>
+        </>
       )}
 
       {(groupData.sections || []).map((section) => {
@@ -279,11 +375,22 @@ export function DeckScreen({
             <div className="m4-deck-grid">
               {visibleTiles.map((tile) => {
                 const Icon = getTileIcon(tile, metrics)
-                const active = isTileActive(tile, metrics, mirror, session)
+                const unavailable = isTileUnavailable(tile, pcConnected, hasMediaPlayer, streamConnected)
+                const active = !unavailable && isTileActive(tile, metrics, mirror, session)
                 const matchedApp = tile.appId
                   ? appWindows?.find((w) => w.id === `win-${tile.appId}`)
                   : null
-                const isOpen = matchedApp ? matchedApp.open : Boolean(tile.open)
+                const isOpen = matchedApp
+                  ? matchedApp.open
+                  : Boolean(pcConnected && tile.appId && metrics.runningApps?.[tile.appId])
+
+                const resolvedApp =
+                  tile.cmd === 'app.focus'
+                    ? (tile.targetDesktopId
+                        ? { id: tile.targetDesktopId, name: tile.targetName, icon: tile.targetIcon }
+                        : metrics.appDefaults?.[tile.appId] || null)
+                    : null
+                const appIconUrl = resolvedApp?.icon ? getRemoteAppIconUrl(resolvedApp.icon) : ''
 
                 let label = active && tile.activeLabel ? tile.activeLabel : tile.label
                 if (tile.cmd === 'capture.record' && mirror?.recording) {
@@ -294,13 +401,18 @@ export function DeckScreen({
                   <AppButton
                     key={tile.id}
                     variant="plain"
+                    disabled={unavailable}
                     className={`m4-deck-tile ${active ? 'm4-deck-tile--active' : ''} ${
-                      !active && isOpen && group === 'apps' ? 'm4-deck-tile--open' : ''
-                    }`}
+                      !active && isOpen && group === 'apps' && !unavailable ? 'm4-deck-tile--open' : ''
+                    } ${unavailable ? 'm4-skeleton-grey' : ''}`}
                     aria-pressed={active}
-                    onClick={() => onTileCommand(tile)}
+                    onClick={() =>
+                      onTileCommand(
+                        resolvedApp?.id ? { ...tile, targetDesktopId: resolvedApp.id } : tile
+                      )
+                    }
                   >
-                    <Icon size={20} strokeWidth={2} />
+                    <DeckTileVisual key={appIconUrl || tile.id} iconUrl={appIconUrl} FallbackIcon={Icon} />
                     <span className="m4-deck-tile-label">{label}</span>
                     {group === 'apps' && (
                       <span className="m4-deck-tile-badge">
@@ -316,10 +428,10 @@ export function DeckScreen({
       })}
 
       {showVolume && (
-        <div className="m4-range-card">
+        <div className={`m4-range-card ${pcConnected ? '' : 'm4-skeleton-grey'}`}>
           <div className="m4-range-head">
             <span>Volume</span>
-            <span>{pcConnected ? `${sliderVal}%` : '-'}</span>
+            <span>{pcConnected ? `${sliderVal}%` : '--'}</span>
           </div>
           <Input
             type="range"
@@ -330,6 +442,9 @@ export function DeckScreen({
             aria-label="PC volume"
             className="m4-range-input"
             onChange={(e) => handleVolumeInput(Number(e.target.value))}
+            onPointerUp={flushVolumeRelease}
+            onTouchEnd={flushVolumeRelease}
+            onBlur={flushVolumeRelease}
           />
         </div>
       )}

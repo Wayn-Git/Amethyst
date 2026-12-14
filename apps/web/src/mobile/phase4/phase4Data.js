@@ -21,6 +21,7 @@ export const DEFAULT_DECK_GROUPS = {
         id: 'media',
         title: 'Media',
         tiles: [
+          { id: 'prev', label: 'Previous', icon: 'prev', visible: true, cmd: 'media.prev' },
           { id: 'play', label: 'Play', activeLabel: 'Pause', icon: 'play', visible: true, cmd: 'media.playPause' },
           { id: 'next', label: 'Next', icon: 'next', visible: true, cmd: 'media.next' },
           { id: 'mute', label: 'Mute', activeLabel: 'Muted', icon: 'mute', visible: true, cmd: 'media.mute' },
@@ -65,30 +66,30 @@ export const DEFAULT_DECK_GROUPS = {
         id: 'work',
         title: 'Work',
         tiles: [
-          { id: 'editor', label: 'Editor', icon: 'editor', visible: true, cmd: 'app.focus', appId: 'editor', open: true },
-          { id: 'terminal', label: 'Terminal', icon: 'terminal', visible: true, cmd: 'app.focus', appId: 'terminal', open: true },
-          { id: 'browser', label: 'Browser', icon: 'browser', visible: true, cmd: 'app.focus', appId: 'browser', open: false },
-          { id: 'files', label: 'Files', icon: 'files', visible: true, cmd: 'app.focus', appId: 'files', open: true },
+          { id: 'editor', label: 'Editor', icon: 'editor', visible: true, cmd: 'app.focus', appId: 'editor' },
+          { id: 'terminal', label: 'Terminal', icon: 'terminal', visible: true, cmd: 'app.focus', appId: 'terminal' },
+          { id: 'browser', label: 'Browser', icon: 'browser', visible: true, cmd: 'app.focus', appId: 'browser' },
+          { id: 'files', label: 'Files', icon: 'files', visible: true, cmd: 'app.focus', appId: 'files' },
         ],
       },
       {
         id: 'chat',
         title: 'Chat and mail',
         tiles: [
-          { id: 'mail', label: 'Mail', icon: 'mail', visible: true, cmd: 'app.focus', appId: 'mail', open: false },
-          { id: 'chat', label: 'Chat', icon: 'chat', visible: true, cmd: 'app.focus', appId: 'chat', open: false },
-          { id: 'meet', label: 'Meet', icon: 'webcam', visible: true, cmd: 'app.focus', appId: 'meet', open: false },
-          { id: 'notes', label: 'Notes', icon: 'notes', visible: true, cmd: 'app.focus', appId: 'notes', open: true },
+          { id: 'mail', label: 'Mail', icon: 'mail', visible: true, cmd: 'app.focus', appId: 'mail' },
+          { id: 'chat', label: 'Chat', icon: 'chat', visible: true, cmd: 'app.focus', appId: 'chat' },
+          { id: 'meet', label: 'Meet', icon: 'webcam', visible: true, cmd: 'app.focus', appId: 'meet' },
+          { id: 'notes', label: 'Notes', icon: 'notes', visible: true, cmd: 'app.focus', appId: 'notes' },
         ],
       },
       {
         id: 'media',
         title: 'Media',
         tiles: [
-          { id: 'music', label: 'Music', icon: 'music', visible: true, cmd: 'app.focus', appId: 'music', open: true },
-          { id: 'photos', label: 'Photos', icon: 'gallery', visible: true, cmd: 'app.focus', appId: 'photos', open: false },
-          { id: 'video', label: 'Video', icon: 'video', visible: true, cmd: 'app.focus', appId: 'video', open: false },
-          { id: 'recorder', label: 'Recorder', icon: 'mic', visible: true, cmd: 'app.focus', appId: 'recorder', open: false },
+          { id: 'music', label: 'Music', icon: 'music', visible: true, cmd: 'app.focus', appId: 'music' },
+          { id: 'photos', label: 'Photos', icon: 'gallery', visible: true, cmd: 'app.focus', appId: 'photos' },
+          { id: 'video', label: 'Video', icon: 'video', visible: true, cmd: 'app.focus', appId: 'video' },
+          { id: 'recorder', label: 'Recorder', icon: 'mic', visible: true, cmd: 'app.focus', appId: 'recorder' },
         ],
       },
     ],
@@ -234,12 +235,13 @@ export function createDefaultPhase4State() {
       touchDirect: false,
       cursorX: 50,
       cursorY: 50,
+      touchpadSpeed: 100,
       airMouseHolding: false,
       airMouseSpeed: 65,
       airMouseConsent: false,
-      slideIndex: 4,
-      slideCount: 18,
-      notes: DEFAULT_PRESENT_NOTES,
+      slideIndex: 1,
+      slideCount: null,
+      notes: [],
       laserOn: false,
       blackScreen: false,
       presentTimerSec: 0,
@@ -325,13 +327,95 @@ export function savePhase4State(state) {
   }
 }
 
+export const PHASE4_LIVE_STORAGE_KEY = 'amethyst.mobile.phase4.live.v2'
+
+export function createEmptyPhase4State() {
+  const base = createDefaultPhase4State()
+  return {
+    ...base,
+    session: { state: 'offline', transport: 'LAN', latencyMs: null, fps: 0 },
+    metrics: {
+      cpu: null,
+      memory: null,
+      gpu: null,
+      volume: 0,
+      pcPlaying: false,
+      pcMuted: false,
+      pcMicMuted: false,
+      nightMode: false,
+      streaming: false,
+      streamConnected: false,
+      streamScene: 'Camera',
+      desktopAudio: null,
+      streamMic: null,
+      streamMusic: null,
+      runningApps: {},
+      appDefaults: {},
+    },
+    appWindows: [],
+  }
+}
+
+export function loadLivePhase4State() {
+  const base = createEmptyPhase4State()
+  try {
+    const raw = safeStorage.getItem(PHASE4_LIVE_STORAGE_KEY)
+    if (!raw) return base
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return base
+    return {
+      ...base,
+      ...parsed,
+      session: { ...base.session, ...(parsed.session || {}) },
+      camera: { ...base.camera, ...(parsed.camera || {}) },
+      scanner: {
+        ...base.scanner,
+        ...(parsed.scanner || {}),
+        pages: Array.isArray(parsed.scanner?.pages) ? parsed.scanner.pages : [],
+      },
+      mirror: { ...base.mirror, ...(parsed.mirror || {}) },
+      remote: {
+        ...base.remote,
+        ...(parsed.remote || {}),
+        notes: Array.isArray(parsed.remote?.notes) ? parsed.remote.notes : [],
+      },
+      metrics: { ...base.metrics, ...(parsed.metrics || {}) },
+      deckByPc: parsed.deckByPc && typeof parsed.deckByPc === 'object' ? parsed.deckByPc : {},
+      banking: {
+        ...base.banking,
+        ...(parsed.banking || {}),
+        chosenApps: Array.isArray(parsed.banking?.chosenApps) ? parsed.banking.chosenApps : [],
+      },
+      appWindows: Array.isArray(parsed.appWindows) ? parsed.appWindows : [],
+    }
+  } catch {
+    return base
+  }
+}
+
+export function saveLivePhase4State(state) {
+  try {
+    safeStorage.setItem(PHASE4_LIVE_STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function getDeckForPc(deckByPc, pcId) {
   const key = pcId || 'default'
   const existing = deckByPc?.[key]
   const fallback = cloneDeckGroups()
   if (!existing || typeof existing !== 'object') return fallback
+  const mainGroup = existing.main || fallback.main
+  const firstSection = mainGroup?.sections?.[0]
+  if (firstSection?.id === 'media' && Array.isArray(firstSection.tiles) && !firstSection.tiles.some((t) => t.id === 'prev')) {
+    firstSection.tiles = [
+      { id: 'prev', label: 'Previous', icon: 'prev', visible: true, cmd: 'media.prev' },
+      ...firstSection.tiles,
+    ]
+  }
   return {
-    main: existing.main || fallback.main,
+    main: mainGroup,
     apps: existing.apps || fallback.apps,
     stream: existing.stream || fallback.stream,
     system: existing.system || fallback.system,
@@ -416,5 +500,96 @@ export function formatLiveDate(dateInput = new Date()) {
     })
   } catch {
     return 'Today'
+  }
+}
+
+const DEG_TO_RAD = Math.PI / 180
+const AIR_DEAD_ZONE_RAD_SEC = 0.04
+const AIR_SMOOTHING_ALPHA = 0.35
+const AIR_BASE_PX_PER_RAD = 1800
+const AIR_SNAP_ZERO_EPS = 0.005
+
+/**
+ * NectarLink-matched gyroscope pointer filter for WebView `devicemotion`.
+ * Uses real `dtSec`, continuous radial deadzone, exponential smoothing,
+ * snap-to-zero, and sub-pixel remainder accumulation.
+ */
+export function createAirMouseFilter() {
+  let smoothX = 0
+  let smoothY = 0
+  let remX = 0
+  let remY = 0
+  let biasX = 0
+  let biasY = 0
+  let calCount = 0
+  let lastMs = 0
+
+  return {
+    reset() {
+      smoothX = 0
+      smoothY = 0
+      remX = 0
+      remY = 0
+      biasX = 0
+      biasY = 0
+      calCount = 0
+      lastMs = 0
+    },
+    step(rate, nowMs = performance.now(), sensitivity = 1.0) {
+      if (!rate || (rate.alpha == null && rate.beta == null && rate.gamma == null)) {
+        return { dx: 0, dy: 0 }
+      }
+      const wx = Number(rate.beta || 0) * DEG_TO_RAD
+      const wy = Number(rate.gamma || 0) * DEG_TO_RAD
+      const wz = Number(rate.alpha || 0) * DEG_TO_RAD
+      if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) {
+        return { dx: 0, dy: 0 }
+      }
+
+      const dtSec = lastMs === 0 || nowMs <= lastMs
+        ? 0.02
+        : Math.max(0.001, Math.min(0.1, (nowMs - lastMs) / 1000))
+      lastMs = nowMs
+
+      const rawX = -(wz + wy)
+      const rawY = -wx
+
+      if (calCount < 10 && Math.hypot(rawX, rawY) < 0.25) {
+        calCount += 1
+        biasX += (rawX - biasX) / calCount
+        biasY += (rawY - biasY) / calCount
+        return { dx: 0, dy: 0 }
+      }
+
+      const cx = rawX - biasX
+      const cy = rawY - biasY
+      const mag = Math.hypot(cx, cy)
+      let dzX = 0
+      let dzY = 0
+      if (mag > AIR_DEAD_ZONE_RAD_SEC && mag > 0) {
+        const factor = (mag - AIR_DEAD_ZONE_RAD_SEC) / mag
+        dzX = cx * factor
+        dzY = cy * factor
+      }
+
+      smoothX += AIR_SMOOTHING_ALPHA * (dzX - smoothX)
+      smoothY += AIR_SMOOTHING_ALPHA * (dzY - smoothY)
+
+      if (dzX === 0 && dzY === 0 && Math.hypot(smoothX, smoothY) < AIR_SNAP_ZERO_EPS) {
+        smoothX = 0
+        smoothY = 0
+        return { dx: 0, dy: 0 }
+      }
+
+      const sens = Math.max(0.25, Math.min(2.5, Number(sensitivity) || 1.0))
+      const scale = dtSec * AIR_BASE_PX_PER_RAD * sens
+      remX += Math.max(-4000, Math.min(4000, smoothX * scale))
+      remY += Math.max(-4000, Math.min(4000, smoothY * scale))
+      const dx = Math.trunc(remX)
+      const dy = Math.trunc(remY)
+      remX -= dx
+      remY -= dy
+      return { dx, dy }
+    },
   }
 }

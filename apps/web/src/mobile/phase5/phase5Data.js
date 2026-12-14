@@ -781,3 +781,113 @@ export function resolveSurfaceState({
   if (noResults) return 'no_results'
   return 'content'
 }
+
+export const PHASE5_LIVE_STORAGE_KEY = 'amethyst.mobile.phase5.live.v2'
+
+export function createEmptyPhase5State() {
+  const base = createDefaultPhase5State()
+  return {
+    ...base,
+    pcPhoneToggles: {
+      ...base.pcPhoneToggles,
+      recentChanges: [],
+    },
+    doctor: {
+      ...base.doctor,
+      lastRunAt: null,
+      paused: false,
+      usbSupported: false,
+      usbState: 'unplugged',
+      bluetoothPresent: false,
+      bluetoothOn: false,
+      checks: [],
+    },
+    notifications: {
+      ...base.notifications,
+      activeUnlockRequest: null,
+    },
+    libraryPrefs: {
+      ...base.libraryPrefs,
+      lastSyncAt: null,
+      extraCacheBytes: 0,
+    },
+    tasksPrefs: {
+      ...base.tasksPrefs,
+      accountEmail: '',
+    },
+    pcDetail: {
+      platform: 'Not paired',
+      wakeOnLan: false,
+      capabilities: {
+        mirror: false,
+        webcam: false,
+        remoteInput: false,
+        gamepad: false,
+        appWindows: false,
+        wakeOnLan: false,
+        fingerprintUnlock: false,
+      },
+    },
+  }
+}
+
+export function loadLivePhase5State() {
+  const empty = createEmptyPhase5State()
+  try {
+    const raw = safeStorage.getItem(PHASE5_LIVE_STORAGE_KEY)
+    if (!raw) return empty
+    const parsed = JSON.parse(raw)
+    return {
+      ...empty,
+      ...parsed,
+      pcPhoneToggles: {
+        ...empty.pcPhoneToggles,
+        ...(parsed?.pcPhoneToggles || {}),
+        capabilities: {
+          ...empty.pcPhoneToggles.capabilities,
+          ...(parsed?.pcPhoneToggles?.capabilities || {}),
+        },
+        recentChanges: Array.isArray(parsed?.pcPhoneToggles?.recentChanges) ? parsed.pcPhoneToggles.recentChanges : [],
+      },
+      doctor: {
+        ...empty.doctor,
+        ...(parsed?.doctor || {}),
+        checks: Array.isArray(parsed?.doctor?.checks) ? parsed.doctor.checks : [],
+      },
+      notifications: {
+        ...empty.notifications,
+        ...(parsed?.notifications || {}),
+      },
+      libraryPrefs: {
+        ...empty.libraryPrefs,
+        ...(parsed?.libraryPrefs || {}),
+      },
+      tasksPrefs: {
+        ...empty.tasksPrefs,
+        ...(parsed?.tasksPrefs || {}),
+      },
+      pcDetail: {
+        ...empty.pcDetail,
+        ...(parsed?.pcDetail || {}),
+      },
+      appearance: {
+        ...empty.appearance,
+        ...(parsed?.appearance || {}),
+      },
+      shortcuts: {
+        ...empty.shortcuts,
+        ...(parsed?.shortcuts || {}),
+      },
+    }
+  } catch {
+    return empty
+  }
+}
+
+export function saveLivePhase5State(state) {
+  try {
+    safeStorage.setItem(PHASE5_LIVE_STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // ignore storage quota errors
+  }
+}

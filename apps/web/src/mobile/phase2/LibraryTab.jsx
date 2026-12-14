@@ -235,7 +235,7 @@ export default function LibraryTab({
               </div>
             )}
 
-            {typeFilter === 'all' && !activeCollectionId && (
+            {typeFilter === 'all' && !activeCollectionId && jumpItems.length > 0 && (
               <>
                 <div className="m2-section-caps">
                   <span>JUMP BACK IN</span>

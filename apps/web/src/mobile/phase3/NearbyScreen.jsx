@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Monitor, Radio, ShieldCheck, Smartphone } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { scanLiveNearbyDevices } from '../liveBridge.js'
 import { Phase2Switch } from '../phase2/Phase2Primitives.jsx'
 import { PermissionGateCard, Phase3Segmented, Phase3SkyShell } from './Phase3Chrome.jsx'
 
@@ -29,11 +30,13 @@ export default function NearbyScreen({
   const scanning = Boolean(nearby?.scanning)
   const devices = nearby?.devices || []
 
-  const handleScan = () => {
+  const handleScan = async () => {
     onUpdateNearby({ discoveryEnabled: true, scanning: true })
-    setTimeout(() => {
-      onUpdateNearby({ scanning: false })
-    }, 650)
+    const found = await scanLiveNearbyDevices()
+    onUpdateNearby({
+      scanning: false,
+      ...(Array.isArray(found) ? { devices: found } : {}),
+    })
   }
 
   const handlePickForDevice = (device) => {

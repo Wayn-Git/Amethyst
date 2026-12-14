@@ -1,15 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { AlertTriangle, Check, FileText, Folder, Trash2, Upload, WifiOff } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { Input } from '../../components/ui/input.tsx'
 import { Phase3Header, Phase3Segmented } from './Phase3Chrome.jsx'
-import { findDuplicateJobs, formatBytes, getTransferSummary } from './transferEngine.js'
-
-const PICKER_SAMPLES = [
-  { fileName: 'slides-q4.pdf', mime: 'application/pdf', kind: 'file', size: 4200 * 1024 },
-  { fileName: 'design.zip', mime: 'application/zip', kind: 'file', size: 24 * 1024 * 1024 },
-  { fileName: 'contract-signed.pdf', mime: 'application/pdf', kind: 'file', size: 1850 * 1024 },
-  { fileName: 'studio-shot.jpg', mime: 'image/jpeg', kind: 'image', size: 3600 * 1024 },
-]
+import { findDuplicateJobs, getTransferSummary } from './transferEngine.js'
 
 export default function FilesScreen({
   pcName = 'cavelinux',
@@ -31,6 +25,7 @@ export default function FilesScreen({
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [viewerJob, setViewerJob] = useState(null)
   const [duplicatePrompt, setDuplicatePrompt] = useState(null)
+  const fileInputRef = useRef(null)
 
   const summary = getTransferSummary(queue)
   const active = summary.firstActive
@@ -245,25 +240,45 @@ export default function FilesScreen({
             <p style={{ fontSize: 12, color: '#5B6270' }}>
               Uses the system document picker with scoped access only.
             </p>
-            <div className="m2-group m3-group">
-              {PICKER_SAMPLES.map((sample) => (
-                <AppButton
-                  key={sample.fileName}
-                  variant="plain"
-                  className="m3-row-btn"
-                  onClick={() => startEnqueue(sample)}
-                >
-                  <span className="m2-row-ic">
-                    <FileText size={18} strokeWidth={1.8} />
-                  </span>
-                  <span className="m2-row-copy">
-                    <b>{sample.fileName}</b>
-                    <span className="m3-tabular">{formatBytes(sample.size)}</span>
-                  </span>
-                  <span className="m3-row-trail">Send</span>
-                </AppButton>
-              ))}
-            </div>
+            <Input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || [])
+                e.target.value = ''
+                if (picked.length === 0) return
+                const jobs = picked.map((f) => ({
+                  fileName: f.name,
+                  mime: f.type || 'application/octet-stream',
+                  kind: (f.type || '').startsWith('image/') ? 'image' : 'file',
+                  size: f.size || 0,
+                  rawFile: f,
+                }))
+                if (jobs.length === 1) {
+                  startEnqueue(jobs[0])
+                } else {
+                  onEnqueue(
+                    jobs.map((it) => ({
+                      ...it,
+                      direction: 'phone-to-pc',
+                      source: 'This phone',
+                      target: pcName,
+                    })),
+                    { duplicatePolicy: 'keep-both' }
+                  )
+                  setPickerOpen(false)
+                }
+              }}
+            />
+            <AppButton
+              variant="plain"
+              className="m3-btn m3-btn--primary"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Pick files from this phone
+            </AppButton>
             <AppButton variant="plain" className="m3-btn m3-btn--secondary" onClick={() => setPickerOpen(false)}>
               Cancel
             </AppButton>

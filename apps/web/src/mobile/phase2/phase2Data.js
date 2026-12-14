@@ -8,19 +8,34 @@ export const DEFAULT_PC = {
   name: 'cavelinux',
   kindLabel: 'Desktop PC',
   connected: true,
-  latencyMs: 36,
+  latencyMs: 12,
   battery: 73,
   sharingScreen: false,
-  wifi: true,
-  bluetooth: true,
+  wifi: false,
+  bluetooth: false,
+  wifiAvailable: true,
+  bluetoothAvailable: true,
   speakerOn: false,
   micOn: false,
-  volume: 58,
+  volume: 50,
+  muted: false,
+  defaultSink: null,
+  sinks: [],
   playPhoneSoundOnPc: false,
   media: {
-    title: 'GTA 6 on 4050 6gb',
-    artist: 'Woozie, playing on cavelinux',
-    playing: true,
+    title: 'Nothing playing',
+    artist: 'PC audio',
+    album: '',
+    playing: false,
+    playerId: null,
+    appName: null,
+    artworkUrl: null,
+    duration: null,
+    position: 0,
+    positionTs: 0,
+    canSeek: false,
+    controls: {},
+    players: [],
   },
 }
 
@@ -364,6 +379,89 @@ export function loadPhase2State() {
 export function savePhase2State(state) {
   try {
     safeStorage.setItem(PHASE2_STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export const PHASE2_LIVE_STORAGE_KEY = 'amethyst.mobile.phase2.live.v2'
+
+export function getEmptyPhase2State() {
+  const onboarding = loadOnboardingState()
+  return {
+    pc: {
+      id: '',
+      name: onboarding.pcName && onboarding.pcName !== 'Desktop PC' ? onboarding.pcName : '',
+      kindLabel: 'Desktop PC',
+      connected: false,
+      latencyMs: null,
+      battery: null,
+      sharingScreen: false,
+      wifi: false,
+      bluetooth: false,
+      speakerOn: false,
+      micOn: false,
+      volume: 0,
+      playPhoneSoundOnPc: false,
+      media: {
+        title: 'Nothing playing',
+        artist: 'No active media',
+        playing: false,
+      },
+    },
+    savedCountTotal: 0,
+    syncedLabel: 'Not synced',
+    transfers: [],
+    collections: [],
+    libraryItems: [],
+    tasks: [],
+    chats: [],
+    selectedModelId: 'gemini-2.5-flash',
+    recentSearches: [],
+    collapsedGroups: {
+      screen: false,
+      transfer: true,
+      sound: true,
+      system: true,
+    },
+  }
+}
+
+export function loadLivePhase2State() {
+  const empty = getEmptyPhase2State()
+  try {
+    const raw = safeStorage.getItem(PHASE2_LIVE_STORAGE_KEY)
+    if (!raw) return empty
+    const parsed = JSON.parse(raw)
+    return {
+      ...empty,
+      pc: {
+        ...empty.pc,
+        ...(parsed?.pc || {}),
+        media: { ...empty.pc.media, ...(parsed?.pc?.media || {}) },
+      },
+      savedCountTotal: typeof parsed?.savedCountTotal === 'number' ? parsed.savedCountTotal : 0,
+      syncedLabel: typeof parsed?.syncedLabel === 'string' ? parsed.syncedLabel : empty.syncedLabel,
+      transfers: Array.isArray(parsed?.transfers) ? parsed.transfers : [],
+      collections: Array.isArray(parsed?.collections) ? parsed.collections : [],
+      libraryItems: Array.isArray(parsed?.libraryItems) ? parsed.libraryItems : [],
+      tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
+      chats: Array.isArray(parsed?.chats) ? parsed.chats : [],
+      selectedModelId: typeof parsed?.selectedModelId === 'string' ? parsed.selectedModelId : empty.selectedModelId,
+      recentSearches: Array.isArray(parsed?.recentSearches) ? parsed.recentSearches : [],
+      collapsedGroups: {
+        ...empty.collapsedGroups,
+        ...(parsed?.collapsedGroups || {}),
+      },
+    }
+  } catch {
+    return empty
+  }
+}
+
+export function saveLivePhase2State(state) {
+  try {
+    safeStorage.setItem(PHASE2_LIVE_STORAGE_KEY, JSON.stringify(state))
   } catch {
     // Ignore storage quota errors
   }

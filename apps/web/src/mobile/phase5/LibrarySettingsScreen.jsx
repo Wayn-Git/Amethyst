@@ -23,18 +23,21 @@ export default function LibrarySettingsScreen({
   const usedBytes = computeLocalStorageBytes(libraryPrefs)
   const isLargeCache = usedBytes > 2 * 1024 * 1024
 
-  const handleSync = () => {
+  const handleSync = async () => {
     if (syncing || !networkOnline) return
     setSyncing(true)
-    setSyncProgress(25)
-    setTimeout(() => setSyncProgress(72), 180)
-    setTimeout(() => {
+    setSyncProgress(35)
+    try {
+      const total = await onSyncNow?.()
       setSyncProgress(100)
-      setSyncing(false)
       onUpdateLibraryPrefs({ lastSyncAt: Date.now() })
-      onSyncNow?.()
-      onToast({ message: `Synced ${savedCountTotal} Library items`, tone: 'success' })
-    }, 420)
+      const shownCount = typeof total === 'number' ? total : savedCountTotal
+      onToast({ message: `Synced ${shownCount} Library items`, tone: 'success' })
+    } catch {
+      onToast({ message: 'Library sync failed', tone: 'error' })
+    } finally {
+      setSyncing(false)
+    }
   }
 
   return (

@@ -4,6 +4,8 @@ import { safeStorage } from '../../lib/storage.js'
 import { getSecureKey } from '../secureStorage.js'
 import { getBundle, saveBundle } from '../bundle.js'
 import { decodeAndValidateQr } from '../pairingClient.js'
+import { pairFromCode, pairFromQrCode } from '../liveBridge.js'
+import { syncCollections } from '../collectionsSync.js'
 import { isReducedMotionActive } from '../motionTokens.js'
 import { applyAppearanceToDocument, loadPhase5State } from '../phase5/phase5Data.js'
 
@@ -87,6 +89,7 @@ export default function MobileOnboarding({
   const [helpReturnStep, setHelpReturnStep] = useState('welcome')
   const [geminiKey, setGeminiKeyState] = useState('')
   const [driveKey, setDriveKeyState] = useState('')
+  const [pendingPairTask, setPendingPairTask] = useState(null)
   const [toast, setToast] = useState(null)
   const [appearance] = useState(() => loadPhase5State().appearance)
   const reducedMotion = isReducedMotionActive(appearance?.reducedMotion)
@@ -150,6 +153,7 @@ export default function MobileOnboarding({
   const handleQrScanned = useCallback((rawCode) => {
     try {
       const qrPayload = decodeAndValidateQr(rawCode)
+      setPendingPairTask(() => (opts) => pairFromQrCode(rawCode, opts))
       goTo('connecting', 1, {
         path: 'pc',
         pcName: qrPayload.hosts?.[0] || 'Desktop PC',
@@ -288,7 +292,16 @@ export default function MobileOnboarding({
                 pairErrorTitle: 'Pairing timed out',
                 pairErrorBody: 'The PC didn’t answer in time.',
               })}
-              onCodesMatch={() => goTo('connecting', 1, { path: 'pc' })}
+              onCodesMatch={({ code, host } = {}) => {
+                const digits = String(code || state.pairingCode || '').replace(/\D/g, '')
+                const formatted = digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : state.pairingCode
+                setPendingPairTask(() => (opts) => pairFromCode(digits, { customHost: host || '', ...opts }))
+                goTo('connecting', 1, {
+                  path: 'pc',
+                  pairingCode: formatted,
+                  pcName: host || state.pcName || 'Desktop PC',
+                })
+              }}
             />
           </motion.div>
         )}
@@ -305,13 +318,30 @@ export default function MobileOnboarding({
           >
             <OnbConnecting
               pcName={state.pcName}
+              runPair={pendingPairTask}
               onBack={() => goTo('code', -1)}
-              onCancel={() => goTo('welcome', -1, { path: null })}
-              onCompleteImport={() => {
+              onCancel={() => {
+                setPendingPairTask(null)
+                goTo('welcome', -1, { path: null })
+              }}
+              onPairFailed={(err) => {
+                setPendingPairTask(null)
+                goTo('pair_fail', 1, {
+                  pairErrorTitle: err?.code === 'DENIED' ? 'Pairing denied' : 'Couldn’t connect',
+                  pairErrorBody: err?.message || 'The PC didn’t answer in time.',
+                })
+              }}
+              onCompleteImport={async (bundle) => {
+                const hasLlm = Boolean(bundle?.llm?.api_key || bundle?.llm?.providers?.some((p) => p.api_key))
+                const hasDrive = Boolean(bundle?.composio?.api_key || bundle?.drive?.connected)
+                const hasMs = Boolean(bundle?.microsoft?.refresh_token || bundle?.microsoft?.refreshToken)
+                await syncCollections().catch(() => {})
                 setState((prev) => ({
                   ...prev,
-                  geminiConfigured: true,
-                  driveConfigured: true,
+                  geminiConfigured: hasLlm || prev.geminiConfigured,
+                  driveConfigured: hasDrive || prev.driveConfigured,
+                  todoConnected: hasMs || prev.todoConnected,
+                  pcName: bundle?.hosts?.[0] || prev.pcName,
                 }))
               }}
               onContinue={() => goTo('permissions', 1)}

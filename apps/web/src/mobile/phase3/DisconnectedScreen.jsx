@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Clipboard, FileText, RefreshCw, Wifi, WifiOff } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { isLiveBackendAvailable, probePcReconnect, requestPcWake } from '../liveBridge.js'
 import { Phase3SkyShell } from './Phase3Chrome.jsx'
 
 export default function DisconnectedScreen({
@@ -37,7 +38,21 @@ export default function DisconnectedScreen({
     return id
   }
 
-  const handleWakePc = () => {
+  const handleWakePc = async () => {
+    if (isLiveBackendAvailable()) {
+      setWakeState('waking')
+      onUpdateConnection?.({ status: 'reconnecting' })
+      const res = await requestPcWake()
+      if (!res.supported && !res.sent) {
+        setWakeState('unsupported')
+        onToast(`Wake-on-LAN isn’t enabled on ${pcName}`)
+        return
+      }
+      setWakeState('no-answer')
+      setLastError('Magic packet sent; waiting for network reply')
+      onUpdateConnection?.({ status: 'asleep', lastError: 'Magic packet sent; PC has not answered yet' })
+      return
+    }
     if (!connection?.wakeOnLanSupported) {
       setWakeState('unsupported')
       onToast(`Wake-on-LAN isn’t enabled on ${pcName}`)
@@ -52,7 +67,7 @@ export default function DisconnectedScreen({
     }, 900)
   }
 
-  const handleReconnect = () => {
+  const handleReconnect = async () => {
     if (reconnecting) return
     const nextAttempt = attempt + 1
     setReconnecting(true)
@@ -64,11 +79,36 @@ export default function DisconnectedScreen({
       lastAttemptLabel: 'Just now',
     })
 
+    if (isLiveBackendAvailable()) {
+      const probe = await probePcReconnect()
+      setReconnecting(false)
+      if (probe.ok) {
+        setReturned(true)
+        onUpdateConnection?.({
+          status: 'connected',
+          attempt: 0,
+          lastError: '',
+          lastAttemptLabel: 'Just now',
+        })
+        onReconnectSuccess?.()
+      } else {
+        setReturned(false)
+        const errText = `${pcName} did not respond on LAN or tunnel.`
+        setLastError(errText)
+        onUpdateConnection?.({
+          status: 'disconnected',
+          attempt: nextAttempt,
+          lastError: errText,
+          lastAttemptLabel: 'Just now',
+        })
+      }
+      return
+    }
+
     const delay = Math.min(2400, 450 * nextAttempt)
     schedule(() => {
       setReconnecting(false)
       setReturned(true)
-      // Deterministic recovery on attempt 1+ when waking or retrying cleanly
       onUpdateConnection?.({
         status: 'connected',
         attempt: 0,

@@ -10,6 +10,7 @@ import {
   Wifi,
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { isLiveBackendAvailable, runLiveDoctorProbes } from '../liveBridge.js'
 import { Phase2Switch } from '../phase2/Phase2Primitives.jsx'
 import { Phase3SkyShell } from '../phase3/Phase3Chrome.jsx'
 import { AnimatedCheckSvg } from './StatePrimitives.jsx'
@@ -86,20 +87,39 @@ export default function DoctorScreen({
       controller.abort()
     }, DOCTOR_TOTAL_BUDGET_MS)
 
+    let measuredTransport = transport
+    let measuredConnected = pcConnected
+    let measuredLatency = null
+    let measuredHttps = false
+    if (isLiveBackendAvailable()) {
+      const liveProbe = await runLiveDoctorProbes().catch(() => null)
+      if (liveProbe) {
+        measuredConnected = Boolean(liveProbe.pingOk)
+        measuredTransport = liveProbe.transport && liveProbe.transport !== 'offline' ? liveProbe.transport : transport
+        measuredLatency = typeof liveProbe.latencyMs === 'number' && liveProbe.latencyMs >= 0 ? liveProbe.latencyMs : null
+        measuredHttps = Boolean(liveProbe.isHttps)
+      }
+    }
+
     const measured = evaluateDoctorChecks({
-      pcConnected,
+      pcConnected: measuredConnected,
       networkOnline,
-      transport,
+      transport: measuredTransport,
       doctorState: activeDoc,
       now: Date.now(),
+    }).map((item) => {
+      if (item.id === 'localNetwork' && measuredLatency !== null && measuredConnected) {
+        return { ...item, detail: `${measuredTransport === 'relay' ? 'Relay' : 'Direct'} · ${measuredLatency} ms` }
+      }
+      if (item.id === 'encryption' && measuredConnected) {
+        return { ...item, detail: measuredHttps ? 'TLS encrypted' : 'Local HTTP (paired token)' }
+      }
+      return item
     })
 
-    const tasks = measured.map((item, idx) =>
+    const tasks = measured.map((item) =>
       runDoctorCheckWithTimeout(
-        () =>
-          new Promise((resolve) => {
-            setTimeout(() => resolve(item), 120 + idx * 45)
-          }),
+        () => Promise.resolve(item),
         DOCTOR_CHECK_TIMEOUT_MS,
         controller.signal
       )

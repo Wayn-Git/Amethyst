@@ -544,6 +544,100 @@ export function savePhase3State(state) {
   }
 }
 
+export const PHASE3_LIVE_STORAGE_KEY = 'amethyst.mobile.phase3.live.v2'
+
+export function getEmptyPhase3State(pcName = 'Desktop PC') {
+  return {
+    connection: {
+      status: 'disconnected',
+      attempt: 0,
+      lastError: '',
+      lastSeenLabel: 'Not paired',
+      lastAttemptLabel: '',
+      wakeOnLanSupported: false,
+    },
+    nearby: {
+      discoveryEnabled: true,
+      visibleToOthers: true,
+      scanning: false,
+      permissionState: 'allowed',
+      devices: [],
+    },
+    sharedFolders: [],
+    pcBrowserSort: 'name',
+    clips: [],
+    clipsLocked: false,
+    photos: [],
+    stripPhotoLocation: true,
+    notifications: [],
+    mirroringPaused: false,
+    bankingPause: false,
+    lockScreenUnlocked: true,
+    optedInNotificationApps: ['Messages', 'WhatsApp', 'Phone', 'Desktop PC', 'System'],
+    contacts: [],
+    conversations: [],
+    activeCall: null,
+    callRecents: [],
+    simAvailable: true,
+    recorder: {
+      status: 'idle',
+      elapsedSec: 0,
+      markers: [],
+      earlier: [],
+    },
+    timeline: [],
+    pcUnlockEnabled: false,
+    pcName,
+  }
+}
+
+export function loadLivePhase3State(pcName = 'Desktop PC') {
+  const empty = getEmptyPhase3State(pcName)
+  try {
+    const raw = safeStorage.getItem(PHASE3_LIVE_STORAGE_KEY)
+    if (!raw) return empty
+    const parsed = JSON.parse(raw)
+    return {
+      ...empty,
+      ...parsed,
+      connection: { ...empty.connection, ...(parsed?.connection || {}) },
+      nearby: {
+        ...empty.nearby,
+        ...(parsed?.nearby || {}),
+        devices: Array.isArray(parsed?.nearby?.devices) ? parsed.nearby.devices : [],
+      },
+      sharedFolders: Array.isArray(parsed?.sharedFolders) ? parsed.sharedFolders : [],
+      clips: Array.isArray(parsed?.clips) ? parsed.clips : [],
+      photos: Array.isArray(parsed?.photos) ? parsed.photos : [],
+      notifications: Array.isArray(parsed?.notifications) ? parsed.notifications : [],
+      optedInNotificationApps: Array.isArray(parsed?.optedInNotificationApps)
+        ? parsed.optedInNotificationApps
+        : empty.optedInNotificationApps,
+      contacts: Array.isArray(parsed?.contacts) ? parsed.contacts : [],
+      conversations: Array.isArray(parsed?.conversations) ? parsed.conversations : [],
+      activeCall: parsed?.activeCall || null,
+      callRecents: Array.isArray(parsed?.callRecents) ? parsed.callRecents : [],
+      recorder: {
+        ...empty.recorder,
+        ...(parsed?.recorder || {}),
+        markers: Array.isArray(parsed?.recorder?.markers) ? parsed.recorder.markers : [],
+        earlier: Array.isArray(parsed?.recorder?.earlier) ? parsed.recorder.earlier : [],
+      },
+      timeline: Array.isArray(parsed?.timeline) ? parsed.timeline : [],
+    }
+  } catch {
+    return empty
+  }
+}
+
+export function saveLivePhase3State(state) {
+  try {
+    safeStorage.setItem(PHASE3_LIVE_STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export async function persistEncryptedClips(clips) {
   try {
     await setSecureKey(CLIPS_SECURE_KEY, clips)

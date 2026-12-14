@@ -20,7 +20,12 @@ import { RealModelIcon } from '../onboarding/OnbIcons.jsx'
 import { getSecureKey } from '../secureStorage.js'
 import { M_SPRING_PILL } from '../motionTokens.js'
 import { EmptyStateCard } from '../phase5/StatePrimitives.jsx'
-import { ASK_MODELS, ASK_SUGGESTIONS, buildSimulatedAnswer } from './phase2Data.js'
+import {
+  fetchConversationMessages,
+  isLiveBackendAvailable,
+  runLiveAskTurn,
+} from '../liveBridge.js'
+import { ASK_MODELS, ASK_SUGGESTIONS } from './phase2Data.js'
 
 function SuggestionIcon({ name }) {
   if (name === 'calendar') return <Calendar size={18} strokeWidth={2} />
@@ -75,10 +80,11 @@ export default function AskTab({
   const [promptInput, setPromptInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [geminiHasKey, setGeminiHasKey] = useState(true)
-  const streamTimerRef = useRef(null)
+  const abortRef = useRef(null)
 
   const activeModel = ASK_MODELS.find((m) => m.id === state.selectedModelId) || ASK_MODELS[0]
   const activeChat = state.chats.find((c) => c.id === activeChatId) || null
+  const backendLive = isLiveBackendAvailable()
 
   useEffect(() => {
     let alive = true
@@ -91,26 +97,42 @@ export default function AskTab({
       })
     return () => {
       alive = false
-      if (streamTimerRef.current) clearInterval(streamTimerRef.current)
+      abortRef.current?.abort()
     }
   }, [])
 
   const idSeqRef = useRef(0)
   const nextId = (prefix) => `${prefix}-${++idSeqRef.current}`
 
-  const sendPrompt = (textValue) => {
+  const openChatThread = async (chat) => {
+    if (!chat) return
+    setActiveChatId(chat.id)
+    setSubTab('new')
+    if (chat._remoteId && (!chat.messages || chat.messages.length === 0)) {
+      try {
+        const msgs = await fetchConversationMessages(chat._remoteId)
+        if (Array.isArray(msgs)) {
+          onUpsertChat({ ...chat, messages: msgs })
+        }
+      } catch {
+        // Keep cached summary if offline
+      }
+    }
+  }
+
+  const sendPrompt = async (textValue) => {
     const trimmed = String(textValue || '').trim()
     if (!trimmed || streaming) return
 
     const existing = activeChat
     const chatId = existing ? existing.id : nextId('chat')
     const userMsg = { id: nextId('m'), role: 'user', text: trimmed }
-    const answer = buildSimulatedAnswer(trimmed, state)
     const assistantMsgId = nextId('m')
 
     const baseMessages = existing ? [...existing.messages, userMsg] : [userMsg]
     const initialChat = {
       id: chatId,
+      _remoteId: existing?._remoteId || null,
       title: existing ? existing.title : trimmed.slice(0, 36),
       meta: 'Just now',
       model: activeModel.name,
@@ -123,32 +145,52 @@ export default function AskTab({
     setPromptInput('')
     setStreaming(true)
 
-    const words = answer.text.split(' ')
-    let idx = 0
-    if (streamTimerRef.current) clearInterval(streamTimerRef.current)
-    streamTimerRef.current = setInterval(() => {
-      idx += 3
-      const partial = words.slice(0, idx).join(' ')
-      const done = idx >= words.length
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
+
+    try {
+      const result = await runLiveAskTurn({
+        chat: existing,
+        prompt: trimmed,
+        modelObj: activeModel,
+        signal: ctrl.signal,
+        onDelta: (partialText) => {
+          onUpsertChat({
+            ...initialChat,
+            messages: [
+              ...baseMessages,
+              { id: assistantMsgId, role: 'assistant', text: partialText, citations: [] },
+            ],
+          })
+        },
+      })
       onUpsertChat({
         ...initialChat,
+        _remoteId: result?.remoteId || initialChat._remoteId,
         meta: `Just now, ${baseMessages.length + 1} messages`,
         messages: [
           ...baseMessages,
-          {
-            id: assistantMsgId,
-            role: 'assistant',
-            text: done ? answer.text : partial,
-            citations: done ? answer.citations : [],
-          },
+          { id: assistantMsgId, role: 'assistant', text: result?.text || 'Done.', citations: [] },
         ],
       })
-      if (done) {
-        clearInterval(streamTimerRef.current)
-        streamTimerRef.current = null
-        setStreaming(false)
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        const msg = err?.message || 'Could not reach assistant.'
+        onUpsertChat({
+          ...initialChat,
+          meta: 'Failed',
+          messages: [
+            ...baseMessages,
+            { id: assistantMsgId, role: 'assistant', text: msg, citations: [] },
+          ],
+        })
+        onToast?.(msg)
       }
-    }, 45)
+    } finally {
+      if (abortRef.current === ctrl) abortRef.current = null
+      setStreaming(false)
+    }
   }
 
   return (
@@ -193,13 +235,13 @@ export default function AskTab({
 
         {subTab === 'new' && !activeChat && (
           <>
-            {!geminiHasKey && activeModel.requiresGemini && (
+            {!geminiHasKey && !backendLive && activeModel.requiresGemini && (
               <div className="m2-status-card" style={{ justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', minWidth: 0 }}>
                   <KeyRound size={18} color="#0A5FE0" style={{ flex: 'none' }} />
                   <span>
                     <b>Gemini key not set</b>
-                    <span>Demo answers stay local until you add one.</span>
+                    <span>Connect your PC or add a Gemini key.</span>
                   </span>
                 </div>
                 <AppButton variant="plain" className="m2-row-action" onClick={onOpenGeminiSetup}>
@@ -244,7 +286,7 @@ export default function AskTab({
                   <AppButton
                     variant="plain"
                     className="m2-row-action"
-                    onClick={() => setActiveChatId(chat.id)}
+                    onClick={() => openChatThread(chat)}
                   >
                     Open
                   </AppButton>
@@ -328,10 +370,7 @@ export default function AskTab({
                   <AppButton
                     variant="plain"
                     className="m2-row-action"
-                    onClick={() => {
-                      setActiveChatId(chat.id)
-                      setSubTab('new')
-                    }}
+                    onClick={() => openChatThread(chat)}
                   >
                     Open
                   </AppButton>

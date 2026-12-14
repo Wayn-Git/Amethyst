@@ -184,12 +184,19 @@ export default function PhotosScreen({
                   aria-selected={selected}
                   aria-label={`${item.fileName}, ${item.dateLabel}, ${item.type}${selected ? ', selected' : ''}`}
                   className={`m3-photo-tile${selected ? ' is-selected' : ''}`}
-                  style={{ background: item.bg }}
+                  style={{ background: item.bg, position: 'relative', overflow: 'hidden' }}
                   onPointerDown={startLongPress}
                   onPointerUp={cancelLongPress}
                   onPointerCancel={cancelLongPress}
                   onClick={() => togglePhoto(item.id)}
                 >
+                  {item.thumbUrl && (
+                    <img
+                      src={item.thumbUrl}
+                      alt={item.fileName || 'Photo'}
+                      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  )}
                   {selected && (
                     <span className="m3-photo-check" aria-hidden="true">
                       <Check size={14} strokeWidth={2.4} />

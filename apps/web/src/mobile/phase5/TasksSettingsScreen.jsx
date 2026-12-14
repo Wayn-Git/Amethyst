@@ -11,6 +11,7 @@ export default function TasksSettingsScreen({
   tasksPrefs,
   onUpdateTasksPrefs,
   onConnectTodo,
+  onSyncNow,
   onRequestDisconnectTodo,
   onBack,
   onToast,
@@ -19,13 +20,17 @@ export default function TasksSettingsScreen({
   const [syncing, setSyncing] = useState(false)
   const tokenExpired = Boolean(tasksPrefs?.tokenExpired)
 
-  const handleSync = () => {
+  const handleSync = async () => {
     if (syncing || !todoConnected) return
     setSyncing(true)
-    setTimeout(() => {
-      setSyncing(false)
+    try {
+      await onSyncNow?.()
       onToast({ message: 'Tasks synced with Microsoft To Do', tone: 'success' })
-    }, 300)
+    } catch {
+      onToast({ message: 'Task sync failed', tone: 'error' })
+    } finally {
+      setSyncing(false)
+    }
   }
 
   return (

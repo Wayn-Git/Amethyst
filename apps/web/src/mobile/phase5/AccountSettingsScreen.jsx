@@ -4,6 +4,7 @@ import { Check, Lock, Sparkles } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
 import { Input } from '../../components/ui/input.tsx'
 import { RealModelIcon } from '../onboarding/OnbIcons.jsx'
+import { syncProviderToBackend, testProviderKeyWithBackend } from '../liveBridge.js'
 import { getSecureKey, removeSecureKey, setSecureKey } from '../secureStorage.js'
 import { Phase3SkyShell } from '../phase3/Phase3Chrome.jsx'
 import { EmptyStateCard, ErrorStateCard, StatusBanner } from './StatePrimitives.jsx'
@@ -90,28 +91,31 @@ export default function AccountSettingsScreen({
       return
     }
     await setSecureKey(activeProvider.secretKey, clean)
+    await syncProviderToBackend({ provider: activeProvider.id, apiKey: clean }).catch(() => {})
     setDraftKey('')
     setEditingKey(false)
     await refreshKeys()
     onToast({ message: `${activeProvider.name} key saved on this phone`, tone: 'success' })
   }
 
-  const handleTestKey = () => {
+  const handleTestKey = async () => {
     if (!activeProvider || testing) return
     setTesting(true)
-    setTimeout(() => {
-      setTesting(false)
-      const st = providerMap[activeProvider.id]?.status
-      if (st === 'Rejected') {
+    try {
+      const stored = (await getSecureKey(activeProvider.secretKey)) || ''
+      const res = await testProviderKeyWithBackend(activeProvider.id, stored)
+      if (!res.ok) {
         onToast({
           message: `${activeProvider.name} key rejected`,
-          detail: 'Replace the key in keystore.',
+          detail: res.error || 'Replace the key in keystore.',
           tone: 'error',
         })
       } else {
         onToast({ message: `${activeProvider.name} key verified`, tone: 'success' })
       }
-    }, 280)
+    } finally {
+      setTesting(false)
+    }
   }
 
   const handleRemoveConfirmed = async () => {

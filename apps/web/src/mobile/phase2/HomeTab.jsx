@@ -1,6 +1,6 @@
+import { useEffect, useRef, useState } from 'react'
 import {
   Bell,
-  Calendar,
   Camera,
   Cast,
   ChevronDown,
@@ -27,6 +27,8 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  SkipBack,
+  SkipForward,
   Smartphone,
   Sparkles,
   SquareCheck,
@@ -34,6 +36,7 @@ import {
   Usb,
   Video,
   Volume2,
+  VolumeX,
   Wifi,
   Bluetooth,
   Moon,
@@ -44,6 +47,30 @@ import { Input } from '../../components/ui/input.tsx'
 import NovaMark from '../../components/NovaMark.jsx'
 import { DAY_STRIP, getTaskMetrics } from './phase2Data.js'
 import { Phase2Switch } from './Phase2Primitives.jsx'
+
+function formatMediaTime(sec) {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '0:00'
+  const total = Math.floor(sec)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function formatLiveGreetingAndDate() {
+  const now = new Date()
+  const hour = now.getHours()
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
+  const dateLabel = now.toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  })
+  return { greeting, dateLabel }
+}
 
 export default function HomeTab({
   state,
@@ -61,11 +88,44 @@ export default function HomeTab({
   onOpenPermissions,
   onOpenPhase3,
   onSendClipboardToPc,
+  onRingPc,
+  onLockPc,
   onToast,
 }) {
-  const { pc, tasks, transfers, collapsedGroups } = state
+  const { pc, tasks, libraryItems = [], transfers, collapsedGroups } = state
   const { done, total } = getTaskMetrics(tasks)
   const displayTransfers = transferQueue.length > 0 ? transferQueue.slice(0, 3) : transfers
+  const { greeting, dateLabel } = formatLiveGreetingAndDate()
+  const openTasks = (tasks || []).filter((t) => !t.done).slice(0, 3)
+  const latestItem = libraryItems[0] || null
+  const [selectedPlayerId, setSelectedPlayerId] = useState(null)
+  const mediaCarouselRef = useRef(null)
+  const mediaScrollTimerRef = useRef(null)
+  const [artLoadFailedKey, setArtLoadFailedKey] = useState('')
+  const [nowSec, setNowSec] = useState(() => Date.now() / 1000)
+
+  const playersList = Array.isArray(pc.media?.players) ? pc.media.players : []
+  const activeMedia =
+    (selectedPlayerId && playersList.find((p) => p.playerId === selectedPlayerId)) ||
+    playersList.find((p) => p.playerId === pc.media?.playerId) ||
+    playersList[0] ||
+    pc.media ||
+    {}
+  const isMediaPlaying = Boolean(activeMedia.playing)
+
+  useEffect(() => {
+    if (!isMediaPlaying) return undefined
+    const id = setInterval(() => setNowSec(Date.now() / 1000), 1000)
+    return () => clearInterval(id)
+  }, [isMediaPlaying])
+
+  const livePosition = (() => {
+    const basePos = typeof activeMedia.position === 'number' ? activeMedia.position : 0
+    if (!isMediaPlaying || !activeMedia.positionTs) return basePos
+    const elapsed = Math.max(0, nowSec - activeMedia.positionTs)
+    const dur = typeof activeMedia.duration === 'number' ? activeMedia.duration : Infinity
+    return Math.min(dur, Math.floor(basePos + elapsed))
+  })()
 
   if (!pc.connected) {
     return (
@@ -75,8 +135,8 @@ export default function HomeTab({
             <NovaMark size={22} variant="white" />
           </div>
           <div className="m2-header-text">
-            <h1>Good evening</h1>
-            <p>Friday, December 11</p>
+            <h1>{greeting}</h1>
+            <p>{dateLabel}</p>
           </div>
           <AppButton
             variant="plain"
@@ -167,38 +227,47 @@ export default function HomeTab({
 
           <h2 className="m2-section-h2">Today</h2>
           <div className="m2-group">
-            <div className="m2-row">
-              <span className="m2-row-ic"><Clock size={18} strokeWidth={2} /></span>
-              <span className="m2-row-copy">
-                <b>Focus time</b>
-                <span>Now, until 4:00 PM</span>
-              </span>
-              <span style={{ fontSize: 12, fontWeight: 600, color: '#5B6270' }}>55%</span>
-            </div>
-            <div className="m2-row">
-              <span className="m2-row-ic"><Calendar size={18} strokeWidth={2} /></span>
-              <span className="m2-row-copy">
-                <b>Team sync</b>
-                <span>4:00 PM</span>
-              </span>
-              <AppButton variant="plain" className="m2-row-action" onClick={() => onNavigateTab('tasks')}>
-                Join
-              </AppButton>
-            </div>
-            <div className="m2-row">
-              <span className="m2-row-ic"><Gamepad2 size={18} strokeWidth={2} /></span>
-              <span className="m2-row-copy">
-                <b>Hades II</b>
-                <span>Jump back in from Library</span>
-              </span>
-              <AppButton
-                variant="plain"
-                className="m2-row-action"
-                onClick={() => onOpenLibraryItem('item-hades-ii')}
-              >
-                Open
-              </AppButton>
-            </div>
+            {openTasks.length > 0 ? (
+              openTasks.map((task) => (
+                <div key={task.id} className="m2-row">
+                  <span className="m2-row-ic"><SquareCheck size={18} strokeWidth={2} /></span>
+                  <span className="m2-row-copy">
+                    <b>{task.title}</b>
+                    <span>{task.dueLabel || task.list || 'Today'}</span>
+                  </span>
+                  <AppButton variant="plain" className="m2-row-action" onClick={() => onNavigateTab('tasks')}>
+                    Open
+                  </AppButton>
+                </div>
+              ))
+            ) : (
+              <div className="m2-row">
+                <span className="m2-row-ic"><SquareCheck size={18} strokeWidth={2} /></span>
+                <span className="m2-row-copy">
+                  <b>No open tasks</b>
+                  <span>Add a task for today</span>
+                </span>
+                <AppButton variant="plain" className="m2-row-action" onClick={onOpenAddTask}>
+                  Add
+                </AppButton>
+              </div>
+            )}
+            {latestItem && (
+              <div className="m2-row">
+                <span className="m2-row-ic"><FolderOpen size={18} strokeWidth={2} /></span>
+                <span className="m2-row-copy">
+                  <b>{latestItem.title}</b>
+                  <span>Saved in Library</span>
+                </span>
+                <AppButton
+                  variant="plain"
+                  className="m2-row-action"
+                  onClick={() => onOpenLibraryItem(latestItem.id)}
+                >
+                  Open
+                </AppButton>
+              </div>
+            )}
           </div>
 
           <h2 className="m2-section-h2">Tips</h2>
@@ -215,7 +284,7 @@ export default function HomeTab({
               <span className="m2-row-ic"><Sparkles size={18} strokeWidth={2} /></span>
               <span className="m2-row-copy">
                 <b>Ask about anything you saved</b>
-                <span>Gemini 2.5 Flash</span>
+                <span>Choose your model in Ask</span>
               </span>
               <span style={{ fontSize: 12, fontWeight: 600, color: '#5B6270' }}>Tip</span>
             </div>
@@ -225,6 +294,10 @@ export default function HomeTab({
     )
   }
 
+  const telemetryParts = ['Connected']
+  if (typeof pc.latencyMs === 'number') telemetryParts.push(`${pc.latencyMs} ms`)
+  if (typeof pc.battery === 'number') telemetryParts.push(`battery ${pc.battery}%`)
+
   return (
     <div className="m2-sky m2-sky--home" data-screen="main-home">
       <header className="m2-header">
@@ -232,8 +305,8 @@ export default function HomeTab({
           <NovaMark size={22} variant="white" />
         </div>
         <div className="m2-header-text">
-          <h1>Good evening</h1>
-          <p>Friday, December 11</p>
+          <h1>{greeting}</h1>
+          <p>{dateLabel}</p>
         </div>
         <AppButton
           variant="plain"
@@ -317,8 +390,8 @@ export default function HomeTab({
               <Laptop size={18} strokeWidth={2} />
             </span>
             <span className="m2-row-copy">
-              <b>{pc.name}</b>
-              <span>Connected, {pc.latencyMs} ms, battery {pc.battery}%</span>
+              <b>{pc.name || 'Desktop PC'}</b>
+              <span>{telemetryParts.join(', ')}</span>
             </span>
             <AppButton
               variant="plain"
@@ -517,21 +590,178 @@ export default function HomeTab({
             <div className="m2-accordion-grid-inner">
               <div className="m2-accordion-body">
               <div className="m2-group" style={{ background: '#F5F7FB' }}>
-                <div className="m2-row">
-                  <span className="m2-row-ic"><Volume2 size={18} strokeWidth={2} /></span>
-                  <span className="m2-row-copy">
-                    <b>{pc.media.title}</b>
-                    <span>{pc.media.artist}</span>
-                  </span>
-                  <AppButton
-                    variant="plain"
-                    className="m2-row-action"
-                    aria-label={pc.media.playing ? 'Pause media' : 'Play media'}
-                    onClick={() => onUpdatePc({ media: { ...pc.media, playing: !pc.media.playing } })}
-                  >
-                    {pc.media.playing ? <Pause size={18} /> : <Play size={18} />}
-                  </AppButton>
-                </div>
+                {(() => {
+                  const mediaCards = playersList.length > 0 ? playersList : [activeMedia]
+                  const activeCardIdx = Math.max(
+                    0,
+                    mediaCards.findIndex((p) => p.playerId === activeMedia.playerId)
+                  )
+                  return (
+                    <>
+                      <div
+                        ref={mediaCarouselRef}
+                        className={`m2-media-carousel ${mediaCards.length > 1 ? 'm2-media-carousel--multi' : ''}`}
+                        role="region"
+                        aria-label="Playing media sessions"
+                        onScroll={(e) => {
+                          if (mediaCards.length <= 1) return
+                          const el = e.currentTarget
+                          if (mediaScrollTimerRef.current) clearTimeout(mediaScrollTimerRef.current)
+                          mediaScrollTimerRef.current = setTimeout(() => {
+                            const cardEl = el.firstElementChild
+                            const step = cardEl ? cardEl.getBoundingClientRect().width + 10 : el.clientWidth
+                            const idx = Math.max(0, Math.min(mediaCards.length - 1, Math.round(el.scrollLeft / Math.max(1, step))))
+                            const target = mediaCards[idx]
+                            if (target?.playerId && target.playerId !== selectedPlayerId) {
+                              setSelectedPlayerId(target.playerId)
+                            }
+                          }, 80)
+                        }}
+                      >
+                        {mediaCards.map((pl, idx) => {
+                          const cardArt = pl.artworkUrl && artLoadFailedKey !== pl.artworkUrl ? pl.artworkUrl : null
+                          const cardPlaying = Boolean(pl.playing)
+                          return (
+                            <div
+                              key={pl.playerId || `media-card-${idx}`}
+                              className="m2-media-glass-card"
+                            >
+                              {cardArt && (
+                                <div
+                                  className="m2-media-glass-glow"
+                                  style={{ backgroundImage: `url(${cardArt})` }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <div className="m2-media-glass-inner">
+                                {cardArt ? (
+                                  <img
+                                    src={cardArt}
+                                    alt={pl.title || 'Media artwork'}
+                                    onError={() => setArtLoadFailedKey(pl.artworkUrl || '')}
+                                    className="m2-media-glass-art"
+                                  />
+                                ) : (
+                                  <span className="m2-media-glass-art m2-media-glass-art--fallback">
+                                    <Volume2 size={20} strokeWidth={2} />
+                                  </span>
+                                )}
+                                <span className="m2-row-copy" style={{ minWidth: 0, flex: 1 }}>
+                                  <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {pl.title || 'Nothing playing'}
+                                  </b>
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {[pl.artist, pl.appName].filter(Boolean).join(' · ') || 'PC audio'}
+                                  </span>
+                                </span>
+                                <div className="m2-media-glass-actions">
+                                  {pl.controls?.previous && (
+                                    <AppButton
+                                      variant="plain"
+                                      className="m2-media-glass-btn"
+                                      aria-label="Previous track"
+                                      onClick={() =>
+                                        onUpdatePc({
+                                          media: { ...pc.media, action: 'previous', playerId: pl.playerId },
+                                        })
+                                      }
+                                    >
+                                      <SkipBack size={15} />
+                                    </AppButton>
+                                  )}
+                                  <AppButton
+                                    variant="plain"
+                                    className="m2-media-glass-btn m2-media-glass-btn--primary"
+                                    aria-label={cardPlaying ? 'Pause media' : 'Play media'}
+                                    onClick={() =>
+                                      onUpdatePc({
+                                        media: {
+                                          ...pc.media,
+                                          playing: !cardPlaying,
+                                          action: cardPlaying ? 'pause' : 'play',
+                                          playerId: pl.playerId,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    {cardPlaying ? <Pause size={16} /> : <Play size={16} />}
+                                  </AppButton>
+                                  {pl.controls?.next && (
+                                    <AppButton
+                                      variant="plain"
+                                      className="m2-media-glass-btn"
+                                      aria-label="Next track"
+                                      onClick={() =>
+                                        onUpdatePc({
+                                          media: { ...pc.media, action: 'next', playerId: pl.playerId },
+                                        })
+                                      }
+                                    >
+                                      <SkipForward size={15} />
+                                    </AppButton>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                      {mediaCards.length > 1 && (
+                        <div className="m2-media-dots" role="tablist" aria-label="Switch audio session">
+                          {mediaCards.map((pl, idx) => {
+                            const isSel = idx === activeCardIdx
+                            return (
+                              <AppButton
+                                key={pl.playerId || `dot-${idx}`}
+                                variant="plain"
+                                className={`m2-media-dot ${isSel ? 'is-active' : ''}`}
+                                aria-label={`Switch to ${pl.appName || pl.title || 'player'}`}
+                                aria-selected={isSel}
+                                onClick={() => {
+                                  setSelectedPlayerId(pl.playerId)
+                                  const el = mediaCarouselRef.current
+                                  const cardEl = el?.children?.[idx]
+                                  if (el && cardEl) {
+                                    el.scrollTo({ left: cardEl.offsetLeft - 10, behavior: 'smooth' })
+                                  }
+                                }}
+                              />
+                            )
+                          })}
+                          <span className="m2-media-count">{activeCardIdx + 1}/{mediaCards.length}</span>
+                        </div>
+                      )}
+                    </>
+                  )
+                })()}
+                {typeof activeMedia.duration === 'number' && activeMedia.duration > 0 && (
+                  <div className="m2-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4, paddingTop: 2 }}>
+                    <Input
+                      type="range"
+                      min={0}
+                      max={activeMedia.duration}
+                      value={Math.min(activeMedia.duration, livePosition)}
+                      disabled={!activeMedia.canSeek}
+                      aria-label="Media seek position"
+                      onChange={(e) =>
+                        onUpdatePc({
+                          media: {
+                            ...pc.media,
+                            position: Number(e.target.value),
+                            positionTs: Date.now() / 1000,
+                            seekPosition: Number(e.target.value),
+                            playerId: activeMedia.playerId,
+                          },
+                        })
+                      }
+                      style={{ width: '100%', accentColor: '#0A5FE0', height: 22 }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#5B6270', fontWeight: 500 }}>
+                      <span>{formatMediaTime(livePosition)}</span>
+                      <span>{formatMediaTime(activeMedia.duration)}</span>
+                    </div>
+                  </div>
+                )}
                 <div className="m2-row">
                   <span className="m2-row-copy">
                     <b>Use phone as speaker</b>
@@ -539,10 +769,22 @@ export default function HomeTab({
                   </span>
                   <Phase2Switch
                     label="Use phone as speaker"
-                    checked={pc.speakerOn}
+                    checked={Boolean(pc.speakerOn)}
                     onToggle={(v) => onUpdatePc({ speakerOn: v })}
                   />
                 </div>
+                {pc.speakerOn && (
+                  <div className="m2-row" style={{ paddingTop: 4, paddingBottom: 8 }}>
+                    <AppButton
+                      variant="plain"
+                      className="m2-pill-btn m2-pill-btn--light"
+                      style={{ width: '100%', justifyContent: 'center' }}
+                      onClick={() => onUpdatePc({ replaySpeakerAudio: Date.now() })}
+                    >
+                      Play the sound on the phone again
+                    </AppButton>
+                  </div>
+                )}
                 <div className="m2-row">
                   <span className="m2-row-copy">
                     <b>Use phone as microphone</b>
@@ -550,14 +792,32 @@ export default function HomeTab({
                   </span>
                   <Phase2Switch
                     label="Use phone as microphone"
-                    checked={pc.micOn}
+                    checked={Boolean(pc.micOn)}
                     onToggle={(v) => onUpdatePc({ micOn: v })}
                   />
                 </div>
                 <div className="m2-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, fontWeight: 600 }}>
-                    <span>Volume</span>
-                    <span style={{ color: '#5B6270' }}>{pc.volume}%</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, fontWeight: 600 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <AppButton
+                        variant="plain"
+                        aria-label={pc.muted ? 'Unmute PC' : 'Mute PC'}
+                        onClick={() => onUpdatePc({ muted: !pc.muted })}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          padding: 0,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          color: pc.muted ? '#D9383A' : '#0A5FE0',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {pc.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                      </AppButton>
+                      Volume
+                    </span>
+                    <span style={{ color: '#5B6270' }}>{pc.muted ? 'Muted' : `${pc.volume}%`}</span>
                   </div>
                   <Input
                     type="range"
@@ -568,6 +828,38 @@ export default function HomeTab({
                     onChange={(e) => onUpdatePc({ volume: Number(e.target.value) })}
                     style={{ width: '100%', accentColor: '#0A5FE0', height: 28 }}
                   />
+                  {pc.defaultSink?.description && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#5B6270' }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {pc.defaultSink.description}
+                      </span>
+                      {Array.isArray(pc.sinks) && pc.sinks.length > 1 && (
+                        <AppButton
+                          variant="plain"
+                          onClick={() => {
+                            const idx = pc.sinks.findIndex((s) => s.name === pc.defaultSink.name)
+                            const nextSink = pc.sinks[(idx + 1) % pc.sinks.length]
+                            if (nextSink?.name) {
+                              onUpdatePc({ sink: nextSink.name, defaultSink: nextSink })
+                            }
+                          }}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#0A5FE0',
+                            fontWeight: 600,
+                            fontSize: 11,
+                            cursor: 'pointer',
+                            flex: 'none',
+                            marginLeft: 8,
+                            padding: 0,
+                          }}
+                        >
+                          Switch ({pc.sinks.length})
+                        </AppButton>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="m2-row">
                   <span className="m2-row-copy">
@@ -576,7 +868,7 @@ export default function HomeTab({
                   </span>
                   <Phase2Switch
                     label="Play phone sound on the PC"
-                    checked={pc.playPhoneSoundOnPc}
+                    checked={Boolean(pc.playPhoneSoundOnPc)}
                     onToggle={(v) => onUpdatePc({ playPhoneSoundOnPc: v })}
                   />
                 </div>
@@ -610,35 +902,55 @@ export default function HomeTab({
             <div className="m2-accordion-grid-inner">
               <div className="m2-accordion-body">
               <div className="m2-tile-grid-2">
-                <div className="m2-tile m2-tile--soft-blue" style={{ paddingRight: 6 }}>
+                <div className="m2-tile m2-tile--soft-blue" style={{ paddingRight: 6, opacity: pc.wifiAvailable === false ? 0.55 : 1 }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                     <Wifi size={16} /> Wi-Fi
                   </span>
                   <Phase2Switch
                     label="PC Wi-Fi"
-                    checked={pc.wifi}
-                    onToggle={(v) => onUpdatePc({ wifi: v })}
+                    checked={Boolean(pc.wifi)}
+                    onToggle={(v) => {
+                      if (pc.wifiAvailable === false) {
+                        onToast('No Wi-Fi adapter on PC')
+                        return
+                      }
+                      onUpdatePc({ wifi: v })
+                    }}
                   />
                 </div>
-                <div className="m2-tile m2-tile--soft-blue" style={{ paddingRight: 6 }}>
+                <div className="m2-tile m2-tile--soft-blue" style={{ paddingRight: 6, opacity: pc.bluetoothAvailable === false ? 0.55 : 1 }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                     <Bluetooth size={16} /> Bluetooth
                   </span>
                   <Phase2Switch
                     label="PC Bluetooth"
-                    checked={pc.bluetooth}
-                    onToggle={(v) => onUpdatePc({ bluetooth: v })}
+                    checked={Boolean(pc.bluetooth)}
+                    onToggle={(v) => {
+                      if (pc.bluetoothAvailable === false) {
+                        onToast('No Bluetooth adapter on PC')
+                        return
+                      }
+                      onUpdatePc({ bluetooth: v })
+                    }}
                   />
                 </div>
                 <AppButton variant="plain" className="m2-tile" onClick={() => onOpenPhase3?.('recorder')}>
                   <Video size={17} />
                   <span>Record</span>
                 </AppButton>
-                <AppButton variant="plain" className="m2-tile" onClick={() => onToast(`Ringing ${pc.name}…`)}>
+                <AppButton
+                  variant="plain"
+                  className="m2-tile"
+                  onClick={() => (onRingPc ? onRingPc() : onToast(`Ringing ${pc.name}…`))}
+                >
                   <Radio size={17} />
                   <span>Ring PC</span>
                 </AppButton>
-                <AppButton variant="plain" className="m2-tile m2-tile--danger" onClick={() => onToast(`${pc.name} locked`)}>
+                <AppButton
+                  variant="plain"
+                  className="m2-tile m2-tile--danger"
+                  onClick={() => (onLockPc ? onLockPc() : onToast(`${pc.name} locked`))}
+                >
                   <Lock size={17} />
                   <span>Lock PC</span>
                 </AppButton>

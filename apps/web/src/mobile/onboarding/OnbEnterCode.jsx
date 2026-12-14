@@ -1,20 +1,27 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { Monitor } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { Input } from '../../components/ui/input.tsx'
 import { SkyShell, SkyInfoCard } from './SkyShell.jsx'
 import './onboarding.css'
 
-/* Code.dc.html: Sky header, read-only 6-digit pairing code (48/700, 0.1em),
+/* Code.dc.html: Sky header, 6-digit pairing code (48/700, 0.1em),
    Desktop PC found status card, No match / Codes match bottom actions. */
 export default function OnbEnterCode({
   code = '482 913',
+  initialHost = '',
+  editable = true,
   pcFound = true,
   pcSubtitle = 'Same Wi-Fi network',
   onBack,
   onNoMatch,
   onCodesMatch,
 }) {
-  const spokenCode = String(code || '482 913').replace(/\s+/g, '')
+  const [digits, setDigits] = useState(() => String(code || '').replace(/\D/g, '').slice(0, 6))
+  const [hostInput, setHostInput] = useState(initialHost)
+  const formatted = digits.length > 3 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : (digits || String(code || '482 913'))
+  const spokenCode = (digits || String(code || '482 913')).replace(/\s+/g, '')
+  const canConnect = digits.length === 6 || !editable
 
   return (
     <SkyShell
@@ -33,7 +40,8 @@ export default function OnbEnterCode({
           <AppButton
             variant="plain"
             className="sky-btn sky-btn--primary"
-            onClick={onCodesMatch}
+            disabled={!canConnect}
+            onClick={() => onCodesMatch?.({ code: digits, host: hostInput.trim() })}
           >
             Codes match
           </AppButton>
@@ -44,8 +52,41 @@ export default function OnbEnterCode({
         className="sky-code-display onb-rise"
         aria-label={`Pairing code ${spokenCode}`}
       >
-        {code}
+        {formatted}
       </p>
+
+      {editable ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div>
+            <label className="sky-field-label" htmlFor="onb-pair-code-input">
+              6-DIGIT CODE
+            </label>
+            <Input
+              id="onb-pair-code-input"
+              type="text"
+              inputMode="numeric"
+              maxLength={7}
+              value={digits}
+              onChange={(e) => setDigits(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="482913"
+              className="sky-input"
+            />
+          </div>
+          <div>
+            <label className="sky-field-label" htmlFor="onb-pair-host-input">
+              PC ADDRESS (OPTIONAL ON SAME WI-FI)
+            </label>
+            <Input
+              id="onb-pair-host-input"
+              type="text"
+              value={hostInput}
+              onChange={(e) => setHostInput(e.target.value)}
+              placeholder="e.g. 192.168.1.25"
+              className="sky-input"
+            />
+          </div>
+        </div>
+      ) : null}
 
       <SkyInfoCard
         icon={<Monitor size={20} strokeWidth={1.8} />}

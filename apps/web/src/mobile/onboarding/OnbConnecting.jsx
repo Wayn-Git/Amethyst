@@ -1,35 +1,72 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Check, KeyRound, Cloud, Wifi, Loader2 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
 import { SkyShell, SkyGroup, SkyRow, SkyCheckPill, SkyInfoCard } from './SkyShell.jsx'
 import './onboarding.css'
 
-/* Connecting.dc.html: Sky header, 3-step deterministic import progress card,
+/* Connecting.dc.html: Sky header, 3-step import progress card,
    "This takes under a minute" info card, Cancel / Continue bottom bar. */
 export default function OnbConnecting({
   pcName = 'Desktop PC',
+  runPair,
   onBack,
   onCancel,
   onContinue,
+  onPairFailed,
   onCompleteImport,
 }) {
-  // phase: 0 = importing keys (2 of 3), 1 = syncing library, 2 = done
-  const [phase, setPhase] = useState(0)
+  // phase: 0 = waiting/connecting, 1 = importing keys, 2 = syncing library, 3 = done
+  const [phase, setPhase] = useState(runPair ? 0 : 0)
+  const [pairStatus, setPairStatus] = useState('Connecting')
+  const cancelledRef = useRef(false)
 
   useEffect(() => {
-    const t1 = setTimeout(() => setPhase(1), 650)
-    const t2 = setTimeout(() => {
-      setPhase(2)
-      onCompleteImport?.()
-    }, 1350)
-    return () => {
-      clearTimeout(t1)
-      clearTimeout(t2)
-    }
-  }, [onCompleteImport])
+    cancelledRef.current = false
+    const controller = new AbortController()
 
-  const keysDone = phase >= 1
-  const libraryDone = phase >= 2
+    if (!runPair) {
+      const t1 = setTimeout(() => setPhase(1), 650)
+      const t2 = setTimeout(() => {
+        setPhase(3)
+        onCompleteImport?.()
+      }, 1350)
+      return () => {
+        clearTimeout(t1)
+        clearTimeout(t2)
+      }
+    }
+
+    ;(async () => {
+      try {
+        const bundle = await runPair({
+          signal: controller.signal,
+          onStatusChange: (st) => {
+            if (cancelledRef.current) return
+            if (st === 'waiting_approval') setPairStatus('Approve on PC')
+            else if (st === 'connecting') setPairStatus('Connecting')
+          },
+        })
+        if (cancelledRef.current) return
+        setPhase(1)
+        setPhase(2)
+        await Promise.resolve(onCompleteImport?.(bundle))
+        if (cancelledRef.current) return
+        setPhase(3)
+      } catch (err) {
+        if (cancelledRef.current || controller.signal.aborted) return
+        onPairFailed?.(err)
+      }
+    })()
+
+    return () => {
+      cancelledRef.current = true
+      controller.abort()
+    }
+  }, [onCompleteImport, onPairFailed, runPair])
+
+  const codeConfirmed = runPair ? phase >= 1 : true
+  const keysDone = runPair ? phase >= 2 : phase >= 1
+  const libraryDone = runPair ? phase >= 3 : phase >= 2
 
   return (
     <SkyShell
@@ -41,7 +78,10 @@ export default function OnbConnecting({
           <AppButton
             variant="plain"
             className="sky-btn sky-btn--secondary"
-            onClick={onCancel}
+            onClick={() => {
+              cancelledRef.current = true
+              onCancel?.()
+            }}
           >
             Cancel
           </AppButton>
@@ -61,18 +101,25 @@ export default function OnbConnecting({
           icon={<Check size={18} strokeWidth={1.8} />}
           title="Code confirmed"
           subtitle={pcName}
-          trailing={<SkyCheckPill label="Code confirmed" />}
+          trailing={codeConfirmed ? (
+            <SkyCheckPill label="Code confirmed" />
+          ) : (
+            <span className="sky-row-meta" role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Loader2 size={14} strokeWidth={1.8} className="onb-spin" aria-hidden="true" />
+              {pairStatus}
+            </span>
+          )}
         />
 
         <SkyRow
           icon={<KeyRound size={18} strokeWidth={1.8} />}
           title="Importing keys and accounts"
-          subtitle={keysDone ? '3 of 3' : '2 of 3'}
+          subtitle={keysDone ? '3 of 3' : (codeConfirmed ? '2 of 3' : '1 of 3')}
           trailing={keysDone ? (
             <SkyCheckPill label="Keys imported" />
           ) : (
             <span className="sky-row-meta" role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Loader2 size={14} strokeWidth={1.8} className="onb-spin" aria-hidden="true" />
+              {codeConfirmed ? <Loader2 size={14} strokeWidth={1.8} className="onb-spin" aria-hidden="true" /> : null}
               Waiting
             </span>
           )}
@@ -81,13 +128,13 @@ export default function OnbConnecting({
         <SkyRow
           icon={<Cloud size={18} strokeWidth={1.8} />}
           title="Syncing Library"
-          subtitle={libraryDone ? 'Ready' : phase === 1 ? 'Syncing' : 'Queued'}
+          subtitle={libraryDone ? 'Ready' : (phase === 2 || (!runPair && phase === 1) ? 'Syncing' : 'Queued')}
           trailing={libraryDone ? (
             <SkyCheckPill label="Library synced" />
           ) : (
             <span className="sky-row-meta" role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              {phase === 1 ? <Loader2 size={14} strokeWidth={1.8} className="onb-spin" aria-hidden="true" /> : null}
-              {phase === 1 ? 'Working' : 'Next'}
+              {(phase === 2 || (!runPair && phase === 1)) ? <Loader2 size={14} strokeWidth={1.8} className="onb-spin" aria-hidden="true" /> : null}
+              {(phase === 2 || (!runPair && phase === 1)) ? 'Working' : 'Next'}
             </span>
           )}
         />
@@ -103,4 +150,3 @@ export default function OnbConnecting({
     </SkyShell>
   )
 }
-

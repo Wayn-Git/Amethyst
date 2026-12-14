@@ -3,6 +3,7 @@ import { Lock, Eye, EyeOff } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
 import { Input } from '../../components/ui/input.tsx'
 import { setSecureKey } from '../secureStorage.js'
+import { syncProviderToBackend } from '../liveBridge.js'
 import { SkyShell, SkyInfoCard } from './SkyShell.jsx'
 import './onboarding.css'
 
@@ -60,6 +61,7 @@ export default function OnbDrive({
     try {
       await setSecureKey('COMPOSIO_API_KEY', clean)
       await setSecureKey('SPIKE_DRIVE_FOLDER', 'amethyst-library')
+      await syncProviderToBackend({ provider: 'composio', apiKey: clean, userId: 'default' })
       onSaved?.(clean)
     } catch {
       setErrorMsg('Could not store key in keystore. Try again.')

@@ -5,6 +5,7 @@ import OnbAddModel from './OnbAddModel.jsx'
 import OnbModelResult from './OnbModelResult.jsx'
 import { RealModelIcon } from './OnbIcons.jsx'
 import { setSecureKey } from '../secureStorage.js'
+import { syncProviderToBackend } from '../liveBridge.js'
 import { SkyShell, SkyGroup, SkyRow, SkyCheckPill } from './SkyShell.jsx'
 import './onboarding.css'
 
@@ -38,6 +39,11 @@ export default function OnbModels({
     try {
       if (providerData.apiKey) {
         await setSecureKey(`PROVIDER_${providerData.provider.toUpperCase()}_KEY`, providerData.apiKey)
+        await syncProviderToBackend({
+          provider: providerData.provider,
+          model: providerData.model || '',
+          apiKey: providerData.apiKey,
+        })
       }
       if (providerData.baseUrl) {
         await setSecureKey(`PROVIDER_${providerData.provider.toUpperCase()}_URL`, providerData.baseUrl)

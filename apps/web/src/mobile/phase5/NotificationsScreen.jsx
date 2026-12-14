@@ -288,8 +288,8 @@ export default function NotificationsScreen({
             <Phone size={18} strokeWidth={1.8} />
           </span>
           <span className="m2-row-copy">
-            <b>{activeCall?.contact ? `Incoming call, ${activeCall.contact}` : 'Incoming call, Asha'}</b>
-            <span>{activeCall ? 'Answer or decline on PC' : 'Preview example · Open Calls'}</span>
+            <b>{activeCall?.contact ? `Incoming call, ${activeCall.contact}` : 'Calls bridge'}</b>
+            <span>{activeCall ? 'Answer or decline on PC' : 'Manage incoming calls from Calls'}</span>
           </span>
           <AppButton
             variant="plain"

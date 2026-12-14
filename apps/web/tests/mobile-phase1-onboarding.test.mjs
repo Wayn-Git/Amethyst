@@ -66,12 +66,12 @@ test('Phase 1 onboarding permissions cover all 12 rows and derive allowed count'
   assert.equal(countAllowedPermissions(allAllowed), 12)
 })
 
-test('Phase 1 onboarding screens fire zero fetch network requests', () => {
+test('Phase 1 onboarding screens route live calls through liveBridge/api without raw fetch', () => {
   const files = fs.readdirSync(ONB_DIR).filter((f) => f.endsWith('.js') || f.endsWith('.jsx'))
   files.push('../views/MobileOnboarding.jsx', '../views/MobileSplash.jsx')
 
   for (const file of files) {
     const content = fs.readFileSync(path.join(ONB_DIR, file), 'utf8')
-    assert.equal(/\bfetch\s*\(/.test(content), false, `Unexpected fetch() call in ${file}`)
+    assert.equal(/\bfetch\s*\(/.test(content), false, `Unexpected raw fetch() call in ${file}`)
   }
 })

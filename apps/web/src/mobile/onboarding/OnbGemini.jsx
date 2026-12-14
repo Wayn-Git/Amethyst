@@ -3,6 +3,7 @@ import { Lock, Eye, EyeOff } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
 import { Input } from '../../components/ui/input.tsx'
 import { setSecureKey } from '../secureStorage.js'
+import { syncProviderToBackend } from '../liveBridge.js'
 import { SkyShell, SkyInfoCard } from './SkyShell.jsx'
 import './onboarding.css'
 
@@ -58,6 +59,7 @@ export default function OnbGemini({
     setErrorMsg('')
     try {
       await setSecureKey('GEMINI_API_KEY', clean)
+      await syncProviderToBackend({ provider: 'google', model: 'gemini-2.5-flash', apiKey: clean })
       onSaved?.(clean)
     } catch {
       setErrorMsg('Could not store key in keystore. Try again.')

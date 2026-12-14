@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Check, ChevronLeft, FileText, Folder, Image as ImageIcon, WifiOff } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { fetchPcFiles, isLiveBackendAvailable } from '../liveBridge.js'
 import { PC_DIRECTORY_TREE } from './phase3Data.js'
 import { PermissionGateCard, Phase3Segmented } from './Phase3Chrome.jsx'
 
@@ -17,19 +18,45 @@ export default function FilesPCScreen({
   onOpenDisconnected,
   onToast,
 }) {
-  const [pathStack, setPathStack] = useState(['/Documents'])
-  const [loading, setLoading] = useState(false)
+  const liveEnabled = isLiveBackendAvailable()
+  const [pathStack, setPathStack] = useState([liveEnabled ? '/' : '/Documents'])
+  const [liveState, setLiveState] = useState({ path: '', entries: null, loading: false })
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState([])
 
-  const currentPath = pathStack[pathStack.length - 1] || '/Documents'
+  const currentPath = pathStack[pathStack.length - 1] || '/'
   const folderLabel = currentPath === '/' ? 'Home' : currentPath.split('/').filter(Boolean).pop()
+
+  useEffect(() => {
+    let active = true
+    if (!pcConnected || !liveEnabled) {
+      return undefined
+    }
+    Promise.resolve().then(() => {
+      if (active) setLiveState((prev) => ({ ...prev, loading: true }))
+    })
+    fetchPcFiles(currentPath)
+      .then((res) => {
+        if (!active) return
+        setLiveState({
+          path: currentPath,
+          entries: Array.isArray(res?.entries) ? res.entries : null,
+          loading: false,
+        })
+      })
+      .catch((err) => {
+        if (!active) return
+        setLiveState({ path: currentPath, entries: null, loading: false })
+        onToast?.(err?.message || 'Could not list PC directory')
+      })
+    return () => {
+      active = false
+    }
+  }, [currentPath, pcConnected, liveEnabled, onToast])
 
   const openFolder = (targetPath) => {
     setSelectedIds([])
-    setLoading(true)
     setPathStack((prev) => [...prev, targetPath])
-    setTimeout(() => setLoading(false), 180)
   }
 
   const stepUp = () => {
@@ -45,7 +72,12 @@ export default function FilesPCScreen({
     onBack()
   }
 
-  const rawEntries = useMemo(() => PC_DIRECTORY_TREE[currentPath] || [], [currentPath])
+  const loading = pcConnected && liveEnabled && liveState.loading
+  const liveEntries = pcConnected && liveEnabled && liveState.path === currentPath ? liveState.entries : null
+  const rawEntries = useMemo(
+    () => (Array.isArray(liveEntries) ? liveEntries : liveEnabled ? [] : (PC_DIRECTORY_TREE[currentPath] || [])),
+    [liveEntries, liveEnabled, currentPath]
+  )
 
   const sortedEntries = useMemo(() => {
     const copy = [...rawEntries]
