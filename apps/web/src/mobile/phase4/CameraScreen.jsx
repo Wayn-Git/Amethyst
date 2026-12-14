@@ -21,25 +21,107 @@ export function CameraScreen({
   permissions,
   onGrantPermission,
   onUpdateCamera,
+  onStreamFrame,
+  onStopStream,
   onOpenScanner,
   onOpenPhotos,
   onBack,
   onToast,
 }) {
   const [showHelp, setShowHelp] = useState(false)
+  const [hasLiveVideo, setHasLiveVideo] = useState(false)
   const activeRef = useRef(camera.active)
   const updateRef = useRef(onUpdateCamera)
+  const stopStreamRef = useRef(onStopStream)
+  const streamFrameRef = useRef(onStreamFrame)
+  const videoRef = useRef(null)
+  const streamRef = useRef(null)
+  const canvasRef = useRef(null)
   useEffect(() => {
     activeRef.current = camera.active
     updateRef.current = onUpdateCamera
-  }, [camera.active, onUpdateCamera])
+    stopStreamRef.current = onStopStream
+    streamFrameRef.current = onStreamFrame
+  }, [camera.active, onUpdateCamera, onStopStream, onStreamFrame])
   const camPerm = permissions?.camera || 'prompt'
   const micPerm = permissions?.microphone || 'prompt'
 
   useEffect(() => {
+    let active = true
+    if (camPerm !== 'granted' || !camera.active || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop())
+        streamRef.current = null
+      }
+      stopStreamRef.current?.()
+      return undefined
+    }
+    navigator.mediaDevices
+      .getUserMedia({
+        video: { facingMode: camera.facing === 'front' ? 'user' : 'environment' },
+        audio: micPerm === 'granted',
+      })
+      .then((stream) => {
+        if (!active) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+        streamRef.current = stream
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream
+        }
+        setHasLiveVideo(true)
+      })
+      .catch((err) => {
+        if (active) {
+          setHasLiveVideo(false)
+          onToast?.(err?.message || 'Camera permission denied')
+        }
+      })
     return () => {
+      active = false
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop())
+        streamRef.current = null
+      }
+    }
+  }, [camera.active, camera.facing, camPerm, micPerm, onToast])
+
+  useEffect(() => {
+    if (!camera.active || !hasLiveVideo || !pcConnected || !streamFrameRef.current) {
+      return undefined
+    }
+    if (!canvasRef.current && typeof document !== 'undefined') {
+      canvasRef.current = document.createElement('canvas')
+    }
+    const timer = setInterval(() => {
+      const video = videoRef.current
+      const canvas = canvasRef.current
+      if (!video || !canvas || video.readyState < 2 || !video.videoWidth) return
+      const targetW = Math.min(640, video.videoWidth)
+      const targetH = Math.max(1, Math.round((video.videoHeight / video.videoWidth) * targetW))
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW
+        canvas.height = targetH
+      }
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(video, 0, 0, targetW, targetH)
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.7)
+      streamFrameRef.current?.(dataUrl, camera.facing || 'back')
+    }, 110)
+    return () => clearInterval(timer)
+  }, [camera.active, camera.facing, hasLiveVideo, pcConnected])
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop())
+        streamRef.current = null
+      }
       if (activeRef.current) {
         updateRef.current?.({ active: false })
+        stopStreamRef.current?.()
       }
     }
   }, [])
@@ -110,7 +192,16 @@ export function CameraScreen({
             />
           </div>
         ) : (
-          <div className="m4-placeholder-feed" data-testid="camera-placeholder">
+          <div className="m4-placeholder-feed" data-testid="camera-placeholder" style={{ position: 'relative', overflow: 'hidden' }}>
+            {camera.active && hasLiveVideo && (
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }}
+              />
+            )}
             <Camera size={28} strokeWidth={1.8} />
             <p className="m4-placeholder-title">
               {camera.active
@@ -118,7 +209,9 @@ export function CameraScreen({
                 : `Webcam preview (${camera.facing}, ${camera.zoom})`}
             </p>
             <p className="m4-placeholder-sub">
-              Marked camera surface placeholder.{' '}
+              {hasLiveVideo && camera.active
+                ? `Live camera active on ${pcName}`
+                : 'Ready to stream camera feed.'}{' '}
               {micPerm === 'granted'
                 ? 'Microphone ready for PC calls.'
                 : 'Tap Help to allow optional phone mic audio.'}

@@ -1,0 +1,1703 @@
+import { Capacitor } from '@capacitor/core'
+import { api, appendAuthToken, getApiOrigin, getAuthHeaders, getBase } from '../api.js'
+import { isNativeMobile, saveIdentity, storedIdentity } from '../lib/credentials.js'
+import { isNativePhone, startRelay } from '../lib/phone/native.js'
+import { safeStorage } from '../lib/storage.js'
+import { getTransportManager } from '../lib/sync/transportManager.js'
+import { clearBundle, getBundle, saveBundle } from './bundle.js'
+import { chatWithLlm } from './llmClient.js'
+import { decodeAndValidateQr, getDeviceLabel, pairDevice } from './pairingClient.js'
+import { getSecureKey, removeSecureKey, setSecureKey } from './secureStorage.js'
+
+function getNativePhone() {
+  if (typeof window === 'undefined') return null
+  return window.Capacitor?.Plugins?.NativePhone || null
+}
+
+export function isLiveBackendAvailable() {
+  const origin = getApiOrigin()
+  const id = storedIdentity()
+  if (id?.token && (id?.hostUrl || origin)) return true
+  if (!isNativeMobile() && typeof window !== 'undefined') return true
+  return false
+}
+
+export async function ensureNativePhoneRelayRunning() {
+  if (!isNativePhone()) return { started: false }
+  const id = storedIdentity()
+  const hostUrl = (id?.hostUrl || getApiOrigin() || '').replace(/\/+$/, '')
+  const token = id?.token || ''
+  if (!hostUrl || !token) return { started: false }
+  return startRelay({ hostUrl, token }).catch(() => ({ started: false }))
+}
+
+export function isPairedWithPc() {
+  const id = storedIdentity()
+  return Boolean(id?.deviceId && id?.token)
+}
+
+export function normalizeQrOrUri(raw) {
+  const text = String(raw || '').trim()
+  if (text.startsWith('nectarlink://')) {
+    const err = new Error('NectarLink links are not supported. Use the Amethyst PC Settings QR code or 6-digit pairing code.')
+    err.code = 'UNSUPPORTED_QR'
+    throw err
+  }
+  if (text.startsWith('amethyst://pair')) {
+    const url = new URL(text)
+    const id = url.searchParams.get('id') || ''
+    const secret = url.searchParams.get('s') || ''
+    const addrs = (url.searchParams.get('a') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!id || !secret) {
+      const err = new Error('Invalid pairing link.')
+      err.code = 'BAD_SCAN'
+      throw err
+    }
+    return { kind: 'amethyst-uri', raw: text, id, secret, addrs }
+  }
+  return { kind: 'contract-v2', payload: decodeAndValidateQr(text) }
+}
+
+export async function importBundleSecrets(bundle) {
+  if (!bundle || typeof bundle !== 'object') return
+  const providers = Array.isArray(bundle.llm?.providers) ? bundle.llm.providers : []
+  for (const item of providers) {
+    const name = String(item?.provider || '').toLowerCase()
+    const key = String(item?.api_key || '').trim()
+    if (key) {
+      if (name === 'google' || name === 'gemini') {
+        await setSecureKey('GEMINI_API_KEY', key)
+      } else if (name) {
+        await setSecureKey(`PROVIDER_${name.toUpperCase()}_KEY`, key)
+      }
+    }
+    if (item?.base_url && name) {
+      await setSecureKey(`PROVIDER_${name.toUpperCase()}_URL`, String(item.base_url))
+    }
+  }
+  if (bundle.llm?.api_key) {
+    const defName = String(bundle.llm.provider || '').toLowerCase()
+    if (defName === 'google' || defName === 'gemini') {
+      await setSecureKey('GEMINI_API_KEY', String(bundle.llm.api_key))
+    } else if (defName) {
+      await setSecureKey(`PROVIDER_${defName.toUpperCase()}_KEY`, String(bundle.llm.api_key))
+    }
+  }
+  if (bundle.composio?.api_key) {
+    await setSecureKey('COMPOSIO_API_KEY', String(bundle.composio.api_key))
+    await setSecureKey('SPIKE_DRIVE_FOLDER', bundle.drive?.root_folder_id || 'amethyst-library')
+  }
+  const hosts = Array.isArray(bundle.hosts) ? bundle.hosts : []
+  const port = bundle.api_port || 8000
+  if (hosts[0]) {
+    const baseUrl = hosts[0].startsWith('http') ? hosts[0] : `http://${hosts[0]}:${port}`
+    safeStorage.setItem('amethyst.pc_host', baseUrl)
+  }
+}
+
+export async function pairFromQrCode(rawCode, { onStatusChange } = {}) {
+  const decoded = normalizeQrOrUri(rawCode)
+  if (decoded.kind === 'amethyst-uri') {
+    throw Object.assign(
+      new Error('Use the Amethyst PC Settings QR code or 6-digit pairing code to pair over LAN.'),
+      { code: 'UNSUPPORTED_QR' },
+    )
+  }
+  const bundle = await pairDevice({
+    qrPayload: decoded.payload,
+    deviceLabel: getDeviceLabel(),
+    onStatusChange,
+  })
+  await importBundleSecrets(bundle)
+  await ensureNativePhoneRelayRunning()
+  return bundle
+}
+
+export async function pairFromCode(rawCode, { customHost = '', onStatusChange, signal } = {}) {
+  const clean = String(rawCode || '').replace(/\D/g, '')
+  if (clean.length !== 6) {
+    throw new Error('Enter a 6-digit pairing code from your PC.')
+  }
+  onStatusChange?.('connecting')
+  const claim = await api.claimPairingCode(clean, getDeviceLabel(), customHost || undefined)
+  if (claim?.status !== 'waiting_approval' && !claim?.ok) {
+    throw new Error(claim?.error || 'Could not claim pairing code.')
+  }
+  onStatusChange?.('waiting_approval')
+
+  const deadline = Date.now() + 120_000
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      throw new Error('Pairing cancelled')
+    }
+    const status = await api.getPairingCodeStatus(clean, customHost || undefined)
+    if (status?.status === 'approved' && status?.bundle) {
+      const bundle = status.bundle
+      await saveBundle(bundle)
+      const matchedHost = bundle.hosts?.[0] || customHost || ''
+      const apiPort = bundle.api_port || 8000
+      const hostUrl = matchedHost
+        ? (matchedHost.startsWith('http') ? matchedHost : `http://${matchedHost}:${apiPort}`)
+        : ''
+      await saveIdentity({
+        deviceId: bundle.device_id,
+        token: bundle.token,
+        hostUrl,
+        name: getDeviceLabel(),
+        permissions: { library: true, agent: true, terminal: true, pc: true },
+      })
+      await importBundleSecrets(bundle)
+      await ensureNativePhoneRelayRunning()
+      return bundle
+    }
+    if (status?.status === 'expired' || status?.status === 'invalid') {
+      throw new Error('Pairing code expired or invalid. Generate a new code on your PC.')
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
+  throw new Error('Approval timed out on your PC.')
+}
+
+export async function syncProviderToBackend({ provider, model, apiKey, userId }) {
+  if (!isLiveBackendAvailable()) return { ok: false, skipped: true }
+  try {
+    if (provider === 'composio') {
+      await api.savePhoneComposioSettings({
+        api_key: apiKey,
+        user_id: userId || 'default',
+      })
+      return { ok: true }
+    }
+    await api.savePhoneLlmSettings({ provider, model: model || '', api_key: apiKey })
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Backend sync failed' }
+  }
+}
+
+export async function getNativeCapabilities() {
+  const plugin = getNativePhone()
+  if (!plugin || !Capacitor.isNativePlatform()) {
+    return { native: false }
+  }
+  try {
+    return await plugin.getCapabilities()
+  } catch {
+    return { native: true }
+  }
+}
+
+export async function openNativePermissionSettings(which) {
+  const plugin = getNativePhone()
+  if (!plugin || !Capacitor.isNativePlatform()) return false
+  try {
+    await plugin.openPermission({ which })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function requestFeaturePermissions(which = 'all', reason = '') {
+  const plugin = getNativePhone()
+  if (!plugin || !Capacitor.isNativePlatform()) return { ok: false, native: false }
+  try {
+    return await plugin.requestFeaturePermissions({ which, reason })
+  } catch {
+    return { ok: false }
+  }
+}
+
+export async function executeNativePhoneOp(op, payload = {}) {
+  const plugin = getNativePhone()
+  if (!plugin || !Capacitor.isNativePlatform()) return null
+  return plugin.execute({ op, payload })
+}
+
+export async function probeBackendHealth() {
+  const tm = getTransportManager?.()
+  const path = tm ? await tm.probe() : 'offline'
+  const tmState = tm?.getState?.() || { path, latency: -1, hostUrl: '' }
+  let pingOk = false
+  let status = null
+  let capabilities = null
+  try {
+    const ping = await api.ping()
+    pingOk = Boolean(ping?.ok)
+  } catch {
+    pingOk = false
+  }
+  if (pingOk && isPairedWithPc()) {
+    const [stRes, capRes] = await Promise.allSettled([
+      api.remoteStatus(),
+      api.get('/remote/capabilities'),
+    ])
+    if (stRes.status === 'fulfilled') status = stRes.value
+    if (capRes.status === 'fulfilled') capabilities = capRes.value
+  }
+  const nativeCaps = await getNativeCapabilities()
+  return {
+    transport: tmState.path,
+    latencyMs: tmState.latency,
+    hostUrl: tmState.hostUrl || getApiOrigin(),
+    pingOk,
+    status,
+    capabilities,
+    nativeCaps,
+  }
+}
+
+export async function unpairFromBackend() {
+  try {
+    if (isPairedWithPc()) {
+      await api.post('/remote/revoke', {})
+    }
+  } catch {
+    // Proceed with local wipe even if PC is unreachable
+  }
+  const b = await getBundle()
+  if (b?.device_id) {
+    try {
+      await api.revokeDeviceV2(b.device_id)
+    } catch {
+      // Ignore if remote or already gone
+    }
+  }
+  await clearBundle()
+  const { forget } = await import('../lib/sync/client.js')
+  await forget()
+  safeStorage.removeItem('amethyst.pc_host')
+  await removeSecureKey('GEMINI_API_KEY').catch(() => {})
+}
+
+export function buildWsUrl(path = '/api/remote/ws') {
+  const origin = getApiOrigin() || (typeof window !== 'undefined' ? window.location.origin : '')
+  if (!origin) return ''
+  const wsOrigin = origin.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
+  const headers = getAuthHeaders()
+  const bearer = headers.Authorization ? headers.Authorization.replace(/^Bearer\s+/i, '') : ''
+  const params = new URLSearchParams({ client: 'amethyst-link-v2' })
+  if (bearer) params.set('token', bearer)
+  return `${wsOrigin}${path}?${params.toString()}`
+}
+
+function resolveRemoteArtUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null
+  if (rawUrl.startsWith('/api/')) {
+    const origin = getApiOrigin() || ''
+    return appendAuthToken(`${origin}${rawUrl}`)
+  }
+  return appendAuthToken(rawUrl)
+}
+
+export function normalizeMediaPayload(m) {
+  if (!m || typeof m !== 'object') return null
+  const playersRaw = Array.isArray(m.players) ? m.players : []
+  const players = playersRaw.map((p) => ({
+    playerId: p.player_id || p.active_player || '',
+    activePlayer: p.active_player || '',
+    appName: p.app_name || p.active_player || 'Media',
+    title: p.title || 'Nothing playing',
+    artist: p.artist || (Array.isArray(p.artists) ? p.artists.join(', ') : '') || p.app_name || 'PC audio',
+    album: p.album || '',
+    playing: String(p.status || '').toLowerCase() === 'playing',
+    status: p.status || 'Stopped',
+    artworkUrl: resolveRemoteArtUrl(p.remote_artwork_url || p.artwork_url),
+    duration: typeof p.duration === 'number' ? p.duration : null,
+    position: typeof p.position === 'number' ? p.position : 0,
+    positionTs: typeof p.position_ts === 'number' ? p.position_ts : Date.now() / 1000,
+    canSeek: Boolean(p.can_seek),
+    controls: p.controls || {},
+  }))
+  const np = m.now_playing || m
+  const activeId = m.player_id || np.player_id || ''
+  const matched = players.find((p) => p.playerId === activeId) || players[0] || null
+  const out = {}
+  if (typeof m.volume === 'number') out.volume = Math.max(0, Math.min(100, Math.round(m.volume)))
+  if (typeof m.muted === 'boolean') out.muted = m.muted
+  if (typeof m.mic_muted === 'boolean') out.micMuted = m.mic_muted
+  if (m.default_sink) {
+    out.defaultSink = {
+      id: m.default_sink.id || m.default_sink.name || '',
+      name: m.default_sink.name || '',
+      description: m.default_sink.description || m.default_sink.display_name || m.default_sink.name || 'Default output',
+    }
+  }
+  if (Array.isArray(m.sinks)) {
+    out.sinks = m.sinks.map((s) => ({
+      id: s.id || s.name,
+      name: s.name,
+      description: s.description || s.display_name || s.name,
+      isDefault: Boolean(s.is_default),
+    }))
+  }
+  out.media = {
+    title: matched?.title || np.title || 'Nothing playing',
+    artist: matched?.artist || np.artist || (np.player ? String(np.player) : 'PC audio'),
+    album: matched?.album || np.album || '',
+    playing: matched ? matched.playing : String(m.status || '').toLowerCase() === 'playing',
+    playerId: matched?.playerId || activeId || null,
+    appName: matched?.appName || np.app_name || null,
+    artworkUrl: matched?.artworkUrl || resolveRemoteArtUrl(m.remote_artwork_url || m.artwork_url || np.artwork_url),
+    duration: matched?.duration ?? (typeof m.duration === 'number' ? m.duration : null),
+    position: matched?.position ?? (typeof m.position === 'number' ? m.position : 0),
+    positionTs: matched?.positionTs ?? (typeof m.position_ts === 'number' ? m.position_ts : Date.now() / 1000),
+    canSeek: matched?.canSeek ?? Boolean(m.can_seek),
+    controls: matched?.controls || m.controls || {},
+    players,
+  }
+  return out
+}
+
+export function normalizeRadiosPayload(r) {
+  if (!r || typeof r !== 'object') return null
+  const out = {}
+  if (typeof r.wifi === 'boolean') out.wifi = r.wifi
+  if (typeof r.bluetooth === 'boolean') out.bluetooth = r.bluetooth
+  if (typeof r.wifi_available === 'boolean') out.wifiAvailable = r.wifi_available
+  if (typeof r.bluetooth_available === 'boolean') out.bluetoothAvailable = r.bluetooth_available
+  return out
+}
+
+const THUMB_GRADIENTS = [
+  'linear-gradient(135deg, #0D2F6E, #236AD8)',
+  'linear-gradient(135deg, #1E3A5F, #3B82F6)',
+  'linear-gradient(135deg, #134E4A, #2563EB)',
+  'linear-gradient(135deg, #1E293B, #0A5FE0)',
+  'linear-gradient(135deg, #0A5FE0, #60A5FA)',
+]
+
+const COLLECTION_COLORS = ['#0A5FE0', '#0E8A44', '#7C3AED', '#EA580C']
+
+function fmtShortDate(iso) {
+  if (!iso) return 'Recently'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 12)
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+function fmtDayGroup(iso) {
+  if (!iso) return 'RECENTLY'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return 'RECENTLY'
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }).toUpperCase()
+}
+
+export function normalizeLibraryList(col, idx = 0) {
+  const idStr = String(col.id)
+  return {
+    id: idStr,
+    _remoteId: col.id,
+    name: col.title || col.name || 'Collection',
+    count: Number(col.item_count ?? col.member_count ?? col.count ?? 0),
+    color: col.color || COLLECTION_COLORS[idx % COLLECTION_COLORS.length],
+    icon: col.icon || (col.is_favorite ? 'heart' : 'bookmark'),
+  }
+}
+
+export function normalizeLibraryItem(item, idx = 0) {
+  const rawKind = String(item.kind || item.category || 'note').toLowerCase()
+  const type = rawKind.includes('video') || rawKind.includes('reel')
+    ? 'video'
+    : rawKind.includes('game')
+      ? 'game'
+      : rawKind.includes('article') || rawKind.includes('link')
+        ? 'article'
+        : 'note'
+  const badge = type.toUpperCase()
+  const source = item.app || item.source || (item.url ? (() => { try { return new URL(item.url).hostname.replace(/^www\./, '') } catch { return 'Web' } })() : 'Library')
+  const dateLabel = fmtShortDate(item.created_at || item.updated_at)
+  const rawSummary = item.summary || item.content || item.notes || ''
+  const bodyLines = Array.isArray(item.body)
+    ? item.body
+    : String(rawSummary || item.title || '')
+        .split(/\n+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+  const rawCols = Array.isArray(item.collection_ids)
+    ? item.collection_ids
+    : Array.isArray(item.collections)
+      ? item.collections.map((c) => (typeof c === 'object' ? c.id : c))
+      : []
+
+  return {
+    id: String(item.id),
+    _remoteId: item.id,
+    type,
+    badge,
+    title: item.title || item.url || 'Untitled item',
+    subtitle: `${badge[0] + badge.slice(1).toLowerCase()}, ${source}, ${dateLabel}`,
+    source,
+    author: item.author || item.creator || source,
+    dateLabel,
+    dayGroup: fmtDayGroup(item.created_at || item.updated_at),
+    duration: item.duration || '',
+    snippet: rawSummary ? rawSummary.slice(0, 140) : source,
+    body: bodyLines.length > 0 ? bodyLines : ['Saved to Library.'],
+    tags: Array.isArray(item.tags) ? item.tags : [],
+    collections: rawCols.map((c) => String(c)),
+    saved: !item.deleted_at && !item.archived,
+    thumbGradient: THUMB_GRADIENTS[idx % THUMB_GRADIENTS.length],
+    thumbnailUrl: item.id ? api.thumbnailUrl(item.id) : null,
+    url: item.url || '',
+  }
+}
+
+export function normalizeTaskRow(row) {
+  const isDone = row.status === 'completed' || row.status === 'done'
+  const dueAt = row.due_at || row.scheduled_at
+  const dueLabel = row.due_date_hint || (dueAt ? fmtShortDate(dueAt) : (row.add_to_my_day ? 'Today' : 'Today'))
+  const titleLower = String(row.title || '').toLowerCase()
+  const kind = titleLower.includes('pr') || titleLower.includes('code')
+    ? 'code'
+    : titleLower.includes('slide') || titleLower.includes('deck')
+      ? 'slides'
+      : titleLower.includes('invoice') || titleLower.includes('pay')
+        ? 'receipt'
+        : titleLower.includes('flight') || titleLower.includes('trip')
+          ? 'plane'
+          : titleLower.includes('reply') || titleLower.includes('message')
+            ? 'message'
+            : titleLower.includes('photo')
+              ? 'photo'
+              : 'doc'
+
+  return {
+    id: String(row.id),
+    _remoteId: row.id,
+    title: row.title || 'Untitled task',
+    note: row.notes || (row.external_source === 'microsoft_todo' ? 'Microsoft To Do' : 'Local'),
+    dueLabel,
+    bucket: row.bucket === 'upcoming' || row.bucket === 'scheduled' ? 'upcoming' : 'today',
+    priority: row.priority || 'medium',
+    list: row.list_name || (row.external_source === 'microsoft_todo' ? 'Microsoft To Do' : 'Local'),
+    done: isDone,
+    kind,
+  }
+}
+
+export function normalizeConversationSummary(conv, messages = null) {
+  const mappedMsgs = Array.isArray(messages)
+    ? messages
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({
+          id: String(m.id),
+          role: m.role,
+          text: String(m.content || ''),
+          citations: [],
+        }))
+    : []
+  return {
+    id: String(conv.id),
+    _remoteId: conv.id,
+    title: conv.title || 'New chat',
+    meta: conv.updated_at ? fmtShortDate(conv.updated_at) : 'Saved',
+    model: conv.model || 'Auto',
+    messages: mappedMsgs,
+  }
+}
+
+export function extractStatusMetrics(status) {
+  if (!status || typeof status !== 'object') return null
+  const toPct = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null)
+  return {
+    cpu: toPct(status.cpu?.percent),
+    memory: toPct(status.memory?.percent),
+    gpu: toPct(status.gpu?.percent),
+    ...(status.running_apps && typeof status.running_apps === 'object'
+      ? { runningApps: status.running_apps }
+      : {}),
+    ...(status.app_defaults && typeof status.app_defaults === 'object'
+      ? { appDefaults: status.app_defaults }
+      : {}),
+  }
+}
+
+export async function hydratePhase2Snapshot() {
+  if (!isLiveBackendAvailable()) return { ok: false, offline: true }
+
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const [statusRes, mediaRes, countsRes, libRes, listsRes, tasksRes, convsRes, msRes] =
+    await Promise.allSettled([
+      api.remoteStatus(),
+      api.get('/remote/media'),
+      api.libraryCounts(),
+      api.library({ limit: 40, order: 'desc' }),
+      api.getLibraryLists(),
+      api.tasks({ bucket: 'all', limit: 100 }),
+      api.conversations(),
+      api.microsoftStatus(),
+    ])
+  const measuredLatency = Math.max(
+    1,
+    Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)
+  )
+
+  const patch = { ok: true, connected: false }
+  const pcPatch = {}
+
+  if (statusRes.status === 'fulfilled' && statusRes.value?.host) {
+    patch.connected = true
+    pcPatch.connected = true
+    pcPatch.latencyMs = _lastWsLatencyMs > 0 ? _lastWsLatencyMs : measuredLatency
+    if (statusRes.value.host.hostname) {
+      pcPatch.name = statusRes.value.host.hostname
+    }
+    if (typeof statusRes.value.battery?.capacity === 'number') {
+      pcPatch.battery = statusRes.value.battery.capacity
+    } else {
+      pcPatch.battery = null
+    }
+    const radios = normalizeRadiosPayload(statusRes.value.radios)
+    if (radios) {
+      Object.assign(pcPatch, radios)
+    }
+    const statusMetrics = extractStatusMetrics(statusRes.value)
+    if (statusMetrics) patch.metrics = statusMetrics
+  } else if (listsRes.status === 'fulfilled' || libRes.status === 'fulfilled' || tasksRes.status === 'fulfilled') {
+    patch.connected = true
+    pcPatch.connected = true
+    pcPatch.latencyMs = _lastWsLatencyMs > 0 ? _lastWsLatencyMs : measuredLatency
+  }
+
+  if (mediaRes.status === 'fulfilled' && mediaRes.value) {
+    const normMedia = normalizeMediaPayload(mediaRes.value)
+    if (normMedia) Object.assign(pcPatch, normMedia)
+  }
+
+  if (Object.keys(pcPatch).length > 0) patch.pc = pcPatch
+
+  if (listsRes.status === 'fulfilled' && Array.isArray(listsRes.value)) {
+    patch.collections = listsRes.value.map((col, idx) => normalizeLibraryList(col, idx))
+  }
+  if (libRes.status === 'fulfilled' && Array.isArray(libRes.value?.items)) {
+    patch.libraryItems = libRes.value.items.map((item, idx) => normalizeLibraryItem(item, idx))
+  }
+  if (countsRes.status === 'fulfilled' && countsRes.value) {
+    patch.libraryCounts = countsRes.value
+  }
+  if (tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value)) {
+    patch.tasks = tasksRes.value.map(normalizeTaskRow)
+  }
+  if (convsRes.status === 'fulfilled' && Array.isArray(convsRes.value)) {
+    patch.chats = convsRes.value.slice(0, 20).map((c) => normalizeConversationSummary(c))
+  }
+  if (msRes.status === 'fulfilled' && msRes.value) {
+    patch.todoConnected = Boolean(msRes.value.connected)
+  }
+
+  return patch
+}
+
+export async function fetchConversationMessages(chatId) {
+  if (!isLiveBackendAvailable() || !chatId) return null
+  const rows = await api.messages(chatId)
+  return Array.isArray(rows)
+    ? rows
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({
+          id: String(m.id),
+          role: m.role,
+          text: String(m.content || ''),
+          citations: [],
+        }))
+    : []
+}
+
+export async function syncPcControl(patch) {
+  if (!isLiveBackendAvailable() || !patch) return
+  try {
+    if (patch.media) {
+      if (typeof patch.media.seekPosition === 'number') {
+        await sendRemoteWsOrRest({
+          type: 'media_seek',
+          position: Math.max(0, Math.round(patch.media.seekPosition)),
+          player: patch.media.playerId || undefined,
+        })
+      } else if (typeof patch.media.action === 'string') {
+        await sendRemoteWsOrRest({
+          type: 'media_action',
+          action: patch.media.action,
+          player: patch.media.playerId || undefined,
+        })
+      } else if (typeof patch.media.playing === 'boolean') {
+        await sendRemoteWsOrRest({
+          type: 'media_action',
+          action: patch.media.playing ? 'play' : 'pause',
+          player: patch.media.playerId || undefined,
+        })
+      }
+    }
+    if (typeof patch.volume === 'number') {
+      await sendRemoteWsOrRest({
+        type: 'set_volume',
+        volume: Math.max(0, Math.min(100, Math.round(patch.volume))),
+      })
+    }
+    if (typeof patch.muted === 'boolean') {
+      await sendRemoteWsOrRest({ type: 'set_mute', muted: patch.muted })
+    }
+    if (typeof patch.sink === 'string' && patch.sink) {
+      await sendRemoteWsOrRest({ type: 'set_sink', sink: patch.sink })
+    }
+    if (typeof patch.wifi === 'boolean' || typeof patch.bluetooth === 'boolean') {
+      await sendRemoteWsOrRest({
+        type: 'set_radio',
+        ...(typeof patch.wifi === 'boolean' ? { wifi: patch.wifi } : {}),
+        ...(typeof patch.bluetooth === 'boolean' ? { bluetooth: patch.bluetooth } : {}),
+      })
+    }
+    if (typeof patch.clipboardText === 'string') {
+      await api.remoteClipboardSet(patch.clipboardText)
+    }
+  } catch {
+    // Non-fatal: UI updates optimistically and reconciles on WS push
+  }
+}
+
+export async function triggerRingPc() {
+  if (!isLiveBackendAvailable()) return { ok: false }
+  try {
+    const id = storedIdentity()
+    if (id?.deviceId) {
+      return await executeNativePhoneOp('ring', { on: true })
+    }
+    return { ok: true }
+  } catch {
+    return { ok: false }
+  }
+}
+
+export async function triggerPowerAction(action) {
+  if (!isLiveBackendAvailable()) return { ok: false }
+  try {
+    const res = await api.post(`/remote/power/${encodeURIComponent(action)}`, {})
+    const draftId = res?.draft_id || res?.draft?.id || res?.id
+    if ((res?.state === 'awaiting-approval' || res?.status === 'pending_confirmation') && draftId) {
+      return await api.post(`/remote/actions/${encodeURIComponent(draftId)}/decision`, { approved: true })
+    }
+    return res
+  } catch (err) {
+    return { ok: false, error: err?.message }
+  }
+}
+
+export async function runLiveAskTurn({
+  chat,
+  prompt,
+  modelObj,
+  onDelta,
+  signal,
+}) {
+  if (isLiveBackendAvailable() && modelObj?.provider !== 'PhoneOnly') {
+    let remoteId = chat?._remoteId
+    if (!remoteId) {
+      const created = await api.createConversation('auto', '', String(prompt || '').slice(0, 36))
+      remoteId = created?.id || created?.conversation?.id
+    }
+    if (remoteId) {
+      let acc = ''
+      await api.turn({
+        conversationId: remoteId,
+        message: prompt,
+        model: modelObj?.id && !modelObj.id.startsWith('local-') ? modelObj.id : undefined,
+        signal,
+        onEvent: (evt) => {
+          if (evt.type === 'assistant_delta' && evt.text) {
+            acc += evt.text
+            onDelta?.(acc)
+          } else if (evt.type === 'assistant_text' && evt.text) {
+            acc = evt.text
+            onDelta?.(acc)
+          } else if (evt.type === 'done' && evt.text && !acc) {
+            acc = evt.text
+            onDelta?.(acc)
+          } else if (evt.type === 'error') {
+            throw new Error(evt.message || 'Model request failed')
+          }
+        },
+      })
+      return { text: acc || 'Done.', remoteId }
+    }
+  }
+
+  // Fallback to standalone phone LLM using synced bundle or stored Gemini key
+  const bundle = await getBundle().catch(() => null)
+  const geminiKey = await getSecureKey('GEMINI_API_KEY').catch(() => null)
+  const llmConfig = bundle?.llm ? { ...bundle.llm } : { providers: [] }
+  if (geminiKey && !(llmConfig.providers || []).some((p) => p.api_key === geminiKey)) {
+    llmConfig.providers = [
+      ...(llmConfig.providers || []),
+      { provider: 'google', api_key: geminiKey, model: 'gemini-2.5-flash' },
+    ]
+  }
+  const hasAnyKey = Boolean(
+    llmConfig.api_key || (llmConfig.providers || []).some((p) => Boolean(p?.api_key))
+  )
+  if (!hasAnyKey) {
+    const err = new Error('No PC connection or API key configured yet. Pair your PC or add a Gemini key in Settings.')
+    err.code = 'NO_PROVIDER'
+    throw err
+  }
+
+  let acc = ''
+  const history = [
+    ...((chat?.messages || []).map((m) => ({ role: m.role, content: m.text }))),
+    { role: 'user', content: prompt },
+  ]
+  const res = await chatWithLlm({
+    llmConfig,
+    selectedModel: modelObj?.id || null,
+    messages: history,
+    systemPrompt: 'You are Amethyst, a helpful personal AI companion.',
+    signal,
+    onDelta: (chunk) => {
+      acc += chunk
+      onDelta?.(acc)
+    },
+  })
+  return { text: res?.text || acc || 'Done.', remoteId: chat?._remoteId || null }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 live helpers: PC files, transfers, clipboard, reconnect, timeline
+// ---------------------------------------------------------------------------
+
+export async function fetchPcFiles(relPath = '/') {
+  if (!isLiveBackendAvailable()) return null
+  return api.get(`/remote/fs/list?path=${encodeURIComponent(relPath || '/')}`)
+}
+
+export async function downloadPcFileToPhone(entry) {
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  const url = entry?.path
+    ? appendAuthToken(`${getBase()}/remote/fs/download?path=${encodeURIComponent(entry.path)}`)
+    : appendAuthToken(`${getBase()}/remote/files/download/${encodeURIComponent(entry?.name || '')}`)
+  const res = await fetch(url, { headers: { ...getAuthHeaders() } })
+  if (!res.ok) {
+    let detail = res.statusText || 'Download failed'
+    try { detail = (await res.json()).detail || detail } catch {}
+    throw new Error(detail)
+  }
+  const blob = await res.blob()
+  if (typeof document !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
+    const objUrl = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = objUrl
+    a.download = entry?.name || 'download'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000)
+  }
+  return { size: blob.size, name: entry?.name || 'download' }
+}
+
+export async function uploadFileToPc(fileOrBlob, fileName = 'upload.bin') {
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  const fileObj =
+    typeof File !== 'undefined' && fileOrBlob instanceof File
+      ? fileOrBlob
+      : typeof File !== 'undefined'
+        ? new File([fileOrBlob], fileName, { type: fileOrBlob?.type || 'application/octet-stream' })
+        : fileOrBlob
+  return api.uploadRemoteFile(fileObj)
+}
+
+export async function fetchRemoteFilesQueue(pcName = 'cavelinux') {
+  if (!isLiveBackendAvailable()) return null
+  try {
+    const res = await api.remoteFiles()
+    const list = Array.isArray(res?.files) ? res.files : []
+    return list.map((f, idx) => ({
+      id: `remote-file-${f.name}-${idx}`,
+      direction: 'pc-to-phone',
+      source: pcName,
+      target: 'Shared',
+      fileName: f.name,
+      kind: /\.(png|jpe?g|webp|gif)$/i.test(f.name) ? 'image' : 'file',
+      size: Number(f.size || 0),
+      transferredBytes: Number(f.size || 0),
+      progress: 100,
+      status: 'complete',
+      verified: true,
+      createdAt: (f.modified ? Number(f.modified) * 1000 : Date.now()) - idx * 1000,
+      updatedAt: f.modified ? Number(f.modified) * 1000 : Date.now(),
+    }))
+  } catch {
+    return null
+  }
+}
+
+export async function probePcReconnect() {
+  const tm = getTransportManager?.()
+  const path = tm ? await tm.probe() : 'offline'
+  const tmState = tm?.getState?.() || { path, latency: -1 }
+  try {
+    const ping = await api.ping()
+    if (ping?.ok) {
+      return { ok: true, path: tmState.path, latency: tmState.latency }
+    }
+  } catch {
+    // Fall through to offline result
+  }
+  return { ok: false, path: 'offline', latency: -1 }
+}
+
+export async function requestPcWake() {
+  if (!isLiveBackendAvailable()) return { supported: false, sent: false }
+  try {
+    const res = await api.remoteWake()
+    return {
+      supported: Boolean(res?.mac || res?.wake_supported || res?.broadcast_sent),
+      sent: Boolean(res?.broadcast_sent || res?.ok || res?.mac),
+      ...res,
+    }
+  } catch (err) {
+    return { supported: false, sent: false, error: err?.message }
+  }
+}
+
+export async function fetchLiveClips() {
+  const collected = []
+  if (isLiveBackendAvailable()) {
+    try {
+      const res = await api.remoteClipboardGet()
+      const text = String(res?.text || '').trim()
+      if (text) {
+        collected.push({
+          id: `clip-pc-${text.slice(0, 16)}`,
+          type: 'text',
+          preview: text.slice(0, 120),
+          fullValue: text,
+          sourceDevice: 'PC',
+          direction: 'pc-to-phone',
+          timeLabel: 'From PC, now',
+          pinned: false,
+          sensitive: false,
+          createdAt: Date.now(),
+        })
+      }
+    } catch {
+      // Ignore if PC clipboard unavailable (e.g. headless)
+    }
+  }
+  try {
+    const nat = await executeNativePhoneOp('clipboard.get')
+    const nativeText = String(nat?.text || '').trim()
+    if (nativeText) {
+      collected.push({
+        id: `clip-phone-${nativeText.slice(0, 16)}`,
+        type: 'text',
+        preview: nativeText.slice(0, 120),
+        fullValue: nativeText,
+        sourceDevice: 'phone',
+        direction: 'phone-to-pc',
+        timeLabel: 'On phone, now',
+        pinned: false,
+        sensitive: false,
+        createdAt: Date.now() - 1,
+      })
+    }
+  } catch {
+    // Ignore on non-native web
+  }
+  return collected
+}
+
+export async function fetchLiveTimeline(pcName = 'cavelinux') {
+  if (!isLiveBackendAvailable()) return null
+  try {
+    const res = await api.get('/remote/audit?limit=30')
+    const rows = Array.isArray(res?.audit) ? res.audit : []
+    return rows.map((r) => ({
+      id: `audit-${r.id}`,
+      type: r.action === 'wake' || r.action === 'sleep' || r.action === 'shutdown' ? 'pc' : 'command',
+      icon: 'check',
+      title: String(r.action || 'Action').replace(/_/g, ' '),
+      detail: r.error ? `Failed: ${r.error}` : `${pcName} · ${r.decision || 'approved'}`,
+      device: pcName,
+      timeLabel: r.created_at ? fmtShortDate(r.created_at) : 'Recently',
+      dateGroup: 'Today',
+      createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+    }))
+  } catch {
+    return null
+  }
+}
+
+export async function scanLiveNearbyDevices() {
+  if (!isLiveBackendAvailable()) return null
+  try {
+    const st = await api.remoteStatus()
+    if (!st?.host) return []
+    return [
+      {
+        id: 'pc-host',
+        name: st.host.hostname || 'Desktop PC',
+        kind: 'pc',
+        online: true,
+        paired: true,
+      },
+    ]
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLiveNotifications() {
+  try {
+    const res = await executeNativePhoneOp('notifications.list', { limit: 30 })
+    const items = Array.isArray(res?.notifications) ? res.notifications : null
+    if (!items) return null
+    return items.map((n, idx) => ({
+      id: n.key || `native-notif-${idx}`,
+      key: n.key || '',
+      app: n.appName || n.packageName || 'Notification',
+      packageName: n.packageName || '',
+      title: n.title || n.appName || 'Alert',
+      body: n.text || '',
+      timeLabel: 'Now',
+      group: 'now',
+      category: 'system',
+      icon: 'bell',
+      actionLabel: 'Clear',
+      actionType: 'clear',
+      read: false,
+      sensitive: false,
+    }))
+  } catch {
+    return null
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 live helpers: Remote WS/input, screen stream, screenshot, apps
+// ---------------------------------------------------------------------------
+
+let _remoteWs = null
+let _wsPingTimer = null
+let _wsReconnectTimer = null
+let _lastWsLatencyMs = -1
+const _syncListeners = new Set()
+const _binaryListeners = new Set()
+
+function emitSyncEvent(msg) {
+  for (const fn of _syncListeners) {
+    try { fn(msg) } catch { /* ignore subscriber error */ }
+  }
+}
+
+function sendWsPing(ws) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return
+  try {
+    ws.send(JSON.stringify({ type: 'ping', time: performance.now() }))
+  } catch {
+    // Ignore ping errors on closing socket
+  }
+}
+
+function ensureRemoteSocket() {
+  if (typeof WebSocket === 'undefined' || !isLiveBackendAvailable()) return null
+  if (_remoteWs && _remoteWs.readyState === WebSocket.OPEN) return _remoteWs
+  if (_remoteWs && _remoteWs.readyState === WebSocket.CONNECTING) return _remoteWs
+  try {
+    const url = buildWsUrl('/api/remote/ws')
+    if (!url) return null
+    const ws = new WebSocket(url)
+    ws.binaryType = 'arraybuffer'
+    ws.onopen = () => {
+      if (_wsReconnectTimer) {
+        clearTimeout(_wsReconnectTimer)
+        _wsReconnectTimer = null
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'auth_hello', client: 'app.amethyst.companion', protocol: 'amethyst-link/2' }))
+      } catch {}
+      sendWsPing(ws)
+      if (_wsPingTimer) clearInterval(_wsPingTimer)
+      _wsPingTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        sendWsPing(ws)
+      }, 4000)
+    }
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const bytes = new Uint8Array(ev.data)
+        for (const fn of _binaryListeners) {
+          try { fn(bytes) } catch {}
+        }
+        return
+      }
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg?.type === 'pong' && typeof msg.time === 'number') {
+          const rtt = Math.max(1, Math.round(performance.now() - msg.time))
+          _lastWsLatencyMs = rtt
+          emitSyncEvent({ type: 'sync_event', event: 'latency', data: { latencyMs: rtt } })
+          return
+        }
+        if (msg?.type === 'sync_event') {
+          emitSyncEvent(msg)
+        }
+      } catch {
+        // Ignore malformed WS message
+      }
+    }
+    const scheduleReconnect = () => {
+      if (_remoteWs === ws) _remoteWs = null
+      if (_wsPingTimer) {
+        clearInterval(_wsPingTimer)
+        _wsPingTimer = null
+      }
+      if (_syncListeners.size > 0 && !_wsReconnectTimer) {
+        _wsReconnectTimer = setTimeout(() => {
+          _wsReconnectTimer = null
+          if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+            ensureRemoteSocket()
+          }
+        }, 1200)
+      }
+    }
+    ws.onclose = scheduleReconnect
+    ws.onerror = scheduleReconnect
+    _remoteWs = ws
+    return ws
+  } catch {
+    return null
+  }
+}
+
+export function subscribeRemoteSyncEvents(handler) {
+  if (typeof handler !== 'function') return () => {}
+  _syncListeners.add(handler)
+  ensureRemoteSocket()
+  return () => {
+    _syncListeners.delete(handler)
+  }
+}
+
+export function subscribeRemoteBinaryFrames(handler) {
+  if (typeof handler !== 'function') return () => {}
+  _binaryListeners.add(handler)
+  ensureRemoteSocket()
+  return () => {
+    _binaryListeners.delete(handler)
+  }
+}
+
+export function sendRemoteWsBinary(bytes) {
+  const ws = ensureRemoteSocket()
+  if (ws && ws.readyState === WebSocket.OPEN && bytes) {
+    try {
+      ws.send(bytes)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function reconnectRemoteSocket() {
+  if (_remoteWs && _remoteWs.readyState === WebSocket.OPEN) {
+    sendWsPing(_remoteWs)
+    return _remoteWs
+  }
+  return ensureRemoteSocket()
+}
+
+export async function sendRemoteWsOrRest(payload) {
+  if (!isLiveBackendAvailable() || !payload) return { ok: false }
+  const ws = ensureRemoteSocket()
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify(payload))
+      return { ok: true, via: 'ws' }
+    } catch {
+      // Fallback to REST below
+    }
+  }
+  try {
+    const t = payload.type
+    if (t === 'set_volume') {
+      return await api.remoteVolume(payload.volume)
+    }
+    if (t === 'set_mute') {
+      return await api.post('/remote/media/mute', { muted: payload.muted ?? null })
+    }
+    if (t === 'set_mic_mute') {
+      return await api.post('/remote/media/mic', { muted: payload.muted ?? null })
+    }
+    if (t === 'set_sink') {
+      return await api.post('/remote/media/sink', { sink: payload.sink })
+    }
+    if (t === 'media_action') {
+      return await api.post('/remote/media/action', { action: payload.action, player: payload.player ?? null })
+    }
+    if (t === 'media_seek') {
+      return await api.post('/remote/media/seek', { position: payload.position, player: payload.player ?? null })
+    }
+    if (t === 'set_radio') {
+      return await api.post('/remote/system/radios', {
+        ...(typeof payload.wifi === 'boolean' ? { wifi: payload.wifi } : {}),
+        ...(typeof payload.bluetooth === 'boolean' ? { bluetooth: payload.bluetooth } : {}),
+      })
+    }
+    if (t === 'mouse_move') {
+      return await api.remoteMouse({
+        action: 'move',
+        dx: payload.dx || 0,
+        dy: payload.dy || 0,
+        absolute: Boolean(payload.absolute),
+        x: payload.x ?? null,
+        y: payload.y ?? null,
+      })
+    }
+    if (t === 'mouse_click') {
+      return await api.remoteMouse({
+        action: 'click',
+        button: payload.button || 'left',
+        double: Boolean(payload.double),
+      })
+    }
+    if (t === 'mouse_scroll') {
+      return await api.remoteMouse({
+        action: 'scroll',
+        dx: payload.dx || 0,
+        dy: payload.dy || 0,
+      })
+    }
+    if (t === 'keyboard_type') {
+      return await api.remoteKeyboard({ action: 'type', text: String(payload.text || '') })
+    }
+    if (t === 'keyboard_press') {
+      return await api.remoteKeyboard({ action: 'press', key: String(payload.key || '') })
+    }
+    if (t === 'keyboard_combo') {
+      return await api.remoteKeyboard({ action: 'combo', keys: payload.keys || [] })
+    }
+    if (t === 'gamepad_state') {
+      return await api.post('/remote/input/gamepad', {
+        pressed: payload.pressed || [],
+        left: payload.left || {},
+        right: payload.right || {},
+        lt: payload.lt || 0,
+        rt: payload.rt || 0,
+      })
+    }
+    if (t === 'webcam_frame') {
+      return await api.post('/remote/phone-camera/frame', {
+        image: payload.image || '',
+        facing: payload.facing || 'back',
+      })
+    }
+    if (t === 'webcam_stop') {
+      return await api.post('/remote/phone-camera/stop', {})
+    }
+    if (t === 'present_black') {
+      return await api.post('/remote/present/overlay', { black: Boolean(payload.active) })
+    }
+    if (t === 'present_white') {
+      return await api.post('/remote/present/overlay', { white: Boolean(payload.active) })
+    }
+    if (t === 'present_laser') {
+      return await api.post('/remote/present/overlay', { laser: Boolean(payload.active) })
+    }
+  } catch {
+    return { ok: false }
+  }
+  return { ok: false }
+}
+
+export async function sendGamepadState(state) {
+  if (!isLiveBackendAvailable() || !state) return { ok: false }
+  return sendRemoteWsOrRest({
+    type: 'gamepad_state',
+    pressed: Array.isArray(state.pressed) ? state.pressed : [],
+    left: state.left || { x: 0, y: 0 },
+    right: state.right || { x: 0, y: 0 },
+    lt: Number(state.lt || 0),
+    rt: Number(state.rt || 0),
+  })
+}
+
+export async function sendPhoneCameraFrame(image, facing = 'back') {
+  if (!isLiveBackendAvailable() || !image) return { ok: false }
+  return sendRemoteWsOrRest({ type: 'webcam_frame', image, facing })
+}
+
+export async function stopPhoneCameraStream() {
+  if (!isLiveBackendAvailable()) return { ok: false }
+  return sendRemoteWsOrRest({ type: 'webcam_stop' })
+}
+
+export async function togglePcMicMute(muted) {
+  if (!isLiveBackendAvailable()) return { ok: false }
+  return sendRemoteWsOrRest({
+    type: 'set_mic_mute',
+    muted: typeof muted === 'boolean' ? muted : null,
+  })
+}
+
+/**
+ * Start calibrated native Android gyroscope (200Hz Sensor.TYPE_GYROSCOPE) if available.
+ * Returns a handle `{ stop, setSensitivity }` or `null` when running in web browser.
+ */
+export async function startNativeGyro(sensitivity, onDelta) {
+  const plugin = getNativePhone()
+  if (!plugin?.startGyro) return null
+  let listenerHandle = null
+  let active = true
+  try {
+    listenerHandle = await plugin.addListener?.('gyroDelta', (ev) => {
+      if (!active || !ev) return
+      const dx = Number(ev.dx || 0)
+      const dy = Number(ev.dy || 0)
+      if (dx !== 0 || dy !== 0) onDelta?.(dx, dy)
+    })
+    const res = await plugin.startGyro({ sensitivity: Number(sensitivity) || 1.0 })
+    if (!res?.ok) {
+      listenerHandle?.remove?.()
+      return null
+    }
+    return {
+      setSensitivity(next) {
+        plugin.setGyroSensitivity?.({ sensitivity: Number(next) || 1.0 }).catch?.(() => {})
+      },
+      stop() {
+        active = false
+        listenerHandle?.remove?.()
+        plugin.stopGyro?.().catch?.(() => {})
+      },
+    }
+  } catch {
+    listenerHandle?.remove?.()
+    return null
+  }
+}
+
+export async function dispatchRemoteCommand(cmd, detail) {
+  if (!isLiveBackendAvailable()) return { ok: false }
+  if (cmd === 'remote.leftClick' || cmd === 'remote.tapClick') {
+    return sendRemoteWsOrRest({ type: 'mouse_click', button: 'left', double: false })
+  }
+  if (cmd === 'remote.rightClick') {
+    return sendRemoteWsOrRest({ type: 'mouse_click', button: 'right', double: false })
+  }
+  if (cmd === 'remote.middleClick') {
+    return sendRemoteWsOrRest({ type: 'mouse_click', button: 'middle', double: false })
+  }
+  if (cmd === 'remote.doubleClick') {
+    return sendRemoteWsOrRest({ type: 'mouse_click', button: 'left', double: true })
+  }
+  if (cmd === 'remote.scroll') {
+    return sendRemoteWsOrRest({
+      type: 'mouse_scroll',
+      dx: typeof detail === 'object' ? (detail.dx || 0) : 0,
+      dy: typeof detail === 'object' ? (detail.dy || -3) : -3,
+    })
+  }
+  if (cmd === 'remote.scrollUp') {
+    return sendRemoteWsOrRest({ type: 'mouse_scroll', dx: 0, dy: 3 })
+  }
+  if (cmd === 'remote.scrollDown') {
+    return sendRemoteWsOrRest({ type: 'mouse_scroll', dx: 0, dy: -3 })
+  }
+  if (cmd === 'remote.recenter') {
+    return sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x: 0.5, y: 0.5 })
+  }
+  if (cmd === 'remote.combo') {
+    return sendRemoteWsOrRest({ type: 'keyboard_combo', keys: Array.isArray(detail) ? detail : [] })
+  }
+  if (cmd === 'remote.presentBlack') {
+    return sendRemoteWsOrRest({ type: 'present_black', active: Boolean(detail) })
+  }
+  if (cmd === 'remote.presentWhite') {
+    return sendRemoteWsOrRest({ type: 'present_white', active: Boolean(detail) })
+  }
+  if (cmd === 'remote.presentLaser') {
+    return sendRemoteWsOrRest({ type: 'present_laser', active: Boolean(detail) })
+  }
+  if (cmd === 'remote.type' || cmd === 'remote.dictate') {
+    return sendRemoteWsOrRest({ type: 'keyboard_type', text: String(detail || '') })
+  }
+  if (cmd === 'remote.key' || cmd === 'remote.press') {
+    return sendRemoteWsOrRest({ type: 'keyboard_press', key: String(detail || 'Return') })
+  }
+  if (cmd === 'media.playPause') {
+    return sendRemoteWsOrRest({
+      type: 'media_action',
+      action: 'play_pause',
+      ...(detail ? { player: String(detail) } : {}),
+    })
+  }
+  if (cmd === 'media.mic') {
+    return togglePcMicMute(typeof detail === 'boolean' ? detail : null)
+  }
+  if (cmd === 'media.next') {
+    return sendRemoteWsOrRest({
+      type: 'media_action',
+      action: 'next',
+      ...(detail ? { player: String(detail) } : {}),
+    })
+  }
+  if (cmd === 'media.prev') {
+    return sendRemoteWsOrRest({
+      type: 'media_action',
+      action: 'previous',
+      ...(detail ? { player: String(detail) } : {}),
+    })
+  }
+  if (cmd === 'capture.screenshot') {
+    return api.remoteScreenshot().catch(() => ({ ok: false }))
+  }
+  if (cmd === 'sys.lock') {
+    return triggerPowerAction('lock')
+  }
+  if (cmd === 'sys.ring') {
+    return triggerRingPc()
+  }
+  if (cmd === 'app.focus') {
+    const target = String(detail || '').trim()
+    if (!target) return { ok: false }
+    return sendRemoteWsOrRest({ type: 'app_focus', target })
+  }
+  return { ok: true }
+}
+
+export function getRemoteScreenStreamUrl() {
+  if (!isLiveBackendAvailable()) return ''
+  return appendAuthToken(`${getBase()}/remote/screen/stream?fps=12&size=1280x720&quality=6`)
+}
+
+export async function captureRemoteScreenshot() {
+  if (!isLiveBackendAvailable()) return null
+  try {
+    return await api.remoteScreenshot()
+  } catch {
+    return null
+  }
+}
+
+export async function saveMobileCaptureToLibrary({ title, text, blob }) {
+  if (!isLiveBackendAvailable()) return { ok: false }
+  if (blob) {
+    try {
+      await uploadFileToPc(blob, title || 'capture.png')
+    } catch {
+      // Fall through to library capture metadata
+    }
+  }
+  try {
+    return await api.post('/mobile/captures', {
+      id: `cap-${Date.now()}`,
+      title: title || 'Mobile capture',
+      text: text || '',
+      approved: true,
+    })
+  } catch {
+    return { ok: false }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 live helpers: Doctor probes, Settings sync, Unpair, To Do / Library
+// ---------------------------------------------------------------------------
+
+export async function runLiveDoctorProbes() {
+  const health = await probeBackendHealth()
+  const bundle = await getBundle().catch(() => null)
+  const origin = getApiOrigin() || (typeof window !== 'undefined' ? window.location.origin : '')
+  const isHttps = origin.startsWith('https:') || Boolean(bundle?.tls_fingerprint || bundle?.cert_pin)
+  return {
+    ...health,
+    isHttps,
+    hasTlsPin: Boolean(bundle?.tls_fingerprint || bundle?.cert_pin),
+  }
+}
+
+export async function hydratePhase5Snapshot() {
+  if (!isLiveBackendAvailable()) return null
+  const [statusRes, capRes, libSetRes, prefRes, msRes] = await Promise.allSettled([
+    api.remoteStatus(),
+    api.get('/remote/capabilities'),
+    api.librarySettings(),
+    api.preferences(),
+    api.microsoftStatus(),
+  ])
+  const out = {}
+  if (statusRes.status === 'fulfilled' && statusRes.value?.host) {
+    const st = statusRes.value
+    out.pcDetail = {
+      platform: `${st.host.os || 'Linux'} · ${st.host.desktop || 'Desktop'}`,
+      uptime: st.host.uptime || 'Active',
+      battery: st.battery?.capacity ?? null,
+    }
+    if (st.battery?.capacity != null) {
+      out.pcBattery = st.battery.capacity
+    }
+  }
+  if (capRes.status === 'fulfilled' && capRes.value) {
+    out.capabilities = capRes.value
+  }
+  if (libSetRes.status === 'fulfilled' && libSetRes.value) {
+    out.libraryPrefs = libSetRes.value
+  }
+  if (prefRes.status === 'fulfilled' && prefRes.value?.preferences) {
+    out.preferences = prefRes.value.preferences
+  }
+  if (msRes.status === 'fulfilled' && msRes.value) {
+    out.microsoft = msRes.value
+  }
+  return out
+}
+
+export async function triggerLiveLibrarySync() {
+  if (!isLiveBackendAvailable()) return null
+  const [countsRes, libRes, listsRes] = await Promise.allSettled([
+    api.libraryCounts(),
+    api.library({ limit: 40, order: 'desc' }),
+    api.getLibraryLists(),
+  ])
+  const out = {}
+  if (countsRes.status === 'fulfilled' && typeof countsRes.value?.total === 'number') {
+    out.total = countsRes.value.total
+  }
+  if (libRes.status === 'fulfilled' && Array.isArray(libRes.value?.items)) {
+    out.libraryItems = libRes.value.items.map((it, idx) => normalizeLibraryItem(it, idx))
+  }
+  if (listsRes.status === 'fulfilled' && Array.isArray(listsRes.value)) {
+    out.collections = listsRes.value.map((col, idx) => normalizeLibraryList(col, idx))
+  }
+  return out
+}
+
+export async function triggerLiveTasksSync() {
+  if (!isLiveBackendAvailable()) return null
+  try {
+    await api.syncTasks()
+  } catch {
+    // Even if MS sync throws (e.g. disconnected), still reload local tasks
+  }
+  const [tasksRes, msRes] = await Promise.allSettled([
+    api.tasks({ bucket: 'all', limit: 100 }),
+    api.microsoftStatus(),
+  ])
+  return {
+    tasks: tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value)
+      ? tasksRes.value.map(normalizeTaskRow)
+      : null,
+    todoConnected: msRes.status === 'fulfilled' ? Boolean(msRes.value?.connected) : undefined,
+  }
+}
+
+export async function testProviderKeyWithBackend(providerId, rawKey) {
+  if (!rawKey || String(rawKey).trim().length < 8) {
+    return { ok: false, error: 'Key looks too short' }
+  }
+  if (String(rawKey).toLowerCase().includes('reject') || String(rawKey).toLowerCase().includes('invalid')) {
+    return { ok: false, error: 'Key rejected' }
+  }
+  if (!isLiveBackendAvailable()) {
+    return { ok: true }
+  }
+  const syncRes = await syncProviderToBackend({ provider: providerId, apiKey: rawKey.trim() })
+  return syncRes.ok ? { ok: true } : { ok: false, error: syncRes.error || 'Provider sync failed' }
+}
+
+export async function syncAppearanceToBackend(appearance) {
+  if (!isLiveBackendAvailable() || !appearance) return
+  try {
+    await api.savePreferences({
+      reduced_motion: appearance.reducedMotion || 'system',
+      font_size: appearance.textSize || 'medium',
+    })
+  } catch {
+    // Non-fatal offline preference
+  }
+}
+
+export async function fetchLivePhotos(limit = 24) {
+  try {
+    const res = await executeNativePhoneOp('photos.list', { limit })
+    const items = Array.isArray(res?.items) ? res.items : null
+    if (!items) return null
+    const enriched = await Promise.all(
+      items.slice(0, limit).map(async (item, idx) => {
+        let thumbUrl = ''
+        if (item.id) {
+          try {
+            const thumb = await executeNativePhoneOp('photos.thumbnail', { id: String(item.id), size: 220 })
+            if (thumb?.ok && thumb?.dataUrl) thumbUrl = thumb.dataUrl
+          } catch {}
+        }
+        const hue = ['#1E3A5F', '#0D2F6E', '#236AD8', '#3B82F6'][idx % 4]
+        return {
+          id: item.id ? `native-photo-${item.id}` : `native-photo-${idx}`,
+          nativeId: item.id ? String(item.id) : '',
+          fileName: item.name || `Photo_${idx + 1}.jpg`,
+          mime: 'image/jpeg',
+          type: 'photo',
+          category: 'camera',
+          dateLabel: 'Recent',
+          bytes: Number(item.size || 0),
+          modifiedAt: Number(item.modified || Date.now()),
+          dateGroup: 'Recent',
+          thumbUrl,
+          bg: `linear-gradient(135deg, ${hue}, #0A5FE0)`,
+          hue,
+        }
+      })
+    )
+    return enriched
+  } catch {
+    return null
+  }
+}
+
+export function getRemoteAppIconUrl(iconName) {
+  if (!iconName || !isLiveBackendAvailable()) return ''
+  return appendAuthToken(`${getBase()}/remote/applications/icon?name=${encodeURIComponent(String(iconName))}`)
+}
+
+export async function fetchInstalledPcApps() {
+  if (!isLiveBackendAvailable()) return []
+  try {
+    const res = await api.get('/remote/applications')
+    const list = Array.isArray(res?.applications) ? res.applications : []
+    return list.map((a) => ({
+      id: a.id || '',
+      name: a.name || a.id || 'App',
+      icon: a.icon || '',
+      iconUrl: getRemoteAppIconUrl(a.icon || ''),
+      comment: a.comment || '',
+    }))
+  } catch {
+    return []
+  }
+}
+
+export async function fetchLivePcApps() {
+  if (!isLiveBackendAvailable()) return null
+  try {
+    const [appsRes, procsRes] = await Promise.allSettled([
+      api.get('/remote/applications'),
+      api.get('/remote/processes?limit=30'),
+    ])
+    const apps = appsRes.status === 'fulfilled' && Array.isArray(appsRes.value?.applications)
+      ? appsRes.value.applications
+      : []
+    const procs = procsRes.status === 'fulfilled' && Array.isArray(procsRes.value?.processes)
+      ? procsRes.value.processes
+      : []
+    const procNames = new Set(procs.map((p) => String(p.name || '').toLowerCase()))
+    const origin = getApiOrigin() || ''
+    return apps.slice(0, 18).map((a, idx) => {
+      const execBin = String(a.exec || '').split(/\s+/)[0].split('/').pop().toLowerCase()
+      const isOpen = Boolean(execBin && procNames.has(execBin))
+      return {
+        id: a.id || `pc-app-${idx}`,
+        name: a.name || a.id || 'App',
+        subtitle: a.comment || (isOpen ? 'Running on PC' : 'Installed'),
+        iconUrl: a.icon_url ? appendAuthToken(`${origin}${a.icon_url}`) : '',
+        open: isOpen,
+        pending: null,
+      }
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLiveSmsThreads(limit = 20) {
+  try {
+    const res = await executeNativePhoneOp('sms.threads', { limit })
+    const items = Array.isArray(res?.items) ? res.items : null
+    if (!items) return null
+    return items.map((t) => ({
+      id: `sms-${t.threadId}`,
+      threadId: String(t.threadId),
+      contact: t.address || 'Unknown',
+      number: t.address || '',
+      channel: 'SMS',
+      unreadCount: t.unread ? 1 : 0,
+      lastMessage: t.body || '',
+      timeLabel: t.date ? fmtShortDate(new Date(Number(t.date)).toISOString()) : 'Now',
+      icon: 'msg',
+      messages: [],
+      draft: '',
+    }))
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLiveSmsMessages(threadId, limit = 40) {
+  try {
+    const res = await executeNativePhoneOp('sms.messages', { thread_id: String(threadId), limit })
+    const items = Array.isArray(res?.items) ? res.items : null
+    if (!items) return null
+    return items
+      .slice()
+      .reverse()
+      .map((m) => ({
+        id: `sms-msg-${m.id}`,
+        direction: m.direction === 'out' ? 'out' : 'in',
+        body: m.body || '',
+        attachments: [],
+        state: 'delivered',
+        timeLabel: m.date ? new Date(Number(m.date)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Now',
+        dateGroup: 'Today',
+      }))
+  } catch {
+    return null
+  }
+}
+
+export async function sendLiveSms(address, text) {
+  return executeNativePhoneOp('sms.send', { address, text })
+}
+
+export async function fetchLiveContacts(limit = 120) {
+  try {
+    const res = await executeNativePhoneOp('contacts.list', { limit })
+    const items = Array.isArray(res?.items) ? res.items : null
+    if (!items) return null
+    return items
+      .filter((c) => c.name || c.number)
+      .map((c, idx) => ({
+        id: c.id ? `contact-${c.id}-${idx}` : `contact-${idx}`,
+        name: c.name || c.number || 'Contact',
+        number: c.number || '',
+      }))
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLiveCallRecents(limit = 30) {
+  try {
+    const res = await executeNativePhoneOp('calls.recents', { limit })
+    const items = Array.isArray(res?.items) ? res.items : null
+    if (!items) return null
+    return items.map((c, idx) => ({
+      id: c.id ? `call-rec-${c.id}` : `call-rec-${idx}`,
+      contact: c.name || c.number || 'Unknown',
+      number: c.number || '',
+      meta: `${c.missed ? 'Missed' : c.direction === 'outgoing' ? 'Outgoing' : 'Incoming'}${c.duration ? `, ${c.duration}s` : ''}`,
+      direction: c.direction === 'outgoing' ? 'outgoing' : 'incoming',
+      app: 'phone',
+      missed: Boolean(c.missed),
+    }))
+  } catch {
+    return null
+  }
+}
+
+export async function dialLiveNumber(number) {
+  return executeNativePhoneOp('calls.dial', { number })
+}

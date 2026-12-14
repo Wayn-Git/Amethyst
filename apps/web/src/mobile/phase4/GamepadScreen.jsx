@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
@@ -14,9 +14,45 @@ import { createNeutralGamepadInput } from './phase4Data'
  * Supports multi-touch sticks/triggers/buttons and releases all active inputs
  * automatically when disconnected or unmounted.
  */
-export function GamepadScreen({ pcName, pcConnected, session, onBack }) {
+export function GamepadScreen({ pcName, pcConnected, session, onGamepadChange, onBack }) {
   const [rawInputState, setRawInputState] = useState(() => createNeutralGamepadInput())
   const inputState = pcConnected ? rawInputState : createNeutralGamepadInput()
+  const changeRef = useRef(onGamepadChange)
+  useEffect(() => {
+    changeRef.current = onGamepadChange
+  }, [onGamepadChange])
+
+  useEffect(() => {
+    if (!pcConnected) {
+      changeRef.current?.({
+        pressed: [],
+        left: { x: 0, y: 0 },
+        right: { x: 0, y: 0 },
+        lt: 0,
+        rt: 0,
+      })
+      return
+    }
+    changeRef.current?.({
+      pressed: inputState.pressed,
+      left: inputState.leftStick || { x: 0, y: 0 },
+      right: inputState.rightStick || { x: 0, y: 0 },
+      lt: inputState.lt || 0,
+      rt: inputState.rt || 0,
+    })
+  }, [pcConnected, inputState])
+
+  useEffect(() => {
+    return () => {
+      changeRef.current?.({
+        pressed: [],
+        left: { x: 0, y: 0 },
+        right: { x: 0, y: 0 },
+        lt: 0,
+        rt: 0,
+      })
+    }
+  }, [])
 
   const setPressed = (btn, down) => {
     if (!pcConnected) return

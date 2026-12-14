@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
 import { Input } from '../../components/ui/input'
+import { getRemoteScreenStreamUrl } from '../liveBridge'
 
 /**
  * Landscape full-screen PC remote view (/pc/screen, 844x390).
@@ -30,6 +31,8 @@ export function PCScreen({
 }) {
   const [sheet, setSheet] = useState(null) // 'keyboard' | 'sound' | 'power' | null
   const [textInput, setTextInput] = useState('')
+  const [streamFailed, setStreamFailed] = useState(false)
+  const streamUrl = pcConnected ? getRemoteScreenStreamUrl() : ''
 
   return (
     <div className="m4-landscape-screen" data-screen="pc-screen">
@@ -89,6 +92,7 @@ export function PCScreen({
 
       <div
         className="m4-pc-stream-frame"
+        style={{ position: 'relative', overflow: 'hidden' }}
         onClick={(e) => {
           if (!pcConnected) return
           const rect = e.currentTarget.getBoundingClientRect()
@@ -104,15 +108,26 @@ export function PCScreen({
             : 'Connection lost'}
         </div>
 
-        <Monitor size={34} strokeWidth={1.7} />
-        <p className="m4-placeholder-title" style={{ marginTop: 10 }}>
-          {pcConnected
-            ? `${pcName} desktop stream (${remote.touchDirect ? 'Direct touch' : 'Trackpad'})`
-            : `${pcName} disconnected`}
-        </p>
-        <p className="m4-placeholder-sub">
-          Marked remote display placeholder. Tap anywhere to send pointer click.
-        </p>
+        {streamUrl && !streamFailed ? (
+          <img
+            src={streamUrl}
+            alt={`${pcName} screen stream`}
+            onError={() => setStreamFailed(true)}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }}
+          />
+        ) : (
+          <>
+            <Monitor size={34} strokeWidth={1.7} />
+            <p className="m4-placeholder-title" style={{ marginTop: 10 }}>
+              {pcConnected
+                ? `${pcName} desktop stream (${remote.touchDirect ? 'Direct touch' : 'Trackpad'})`
+                : `${pcName} disconnected`}
+            </p>
+            <p className="m4-placeholder-sub">
+              Tap anywhere to send pointer click.
+            </p>
+          </>
+        )}
 
         {!pcConnected && (
           <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
