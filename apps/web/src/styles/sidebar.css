@@ -120,6 +120,7 @@
   box-sizing: border-box !important;
   cursor: pointer !important;
   border-radius: 0 !important;
+  animation: sbFadeIn 0.15s ease-out;
 }
 
 /* Top App Icon Button with Hover-to-Sidebar Toggle Icon Transition */
@@ -352,9 +353,10 @@
   }
 }
 
-/* Top Header */
+/* Top Header — 40px row matches the collapsed mini rail so the
+   brand and collapse controls keep their center line across the toggle. */
 .sb-header {
-  padding: 10px 12px 8px;
+  padding: 14px 12px 6px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -366,6 +368,7 @@
   align-items: center;
   justify-content: space-between;
   width: 100%;
+  min-height: 40px;
 }
 
 .sb-workspace-selector {
@@ -404,17 +407,18 @@
 }
 
 .sb-header-icon-btn {
-  width: 30px !important;
-  height: 30px !important;
+  width: 32px !important;
+  height: 32px !important;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--sb-radius-item);
+  border-radius: 10px;
   background: transparent;
   border: none;
   color: var(--sb-icon);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+              color 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .sb-header-icon-btn:hover {
@@ -1275,7 +1279,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 12px 12px;
+  padding: 0 12px 12px;
 }
 
 .sb-fennel-new-btn {
@@ -1338,7 +1342,7 @@
 .sb-fennel-nav {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
   padding: 0 10px 10px;
 }
 
@@ -1346,8 +1350,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 38px;
-  padding: 0 12px;
+  height: 40px;
+  padding: 0 14px;
   border-radius: 10px;
   background: transparent;
   border: none;
@@ -1355,7 +1359,8 @@
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+              color 0.16s cubic-bezier(0.16, 1, 0.3, 1);
   text-align: left;
   width: 100%;
   font-family: inherit;
@@ -1427,19 +1432,19 @@
 }
 
 .sb-fennel-section {
-  padding: 12px 10px 6px;
-  margin-top: 6px;
+  padding: 12px 10px 4px;
+  margin-top: 2px;
   border-top: 1px solid var(--sb-border-subtle, var(--hairline));
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .sb-fennel-section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px 6px;
+  padding: 0 10px 8px;
 }
 
 .sb-fennel-section-label {
@@ -1479,21 +1484,18 @@
 .sb-fennel-recent-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 
 .sb-fennel-recent-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 48px;
-  padding: 7px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--text) 3.2%, transparent);
-  border: 1px solid var(--sb-border-subtle, var(--hairline));
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--text-dim);
   font-size: 13px;
   font-weight: 500;
@@ -1503,34 +1505,26 @@
   transition:
     background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1);
   font-family: inherit;
 }
 
 .sb-fennel-recent-item:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
-  border-color: var(--sb-border-strong, var(--hairline-strong));
-  box-shadow:
-    0 4px 12px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  border-color: var(--sb-border-subtle, var(--hairline));
   color: var(--text);
-  transform: translateY(-1px);
 }
 
 .sb-fennel-recent-item:active {
-  transform: scale(0.975);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
 }
 
 .sb-fennel-recent-icon-wrap {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   background: var(--raised, color-mix(in srgb, var(--text) 6%, transparent));
   border: 1px solid var(--sb-border-subtle, var(--hairline));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1636,6 +1630,20 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-mini-rail,
+  .sb-expanded-container {
+    animation: none;
+  }
+
+  .sb-mini-rail,
+  .sb-fennel-recent-item,
+  .sb-fennel-nav-item,
+  .sb-header-icon-btn {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 

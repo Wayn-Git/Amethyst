@@ -60,6 +60,8 @@ export class TransportManager {
       try {
         const headers = {
           'Content-Type': 'application/json',
+          'X-Amethyst-Client': 'app.amethyst.companion',
+          'X-Amethyst-Protocol': 'amethyst-link/2',
         }
         if (token) {
           headers['Authorization'] = `Bearer ${token}`
@@ -114,6 +116,8 @@ export class TransportManager {
       if (!headers['Authorization']) headers['Authorization'] = `Bearer ${token}`
       if (!headers['X-Amethyst-Device-Token']) headers['X-Amethyst-Device-Token'] = token
     }
+    if (!headers['X-Amethyst-Client']) headers['X-Amethyst-Client'] = 'app.amethyst.companion'
+    if (!headers['X-Amethyst-Protocol']) headers['X-Amethyst-Protocol'] = 'amethyst-link/2'
 
     let targetUrl = ''
     if (state.path === 'direct' && state.hostUrl) {

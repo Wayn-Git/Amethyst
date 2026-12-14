@@ -34,7 +34,7 @@ export default function PhoneFeatures({ devices = [], disabled = false, onNearby
       setCatalog(asList(result?.features))
       setLimitations(asList(result?.limitations))
       setError('')
-    } catch (e) { setError(e.message || 'Could not load NectarLink features.') }
+    } catch (e) { setError(e.message || 'Could not load phone link features.') }
   }, [])
 
   const refreshFiles = useCallback(async () => {
@@ -44,7 +44,7 @@ export default function PhoneFeatures({ devices = [], disabled = false, onNearby
 
   const refreshSession = useCallback(async () => {
     try { setSession(await api.get('/nectarlink/session')) }
-    catch (e) { setError(e.message || 'Could not read the NectarLink session.') }
+    catch (e) { setError(e.message || 'Could not read the phone link session.') }
   }, [])
 
   useEffect(() => { refreshCatalog(); refreshSession(); refreshFiles() }, [refreshCatalog, refreshSession, refreshFiles])
@@ -110,7 +110,7 @@ export default function PhoneFeatures({ devices = [], disabled = false, onNearby
     return { ...file, url, mime, safe }
   })
   return <section className="phone-features" aria-labelledby="phone-features-title">
-    <header className="phone-features__header"><div><h2 id="phone-features-title">NectarLink features</h2><p>Available actions depend on the connected phone and installed NectarLink capabilities. Interactive Qt/native phone UI is not available; screen output, when supported, is a finite recorded capture.</p><Button onClick={refreshCatalog} disabled={busy || disabled}>Refresh features</Button></div>
+    <header className="phone-features__header"><div><h2 id="phone-features-title">Phone Link features</h2><p>Available actions depend on the connected phone and installed capabilities. Interactive native phone UI is not available; screen output, when supported, is a finite recorded capture.</p><Button onClick={refreshCatalog} disabled={busy || disabled}>Refresh features</Button></div>
       <div className="phone-features__session"><span>Live session: {sessionRunning ? 'Running' : 'Stopped'}</span><Button onClick={() => sessionAction(sessionRunning ? 'stop' : 'start')} disabled={busy || disabled}>{sessionRunning ? 'Stop session' : 'Start session'}</Button></div>
     </header>
     {error && <p className="phone-features__alert" role="alert">{error}</p>}
@@ -121,7 +121,7 @@ export default function PhoneFeatures({ devices = [], disabled = false, onNearby
       {nearbyReview && <div className="phone-features__review" role="dialog" aria-label="Review nearby pairing"><strong>Pair {nearby.find((d) => d.id === nearbyDevice)?.name || 'selected phone'}?</strong><p>Pairing starts the existing safety-code verification. Nothing is paired until you confirm here and compare the codes.</p><Button disabled={busy || disabled} onClick={async () => { setBusy(true); setError(''); try { await api.post('/nectarlink/pair/nearby', { device: nearbyDevice, confirmed: true }); setNearby([]); setNearbyDevice(''); setNearbyReview(false); onNearbyPaired?.() } catch (e) { setError(e.message || 'Nearby pairing failed.') } finally { setBusy(false) } }}>Confirm pairing</Button><Button disabled={busy} onClick={() => setNearbyReview(false)}>Go back</Button></div>}
     </section>
     {limitations.length > 0 && <aside className="phone-features__limitations"><strong>Limitations</strong><ul>{limitations.map((item, i) => <li key={i}>{typeof item === 'string' ? item : item.description || item.message || JSON.stringify(item)}</li>)}</ul></aside>}
-    {catalog.length === 0 ? <p className="phone-features__empty">No supported features were returned by this NectarLink engine.</p> : <div className="phone-features__layout">
+    {catalog.length === 0 ? <p className="phone-features__empty">No supported features were returned by this phone engine.</p> : <div className="phone-features__layout">
       <div className="phone-features__catalog"><label htmlFor="nectar-feature">Feature</label>
         <NativeSelect id="nectar-feature" value={selected} onChange={(e) => updateFeature(e.target.value)} disabled={busy || disabled}>
           <option value="">Choose a feature</option>{categories.map((category) => <optgroup key={category} label={category}>{catalog.filter((f) => (f.category || 'Other') === category).map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}</optgroup>)}

@@ -84,6 +84,13 @@ export function getBase() {
   return origin ? `${origin}/api` : `${API_ORIGIN}/api`
 }
 
+export function getClientHeaders() {
+  return {
+    'X-Amethyst-Client': isNativeMobile() ? 'app.amethyst.companion' : 'amethyst-web',
+    'X-Amethyst-Protocol': 'amethyst-link/2',
+  }
+}
+
 export function getAuthHeaders() {
   try {
     const raw = storedIdentity()
@@ -93,11 +100,12 @@ export function getAuthHeaders() {
         return {
           Authorization: `Bearer ${id.token}`,
           'X-Amethyst-Device-Token': id.token,
+          ...getClientHeaders(),
         }
       }
     }
   } catch {}
-  return {}
+  return getClientHeaders()
 }
 
 export function getAuthToken() {
@@ -126,7 +134,7 @@ export function appendAuthToken(url) {
   // Only append auth tokens to local/internal API endpoints, never to external CDNs (YouTube, Unsplash, Twitter, etc.)
   if (/^https?:\/\//i.test(url)) {
     const origin = getApiOrigin() || API_ORIGIN
-    if (!url.startsWith(origin) && !url.includes('/api/library/')) {
+    if (!url.startsWith(origin) && !url.includes('/api/library/') && !url.includes('/api/remote/')) {
       return url
     }
   }
