@@ -53,3 +53,7 @@ third-party APK.
 - The Android Java has not been compiled in this environment: the installed SDK
   has no `android-36` platform. Permission prompts, notification mirroring,
   ringing, controls, and file transfer remain unverified on a physical phone.
+
+### Screen mirroring
+
+Phase 1 (view-only) live H.264 screen mirroring is implemented across `backend/phone/screen.py` (`ScreenHub`), `backend/phone/router.py` (`WS /api/phone/screen/ws`, `GET /api/phone/screen/status`, `POST /api/phone/screen/stop`, `0x05` binary branch on `/api/phone/ws`), `apps/web/src/views/phonehub/PhoneScreenMirror.jsx`, `apps/web/src/lib/phone/h264.js`, and Android `NativeScreenController.java` / `ScreenCaptureService.java`. The `POST /api/phone/mirror` `scrcpy` action remains as fallback for non-companion devices. Physical-device Android verification remains pending.

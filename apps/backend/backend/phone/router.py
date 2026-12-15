@@ -251,7 +251,9 @@ async def enqueue_command(request: Request, body: CommandBody) -> dict[str, Any]
 
     out = await asyncio.to_thread(_do)
     pushed = await _push_command_over_ws(out["device_id"], out["command"])
-    if not pushed:
+    if pushed:
+        await asyncio.to_thread(lambda: store.mark_running(store.get_phone_connection(), out["command"]["id"]))
+    else:
         _wake_waiters(_cmd_waiters, out["device_id"])
     return {"command": out["command"]}
 
@@ -379,29 +381,45 @@ async def phone_websocket(websocket: WebSocket, token: str | None = None, client
 
     await websocket.accept()
     _phone_sockets[device.id] = websocket
+    from backend.phone.screen import screen_hub
 
-    # Flush any pending command queued right before connect.
-    pending = await asyncio.to_thread(lambda: store.claim_next(store.get_phone_connection(), device.id))
-    if pending is not None:
+    screen_hub.phone_connected(device.id, websocket.send_text)
+
+    # Flush any pending commands queued right before connect.
+    for _ in range(20):
+        pending = await asyncio.to_thread(lambda: store.claim_next(store.get_phone_connection(), device.id))
+        if pending is None:
+            break
         try:
             await websocket.send_text(
                 json.dumps({"type": "command", "command": pending}, separators=(",", ":"))
             )
         except Exception:
-            pass
+            break
 
     try:
         while True:
-            raw = await websocket.receive_text()
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
             if not socket_allowed(websocket.scope, "phone"):
                 await websocket.close(code=1008)
                 break
+            data_bytes = message.get("bytes")
+            if data_bytes is not None:
+                await screen_hub.handle_phone_binary(device.id, data_bytes)
+                continue
+            raw = message.get("text")
+            if raw is None:
+                continue
             try:
                 msg = json.loads(raw)
             except ValueError:
                 continue
             msg_type = msg.get("type")
-            if msg_type == "ping":
+            if isinstance(msg_type, str) and msg_type.startswith("screen_"):
+                await screen_hub.handle_phone_text(device.id, msg)
+            elif msg_type == "ping":
                 await websocket.send_text(
                     json.dumps({"type": "pong", "time": msg.get("time")}, separators=(",", ":"))
                 )
@@ -459,6 +477,7 @@ async def phone_websocket(websocket: WebSocket, token: str | None = None, client
     finally:
         if _phone_sockets.get(device.id) is websocket:
             _phone_sockets.pop(device.id, None)
+            await screen_hub.phone_disconnected(device.id)
 
 
 class SoundPrefsBody(BaseModel):
@@ -775,3 +794,116 @@ def phone_adb_input(request: Request, body: PhoneInputBody) -> dict[str, Any]:
         res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "text", safe_txt], capture_output=True, text=True, timeout=5)
         return {"ok": res.returncode == 0, "via": "adb"}
     raise HTTPException(status_code=400, detail="Provide key or text")
+
+
+def _resolve_screen_device_id(scope: dict[str, Any], requested: str | None) -> str | None:
+    """Resolve and validate the target device id for screen viewer routes."""
+    from backend.db.connection import get_connection
+    from backend.security.remote_access import current_device
+    from backend.sync import devices
+
+    if "device" in scope:
+        dev = current_device(scope)
+        if dev is None or dev.revoked_at is not None:
+            return None
+        if requested and requested != dev.id:
+            return None
+        return dev.id
+    if not requested:
+        return None
+    dev = devices.get_device(get_connection(), requested)
+    if dev is None or dev.revoked_at is not None:
+        return None
+    return dev.id
+
+
+@router.websocket("/screen/ws")
+async def phone_screen_websocket(
+    websocket: WebSocket,
+    device: str | None = None,
+    client: str | None = None,
+):
+    """Viewer WebSocket for live H.264 phone screen mirroring."""
+    from backend.phone.screen import screen_hub
+    from backend.security.remote_access import socket_allowed
+
+    if client and "nectarlink" in client.lower():
+        await websocket.close(code=1008)
+        return
+    if not socket_allowed(websocket.scope, "phone"):
+        await websocket.close(code=1008)
+        return
+    target_device = await asyncio.to_thread(_resolve_screen_device_id, websocket.scope, device)
+    if target_device is None:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    if not await screen_hub.attach_viewer(target_device, websocket):
+        await websocket.close(code=1008)
+        return
+
+    async def _reader() -> None:
+        while True:
+            raw = await websocket.receive_text()
+            if not socket_allowed(websocket.scope, "phone"):
+                await websocket.close(code=1008)
+                break
+            still_valid = await asyncio.to_thread(_resolve_screen_device_id, websocket.scope, target_device)
+            if still_valid is None:
+                await websocket.close(code=1008)
+                break
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                await screen_hub.handle_viewer_text(target_device, msg)
+
+    reader_task = asyncio.create_task(_reader())
+    writer_task = asyncio.create_task(screen_hub.viewer_writer(target_device, websocket))
+    try:
+        done, pending = await asyncio.wait(
+            {reader_task, writer_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            exc = task.exception()
+            if exc and not isinstance(exc, (WebSocketDisconnect, asyncio.CancelledError)):
+                raise exc
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    finally:
+        await screen_hub.detach_viewer(target_device, websocket)
+
+
+@router.get("/screen/status")
+def phone_screen_status(request: Request, device: str | None = None) -> dict[str, Any]:
+    """Return current screen mirroring session state, config, and stats."""
+    from backend.phone.screen import screen_hub
+
+    if _local(request):
+        target = device or next(iter(_phone_sockets), "")
+        if not target:
+            return {"device_id": "", "state": "idle", "phone_connected": False, "viewer_attached": False}
+        return screen_hub.status(target)
+    target = _resolve_screen_device_id(request.scope, device)
+    if target is None:
+        raise HTTPException(status_code=403, detail="Device not authorized")
+    return screen_hub.status(target)
+
+
+@router.post("/screen/stop")
+async def phone_screen_stop(request: Request, device: str | None = None) -> dict[str, Any]:
+    """Local force-stop for an active phone screen mirroring session."""
+    from backend.phone.screen import screen_hub
+
+    if not _local(request):
+        raise HTTPException(status_code=403, detail="Only this machine may force-stop screen mirroring")
+    target = device or next(iter(_phone_sockets), "")
+    if not target:
+        return {"device_id": "", "state": "idle"}
+    return await screen_hub.force_stop(target, reason="viewer_stopped")

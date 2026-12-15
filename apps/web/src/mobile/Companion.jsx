@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App } from '@capacitor/app'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { BookOpen, CheckCircle2, Home, Plus, Sparkles } from 'lucide-react'
-import { api } from '../api.js'
+import { api, getApiOrigin } from '../api.js'
 import AppButton from '../components/ui/AppButton.jsx'
+import { storedIdentity } from '../lib/credentials.js'
+import { safeStorage } from '../lib/storage.js'
+import { getTransportManager } from '../lib/sync/transportManager.js'
 import {
   captureRemoteScreenshot,
   dialLiveNumber,
@@ -29,6 +32,7 @@ import {
   normalizeMediaPayload,
   normalizeRadiosPayload,
   normalizeTaskRow,
+  prefetchRemoteAssets,
   probePcReconnect,
   reconnectRemoteSocket,
   requestFeaturePermissions,
@@ -68,23 +72,27 @@ import {
   saveLivePhase2State,
 } from './phase2/phase2Data.js'
 import HomeTab from './phase2/HomeTab.jsx'
-import LibraryTab from './phase2/LibraryTab.jsx'
 import AskTab from './phase2/AskTab.jsx'
 import TasksTab from './phase2/TasksTab.jsx'
 import ConfirmScreen from './phase2/ConfirmScreen.jsx'
 import SearchScreen from './phase2/SearchScreen.jsx'
-import ItemDetailScreen from './phase2/ItemDetailScreen.jsx'
 import NewCollectionSheet from './phase2/NewCollectionSheet.jsx'
 import AddTaskSheet from './phase2/AddTaskSheet.jsx'
+import MobileLibrary from './views/MobileLibrary.jsx'
+import MobileLibraryItem from './views/MobileLibraryItem.jsx'
+import MobileAskLibrary from './views/MobileAskLibrary.jsx'
+import { resumePendingPipelineItems } from './capturePipeline.js'
 import './phase2/phase2.css'
 import './phase3/phase3.css'
 import './phase4/phase4.css'
 import './phase5/phase5.css'
 import './phase5/mobileMotion.css'
 import {
+  getBackdropRecessVariants,
   getPushPageVariants,
   getTabSlideVariants,
   isReducedMotionActive,
+  M_EASE_CUSTOM,
   M_SPRING_PILL,
   triggerHaptic,
 } from './motionTokens.js'
@@ -118,6 +126,7 @@ import { CameraScreen } from './phase4/CameraScreen.jsx'
 import { ScannerScreen } from './phase4/ScannerScreen.jsx'
 import { MirrorScreen } from './phase4/MirrorScreen.jsx'
 import { RemoteScreen } from './phase4/RemoteScreen.jsx'
+import { RemotePcScreen } from './phase4/RemotePcScreen.jsx'
 import { AirMouseScreen } from './phase4/AirMouseScreen.jsx'
 import { PresentScreen } from './phase4/PresentScreen.jsx'
 import { PCScreen } from './phase4/PCScreen.jsx'
@@ -211,6 +220,7 @@ const OVERLAY_URL_MAP = {
   remote: '/pc/remote',
   'air-mouse': '/pc/remote/air-mouse',
   present: '/pc/remote/present',
+  'remote-screen': '/pc/remote/screen',
   'pc-screen': '/pc/screen',
   deck: '/pc/deck',
   'deck-apps': '/pc/deck/apps',
@@ -275,6 +285,7 @@ function resolveInitialRoute() {
   if (path === '/pc/mirror') return { tab: 'home', stack: [{ type: 'mirror' }] }
   if (path === '/pc/remote/air-mouse') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'air-mouse' }] }
   if (path === '/pc/remote/present') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'present' }] }
+  if (path === '/pc/remote/screen') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'remote-screen' }] }
   if (path === '/pc/remote') return { tab: 'home', stack: [{ type: 'remote' }] }
   if (path === '/pc/screen') return { tab: 'home', stack: [{ type: 'pc-screen' }] }
   if (path === '/pc/deck/edit') return { tab: 'home', stack: [{ type: 'deck' }, { type: 'edit-deck', group: 'main' }] }
@@ -340,6 +351,13 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true
   )
   const [providersMeta, setProvidersMeta] = useState({ summary: 'Gemini, Composio, models', hasError: false })
+  const [libraryOverlayOpen, setLibraryOverlayOpen] = useState(false)
+
+  useEffect(() => {
+    try {
+      resumePendingPipelineItems()
+    } catch {}
+  }, [])
 
   const commitPhase4 = useCallback((updater) => {
     setPhase4((prev) => {
@@ -472,6 +490,36 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   // Hydrate Phase 2 state (PC status, Library, Tasks, Conversations) from live backend when reachable
   useEffect(() => {
     let active = true
+    const tm = getTransportManager({
+      getHostUrl: () => safeStorage.getItem('amethyst.pc_host') || storedIdentity()?.hostUrl || getApiOrigin() || '',
+      getHostUrls: () => {
+        const id = storedIdentity()
+        let storedHosts = []
+        try {
+          const raw = JSON.parse(safeStorage.getItem('amethyst.pc_hosts') || '[]')
+          if (Array.isArray(raw)) storedHosts = raw
+        } catch {}
+        return [
+          safeStorage.getItem('amethyst.pc_host'),
+          id?.hostUrl,
+          ...(Array.isArray(id?.hosts) ? id.hosts : []),
+          ...storedHosts,
+        ].filter(Boolean)
+      },
+      getToken: () => storedIdentity()?.token || '',
+      onStateChange: (tmState) => {
+        if (!active) return
+        if (tmState.path === 'direct' && tmState.hostUrl) {
+          const prevHost = safeStorage.getItem('amethyst.pc_host') || ''
+          if (prevHost !== tmState.hostUrl) {
+            safeStorage.setItem('amethyst.pc_host', tmState.hostUrl)
+            ensureNativePhoneRelayRunning()
+            reconnectRemoteSocket()
+          }
+        }
+      },
+    })
+    tm.startAutoProbe(20000)
     ensureNativePhoneRelayRunning()
     const runHydration = async () => {
       if (!isLiveBackendAvailable()) return
@@ -507,6 +555,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         })
         const statusMetrics = snap.metrics
         const pcSnap = snap.pc
+        if (statusMetrics?.appDefaults || pcSnap?.media) {
+          prefetchRemoteAssets({ appDefaults: statusMetrics?.appDefaults, media: pcSnap?.media })
+        }
         if (statusMetrics || pcSnap) {
           setPhase4((prev) => ({
             ...prev,
@@ -580,6 +631,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }))
       } else if (ev === 'status_state') {
         const statusMetrics = extractStatusMetrics(data)
+        if (statusMetrics?.appDefaults) {
+          prefetchRemoteAssets({ appDefaults: statusMetrics.appDefaults })
+        }
         const batteryCap = typeof data.battery?.capacity === 'number' ? data.battery.capacity : undefined
         if (batteryCap !== undefined) {
           setState((prev) => ({
@@ -597,6 +651,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         const rawMedia = ev === 'media_state' ? data : (data.result?.players || data.result?.now_playing ? data.result : { ...data.result, volume: data.result?.volume })
         const mediaPatch = normalizeMediaPayload(rawMedia)
         if (mediaPatch) {
+          if (mediaPatch.media) {
+            prefetchRemoteAssets({ media: mediaPatch.media })
+          }
           const ignoreRemoteVol = Date.now() - lastLocalVolumeAtRef.current < 350
           setState((prev) => {
             const next = {
@@ -688,6 +745,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         document.removeEventListener('visibilitychange', onVisibility)
       }
       unsubSync()
+      tm.stopAutoProbe()
     }
   }, [])
 
@@ -1551,10 +1609,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     }
   }, [])
 
-  const selectedLibraryItem =
-    overlay?.type === 'item'
-      ? state.libraryItems.find((it) => it.id === overlay.itemId) || state.libraryItems[0]
-      : null
+  const selectedLibraryItem = useMemo(() => {
+    if (overlay?.type !== 'item') return null
+    if (overlay.item) return overlay.item
+    const needle = String(overlay.itemId || '')
+    const match = state.libraryItems.find((it) => String(it.id) === needle || String(it._remoteId) === needle)
+    if (match) return match._raw || match
+    return needle ? { id: needle } : state.libraryItems[0]?._raw || state.libraryItems[0] || null
+  }, [overlay, state.libraryItems])
 
   const isLandscapeOverlay =
     overlay?.type === 'pc-screen' || overlay?.type === 'gamepad'
@@ -1623,7 +1685,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'nav.camera') {
-      handleOpenPhase3('camera')
+      handleOpenPhase3('camera', { autoStart: true })
       return
     }
     if (tile.cmd === 'nav.present') {
@@ -1639,16 +1701,29 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'media.playPause') {
-      const next = !phase4.metrics.pcPlaying
+      const activePlayerId = tile.playerId || state.pc?.media?.playerId || state.pc?.media?.players?.[0]?.playerId || null
+      const curPlaying = typeof tile.playing === 'boolean' ? tile.playing : Boolean(phase4.metrics.pcPlaying)
+      const next = !curPlaying
       commitPhase4((prev) => ({
         ...prev,
         metrics: { ...prev.metrics, pcPlaying: next },
       }))
       commitState((prev) => ({
         ...prev,
-        pc: { ...prev.pc, media: { ...prev.pc.media, playing: next } },
+        pc: {
+          ...prev.pc,
+          media: {
+            ...prev.pc.media,
+            playing: next,
+            players: Array.isArray(prev.pc?.media?.players)
+              ? prev.pc.media.players.map((p) =>
+                  !activePlayerId || p.playerId === activePlayerId ? { ...p, playing: next } : p
+                )
+              : prev.pc?.media?.players,
+          },
+        },
       }))
-      dispatchRemoteCommand('media.playPause')
+      dispatchRemoteCommand('media.playPause', activePlayerId)
       return
     }
     if (tile.cmd === 'media.mute') {
@@ -1665,7 +1740,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'media.next' || tile.cmd === 'media.prev') {
-      dispatchRemoteCommand(tile.cmd)
+      const activePlayerId = tile.playerId || state.pc?.media?.playerId || state.pc?.media?.players?.[0]?.playerId || null
+      dispatchRemoteCommand(tile.cmd, activePlayerId)
       return
     }
     if (tile.cmd === 'media.mic') {
@@ -1782,6 +1858,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
 
   const tabSlideVariants = useMemo(() => getTabSlideVariants(reducedMotion), [reducedMotion])
   const pushPageVariants = useMemo(() => getPushPageVariants(reducedMotion), [reducedMotion])
+  const backdropRecessVariants = useMemo(() => getBackdropRecessVariants(reducedMotion), [reducedMotion])
+  const hasDepthOverlay = Boolean(overlay && overlay.type !== 'search') || Boolean(tab === 'library' && libraryOverlayOpen)
 
   const tasksStatusText = permsSummary.todoConnected
     ? phase5.tasksPrefs?.tokenExpired
@@ -1802,16 +1880,29 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }`}
         ref={shellRef}
       >
-        <AnimatePresence mode="wait" custom={tabDir} initial={false}>
-          <motion.div
-            key={tab}
-            custom={tabDir}
-            variants={tabSlideVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', willChange: 'transform, opacity' }}
-          >
+        <motion.div
+          className="m-tab-stage"
+          variants={backdropRecessVariants}
+          initial={false}
+          animate={hasDepthOverlay ? 'recessed' : 'resting'}
+        >
+          <AnimatePresence mode="popLayout" custom={tabDir} initial={false}>
+            <motion.div
+              key={tab}
+              custom={tabDir}
+              variants={tabSlideVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                willChange: 'transform, opacity',
+                backfaceVisibility: 'hidden',
+              }}
+            >
             {tab === 'home' && (
               <HomeTab
                 state={effectiveState}
@@ -1879,21 +1970,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
             )}
 
             {tab === 'library' && (
-              <LibraryTab
-                state={state}
-                networkOnline={networkOnline}
-                defaultView={phase5.libraryPrefs?.defaultView || 'list'}
-                onOpenSearch={() => setOverlay({ type: 'search' })}
-                onOpenItem={(itemId) => setOverlay({ type: 'item', itemId })}
-                onOpenNewCollection={() => setOverlay({ type: 'new-collection' })}
-                onOpenLibrarySettings={() => pushOverlay({ type: 'settings-library' })}
-                onChangeDefaultView={(v) =>
-                  commitPhase5((prev) => ({
-                    ...prev,
-                    libraryPrefs: { ...prev.libraryPrefs, defaultView: v },
-                  }))
-                }
-                onToast={showToast}
+              <MobileLibrary
+                onSelectItem={(item) => {
+                  if (!item) return
+                  pushOverlay({ type: 'item', itemId: String(item.id), item })
+                }}
+                onOpenAsk={(ctx) => pushOverlay({ type: 'ask-library', context: ctx || null })}
+                onOpenCapture={() => window.dispatchEvent(new CustomEvent('amethyst:library:create'))}
+                onOverlayChange={setLibraryOverlayOpen}
               />
             )}
 
@@ -1918,12 +2002,21 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 onOpenAddTask={() => setOverlay({ type: 'add-task' })}
               />
             )}
-          </motion.div>
-        </AnimatePresence>
+            </motion.div>
+          </AnimatePresence>
+        </motion.div>
 
         {/* Bottom 4-tab floating pill + Quick-Add FAB */}
-        {!overlay && (
-          <div className="m2-nav-dock">
+        <AnimatePresence initial={false}>
+          {!overlay && !(tab === 'library' && libraryOverlayOpen) && (
+            <motion.div
+              key="m2-nav-dock"
+              className="m2-nav-dock"
+              initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.96 }}
+              transition={{ duration: reducedMotion ? 0.1 : 0.22, ease: M_EASE_CUSTOM }}
+            >
             <nav className="m2-nav-pill" aria-label="Primary navigation">
               {TABS.map(({ id, label, Icon }) => {
                 const active = tab === id
@@ -1957,16 +2050,21 @@ export default function Companion({ onUnpair, onOpenPairing }) {
             <AppButton
               variant="plain"
               className="m2-fab"
-              aria-label="Quick add"
+              aria-label={tab === 'library' ? 'Add to Library' : 'Quick add'}
               onClick={() => {
                 triggerHaptic('light')
-                setOverlay({ type: 'search' })
+                if (tab === 'library') {
+                  window.dispatchEvent(new CustomEvent('amethyst:library:create'))
+                } else {
+                  setOverlay({ type: 'search' })
+                }
               }}
             >
               <Plus size={24} strokeWidth={2.2} aria-hidden="true" />
             </AppButton>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Instant un-animated Search per Phase 02 contract */}
         {overlay?.type === 'search' && (
@@ -1992,15 +2090,16 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         )}
 
         {/* Animated right-push detail & form sheets */}
-        <AnimatePresence>
+        <AnimatePresence mode="popLayout" initial={false}>
           {overlay && overlay.type !== 'search' && (
             <motion.div
-              key={`${overlay.type}:${overlay.conversationId || overlay.action || ''}`}
+              key={`${overlay.type}:${overlay.itemId || overlay.conversationId || overlay.action || ''}`}
+              className="m-push-sheet"
               variants={pushPageVariants}
               initial="initial"
               animate="animate"
               exit="exit"
-              style={{ position: 'absolute', inset: 0, zIndex: 80, pointerEvents: 'auto', willChange: 'transform, opacity' }}
+              style={{ position: 'absolute', inset: 0, zIndex: 80, pointerEvents: 'auto', willChange: 'transform, opacity', backfaceVisibility: 'hidden' }}
             >
               {overlay.type === 'confirm' && (
                 <ConfirmScreen
@@ -2012,34 +2111,55 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 />
               )}
 
-              {overlay.type === 'item' && (
-                <ItemDetailScreen
-                  item={selectedLibraryItem}
-                  collections={state.collections}
-                  onClose={popOverlay}
-                  onToggleSaved={handleToggleSaved}
-                  onToggleItemCollection={handleToggleItemCollection}
-                  onAskAboutItem={(it) => {
-                    const askChat = {
-                      id: `chat-item-${it.id}`,
-                      title: it.title.slice(0, 32),
-                      meta: 'Just now',
-                      model: 'Gemini 2.5 Flash',
-                      messages: [
-                        { id: `m-u-${Date.now()}`, role: 'user', text: `Tell me more about ${it.title}.` },
-                        {
-                          id: `m-a-${Date.now() + 1}`,
-                          role: 'assistant',
-                          text: `${it.title}: ${it.snippet}`,
-                          citations: [{ type: 'library', id: it.id, label: it.title }],
-                        },
-                      ],
-                    }
-                    handleUpsertChat(askChat)
-                    setOverlay(null)
-                    switchTab('ask')
+              {overlay.type === 'item' && selectedLibraryItem && (
+                <div style={{ position: 'relative', width: '100%', height: '100%', background: '#F2F2F7', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  <MobileLibraryItem
+                    key={`mobile-lib-item-${selectedLibraryItem.id || overlay.itemId}`}
+                    item={selectedLibraryItem}
+                    onBack={popOverlay}
+                    onAskAgent={(it) => {
+                      const title = it?.title || 'Saved item'
+                      const summaryText = it?.summary || it?.description || it?.snippet || `Ready to discuss "${title}".`
+                      const askChat = {
+                        id: `chat-item-${it?.id || Date.now()}`,
+                        title: String(title).slice(0, 32),
+                        meta: 'Just now',
+                        model: state.selectedModelId || 'Gemini 2.5 Flash',
+                        messages: [
+                          { id: `m-u-${Date.now()}`, role: 'user', text: `Tell me more about ${title}.` },
+                          {
+                            id: `m-a-${Date.now() + 1}`,
+                            role: 'assistant',
+                            text: summaryText,
+                            citations: [{ type: 'library', id: String(it?.id || ''), label: title }],
+                          },
+                        ],
+                      }
+                      handleUpsertChat(askChat)
+                      setOverlay(null)
+                      switchTab('ask')
+                    }}
+                    onDeleteItem={(deletedId) => {
+                      const needle = String(deletedId ?? selectedLibraryItem?.id ?? '')
+                      commitState((prev) => ({
+                        ...prev,
+                        libraryItems: prev.libraryItems.filter((it) => String(it.id) !== needle && String(it._remoteId) !== needle),
+                        savedCountTotal: Math.max(0, (prev.savedCountTotal || 1) - 1),
+                      }))
+                      window.dispatchEvent(new CustomEvent('amethyst:library:refresh'))
+                      popOverlay()
+                    }}
+                  />
+                </div>
+              )}
+
+              {overlay.type === 'ask-library' && (
+                <MobileAskLibrary
+                  onBack={popOverlay}
+                  onSelectItem={(it) => {
+                    if (!it) return
+                    pushOverlay({ type: 'item', itemId: String(it.id), item: it })
                   }}
-                  onToast={showToast}
                 />
               )}
 
@@ -3118,6 +3238,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 <CameraScreen
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
+                  autoStart={Boolean(overlay.autoStart)}
                   camera={phase4.camera}
                   permissions={phase4Perms}
                   onGrantPermission={(k) => {
@@ -3127,7 +3248,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onUpdateCamera={(patch) =>
                     commitPhase4((prev) => ({ ...prev, camera: { ...prev.camera, ...patch } }))
                   }
-                  onStreamFrame={(dataUrl, facing) => sendPhoneCameraFrame(dataUrl, facing)}
+                  onStreamFrame={(dataUrl, meta) => sendPhoneCameraFrame(dataUrl, meta)}
                   onStopStream={() => stopPhoneCameraStream()}
                   onOpenScanner={() => pushOverlay({ type: 'scanner' })}
                   onOpenPhotos={() => handleOpenPhase3('photos')}
@@ -3260,7 +3381,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onGrantPermission={(k) => handleUpdatePermission(k, 'allowed')}
                   onSelectMode={(mode) => {
                     if (mode === 'touchpad') return
-                    pushOverlay({ type: mode })
+                    if (mode === 'screen') pushOverlay({ type: 'remote-screen' })
+                    else pushOverlay({ type: mode })
                   }}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
@@ -3270,6 +3392,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }}
                   onSendDelta={(dx, dy) => {
                     sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
                   }}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
                   onReconnect={async () => {
@@ -3294,6 +3419,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSelectMode={(mode) => {
                     if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
                     else if (mode === 'present') replaceOverlay({ type: 'present' })
+                    else if (mode === 'screen') replaceOverlay({ type: 'remote-screen' })
                   }}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
@@ -3303,6 +3429,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }}
                   onSendDelta={(dx, dy) => {
                     sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
                   }}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
                   onBack={popOverlay}
@@ -3319,6 +3448,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSelectMode={(mode) => {
                     if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
                     else if (mode === 'air-mouse') replaceOverlay({ type: 'air-mouse' })
+                    else if (mode === 'screen') replaceOverlay({ type: 'remote-screen' })
                   }}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
@@ -3326,8 +3456,45 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSendDelta={(dx, dy) => {
                     sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
                   }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
+                  }}
                   onEndPresentation={() => pushOverlay({ type: 'confirm', action: 'end-present' })}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
+                  onBack={popOverlay}
+                  onToast={showToast}
+                />
+              )}
+
+              {overlay.type === 'remote-screen' && (
+                <RemotePcScreen
+                  pcName={state.pc.name}
+                  pcConnected={state.pc.connected}
+                  remote={phase4.remote}
+                  onSelectMode={(mode) => {
+                    if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
+                    else if (mode === 'air-mouse') replaceOverlay({ type: 'air-mouse' })
+                    else if (mode === 'present') replaceOverlay({ type: 'present' })
+                  }}
+                  onSendCommand={(cmd, label) => {
+                    dispatchRemoteCommand(cmd, label)
+                  }}
+                  onSendDelta={(dx, dy) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
+                  }}
+                  onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
+                  onReconnect={async () => {
+                    const probe = await probePcReconnect()
+                    if (probe.ok) {
+                      handleUpdatePc({ connected: true })
+                      showToast(`Connected to ${state.pc.name}`)
+                    } else {
+                      showToast(`${state.pc.name} unreachable`)
+                    }
+                  }}
                   onBack={popOverlay}
                   onToast={showToast}
                 />
@@ -3350,6 +3517,12 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSendCommand={(cmd, label) => {
                     dispatchRemoteCommand(cmd, label)
                     showToast(`${label} on ${state.pc.name}`)
+                  }}
+                  onSendDelta={(dx, dy) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
                   }}
                   onRequestPowerAction={(actionKey) => {
                     const map = { 'sleep-pc': 'sleep', 'shutdown-pc': 'shutdown' }
@@ -3378,6 +3551,27 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
                   hasMediaPlayer={Boolean(state.pc?.media?.players?.length)}
+                  media={state.pc?.media}
+                  onPauseAllMedia={() => {
+                    dispatchRemoteCommand('media.pauseAll')
+                    commitPhase4((prev) => ({
+                      ...prev,
+                      metrics: { ...prev.metrics, pcPlaying: false },
+                    }))
+                    commitState((prev) => ({
+                      ...prev,
+                      pc: {
+                        ...prev.pc,
+                        media: {
+                          ...prev.pc.media,
+                          playing: false,
+                          players: Array.isArray(prev.pc?.media?.players)
+                            ? prev.pc.media.players.map((p) => ({ ...p, playing: false }))
+                            : prev.pc?.media?.players,
+                        },
+                      },
+                    }))
+                  }}
                   session={phase4.session}
                   metrics={phase4.metrics}
                   mirror={phase4.mirror}
