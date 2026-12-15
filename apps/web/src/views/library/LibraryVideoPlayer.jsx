@@ -12,7 +12,7 @@ function formatTime(seconds) {
 
 function isPlayableDirectVideo(url) {
   if (!url || typeof url !== 'string') return false
-  return /\.(mp4|webm|mov|mkv)(\?|$)/i.test(url) || (url.includes('/api/library/') && url.includes('/media'))
+  return /\.(mp4|webm|mov|mkv)(\?|$)/i.test(url) || url.startsWith('/api/library/')
 }
 
 export default function LibraryVideoPlayer({
@@ -25,10 +25,8 @@ export default function LibraryVideoPlayer({
   isVertical = false,
   cleanCoverSlug = 'video',
   isTheater = false,
-  autoPlay = false,
   subtitles = null,
   onTimeUpdate = null,
-  onVideoDimensions = null,
   seekToTime = null,
 }) {
   const containerRef = useRef(null)
@@ -48,8 +46,6 @@ export default function LibraryVideoPlayer({
   const [showEmbed, setShowEmbed] = useState(() => Boolean(embedUrl && (isYouTube || !isPlayableDirectVideo(src))))
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [showCaptions, setShowCaptions] = useState(true)
-  const [streamError, setStreamError] = useState(false)
-  const [isBuffering, setIsBuffering] = useState(false)
 
   // Parse whisper / speech sentences for synchronized subtitles
   const captionSentences = useMemo(() => {
@@ -73,31 +69,15 @@ export default function LibraryVideoPlayer({
     return captionSentences[idx] || null
   }, [captionSentences, currentTime, duration])
 
-  // Sync src & embed, and honor autoPlay when mounted after clicking hero play button
+  // Sync src & embed
   useEffect(() => {
     setCurrentSrc(src)
-    setStreamError(false)
     const shouldEmbed = Boolean(embedUrl && (isYouTube || !isPlayableDirectVideo(src)))
     setShowEmbed(shouldEmbed)
     setIsPlaying(false)
     setHasStartedPlaying(false)
     setCurrentTime(0)
-    if (autoPlay && src && !shouldEmbed && videoRef.current) {
-      const vid = videoRef.current
-      vid.play().then(() => {
-        setIsPlaying(true)
-        setHasStartedPlaying(true)
-      }).catch(() => {
-        // Fallback if browser blocks unmuted autoplay: retry muted so playback starts
-        vid.muted = true
-        setIsMuted(true)
-        vid.play().then(() => {
-          setIsPlaying(true)
-          setHasStartedPlaying(true)
-        }).catch(() => {})
-      })
-    }
-  }, [src, embedUrl, isYouTube, autoPlay])
+  }, [src, embedUrl, isYouTube])
 
   // Auto-hide controls timer
   const resetHideTimer = useCallback(() => {
@@ -189,11 +169,6 @@ export default function LibraryVideoPlayer({
   const handleLoadedMetadata = () => {
     if (!videoRef.current) return
     setDuration(videoRef.current.duration || 0)
-    const vw = videoRef.current.videoWidth || 0
-    const vh = videoRef.current.videoHeight || 0
-    if (vw > 0 && vh > 0) {
-      onVideoDimensions?.(vw, vh)
-    }
   }
 
   // Scrubber seeking
@@ -260,13 +235,10 @@ export default function LibraryVideoPlayer({
   }
 
   const handleError = () => {
-    setIsBuffering(false)
-    if (fallbackUrl && currentSrc !== fallbackUrl && !/instagram\.com|tiktok\.com|youtube\.com|youtu\.be/i.test(fallbackUrl)) {
+    if (fallbackUrl && currentSrc !== fallbackUrl) {
       setCurrentSrc(fallbackUrl)
     } else if (embedUrl) {
       setShowEmbed(true)
-    } else {
-      setStreamError(true)
     }
   }
 
@@ -275,7 +247,7 @@ export default function LibraryVideoPlayer({
       ref={containerRef}
       className={`lib-player ${isVertical ? 'lib-player--vertical' : 'lib-player--landscape'} ${isTheater ? 'lib-player--theater' : ''} ${isFullscreen ? 'lib-player--fullscreen' : ''}`}
       onMouseMove={resetHideTimer}
-      onClick={showEmbed || streamError ? undefined : togglePlay}
+      onClick={showEmbed ? undefined : togglePlay}
       onKeyDown={handleKeyDown}
       tabIndex={0}
       role="region"
@@ -292,93 +264,26 @@ export default function LibraryVideoPlayer({
             allowFullScreen
           />
         </div>
-      ) : streamError ? (
-        <div
-          style={{
-            position: 'relative',
-            width: '100%',
-            height: '100%',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 12,
-            padding: 24,
-            textAlign: 'center',
-            color: '#fff',
-            background: 'rgba(12, 13, 18, 0.85)',
-          }}
-        >
-          {poster && (
-            <img
-              src={poster}
-              alt=""
-              aria-hidden="true"
-              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.25, filter: 'blur(14px)' }}
-            />
-          )}
-          <div style={{ position: 'relative', zIndex: 1, fontSize: 13.5, fontWeight: 600 }}>
-            In-app video stream unavailable for this source
-          </div>
-          {fallbackUrl && (
-            <button
-              type="button"
-              className="pc-btn p"
-              style={{ position: 'relative', zIndex: 1 }}
-              onClick={() => window.open(fallbackUrl, '_blank', 'noopener,noreferrer')}
-            >
-              <Icon name="external-link" size={14} />
-              Open original post
-            </button>
-          )}
-        </div>
       ) : (
         <div className="lib-player-media-wrap">
-          {poster && (
-            <img
-              src={poster}
-              alt=""
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                inset: 0,
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                filter: 'blur(26px) brightness(0.52) saturate(1.15)',
-                transform: 'scale(1.12)',
-                pointerEvents: 'none',
-                zIndex: 0,
-              }}
-            />
-          )}
           <video
             ref={videoRef}
             src={currentSrc}
             poster={poster}
             className="lib-player-video"
-            style={{ position: 'relative', zIndex: 1, background: 'transparent' }}
             playsInline
             preload="metadata"
-            onPlay={() => { setIsPlaying(true); setHasStartedPlaying(true); setIsBuffering(false); setStreamError(false) }}
-            onPause={() => setIsPlaying(false)}
-            onVolumeChange={() => { if (videoRef.current) setIsMuted(Boolean(videoRef.current.muted)) }}
-            onWaiting={() => setIsBuffering(true)}
-            onCanPlay={() => setIsBuffering(false)}
             onTimeUpdate={handleTimeUpdate}
             onLoadedMetadata={handleLoadedMetadata}
             onEnded={() => setIsPlaying(false)}
             onError={handleError}
           />
 
-          {/* Center Play / Buffering indicator on initial idle or buffering */}
-          {(!hasStartedPlaying || isBuffering) && (
+          {/* Center Play Button on initial idle/pause */}
+          {!hasStartedPlaying && (
             <div className="lib-player-center-play">
-              <div
-                className={`lib-player-play-disc${isBuffering ? ' is-buffering' : ''}`}
-                aria-label={isBuffering ? 'Loading video stream' : 'Play video'}
-              >
-                <Icon name={isBuffering ? 'refresh' : 'play'} size={24} />
+              <div className="lib-player-play-disc" aria-label="Play video">
+                <Icon name="play" size={24} />
               </div>
             </div>
           )}

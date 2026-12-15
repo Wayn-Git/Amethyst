@@ -25,9 +25,11 @@ def capability(path: str, method: str) -> str | None:
         ("GET|POST", r"/api/remote/power(?:/[^/]+)?", "power"),
         ("GET|POST", r"/api/remote/media(?:/(?:volume|mute|mic|action|sink|seek|artwork))?", "audio"),
         ("GET|POST", r"/api/remote/system/radios", "system"),
-        ("GET", r"/api/remote/(?:screenshot|screen/stream)", "screen"),
+        ("GET", r"/api/remote/(?:screenshot|screen/stream|monitors)", "screen"),
+        ("WS", r"/api/remote/screen/ws", "screen"),
         ("GET|POST", r"/api/remote/camera/(?:list|snapshot|frame|stream|stop)", "webcam"),
         ("GET|POST", r"/api/remote/phone-camera/(?:frame|stop|status|snapshot|stream)", "webcam"),
+        ("WS", r"/api/remote/phone-camera/ws", "webcam"),
         ("POST", r"/api/remote/input/(?:mouse|keyboard|gamepad)", "input"),
         ("POST", r"/api/remote/present/overlay", "input"),
         ("GET|POST", r"/api/remote/clipboard", "clipboard"),
@@ -61,6 +63,8 @@ def capability(path: str, method: str) -> str | None:
         ("POST", r"/api/phone/events", "phone"),
         ("POST", r"/api/phone/files", "phone"),
         ("WS", r"/api/phone/ws", "phone"),
+        ("WS", r"/api/phone/screen/ws", "phone"),
+        ("GET", r"/api/phone/screen/status", "phone"),
         ("POST", r"/api/ai/transform", "paired"),
         ("GET", r"/api/remote/credentials/bundle", "paired"),
         ("POST", r"/api/remote/revoke", "paired"),
@@ -118,7 +122,7 @@ def frame_capability(payload) -> str | None:
         return "system"
     if kind in {"mouse_move", "mouse_click", "mouse_scroll", "keyboard_type", "keyboard_press", "keyboard_combo", "gamepad_state", "present_black", "present_white", "present_laser"}:
         return "input"
-    if kind in {"webcam_frame", "webcam_stop"}:
+    if kind in {"webcam_frame", "webcam_meta", "webcam_stop"}:
         return "webcam"
     if kind in {"mic_start", "mic_stop"}:
         return "mic"
