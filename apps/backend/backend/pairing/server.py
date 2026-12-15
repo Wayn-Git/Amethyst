@@ -100,6 +100,7 @@ class PairingRequestHandler(http.server.BaseHTTPRequestHandler):
 
         received_token = str(payload.get("token", "")).strip()
         device_label = str(payload.get("device_label", "Phone")).strip() or "Phone"
+        link_endpoint_id = str(payload.get("link_endpoint_id", "")).strip() or None
 
         # Constant-time token verification
         is_valid = hmac.compare_digest(received_token, self.server.token)
@@ -123,6 +124,7 @@ class PairingRequestHandler(http.server.BaseHTTPRequestHandler):
 
             self.server.token_burned = True
             self.server.pending_device_label = device_label
+            self.server.pending_link_endpoint_id = link_endpoint_id
             self.server.approval_event.clear()
             self.server.approval_decision = None
             self.server.approval_bundle = None
@@ -204,6 +206,7 @@ class PairingServer(http.server.ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.approval_event = threading.Event()
         self.pending_device_label: str | None = None
+        self.pending_link_endpoint_id: str | None = None
         self.approval_decision: str | None = None
         self.approval_bundle: dict[str, Any] | None = None
         self.on_status_change = on_status_change

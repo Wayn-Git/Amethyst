@@ -35,7 +35,7 @@ from backend.pairing.config import (
     get_auto_sync_keys,
     has_phone_llm_key,
 )
-from backend.pairing.network import get_lan_ipv4_addresses
+from backend.pairing.network import get_candidate_ipv4_addresses, get_lan_ipv4_addresses
 from backend.pairing.server import PairingServer
 from backend.secrets import get_secret, resolve_api_key
 
@@ -217,11 +217,20 @@ def build_credentials_bundle(
         inbox_id = root_id
 
     main_port = int(os.environ.get("AMETHYST_BIND_PORT", "8000").strip() or "8000")
+    link_meta: dict[str, Any] = {}
+    try:
+        from backend.link.service import link_service
+
+        link_meta = link_service.bundle_metadata()
+    except Exception:
+        link_meta = {}
+
     bundle: dict[str, Any] = {
         "device_id": device_id,
         "token": token,
         "hosts": hosts or [],
         "api_port": main_port,
+        "link": link_meta,
         "auto_sync_keys": auto_sync,
         "llm": llm_bundle,
         "composio": composio_bundle,
@@ -310,8 +319,8 @@ class PairingService:
             self._last_bundle = None
             self._pending_ack = None
 
-            # 2. LAN IPv4 detection
-            hosts = get_lan_ipv4_addresses()
+            # 2. LAN + Tailnet IPv4 detection (LAN first, fallback Tailnet)
+            hosts = get_candidate_ipv4_addresses()
             if not hosts:
                 hosts = ["127.0.0.1"]
             self._last_hosts = hosts
@@ -487,52 +496,13 @@ class PairingService:
 
             # Generate unique device_id
             device_id = f"phone_{secrets.token_hex(8)}"
-            token_hash = hashlib.sha256(server.token.encode("utf-8")).hexdigest()
-
-            bundle = build_credentials_bundle(
+            bundle = self._persist_paired_device(
                 device_id=device_id,
+                label=label,
                 token=server.token,
                 hosts=self._last_hosts,
+                link_endpoint_id=getattr(server, "pending_link_endpoint_id", None),
             )
-            shared_providers_list = bundle.get("shared_providers", [])
-
-            from backend.sync.devices import DEFAULT_PERMISSIONS
-
-            paired_permissions = dict(DEFAULT_PERMISSIONS)
-            paired_permissions.update({
-                "terminal": True,
-                "screen": True,
-                "webcam": True,
-                "mic": True,
-                "system": True,
-                "clipboard": True,
-                "files": True,
-                "audio": True,
-                "power": True,
-                "input": True,
-                "phone": True,
-                "library": True,
-                "agent": True,
-                "dashboard": True,
-                "shared_providers": shared_providers_list,
-            })
-            # Record in devices table with standard companion permissions & metadata
-            permissions_json = json.dumps(paired_permissions)
-            conn = get_connection()
-            with transaction(conn):
-                conn.execute(
-                    """
-                    INSERT INTO devices (id, name, role, token_hash, permissions, created_at)
-                    VALUES (?, ?, 'control', ?, ?, datetime('now'))
-                    ON CONFLICT(id) DO UPDATE SET
-                        name = excluded.name,
-                        token_hash = excluded.token_hash,
-                        permissions = excluded.permissions,
-                        revoked_at = NULL,
-                        last_seen_at = datetime('now')
-                    """,
-                    (device_id, label, token_hash, permissions_json),
-                )
 
             self._last_bundle = bundle
             self._pending_ack = {
@@ -575,7 +545,97 @@ class PairingService:
 
             return {"ok": True}
 
-    def claim_code(self, code: str, device_label: str | None = None) -> dict[str, Any]:
+    def _persist_paired_device(
+        self,
+        *,
+        device_id: str,
+        label: str,
+        token: str,
+        hosts: list[str],
+        link_endpoint_id: str | None = None,
+    ) -> dict[str, Any]:
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        bundle = build_credentials_bundle(device_id=device_id, token=token, hosts=hosts)
+        shared_providers_list = bundle.get("shared_providers", [])
+
+        from backend.sync.devices import DEFAULT_PERMISSIONS
+
+        paired_permissions = dict(DEFAULT_PERMISSIONS)
+        paired_permissions.update({
+            "terminal": True,
+            "screen": True,
+            "webcam": True,
+            "mic": True,
+            "system": True,
+            "clipboard": True,
+            "files": True,
+            "audio": True,
+            "power": True,
+            "input": True,
+            "phone": True,
+            "library": True,
+            "agent": True,
+            "dashboard": True,
+            "shared_providers": shared_providers_list,
+        })
+        permissions_json = json.dumps(paired_permissions)
+        conn = get_connection()
+        with transaction(conn):
+            conn.execute(
+                """
+                INSERT INTO devices (id, name, role, token_hash, permissions, created_at)
+                VALUES (?, ?, 'control', ?, ?, datetime('now'))
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    token_hash = excluded.token_hash,
+                    permissions = excluded.permissions,
+                    revoked_at = NULL,
+                    last_seen_at = datetime('now')
+                """,
+                (device_id, label, token_hash, permissions_json),
+            )
+        if link_endpoint_id:
+            try:
+                from backend.link.service import link_service
+
+                link_service.authorize_device(device_id, link_endpoint_id)
+            except Exception as exc:
+                log.warning("Could not authorize link endpoint for %s: %s", device_id, exc)
+        return bundle
+
+    def complete_link_claim(
+        self,
+        *,
+        endpoint_id: str,
+        device_label: str,
+        secret: str,
+    ) -> dict[str, Any]:
+        """Complete off-LAN `amethyst-link://pair` claim verified by `amethyst-link`."""
+        from backend.link.service import link_service
+
+        if not link_service.verify_pair_secret(secret):
+            raise ValueError("Invalid or expired off-LAN pairing secret")
+
+        label = (device_label or "Mobile Companion").strip()
+        device_id = f"phone_{secrets.token_hex(8)}"
+        token = secrets.token_hex(32)
+        hosts = get_candidate_ipv4_addresses() or ["127.0.0.1"]
+        bundle = self._persist_paired_device(
+            device_id=device_id,
+            label=label,
+            token=token,
+            hosts=hosts,
+            link_endpoint_id=endpoint_id,
+        )
+        link_service.clear_pair_session()
+        return bundle
+
+    def claim_code(
+        self,
+        code: str,
+        device_label: str | None = None,
+        link_endpoint_id: str | None = None,
+    ) -> dict[str, Any]:
         """Claim a pairing session using a 6-digit numeric code."""
         with self._lock:
             server = self._server
@@ -592,6 +652,8 @@ class PairingService:
 
             label = (device_label or "Mobile Companion").strip()
             server.pending_device_label = label
+            if link_endpoint_id:
+                server.pending_link_endpoint_id = str(link_endpoint_id).strip() or None
             return {
                 "ok": True,
                 "status": "waiting_approval",
@@ -662,6 +724,13 @@ class PairingService:
         with transaction(conn):
             cur = conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
             deleted = cur.rowcount > 0
+
+        try:
+            from backend.link.service import link_service
+
+            link_service.revoke_device(device_id)
+        except Exception:
+            pass
 
         providers_str = (
             ", ".join(

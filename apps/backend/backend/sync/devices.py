@@ -306,6 +306,11 @@ def revoke(conn: sqlite3.Connection, device_id: str) -> bool:
     conn.commit()
     if revoked:
         invalidate_auth_cache(device_id)
+        try:
+            from backend.link.service import link_service
+            link_service.revoke_device(device_id)
+        except Exception:
+            pass
     return revoked
 
 
