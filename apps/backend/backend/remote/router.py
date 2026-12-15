@@ -24,10 +24,14 @@ from backend.remote.camera import (
     get_phone_camera_status,
     is_camera_active,
     list_cameras,
+    phone_camera_h264_frames,
+    phone_camera_latest_frames,
     phone_camera_stream_generator,
     stop_camera,
     stop_phone_camera,
     update_phone_camera_frame,
+    update_phone_camera_h264,
+    update_phone_camera_meta,
 )
 from backend.remote.clipboard import get_clipboard, set_clipboard
 from backend.remote.files import (
@@ -85,6 +89,8 @@ router = APIRouter(prefix="/api/remote", tags=["remote"])
 
 _BINARY_SPEAKER_PCM = 0x01
 _BINARY_MIC_PCM = 0x02
+_BINARY_WEBCAM_JPEG = 0x03
+_BINARY_WEBCAM_H264 = 0x04
 
 
 @router.get("/capabilities")
@@ -510,6 +516,60 @@ def remote_screen_stream(
     )
 
 
+@router.get("/monitors")
+def remote_monitors() -> dict[str, Any]:
+    """List connected PC displays for monitor switching."""
+    from backend.remote.screen import get_monitors
+    return {"monitors": get_monitors()}
+
+
+@router.websocket("/screen/ws")
+async def remote_screen_ws(
+    websocket: WebSocket,
+    fps: int = Query(30, ge=1, le=60),
+    size: str = Query("1280x720"),
+    monitor: int = Query(0, ge=0, le=16),
+):
+    """Low-latency H.264 Annex B WebSocket stream of the PC display."""
+    from backend.remote.screen import pc_screen_broadcaster
+    from backend.security.remote_access import socket_allowed
+
+    if not socket_allowed(websocket.scope, "screen"):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    q = await pc_screen_broadcaster.subscribe(fps=fps, size=size, monitor=monitor)
+
+    async def _sender() -> None:
+        while True:
+            pkt = await q.get()
+            await websocket.send_bytes(pkt)
+
+    async def _receiver() -> None:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if not socket_allowed(websocket.scope, "screen"):
+                await websocket.close(code=1008)
+                break
+
+    send_task = asyncio.create_task(_sender())
+    recv_task = asyncio.create_task(_receiver())
+    try:
+        done, pending = await asyncio.wait(
+            {send_task, recv_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    finally:
+        pc_screen_broadcaster.unsubscribe(q)
+
+
 # -- Webcam --
 
 
@@ -554,6 +614,10 @@ def remote_camera_stop() -> dict[str, Any]:
 class PhoneCameraFrameRequest(BaseModel):
     image: str
     facing: str = "back"
+    width: int | None = None
+    height: int | None = None
+    fps: int | None = None
+    zoom: float | None = None
 
 
 @router.post("/phone-camera/frame")
@@ -563,7 +627,14 @@ def remote_phone_camera_frame(req: PhoneCameraFrameRequest) -> dict[str, Any]:
         data = base64.b64decode(raw, validate=False)
     except Exception as exc:
         raise HTTPException(400, "Invalid camera frame encoding") from exc
-    return update_phone_camera_frame(data, facing=req.facing)
+    return update_phone_camera_frame(
+        data,
+        facing=req.facing,
+        width=req.width,
+        height=req.height,
+        fps=req.fps,
+        zoom=req.zoom,
+    )
 
 
 @router.post("/phone-camera/stop")
@@ -593,6 +664,26 @@ def remote_phone_camera_stream() -> StreamingResponse:
         phone_camera_stream_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
+
+
+@router.websocket("/phone-camera/ws")
+async def remote_phone_camera_ws(websocket: WebSocket, mode: str = Query("jpeg")) -> None:
+    if not socket_allowed(websocket.scope, "webcam"):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    try:
+        if mode == "h264":
+            async for is_key, chunk in phone_camera_h264_frames():
+                header = bytes([_BINARY_WEBCAM_H264, 1 if is_key else 0])
+                await websocket.send_bytes(header + chunk)
+        else:
+            async for frame in phone_camera_latest_frames():
+                await websocket.send_bytes(frame)
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    except Exception:
+        pass
 
 
 # -- Files Transfer --
@@ -686,6 +777,9 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
     if client and "nectarlink" in client.lower():
         await websocket.close(code=1008)
         return
+    if not socket_allowed(websocket.scope, "paired"):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     _connected_remote_websockets.add(websocket)
 
@@ -744,12 +838,25 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
             if msg.get("type") == "websocket.disconnect":
                 break
 
-            # Handle binary audio from phone mic to PC virtual mic/speakers
+            # Handle binary audio (mic) or binary webcam frames (JPEG or H.264)
             if "bytes" in msg and msg["bytes"]:
+                raw_bytes = msg["bytes"]
+                if len(raw_bytes) > 2 and raw_bytes[0] == _BINARY_WEBCAM_H264:
+                    if not socket_allowed(websocket.scope, "webcam"):
+                        await websocket.close(code=1008)
+                        break
+                    is_key = (raw_bytes[1] & 0x01) != 0
+                    update_phone_camera_h264(raw_bytes[2:], is_key=is_key)
+                    continue
+                if len(raw_bytes) > 1 and raw_bytes[0] == _BINARY_WEBCAM_JPEG:
+                    if not socket_allowed(websocket.scope, "webcam"):
+                        await websocket.close(code=1008)
+                        break
+                    update_phone_camera_frame(raw_bytes[1:])
+                    continue
                 if not socket_allowed(websocket.scope, "mic"):
                     await websocket.close(code=1008)
                     break
-                raw_bytes = msg["bytes"]
                 pcm_bytes = raw_bytes[1:] if len(raw_bytes) > 1 and raw_bytes[0] == _BINARY_MIC_PCM else raw_bytes
                 if not speaker_started:
                     await speaker.start()
@@ -761,9 +868,27 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
                 try:
                     payload = json.loads(msg["text"])
                     permission = frame_capability(payload)
-                    if permission is None or not socket_allowed(websocket.scope, permission):
-                        await websocket.close(code=1008)
-                        break
+                    if permission is None:
+                        await websocket.send_text(
+                            json.dumps(
+                                {"type": "error", "code": "unsupported", "command": payload.get("type")},
+                                separators=(",", ":"),
+                            )
+                        )
+                        continue
+                    if not socket_allowed(websocket.scope, permission):
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "error",
+                                    "code": "forbidden",
+                                    "command": payload.get("type"),
+                                    "permission": permission,
+                                },
+                                separators=(",", ":"),
+                            )
+                        )
+                        continue
                     cmd_type = payload.get("type")
 
                     if cmd_type == "ping":
@@ -902,12 +1027,26 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
                         set_laser_overlay(bool(payload.get("active", False)))
                     elif cmd_type == "gamepad_state":
                         gamepad_state(payload)
+                    elif cmd_type == "webcam_meta":
+                        update_phone_camera_meta(
+                            facing=str(payload["facing"]) if payload.get("facing") is not None else None,
+                            width=int(payload["width"]) if payload.get("width") is not None else None,
+                            height=int(payload["height"]) if payload.get("height") is not None else None,
+                            fps=int(payload["fps"]) if payload.get("fps") is not None else None,
+                            zoom=float(payload["zoom"]) if payload.get("zoom") is not None else None,
+                            codec=str(payload["codec"]) if payload.get("codec") is not None else None,
+                            rotation=int(payload["rotation"]) if payload.get("rotation") is not None else None,
+                        )
                     elif cmd_type == "webcam_frame":
                         raw = str(payload.get("image") or "").split(",", 1)[-1].strip()
                         if raw:
                             update_phone_camera_frame(
                                 base64.b64decode(raw, validate=False),
                                 facing=str(payload.get("facing") or "back"),
+                                width=int(payload["width"]) if payload.get("width") is not None else None,
+                                height=int(payload["height"]) if payload.get("height") is not None else None,
+                                fps=int(payload["fps"]) if payload.get("fps") is not None else None,
+                                zoom=float(payload["zoom"]) if payload.get("zoom") is not None else None,
                             )
                     elif cmd_type == "webcam_stop":
                         stop_phone_camera()

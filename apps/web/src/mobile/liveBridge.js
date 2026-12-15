@@ -92,9 +92,16 @@ export async function importBundleSecrets(bundle) {
   }
   const hosts = Array.isArray(bundle.hosts) ? bundle.hosts : []
   const port = bundle.api_port || 8000
-  if (hosts[0]) {
-    const baseUrl = hosts[0].startsWith('http') ? hosts[0] : `http://${hosts[0]}:${port}`
-    safeStorage.setItem('amethyst.pc_host', baseUrl)
+  const hostUrls = Array.from(
+    new Set(
+      hosts
+        .filter(Boolean)
+        .map((h) => (String(h).startsWith('http') ? String(h).replace(/\/+$/, '') : `http://${h}:${port}`))
+    )
+  )
+  if (hostUrls[0]) {
+    safeStorage.setItem('amethyst.pc_host', hostUrls[0])
+    safeStorage.setItem('amethyst.pc_hosts', JSON.stringify(hostUrls))
   }
 }
 
@@ -142,10 +149,18 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
       const hostUrl = matchedHost
         ? (matchedHost.startsWith('http') ? matchedHost : `http://${matchedHost}:${apiPort}`)
         : ''
+      const allHosts = Array.from(
+        new Set(
+          [matchedHost, ...(Array.isArray(bundle.hosts) ? bundle.hosts : [])]
+            .filter(Boolean)
+            .map((h) => (String(h).startsWith('http') ? String(h).replace(/\/+$/, '') : `http://${h}:${apiPort}`))
+        )
+      )
       await saveIdentity({
         deviceId: bundle.device_id,
         token: bundle.token,
         hostUrl,
+        hosts: allHosts,
         name: getDeviceLabel(),
         permissions: { library: true, agent: true, terminal: true, pc: true },
       })
@@ -300,6 +315,8 @@ export function normalizeMediaPayload(m) {
     playerId: p.player_id || p.active_player || '',
     activePlayer: p.active_player || '',
     appName: p.app_name || p.active_player || 'Media',
+    appIcon: p.app_icon || '',
+    sessionLabel: p.session_label || p.app_name || p.active_player || 'Media',
     title: p.title || 'Nothing playing',
     artist: p.artist || (Array.isArray(p.artists) ? p.artists.join(', ') : '') || p.app_name || 'PC audio',
     album: p.album || '',
@@ -426,7 +443,10 @@ export function normalizeLibraryItem(item, idx = 0) {
   return {
     id: String(item.id),
     _remoteId: item.id,
+    _raw: item,
     type,
+    kind: item.kind || type,
+    category: item.category || '',
     badge,
     title: item.title || item.url || 'Untitled item',
     subtitle: `${badge[0] + badge.slice(1).toLowerCase()}, ${source}, ${dateLabel}`,
@@ -442,6 +462,12 @@ export function normalizeLibraryItem(item, idx = 0) {
     saved: !item.deleted_at && !item.archived,
     thumbGradient: THUMB_GRADIENTS[idx % THUMB_GRADIENTS.length],
     thumbnailUrl: item.id ? api.thumbnailUrl(item.id) : null,
+    thumbnail_path: item.thumbnail_path || null,
+    media_path: item.media_path || null,
+    has_thumbnail: Boolean(item.has_thumbnail || item.thumbnail_path || item.thumbnail_url),
+    resources: Array.isArray(item.resources) ? item.resources : [],
+    extra_data: item.extra_data || null,
+    checklist: Array.isArray(item.checklist) ? item.checklist : null,
     url: item.url || '',
   }
 }
@@ -519,7 +545,6 @@ export function extractStatusMetrics(status) {
 export async function hydratePhase2Snapshot() {
   if (!isLiveBackendAvailable()) return { ok: false, offline: true }
 
-  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
   const [statusRes, mediaRes, countsRes, libRes, listsRes, tasksRes, convsRes, msRes] =
     await Promise.allSettled([
       api.remoteStatus(),
@@ -531,10 +556,8 @@ export async function hydratePhase2Snapshot() {
       api.conversations(),
       api.microsoftStatus(),
     ])
-  const measuredLatency = Math.max(
-    1,
-    Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)
-  )
+  const tmLatency = getTransportManager?.()?.getState?.()?.latency
+  const realLatency = _lastWsLatencyMs > 0 ? _lastWsLatencyMs : (typeof tmLatency === 'number' && tmLatency >= 0 ? tmLatency : null)
 
   const patch = { ok: true, connected: false }
   const pcPatch = {}
@@ -542,7 +565,7 @@ export async function hydratePhase2Snapshot() {
   if (statusRes.status === 'fulfilled' && statusRes.value?.host) {
     patch.connected = true
     pcPatch.connected = true
-    pcPatch.latencyMs = _lastWsLatencyMs > 0 ? _lastWsLatencyMs : measuredLatency
+    if (realLatency !== null) pcPatch.latencyMs = realLatency
     if (statusRes.value.host.hostname) {
       pcPatch.name = statusRes.value.host.hostname
     }
@@ -560,7 +583,7 @@ export async function hydratePhase2Snapshot() {
   } else if (listsRes.status === 'fulfilled' || libRes.status === 'fulfilled' || tasksRes.status === 'fulfilled') {
     patch.connected = true
     pcPatch.connected = true
-    pcPatch.latencyMs = _lastWsLatencyMs > 0 ? _lastWsLatencyMs : measuredLatency
+    if (realLatency !== null) pcPatch.latencyMs = realLatency
   }
 
   if (mediaRes.status === 'fulfilled' && mediaRes.value) {
@@ -731,7 +754,7 @@ export async function runLiveAskTurn({
   if (geminiKey && !(llmConfig.providers || []).some((p) => p.api_key === geminiKey)) {
     llmConfig.providers = [
       ...(llmConfig.providers || []),
-      { provider: 'google', api_key: geminiKey, model: 'gemini-2.5-flash' },
+      { provider: 'google', api_key: geminiKey, model: 'gemini-3.5-flash-lite' },
     ]
   }
   const hasAnyKey = Boolean(
@@ -980,8 +1003,11 @@ export async function fetchLiveNotifications() {
 
 let _remoteWs = null
 let _wsPingTimer = null
+let _wsPongWatchdog = null
 let _wsReconnectTimer = null
 let _lastWsLatencyMs = -1
+const _WS_PING_INTERVAL_MS = 7000
+const _WS_PONG_TIMEOUT_MS = 3000
 const _syncListeners = new Set()
 const _binaryListeners = new Set()
 
@@ -991,10 +1017,25 @@ function emitSyncEvent(msg) {
   }
 }
 
+function clearPongWatchdog() {
+  if (_wsPongWatchdog) {
+    clearTimeout(_wsPongWatchdog)
+    _wsPongWatchdog = null
+  }
+}
+
 function sendWsPing(ws) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return
   try {
     ws.send(JSON.stringify({ type: 'ping', time: performance.now() }))
+    clearPongWatchdog()
+    _wsPongWatchdog = setTimeout(() => {
+      _wsPongWatchdog = null
+      if (_remoteWs === ws) {
+        _lastWsLatencyMs = -1
+        try { ws.close() } catch {}
+      }
+    }, _WS_PONG_TIMEOUT_MS)
   } catch {
     // Ignore ping errors on closing socket
   }
@@ -1022,9 +1063,10 @@ function ensureRemoteSocket() {
       _wsPingTimer = setInterval(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         sendWsPing(ws)
-      }, 4000)
+      }, _WS_PING_INTERVAL_MS)
     }
     ws.onmessage = (ev) => {
+      clearPongWatchdog()
       if (ev.data instanceof ArrayBuffer) {
         const bytes = new Uint8Array(ev.data)
         for (const fn of _binaryListeners) {
@@ -1048,18 +1090,27 @@ function ensureRemoteSocket() {
       }
     }
     const scheduleReconnect = () => {
+      clearPongWatchdog()
       if (_remoteWs === ws) _remoteWs = null
       if (_wsPingTimer) {
         clearInterval(_wsPingTimer)
         _wsPingTimer = null
       }
       if (_syncListeners.size > 0 && !_wsReconnectTimer) {
-        _wsReconnectTimer = setTimeout(() => {
+        _wsReconnectTimer = setTimeout(async () => {
           _wsReconnectTimer = null
           if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+            try {
+              const tm = getTransportManager?.()
+              if (tm) {
+                await tm.probe()
+                const winningHost = tm.getState()?.hostUrl
+                if (winningHost) safeStorage.setItem('amethyst.pc_host', winningHost)
+              }
+            } catch {}
             ensureRemoteSocket()
           }
-        }, 1200)
+        }, 800)
       }
     }
     ws.onclose = scheduleReconnect
@@ -1193,6 +1244,10 @@ export async function sendRemoteWsOrRest(payload) {
       return await api.post('/remote/phone-camera/frame', {
         image: payload.image || '',
         facing: payload.facing || 'back',
+        ...(payload.width != null ? { width: Number(payload.width) } : {}),
+        ...(payload.height != null ? { height: Number(payload.height) } : {}),
+        ...(payload.fps != null ? { fps: Number(payload.fps) } : {}),
+        ...(payload.zoom != null ? { zoom: Number(payload.zoom) } : {}),
       })
     }
     if (t === 'webcam_stop') {
@@ -1225,9 +1280,68 @@ export async function sendGamepadState(state) {
   })
 }
 
-export async function sendPhoneCameraFrame(image, facing = 'back') {
-  if (!isLiveBackendAvailable() || !image) return { ok: false }
-  return sendRemoteWsOrRest({ type: 'webcam_frame', image, facing })
+const BINARY_WEBCAM_JPEG = 0x03
+let _lastWebcamMetaSig = ''
+
+export async function sendPhoneCameraFrame(imageOrBlob, metaOrFacing = 'back') {
+  if (!isLiveBackendAvailable() || !imageOrBlob) return { ok: false }
+  const meta =
+    typeof metaOrFacing === 'string'
+      ? { facing: metaOrFacing }
+      : { ...(metaOrFacing || {}) }
+  const ws = ensureRemoteSocket()
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    if (ws.bufferedAmount > 128 * 1024) {
+      return { ok: false, skipped: true }
+    }
+    if (typeof Blob !== 'undefined' && imageOrBlob instanceof Blob) {
+      const metaSig = `${meta.facing || 'back'}|${meta.width || ''}|${meta.height || ''}|${meta.fps || ''}|${meta.zoom || ''}`
+      if (metaSig !== _lastWebcamMetaSig) {
+        _lastWebcamMetaSig = metaSig
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'webcam_meta',
+              facing: meta.facing || 'back',
+              ...(meta.width != null ? { width: meta.width } : {}),
+              ...(meta.height != null ? { height: meta.height } : {}),
+              ...(meta.fps != null ? { fps: meta.fps } : {}),
+              ...(meta.zoom != null ? { zoom: meta.zoom } : {}),
+            })
+          )
+        } catch {}
+      }
+      try {
+        const buf = await imageOrBlob.arrayBuffer()
+        const packet = new Uint8Array(buf.byteLength + 1)
+        packet[0] = BINARY_WEBCAM_JPEG
+        packet.set(new Uint8Array(buf), 1)
+        ws.send(packet)
+        return { ok: true, via: 'ws-bin' }
+      } catch {
+        return { ok: false }
+      }
+    }
+  }
+  let image = imageOrBlob
+  if (typeof Blob !== 'undefined' && imageOrBlob instanceof Blob) {
+    image = await new Promise((resolve) => {
+      const reader = new FileReader()
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '')
+      reader.onerror = () => resolve('')
+      reader.readAsDataURL(imageOrBlob)
+    })
+    if (!image) return { ok: false }
+  }
+  return sendRemoteWsOrRest({
+    type: 'webcam_frame',
+    image,
+    facing: meta.facing || 'back',
+    ...(meta.width != null ? { width: meta.width } : {}),
+    ...(meta.height != null ? { height: meta.height } : {}),
+    ...(meta.fps != null ? { fps: meta.fps } : {}),
+    ...(meta.zoom != null ? { zoom: meta.zoom } : {}),
+  })
 }
 
 export async function stopPhoneCameraStream() {
@@ -1335,6 +1449,19 @@ export async function dispatchRemoteCommand(cmd, detail) {
       ...(detail ? { player: String(detail) } : {}),
     })
   }
+  if (cmd === 'media.pause') {
+    return sendRemoteWsOrRest({
+      type: 'media_action',
+      action: 'pause',
+      ...(detail ? { player: String(detail) } : {}),
+    })
+  }
+  if (cmd === 'media.pauseAll') {
+    return sendRemoteWsOrRest({
+      type: 'media_action',
+      action: 'pause_all',
+    })
+  }
   if (cmd === 'media.mic') {
     return togglePcMicMute(typeof detail === 'boolean' ? detail : null)
   }
@@ -1369,9 +1496,11 @@ export async function dispatchRemoteCommand(cmd, detail) {
   return { ok: true }
 }
 
-export function getRemoteScreenStreamUrl() {
+export function getRemoteScreenStreamUrl({ fps = 15, size = '1280x720', quality = 6 } = {}) {
   if (!isLiveBackendAvailable()) return ''
-  return appendAuthToken(`${getBase()}/remote/screen/stream?fps=12&size=1280x720&quality=6`)
+  return appendAuthToken(
+    `${getBase()}/remote/screen/stream?fps=${encodeURIComponent(fps)}&size=${encodeURIComponent(size)}&quality=${encodeURIComponent(quality)}`
+  )
 }
 
 export async function captureRemoteScreenshot() {
@@ -1559,9 +1688,74 @@ export async function fetchLivePhotos(limit = 24) {
   }
 }
 
+const _remoteImgCache = new Map()
+const _remoteImgInflight = new Map()
+
+export function getCachedRemoteImageUrl(url) {
+  if (!url) return ''
+  return _remoteImgCache.get(url) || ''
+}
+
+export async function fetchRemoteImageUrl(url) {
+  if (!url) return ''
+  const cached = _remoteImgCache.get(url)
+  if (cached) return cached
+  if (!isNativeMobile()) return url
+  if (_remoteImgInflight.has(url)) return _remoteImgInflight.get(url)
+  const task = (async () => {
+    try {
+      const isLocalApi = url.includes('/api/')
+      const res = await fetch(url, isLocalApi ? { headers: getAuthHeaders() } : {})
+      if (!res.ok) return ''
+      const contentType = (res.headers?.get?.('content-type') || '').split(';')[0].trim()
+      const buf = await res.arrayBuffer()
+      if (!buf || buf.byteLength === 0) return ''
+      let mime = contentType
+      if (!mime || mime === 'application/octet-stream') {
+        const head = new TextDecoder('utf-8', { fatal: false }).decode(buf.slice(0, 128)).trimStart()
+        mime = head.startsWith('<svg') || head.startsWith('<?xml') ? 'image/svg+xml' : 'image/png'
+      }
+      const blob = new Blob([buf], { type: mime })
+      const objUrl = URL.createObjectURL(blob)
+      _remoteImgCache.set(url, objUrl)
+      return objUrl
+    } catch {
+      return ''
+    } finally {
+      _remoteImgInflight.delete(url)
+    }
+  })()
+  _remoteImgInflight.set(url, task)
+  return task
+}
+
 export function getRemoteAppIconUrl(iconName) {
   if (!iconName || !isLiveBackendAvailable()) return ''
   return appendAuthToken(`${getBase()}/remote/applications/icon?name=${encodeURIComponent(String(iconName))}`)
+}
+
+export function prefetchRemoteAssets({ appDefaults, media } = {}) {
+  if (typeof window === 'undefined' || !isLiveBackendAvailable()) return
+  const urls = []
+  if (appDefaults && typeof appDefaults === 'object') {
+    for (const entry of Object.values(appDefaults)) {
+      if (entry?.icon) {
+        const u = getRemoteAppIconUrl(entry.icon)
+        if (u) urls.push(u)
+      }
+    }
+  }
+  const players = Array.isArray(media?.players) ? media.players : []
+  for (const p of players) {
+    if (p?.artworkUrl) urls.push(p.artworkUrl)
+    if (p?.appIcon) {
+      const u = getRemoteAppIconUrl(p.appIcon)
+      if (u) urls.push(u)
+    }
+  }
+  for (const u of urls) {
+    fetchRemoteImageUrl(u).catch(() => {})
+  }
 }
 
 export async function fetchInstalledPcApps() {
@@ -1603,7 +1797,9 @@ export async function fetchLivePcApps() {
         id: a.id || `pc-app-${idx}`,
         name: a.name || a.id || 'App',
         subtitle: a.comment || (isOpen ? 'Running on PC' : 'Installed'),
-        iconUrl: a.icon_url ? appendAuthToken(`${origin}${a.icon_url}`) : '',
+        icon: a.icon || '',
+        iconUrl: a.icon ? getRemoteAppIconUrl(a.icon) : (a.icon_url ? appendAuthToken(`${origin}${a.icon_url}`) : ''),
+        group: isOpen ? 'Phone apps' : 'Tools',
         open: isOpen,
         pending: null,
       }

@@ -17,6 +17,7 @@ export function RemoteModeTabs({ mode, onSelectMode }) {
         { id: 'touchpad', label: 'Touchpad' },
         { id: 'air-mouse', label: 'Air mouse' },
         { id: 'present', label: 'Present' },
+        { id: 'screen', label: 'Screen' },
       ]}
       onChange={onSelectMode}
     />
@@ -245,7 +246,7 @@ export function RemoteScreen({
         >
           <div className="m4-touchpad-meta">
             <span>Touchpad · {session?.transport || 'LAN'}</span>
-            <span>{pcConnected ? `${session?.latencyMs ?? 1} ms` : 'Offline'}</span>
+            <span>{pcConnected ? (typeof session?.latencyMs === 'number' ? `${session.latencyMs} ms` : 'Measuring…') : 'Offline'}</span>
           </div>
 
           {touchDot.active && (
