@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 
 from backend.config import InstagramSettings, load_instagram
-from backend.library.store import media_path, opt_thumbnail_path, slide_path, thumbnail_path
+from backend.library.store import media_path, slide_path, thumbnail_path
 from backend.media.audio import extract_audio, ffmpeg_missing, probe_duration
 from backend.media.download import DownloadError, fetch_to
 from backend.media.reel import Reel, ReelError, fetch_reel, is_reel_url, yt_dlp_missing
@@ -86,7 +86,6 @@ class ReelCapture:
         notes: str | None = None,
         requested_kind: str | None = None,
         existing_id: int | None = None,
-        caption: str | None = None,
     ):
         """Log the reel. Raises ReelError only when there is no item to make."""
         settings = self.settings
@@ -100,7 +99,6 @@ class ReelCapture:
                 settings=settings,
                 scratch=scratch,
                 existing_id=existing_id,
-                caption=caption,
             )
         except Exception:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -126,16 +124,10 @@ class ReelCapture:
         settings: InstagramSettings,
         scratch: Path | None = None,
         existing_id: int | None = None,
-        caption: str | None = None,
     ):
-        clean_caption = caption.strip() if isinstance(caption, str) and caption.strip() else ""
         text = reel.caption
         source = "caption" if reel.has_text else "none"
         note = "" if reel.has_text else NO_CAPTION_NOTE
-        if not reel.has_text and clean_caption:
-            text = clean_caption
-            source = "caption"
-            note = ""
 
         is_music_intent = requested_kind == "music" or (
             bool(notes and notes.strip().lower() in ("music", "song", "#music", "audio"))
@@ -171,20 +163,6 @@ class ReelCapture:
             return captured
 
         item_id = captured.item["id"]
-
-        extra_reel: dict[str, Any] = {}
-        if getattr(reel, "hashtags", None):
-            extra_reel["hashtags"] = reel.hashtags
-            t_list = [h.lower() for h in reel.hashtags[:5]]
-            import json as _json
-            self.library.store.update(item_id, tags=_json.dumps(t_list))
-        if getattr(reel, "tagged_location", None):
-            extra_reel["tagged_location"] = reel.tagged_location
-        if getattr(reel, "pinned_comment", None):
-            extra_reel["pinned_comment"] = reel.pinned_comment
-        if extra_reel:
-            import json as _json
-            self.library.store.update(item_id, extra_data=_json.dumps(extra_reel))
 
         # 1. Download thumbnail immediately so the card has an image on first paint
         thumb_url = reel.thumbnail_url or (reel.slide_urls[0] if reel.slide_urls else None)
@@ -235,12 +213,7 @@ class ReelCapture:
 
                 notes_out.append(
                     await self._process_content(
-                        item_id,
-                        reel,
-                        settings,
-                        is_music_intent=is_music_intent,
-                        scratch=scratch,
-                        fallback_caption=clean_caption,
+                        item_id, reel, settings, is_music_intent=is_music_intent, scratch=scratch
                     )
                 )
 
@@ -282,8 +255,6 @@ class ReelCapture:
             try:
                 await self._download(candidate, target, max_bytes=MAX_THUMBNAIL_BYTES)
                 if target.is_file() and target.stat().st_size > 500:
-                    with contextlib.suppress(Exception):
-                        opt_thumbnail_path(item_id).unlink(missing_ok=True)
                     self.library.store.update(item_id, thumbnail_path=str(target))
                     return ""
             except Exception as exc:
@@ -302,8 +273,6 @@ class ReelCapture:
                         workspace=str(target.parent),
                     )
                     if code == 0 and target.is_file() and target.stat().st_size > 500:
-                        with contextlib.suppress(Exception):
-                            opt_thumbnail_path(item_id).unlink(missing_ok=True)
                         self.library.store.update(item_id, thumbnail_path=str(target))
                         return ""
                 except Exception as exc:
@@ -319,19 +288,13 @@ class ReelCapture:
         *,
         is_music_intent: bool = False,
         scratch: Path | None = None,
-        fallback_caption: str = "",
     ) -> str:
         if reel.video_path is not None or ("/reel/" in (reel.url or "") or "/reels/" in (reel.url or "")):
             return await self._process_video(
-                item_id,
-                reel,
-                settings,
-                is_music_intent=is_music_intent,
-                scratch=scratch,
-                fallback_caption=fallback_caption,
+                item_id, reel, settings, is_music_intent=is_music_intent, scratch=scratch
             )
         if reel.slide_urls:
-            return await self._process_slides(item_id, reel, fallback_caption=fallback_caption)
+            return await self._process_slides(item_id, reel)
         return ""
 
     async def _process_video(
@@ -342,7 +305,6 @@ class ReelCapture:
         *,
         is_music_intent: bool = False,
         scratch: Path | None = None,
-        fallback_caption: str = "",
     ) -> str:
         """The spoken words from ephemeral audio transcription without saving video."""
         audio: Path | None = None
@@ -387,7 +349,7 @@ class ReelCapture:
 
                 try:
                     from backend.media.music import detect_music
-                    detected_music = await detect_music(audio, text=(reel.caption or fallback_caption))
+                    detected_music = await detect_music(audio, text=reel.caption)
                 except Exception as exc:
                     log.debug("music detection failed for item %s: %s", item_id, exc)
 
@@ -401,61 +363,6 @@ class ReelCapture:
                 scratch_audio.unlink(missing_ok=True)
             if duration is not None:
                 self.library.store.update(item_id, duration_seconds=int(duration))
-
-        video_source: Path | None = (
-            Path(reel.video_path) if reel.video_path and Path(reel.video_path).is_file() else None
-        )
-        ephemeral_video: Path | None = None
-        ephemeral_dir: Path | None = None
-        if video_source is None and reel.direct_video_url and self._download is not None:
-            try:
-                base_dir = scratch or Path(tempfile.mkdtemp(prefix="amethyst-vprobe-"))
-                if scratch is None:
-                    ephemeral_dir = base_dir
-                ephemeral_video = base_dir / "probe_video.mp4"
-                await self._download(
-                    reel.direct_video_url,
-                    ephemeral_video,
-                    max_bytes=35 * 1024 * 1024,
-                    timeout=45.0,
-                )
-                if ephemeral_video.is_file() and ephemeral_video.stat().st_size > 1024:
-                    video_source = ephemeral_video
-            except Exception as exc:
-                log.debug("ephemeral video frame download skipped for item %s: %s", item_id, exc)
-
-        if video_source is not None and video_source.is_file():
-            frames_dir = (scratch or Path(tempfile.mkdtemp(prefix="amethyst-frames-"))) / "frames"
-            try:
-                from backend.media.vision import extract_frames
-                from backend.runtime.vision import extract_visual_text
-
-                frame_count = 8 if (duration and duration < 15) else 12
-                frames = await extract_frames(video_source, frames_dir, count=frame_count)
-                if frames:
-                    frame_prompt = (
-                        "Read EVERY frame carefully in order. Extract ALL visible on-screen text, titles, headings, "
-                        "numbered items (e.g. 1 through 20), laws, tips, UI/animation libraries, tools, websites, "
-                        "and URLs/domains shown across EVERY frame (never summarize only a subset). "
-                        "ALWAYS respond in English unless the on-screen text is clearly in another language."
-                    )
-                    visual_text = await extract_visual_text(
-                        [f.read_bytes() for f in frames],
-                        prompt=frame_prompt,
-                    )
-            except Exception as exc:
-                log.debug("video frame visual extraction failed for item %s: %s", item_id, exc)
-            finally:
-                shutil.rmtree(frames_dir, ignore_errors=True)
-                if ephemeral_video is not None:
-                    ephemeral_video.unlink(missing_ok=True)
-                if ephemeral_dir is not None:
-                    shutil.rmtree(ephemeral_dir, ignore_errors=True)
-        elif ephemeral_video is not None or ephemeral_dir is not None:
-            if ephemeral_video is not None:
-                ephemeral_video.unlink(missing_ok=True)
-            if ephemeral_dir is not None:
-                shutil.rmtree(ephemeral_dir, ignore_errors=True)
 
         music_note = ""
         if detected_music:
@@ -509,12 +416,9 @@ class ReelCapture:
             if detected_music.get("detail"):
                 music_line += f" by {detected_music['detail']}"
 
-        effective_caption = reel.caption if reel.has_text else (fallback_caption or "").strip()
-        has_caption = bool(effective_caption)
-        pinned = getattr(reel, "pinned_comment", None)
-        if speech_text or visual_text or music_line or pinned:
+        if speech_text or visual_text or music_line:
             source_parts = []
-            if has_caption:
+            if reel.has_text:
                 source_parts.append("caption")
             if speech_text:
                 source_parts.append("transcript")
@@ -522,35 +426,30 @@ class ReelCapture:
                 source_parts.append("visual content")
             if music_line:
                 source_parts.append("detected music")
-            if pinned:
-                source_parts.append("pinned comment")
             source = " and ".join(source_parts)
 
             text_pieces = []
-            if has_caption:
-                has_extra = bool(speech_text or visual_text or music_line or pinned)
-                text_pieces.append(f"## Caption\n\n{effective_caption}" if has_extra else effective_caption)
+            if reel.has_text:
+                text_pieces.append(reel.caption)
             if speech_text:
                 text_pieces.append(f"## Transcript\n\n{speech_text}")
             if visual_text:
                 text_pieces.append(f"## Visual Content\n\n{visual_text}")
-            if pinned:
-                text_pieces.append(f"## Pinned Comment\n\n{pinned}")
             if music_line:
                 text_pieces.append(music_line)
 
             new_text = "\n\n".join(text_pieces)
             await self.library.replace_text(item_id, new_text, text_source=source)
-            return music_note if (not speech_text and not visual_text and not has_caption and detected_music and is_music_intent and not pinned) else ""
+            return music_note if (not speech_text and not visual_text and not reel.has_text and detected_music and is_music_intent) else ""
 
-        if not has_caption:
+        if not reel.has_text:
             return (
                 "the audio carried no speech and visual extraction found no"
                 " text, so there is no content"
             )
         return ""
 
-    async def _process_slides(self, item_id: int, reel: Reel, *, fallback_caption: str = "") -> str:
+    async def _process_slides(self, item_id: int, reel: Reel) -> str:
         """Download slides to disk, extract readable text, and summarize carousel slide images."""
         if not reel.slide_urls:
             return ""
@@ -561,7 +460,7 @@ class ReelCapture:
 
         slide_images: list[bytes] = []
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            for i, s_url in enumerate(reel.slide_urls[:20]):
+            for i, s_url in enumerate(reel.slide_urls[:10]):
                 try:
                     resp = await client.get(
                         s_url,
@@ -579,14 +478,9 @@ class ReelCapture:
                         target.write_bytes(resp.content)
                         if i == 0:
                             t_target = thumbnail_path(item_id)
-                            if (
-                                not t_target.is_file()
-                                or t_target.stat().st_size < 500
-                                or len(resp.content) > t_target.stat().st_size
-                            ):
+                            if not t_target.is_file() or t_target.stat().st_size < 500:
                                 t_target.parent.mkdir(parents=True, exist_ok=True)
                                 t_target.write_bytes(resp.content)
-                                opt_thumbnail_path(item_id).unlink(missing_ok=True)
                                 self.library.store.update(item_id, thumbnail_path=str(t_target))
                 except Exception as exc:
                     log.debug("could not download slide %s: %s", s_url[:60], exc)
@@ -611,24 +505,10 @@ class ReelCapture:
             return ""
 
         try:
-            slide_prompt = (
-                f"You are analyzing a {len(slide_images)}-slide carousel post. "
-                "Go through EVERY slide from Slide 1 to Slide "
-                f"{len(slide_images)} in order. For each slide, transcribe all readable text, headings, "
-                "list items, creator handles, named mods/tools/products/movies/games/books/recipes, URLs, "
-                "and briefly describe what is shown visually. Format clearly as `Slide 1: ...`, `Slide 2: ...`, etc. "
-                "Do not skip slides or collapse them into one sentence."
-            )
-            visual_text = await extract_visual_text(slide_images, prompt=slide_prompt)
+            visual_text = await extract_visual_text(slide_images)
             if visual_text:
-                effective_caption = reel.caption if reel.has_text else (fallback_caption or "").strip()
-                has_caption = bool(effective_caption)
-                source = "caption and slide analysis" if has_caption else "slide analysis"
-                new_text = (
-                    f"## Caption\n\n{effective_caption}\n\n## Slide Analysis\n\n{visual_text}"
-                    if has_caption
-                    else f"## Slide Analysis\n\n{visual_text}"
-                )
+                source = "caption and slide analysis" if reel.has_text else "slide analysis"
+                new_text = f"{reel.caption}\n\n## Slide Analysis\n\n{visual_text}" if reel.has_text else visual_text
                 await self.library.replace_text(item_id, new_text, text_source=source)
         except Exception as exc:
             log.warning("slide visual extraction failed for library item %s: %s", item_id, exc)

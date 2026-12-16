@@ -133,7 +133,7 @@
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
@@ -160,7 +160,7 @@
   border: 1px solid var(--hairline);
   color: var(--text);
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
@@ -191,7 +191,7 @@
   color: var(--text-dim);
   cursor: pointer;
   border-radius: 12px;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .lib-topbar-pager-label:hover {
@@ -212,7 +212,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .lib-page-back-btn:hover {
@@ -243,7 +243,7 @@
   color: var(--text-dim, var(--muted));
   cursor: pointer;
   border-radius: 6px;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .lib-page-pager-btn:hover:not(:disabled) {
@@ -293,7 +293,7 @@
   color: var(--text-dim, var(--muted));
   cursor: pointer;
   padding: 0;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .lib-page-icon-btn:hover,
@@ -406,7 +406,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
   box-shadow: none;
 }
 
@@ -428,7 +428,7 @@
   align-items: center;
   background: var(--canvas);
   border: 1px solid var(--hairline);
-  border-radius: 22px;
+  border-radius: 12px;
   overflow: hidden;
   position: relative;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
@@ -636,7 +636,7 @@
   max-width: 880px;
   width: 100%;
   margin: 0 auto;
-  padding: 24px 32px 64px;
+  padding: 24px 24px 64px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -801,7 +801,7 @@
   border: 1px solid var(--hairline);
   background: var(--surface-2);
   color: var(--text, var(--foreground));
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
@@ -882,10 +882,16 @@
 .lib-underline-tabs {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
   border-bottom: 1px solid var(--hairline);
   margin-top: 24px;
   margin-bottom: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.lib-underline-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .lib-page-tab,
@@ -897,12 +903,14 @@
   border: none;
   background: transparent;
   color: var(--text-dim, var(--muted));
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .lib-page-tab:hover,
@@ -959,18 +967,20 @@
 .lib-summary-surface {
   background: var(--surface);
   border: 1px solid var(--hairline);
-  border-radius: 20px;
-  padding: 22px 24px;
+  border-radius: 12px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
   transition: border-color 200ms ease, box-shadow 200ms ease;
+  box-sizing: border-box;
+  max-width: 100%;
 }
 
 .lib-summary-surface--enriching {
-  border-color: rgba(124, 58, 237, 0.4);
-  box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.15);
+  border-color: var(--accent-line, rgba(59, 130, 246, 0.4));
+  box-shadow: 0 0 0 1px var(--accent-soft, rgba(59, 130, 246, 0.16));
   animation: lib-card-pulse 2.2s ease-in-out infinite;
 }
 
@@ -978,7 +988,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .lib-summary-title-row {
@@ -1028,7 +1039,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .lib-split-btn:hover:not(:disabled) {
@@ -1131,7 +1142,7 @@
   padding: 2px 6px;
   border-radius: 6px;
   align-self: flex-start;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .lib-summary-details-toggle:hover {
@@ -1235,7 +1246,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: all 180ms ease;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, opacity 180ms ease, transform 180ms ease, box-shadow 180ms ease;
 }
 
 .lib-summary-error-header {
@@ -1986,7 +1997,7 @@
   width: 100%;
   height: 100%;
   position: relative;
-  background: transparent;
+  background: var(--canvas);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2001,8 +2012,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
-  background: radial-gradient(circle at center, #181c28 0%, #0d0f14 100%);
 }
 
 .lib-player-video {
@@ -2010,7 +2019,6 @@
   height: 100%;
   object-fit: contain;
   display: block;
-  background: transparent;
 }
 
 .lib-player-center-play {
@@ -2032,15 +2040,6 @@
   align-items: center;
   justify-content: center;
   color: #ffffff;
-}
-
-.lib-player-play-disc.is-buffering svg {
-  animation: libPlayerSpin 0.9s linear infinite;
-}
-
-@keyframes libPlayerSpin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 .lib-player-captions-overlay {
@@ -2427,8 +2426,8 @@ button.lib-player-btn--active {
 .lib-extracted-links-card {
   background: var(--surface);
   border: 1px solid var(--hairline);
-  border-radius: 20px;
-  padding: 20px 24px;
+  border-radius: 12px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2497,4 +2496,80 @@ button.lib-player-btn--active {
   border-radius: 8px;
   padding: 4px 8px;
   color: var(--text);
+}
+
+/* ==========================================================================
+   Existing Design Token Alignment (pc-detail palette, surfaces, focus, motion)
+   ========================================================================== */
+
+.lib-detail-overlay,
+.lib-page-detail {
+  --canvas: #111112;
+  --raised: #171718;
+  --surface: #171718;
+  --surface-raised: #171718;
+  --surface-overlay: #1D1D1F;
+  --surface-2: #1D1D1F;
+  --surface-3: #262628;
+  --inset: #1D1D1F;
+  --hairline: #262628;
+  --hairline-strong: #323236;
+  --border: #262628;
+  --text: #F2F2F3;
+  --text-dim: #9A9AA0;
+  --text-faint: #6C6C72;
+  --text-muted: #9A9AA0;
+  --accent: #3B82F6;
+  --accent-ink: #7AA9FA;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-wash: rgba(59, 130, 246, 0.12);
+  --accent-line: rgba(59, 130, 246, 0.4);
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+:root[data-theme-mode="light"] .lib-detail-overlay,
+:root[data-theme-mode="light"] .lib-page-detail,
+[data-theme="light"] .lib-detail-overlay,
+[data-theme="light"] .lib-page-detail {
+  --canvas: #F6F6F9;
+  --raised: #FFFFFF;
+  --surface: #FFFFFF;
+  --surface-raised: #FFFFFF;
+  --surface-overlay: #F0F0F4;
+  --surface-2: #F0F0F4;
+  --surface-3: #E5E5EA;
+  --inset: #F0F0F4;
+  --hairline: #E2E2E7;
+  --hairline-strong: #C8C8D2;
+  --border: #E2E2E7;
+  --text: #151517;
+  --text-dim: #6B6B73;
+  --text-faint: #8E8E96;
+  --text-muted: #6B6B73;
+  --accent: #0B5FD9;
+  --accent-ink: #0A55C4;
+  --accent-soft: rgba(11, 95, 217, 0.12);
+  --accent-wash: rgba(11, 95, 217, 0.08);
+  --accent-line: rgba(11, 95, 217, 0.35);
+}
+
+.lib-detail-overlay :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-detail-overlay *,
+  .lib-detail-overlay *::before,
+  .lib-detail-overlay *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

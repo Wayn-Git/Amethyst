@@ -20,6 +20,17 @@ public class MainActivity extends BridgeActivity {
     private static final String TAG = "AmethystSpike";
     private volatile boolean isAppReady = false;
     private volatile boolean isSplashVisible = true;
+    private volatile boolean webcamOverlayActive = false;
+
+    public void setWebcamOverlayActive(boolean active) {
+        webcamOverlayActive = active;
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView wv = getBridge().getWebView();
+                wv.setBackgroundColor(active ? Color.TRANSPARENT : Color.parseColor("#F2F2F7"));
+            }
+        });
+    }
 
     public class AndroidBridge {
         @android.webkit.JavascriptInterface
@@ -79,7 +90,7 @@ public class MainActivity extends BridgeActivity {
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView wv = getBridge().getWebView();
-            wv.setBackgroundColor(screenBg);
+            wv.setBackgroundColor(webcamOverlayActive ? Color.TRANSPARENT : screenBg);
             WebSettings settings = wv.getSettings();
             if (settings != null) {
                 settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -95,6 +106,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PairingPlugin.class);
         registerPlugin(ShareTargetPlugin.class);
         registerPlugin(NativePhonePlugin.class);
+        registerPlugin(AmethystLinkPlugin.class);
         super.onCreate(savedInstanceState);
         WebView.setWebContentsDebuggingEnabled(true);
 

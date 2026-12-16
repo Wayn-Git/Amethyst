@@ -1,0 +1,164 @@
+/* Awwwards-grade View Transitions & GPU compositor route/detail choreography.
+ * Pure compositor properties (transform, opacity, clip-path); zero layout thrash. */
+
+:root {
+  --vt-ease-out: cubic-bezier(0.19, 1, 0.22, 1);
+  --vt-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --vt-dur-route-out: 220ms;
+  --vt-dur-route-in: 340ms;
+  --vt-dur-pager: 260ms;
+}
+
+@keyframes vt-route-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.988);
+  }
+}
+
+@keyframes vt-route-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.996);
+    clip-path: inset(0 0 4% 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    clip-path: inset(0 0 0% 0);
+  }
+}
+
+@keyframes vt-detail-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.965);
+  }
+}
+
+@keyframes vt-detail-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vt-pager-next-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(-24px, 0, 0); }
+}
+
+@keyframes vt-pager-next-in {
+  from { opacity: 0; transform: translate3d(28px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes vt-pager-prev-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(24px, 0, 0); }
+}
+
+@keyframes vt-pager-prev-in {
+  from { opacity: 0; transform: translate3d(-28px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* Route transitions across Desktop sections */
+:root[data-vt-kind='route']::view-transition-old(root) {
+  animation: vt-route-out var(--vt-dur-route-out) var(--vt-ease-sheet) both;
+}
+
+:root[data-vt-kind='route']::view-transition-new(root) {
+  animation: vt-route-in var(--vt-dur-route-in) var(--vt-ease-out) both;
+}
+
+/* Depth-aware Detail opens */
+:root[data-vt-kind='detail']::view-transition-old(root) {
+  animation: vt-detail-out 260ms var(--vt-ease-sheet) both;
+}
+
+:root[data-vt-kind='detail']::view-transition-new(root) {
+  animation: vt-detail-in 340ms var(--vt-ease-out) both;
+}
+
+:root[data-vt-kind='detail']::view-transition-group(vt-hero) {
+  animation-duration: 340ms;
+  animation-timing-function: var(--vt-ease-out);
+}
+
+/* Directional Pager & Mode toggles */
+:root[data-vt-kind='pager'][data-vt-dir='1']::view-transition-old(root) {
+  animation: vt-pager-next-out 200ms var(--vt-ease-sheet) both;
+}
+
+:root[data-vt-kind='pager'][data-vt-dir='1']::view-transition-new(root) {
+  animation: vt-pager-next-in var(--vt-dur-pager) var(--vt-ease-out) both;
+}
+
+:root[data-vt-kind='pager'][data-vt-dir='-1']::view-transition-old(root) {
+  animation: vt-pager-prev-out 200ms var(--vt-ease-sheet) both;
+}
+
+:root[data-vt-kind='pager'][data-vt-dir='-1']::view-transition-new(root) {
+  animation: vt-pager-prev-in var(--vt-dur-pager) var(--vt-ease-out) both;
+}
+
+/* Upgrade Desktop .view-swap fallback when native View Transitions isn't triggered */
+@keyframes wb-view-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.wb-main .main.view-swap {
+  animation: wb-view-enter 280ms var(--vt-ease-out) both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+/* Unconditional Reduced Motion safeguard: drop movement, preserve calm short crossfade */
+@keyframes vt-fade-only {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  ::view-transition-group(*) {
+    animation-duration: 90ms !important;
+    animation-name: vt-fade-only !important;
+  }
+  ::view-transition-old(root) {
+    animation-direction: reverse !important;
+  }
+  .wb-main .main.view-swap {
+    animation: vt-fade-only 90ms ease both !important;
+    transform: none !important;
+  }
+}
+
+:root[data-mobile-reduced-motion='on']::view-transition-old(root),
+:root[data-mobile-reduced-motion='on']::view-transition-new(root),
+:root[data-mobile-reduced-motion='on']::view-transition-group(*) {
+  animation-duration: 90ms !important;
+  animation-name: vt-fade-only !important;
+}
+

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { Hash, User, Globe, Calendar } from 'lucide-react'
 import { api } from '../../../api.js'
 import { safeStorage } from '../../../lib/storage.js'
 import { ListRowCard, SectionLabel, Skeleton } from '../libraryUi.jsx'
@@ -393,36 +394,62 @@ export default function LibrarySearchScreen({
             <SectionLabel text="Browse by" style={{ margin: '8px 4px 12px' }} />
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
               {[
-                { label: 'Tags', icon: '#', action: () => setQuery('#') },
-                { label: 'Creators', icon: '👤', action: () => {} },
-                { label: 'Sources', icon: '🌐', action: () => {} },
-                { label: 'Date saved', icon: '📅', action: () => {} },
-              ].map((b) => (
-                <button
-                  key={b.label}
-                  type="button"
-                  onClick={b.action}
-                  style={{
-                    height: 72,
-                    borderRadius: 18,
-                    border: 0,
-                    background: '#FFFFFF',
-                    boxShadow: CARD_SHADOW,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                    cursor: 'pointer',
-                    color: INK,
-                    fontSize: 14,
-                    fontWeight: 650,
-                  }}
-                >
-                  <span style={{ fontSize: 20 }}>{b.icon}</span>
-                  <span>{b.label}</span>
-                </button>
-              ))}
+                { label: 'Tags', Icon: Hash, action: () => setQuery('#') },
+                {
+                  label: 'Creators',
+                  Icon: User,
+                  action: () => {
+                    const topAuthor = (items || []).find((it) => it?.author && String(it.author).trim())?.author
+                    setQuery(topAuthor ? String(topAuthor).trim() : '@')
+                  },
+                },
+                {
+                  label: 'Sources',
+                  Icon: Globe,
+                  action: () => {
+                    const topSite = (items || []).find((it) => it?.site && String(it.site).trim())?.site
+                    setQuery(topSite ? String(topSite).replace(/^www\./, '').trim() : 'instagram.com')
+                  },
+                },
+                {
+                  label: 'Saved videos',
+                  Icon: Calendar,
+                  action: () => {
+                    setActiveType('video')
+                    setQuery('a')
+                    setTimeout(() => setQuery(''), 0)
+                    inputRef.current?.focus()
+                  },
+                },
+              ].map((b) => {
+                const TileIcon = b.Icon
+                return (
+                  <button
+                    key={b.label}
+                    type="button"
+                    onClick={b.action}
+                    style={{
+                      height: 76,
+                      borderRadius: 18,
+                      border: 0,
+                      background: '#FFFFFF',
+                      boxShadow: CARD_SHADOW,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 7,
+                      cursor: 'pointer',
+                      color: INK,
+                      fontSize: 14,
+                      fontWeight: 650,
+                    }}
+                  >
+                    <TileIcon size={20} strokeWidth={2} color="#0A55C4" aria-hidden="true" />
+                    <span>{b.label}</span>
+                  </button>
+                )
+              })}
             </div>
           </div>
         )}

@@ -5,6 +5,7 @@ import { byId, pathFor } from './nav.js'
 import { useCompact, usePhone } from './hooks/useMediaQuery.js'
 
 import { safeStorage } from './lib/storage.js'
+import { runViewTransition } from './lib/viewTransitions.js'
 import { useSync } from './lib/sync/useSync.js'
 import { showBoardUINotification } from './lib/boardui-notifications.js'
 
@@ -851,7 +852,7 @@ export function AppProvider({ children }) {
   const chatRef = useRef({})
 
   const setView = useCallback((next) => {
-    navigate(pathFor(next))
+    runViewTransition(() => navigate(pathFor(next)), { kind: 'route' })
     savePrefs({ view: next })
   }, [navigate])
 

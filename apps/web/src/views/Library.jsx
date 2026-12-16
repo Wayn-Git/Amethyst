@@ -1,6 +1,6 @@
 import { Button as HouseButton } from '../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import Icon from '../components/Icon.jsx'
 import { useApp } from '../store.jsx'
 import { useViewEntrance } from '../motion.js'
@@ -12,21 +12,10 @@ import ErrorState from '../components/ui/ErrorState.jsx'
 import LibraryToolbar from './library/LibraryToolbar.jsx'
 import LibraryFilterBar from './library/LibraryFilterBar.jsx'
 import LibraryListsShelf from './library/LibraryListsShelf.jsx'
+import LibraryTagRail from './library/LibraryTagRail.jsx'
 import LibraryGrid from './library/LibraryGrid.jsx'
 import LibraryListView from './library/LibraryListView.jsx'
 import LibraryDetailModal from './library/LibraryDetailModal.jsx'
-import { getLibraryDetailScreen } from '../mobile/views/libraryPresentation.js'
-import { getDesktopDetailScreen, buildSyntheticEntityItem } from './library/pc/phase-07-video-detail/desktopDetailScreen.js'
-import PcVideoDetail from './library/pc/phase-07-video-detail/PcVideoDetail.jsx'
-import PcArticleDetail from './library/pc/phase-08-reading-detail/PcArticleDetail.jsx'
-import PcBookDetail from './library/pc/phase-08-reading-detail/PcBookDetail.jsx'
-import PcNoteDetail from './library/pc/phase-08-reading-detail/PcNoteDetail.jsx'
-import PcMovieDetail from './library/pc/phase-09-watch-detail/PcMovieDetail.jsx'
-import PcGameDetail from './library/pc/phase-09-watch-detail/PcGameDetail.jsx'
-import PcPodcastDetail from './library/pc/phase-09-watch-detail/PcPodcastDetail.jsx'
-import { PcPlaceDetail, PcPlacesMap, PcProductDetail } from './library/pc/phase-10-place-product-detail/index.js'
-import { PcRecipeDetail } from './library/pc/phase-11-recipe-detail/index.js'
-import { PcLibrarySettings } from './library/pc/phase-12-settings/index.js'
 import AddContentModal from './library/AddContentModal.jsx'
 import ExportPlaylistModal from './library/ExportPlaylistModal.jsx'
 import MergeListsModal from './library/MergeListsModal.jsx'
@@ -34,11 +23,7 @@ import CreateListModal from './library/CreateListModal.jsx'
 import ManageListsModal from './library/ManageListsModal.jsx'
 import { CaptureIntegrationsModal } from './library/SharePanels.jsx'
 import { getDomain } from './library/LibraryCard.jsx'
-import { ShareSaveSheet, SavingStatesPopover } from './library/pc/phase-04-save-and-share-states/index.js'
-import { FilterSortDrawer, TagManagerView } from './library/pc/phase-05-filter-sort-and-tags/index.js'
-import { ItemActionMenu, MultiSelectBar, ConfirmDeleteDialog } from './library/pc/phase-06-item-actions/index.js'
-import PcLibraryShell from './library/pc/phase-00-shell-and-library-list/PcLibraryShell.jsx'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { safeStorage } from '../lib/storage.js'
 import { IS_MAC } from '../keys.js'
 
@@ -46,7 +31,9 @@ export default function Library() {
   const rootRef = useRef(null)
   const searchInputRef = useRef(null)
   const captureInputRef = useRef(null)
+  const prefersReduced = useReducedMotion()
   const { toast } = useApp()
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
 
   // Where the bookmarklet sends a link: /library?url=…. Read on the first
@@ -75,6 +62,7 @@ export default function Library() {
   const [selectedProgress, setSelectedProgress] = useState('all')
   const [order, setOrder] = useState('desc')
   const [layout, setLayout] = useState(() => safeStorage.getItem('amethyst_lib_layout', 'grid'))
+  const [railOpen, setRailOpen] = useState(() => safeStorage.getItem('amethyst_lib_rail') !== 'false')
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false)
@@ -83,20 +71,7 @@ export default function Library() {
   const [showShare, setShowShare] = useState(false)
   const [showExportModal, setShowExportModal] = useState(false)
   const [exportItems, setExportItems] = useState([])
-  const [detailStack, setDetailStack] = useState([])
-  const activeModalItem = detailStack[detailStack.length - 1] || null
-  const parentModalItem = detailStack.length > 1 ? detailStack[detailStack.length - 2] : null
-  const setActiveModalItem = useCallback((nextOrUpdater) => {
-    setDetailStack((prev) => {
-      if (typeof nextOrUpdater === 'function') {
-        if (prev.length === 0) return prev
-        return prev
-          .map((curr) => (curr && !curr.synthetic ? nextOrUpdater(curr) : curr))
-          .filter(Boolean)
-      }
-      return nextOrUpdater ? [nextOrUpdater] : []
-    })
-  }, [])
+  const [activeModalItem, setActiveModalItem] = useState(null)
   const [busyId, setBusyId] = useState(null)
 
   // Smart & Curated Lists state
@@ -115,21 +90,6 @@ export default function Library() {
   })
   const [isSelectMode, setIsSelectMode] = useState(false)
   const [isSyncing, setIsSyncing] = useState(false)
-
-  // Phase 04-06 redesigned surfaces state
-  const [shareSaveData, setShareSaveData] = useState(null)
-  const [recentSavedIds, setRecentSavedIds] = useState([])
-  const [showSavingStates, setShowSavingStates] = useState(false)
-  const [showFilterDrawer, setShowFilterDrawer] = useState(false)
-  const [showTagManager, setShowTagManager] = useState(false)
-  const [showPlacesMap, setShowPlacesMap] = useState(() => params.get('view') === 'places-map')
-  const [showLibrarySettings, setShowLibrarySettings] = useState(() => params.get('view') === 'settings')
-  const [savedRange, setSavedRange] = useState('any')
-  const [selectedStatus, setSelectedStatus] = useState('')
-  const [sortBy, setSortBy] = useState('newest')
-  const [itemMenuState, setItemMenuState] = useState({ open: false, item: null, position: null })
-  const [selectedIds, setSelectedIds] = useState(() => new Set())
-  const [confirmDeleteState, setConfirmDeleteState] = useState({ open: false, items: [] })
 
   // Polling tracking refs
   const loadToken = useRef(0)
@@ -152,6 +112,14 @@ export default function Library() {
     safeStorage.setItem('amethyst_lib_layout', nextLayout)
   }
 
+  const handleToggleRail = () => {
+    setRailOpen((prev) => {
+      const next = !prev
+      safeStorage.setItem('amethyst_lib_rail', String(next))
+      return next
+    })
+  }
+
   // Load items from backend
   const load = useCallback(async () => {
     const token = ++loadToken.current
@@ -168,7 +136,7 @@ export default function Library() {
         category: selectedCategories.join(','),
         tag: selectedTags.join(','),
         order,
-        limit: 2000,
+        limit: 500,
         signal: controller.signal,
       })
       if (loadToken.current !== token) return
@@ -320,15 +288,6 @@ export default function Library() {
     setParams(next, { replace: true })
   }, [debouncedQuery, selectedKinds, selectedCategories, selectedTags, selectedRatings, setParams])
 
-  const isMountedRef = useRef(true)
-  const deepLinkSeqRef = useRef(0)
-  useEffect(() => {
-    isMountedRef.current = true
-    return () => {
-      isMountedRef.current = false
-    }
-  }, [])
-
   // Deep-link: /library?item=<id> opens that item's detail modal and strips the param.
   const deepLinkItemParam = params.get('item')
   useEffect(() => {
@@ -340,7 +299,6 @@ export default function Library() {
     const itemId = Number(deepLinkItemParam)
     if (!Number.isInteger(itemId) || itemId <= 0) return
 
-    const seq = ++deepLinkSeqRef.current
     const existing = items.find((it) => Number(it.id) === itemId)
     if (existing) {
       setActiveModalItem(existing)
@@ -348,11 +306,9 @@ export default function Library() {
     }
     api.libraryItem(itemId)
       .then((fetched) => {
-        if (!isMountedRef.current || deepLinkSeqRef.current !== seq) return
         if (fetched) setActiveModalItem(fetched)
       })
       .catch((err) => {
-        if (!isMountedRef.current || deepLinkSeqRef.current !== seq) return
         toast?.(err?.message || 'Could not open library item', 'bad')
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -632,30 +588,23 @@ export default function Library() {
     setQuickCaptureText('')
   }
 
-  // Open Save confirmation sheet for incoming bookmarklet / share URL once.
+  // Capture what the bookmarklet brought, once. The bar keeps no memory of it,
+  // so reloading the page does not log the same link twice.
   useEffect(() => {
     if (!incomingUrl.current) return
     const url = incomingUrl.current
     incomingUrl.current = null
-    setShareSaveData({
-      url,
-      title: params.get('title') || '',
-      note: params.get('note') || '',
-      shareToken: params.get('share_token') || '',
-    })
-  }, [params])
+    handleAddResource({ url })
+  }, [handleAddResource])
 
   const handleEnrich = useCallback(
     async (item) => {
       setBusyId(item.id)
       try {
-        const updated = await api.enrichLibraryItem(item.id, { force: true })
+        const updated = await api.enrichLibraryItem(item.id)
         activeProcessingIds.current.delete(item.id)
         setItems((prev) =>
           prev.map((it) => (it.id === item.id ? { ...updated, isProcessing: false } : it))
-        )
-        setActiveModalItem((curr) =>
-          curr?.id === item.id ? { ...updated, isProcessing: false } : curr
         )
         toast('Enriched with AI', 'ok')
       } catch (err) {
@@ -709,55 +658,6 @@ export default function Library() {
     },
     [toast, loadLists, selectedListId]
   )
-
-  const handleRequestDelete = useCallback((itemOrItems) => {
-    const list = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems].filter(Boolean)
-    if (list.length === 0) return
-    setConfirmDeleteState({ open: true, items: list })
-  }, [])
-
-  const handleConfirmDelete = useCallback(async () => {
-    const targets = confirmDeleteState.items
-    setConfirmDeleteState({ open: false, items: [] })
-    if (!targets.length) return
-
-    if (targets.length === 1) {
-      await handleDelete(targets[0])
-      return
-    }
-
-    const ids = targets.map((it) => it.id)
-    const prevItems = items
-    setItems((curr) => curr.filter((it) => !ids.includes(it.id)))
-    try {
-      await api.libraryBulkDelete(ids)
-      toast(`Removed ${ids.length} items from library`, 'ok')
-      setSelectedIds(new Set())
-      setIsSelectMode(false)
-      load()
-    } catch (err) {
-      setItems(prevItems)
-      toast(err?.message || 'Bulk delete failed', 'bad')
-    }
-  }, [confirmDeleteState.items, handleDelete, items, load, toast])
-
-  const handleApplyFilterSort = useCallback(({ types, savedRange: nextRange, status, tags, sort }) => {
-    setSelectedKinds(types || [])
-    setSelectedTags(tags || [])
-    setSavedRange(nextRange || 'any')
-    setSelectedStatus(status || '')
-    setSortBy(sort || 'newest')
-    if (status === 'favorites') {
-      setSelectedRatings(['5'])
-    } else {
-      setSelectedRatings([])
-    }
-    if (sort === 'oldest') {
-      setOrder('asc')
-    } else {
-      setOrder('desc')
-    }
-  }, [])
 
   const handleItemUpdate = useCallback((updated) => {
     activeProcessingIds.current.delete(updated.id)
@@ -866,10 +766,6 @@ export default function Library() {
     setSelectedTags([])
     setSelectedRatings([])
     setSelectedProgress('all')
-    setSavedRange('any')
-    setSelectedStatus('')
-    setSortBy('newest')
-    setOrder('desc')
     setSelectedListId(null)
     setQuery('')
     setDebouncedQuery('')
@@ -905,7 +801,8 @@ export default function Library() {
     let countRated = 0
     for (const it of items) {
       const r = it.rating || 0
-      if (r === 5) count5++
+      const isFav = r === 5 || Boolean(it.is_favorite || it.favorite)
+      if (isFav) count5++
       if (r >= 4) count4plus++
       if (r > 0) countRated++
     }
@@ -947,7 +844,9 @@ export default function Library() {
     if (quickFilters.hasNotes) {
       result = result.filter((it) => Boolean(it.notes && it.notes.trim()))
     }
-    if (selectedProgress && selectedProgress !== 'all') {
+    if (selectedProgress === 'todo') {
+      result = result.filter((it) => Boolean(it.remind_at) || it.progress === 'todo')
+    } else if (selectedProgress && selectedProgress !== 'all') {
       result = result.filter((it) => (it.progress || 'unstarted') === selectedProgress)
     }
     if (selectedRatings.length) {
@@ -959,32 +858,7 @@ export default function Library() {
             : (it.rating || 0) > 0
       ))
     }
-    if (selectedStatus && selectedStatus !== 'favorites') {
-      result = result.filter((it) => it.progress === selectedStatus || it.status === selectedStatus)
-    }
-    if (savedRange && savedRange !== 'any') {
-      const cutoff = new Date()
-      if (savedRange === 'today') {
-        cutoff.setHours(0, 0, 0, 0)
-      } else if (savedRange === '7d') {
-        cutoff.setDate(cutoff.getDate() - 7)
-      } else if (savedRange === '30d') {
-        cutoff.setDate(cutoff.getDate() - 30)
-      }
-      result = result.filter((it) => {
-        const dt = new Date(it.created_at || it.consumed_on || 0)
-        return dt >= cutoff
-      })
-    }
-    if (sortBy === 'a_to_z') {
-      result = [...result].sort((a, b) => (a.title || '').localeCompare(b.title || ''))
-    } else if (sortBy === 'last_opened') {
-      result = [...result].sort(
-        (a, b) =>
-          new Date(b.last_opened_at || b.updated_at || 0).getTime() -
-          new Date(a.last_opened_at || a.updated_at || 0).getTime()
-      )
-    } else if (order === 'rating') {
+    if (order === 'rating') {
       result = [...result].sort((a, b) => (b.rating || 0) - (a.rating || 0))
     } else if (order === 'manual') {
       result = [...result].sort((a, b) => (a.position || 0) - (b.position || 0))
@@ -992,7 +866,7 @@ export default function Library() {
     // Always prioritize pinned items on top
     result = [...result].sort((a, b) => (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0))
     return result
-  }, [items, selectedListId, selectedListDetail, selectedProgress, selectedRatings, selectedStatus, savedRange, sortBy, quickFilters, order, selectedKinds, debouncedQuery])
+  }, [items, selectedListId, selectedListDetail, selectedProgress, selectedRatings, quickFilters, order])
 
   // Progressive item rendering: render initial batch first to eliminate main-thread freeze
   const PAGE_SIZE = 30
@@ -1079,156 +953,20 @@ export default function Library() {
   }
 
   const isProcessingCount = items.filter((it) => it.isProcessing).length
-  const failedItemsCount = items.filter((it) => it.status === 'failed').length
 
   return (
     <div className={`view lib-view ${activeModalItem ? 'lib-view--detail-open' : ''}`} ref={rootRef}>
-      <AnimatePresence mode="wait">
-        {activeModalItem ? (() => {
-          const detailScreen = getDesktopDetailScreen(activeModalItem, activeModalItem.resources)
-          const backLabel = parentModalItem ? `Back to ${parentModalItem.title || 'post'}` : null
-
-          const updateRoundupChecklistEntry = async (synItem, updater) => {
-            const pId = synItem?.parentId || parentModalItem?.id
-            if (!pId) return null
-            const parent = detailStack.find((it) => it?.id === pId && !it?.synthetic) || items.find((it) => it?.id === pId)
-            if (!parent) return null
-            const rawExtra = typeof parent.extra_data === 'string'
-              ? (() => { try { return JSON.parse(parent.extra_data) } catch { return {} } })()
-              : (parent.extra_data || {})
-            const ob = rawExtra?.overview_block || parent?.overview_block || {}
-            const listItems = Array.isArray(ob.items) ? ob.items : []
-            const nextItems = listItems.map((entry) => {
-              const matches = (entry.id && entry.id === synItem.checklistItemId)
-                || (entry.title && entry.title === synItem.title)
-              return matches ? updater(entry) : entry
-            })
-            const nextExtra = {
-              ...rawExtra,
-              overview_block: { ...ob, items: nextItems },
-            }
-            const res = await api.updateLibraryItem(pId, { extra_data: nextExtra })
-            const updatedParent = res && res.id ? res : { ...parent, extra_data: nextExtra, overview_block: nextExtra.overview_block }
-            handleItemUpdate(updatedParent)
-            return updatedParent
-          }
-
-          const handleOpenEntityItem = (entry) => {
-            if (!entry || !activeModalItem) return
-            const syn = buildSyntheticEntityItem(activeModalItem, entry)
-            setDetailStack((prev) => [...prev, syn])
-          }
-
-          const handleToggleSyntheticChecked = async (synItem, forcedChecked) => {
-            const prevChecked = Boolean(synItem?.checked)
-            const nextChecked = typeof forcedChecked === 'boolean' ? forcedChecked : !prevChecked
-            const patchParentChecked = (targetVal) => {
-              const pId = synItem?.parentId || parentModalItem?.id
-              setDetailStack((prev) => prev.map((it) => {
-                if (it === synItem || (it?.synthetic && it?.checklistItemId === synItem?.checklistItemId)) {
-                  return { ...it, checked: targetVal, progress: targetVal ? 'completed' : 'unstarted' }
-                }
-                if (it && !it.synthetic && pId && it.id === pId) {
-                  const rawExtra = typeof it.extra_data === 'string'
-                    ? (() => { try { return JSON.parse(it.extra_data) } catch { return {} } })()
-                    : (it.extra_data || {})
-                  const ob = rawExtra?.overview_block || it?.overview_block || {}
-                  if (!Array.isArray(ob.items)) return it
-                  const nextItems = ob.items.map((entry) => {
-                    const matches = (entry.id && entry.id === synItem.checklistItemId)
-                      || (entry.title && entry.title === synItem.title)
-                    return matches ? { ...entry, checked: targetVal } : entry
-                  })
-                  const nextOb = { ...ob, items: nextItems }
-                  return { ...it, overview_block: nextOb, extra_data: { ...rawExtra, overview_block: nextOb } }
-                }
-                return it
-              }))
-            }
-            patchParentChecked(nextChecked)
-            try {
-              await updateRoundupChecklistEntry(synItem, (entry) => ({ ...entry, checked: nextChecked }))
-              toast(nextChecked ? 'Marked as done' : 'Marked as to do', 'ok')
-            } catch (err) {
-              patchParentChecked(prevChecked)
-              toast(err?.message || 'Could not update checklist item', 'bad')
-            }
-          }
-
-          const handleSaveSynthetic = async (synItem) => {
-            if (!synItem || synItem.saved_item_id) return
-            try {
-              const created = await api.addLibraryItem({
-                title: synItem.title,
-                kind: synItem.kind || 'article',
-                url: synItem.url || undefined,
-                notes: synItem.notes || undefined,
-                entity: synItem.entity && Object.keys(synItem.entity).length > 0 ? synItem.entity : undefined,
-                thumbnail_url: synItem.thumbnail_url || synItem.entity?.poster || undefined,
-              })
-              const savedId = created?.id || created?.item?.id || true
-              setDetailStack((prev) => prev.map((it) => (
-                it === synItem || (it?.synthetic && it?.checklistItemId === synItem?.checklistItemId)
-                  ? { ...it, saved_item_id: savedId }
-                  : it
-              )))
-              await updateRoundupChecklistEntry(synItem, (entry) => ({ ...entry, saved_item_id: savedId }))
-              toast(`Saved "${synItem.title}" to Library`, 'ok')
-              load()
-            } catch (err) {
-              toast(err?.message || 'Could not save item', 'bad')
-            }
-          }
-
-          const handleSyntheticPatch = async (synItem, patch) => {
-            if (patch && Object.prototype.hasOwnProperty.call(patch, 'progress')) {
-              await handleToggleSyntheticChecked(synItem, patch.progress === 'completed')
-              return { ...synItem, ...patch, checked: patch.progress === 'completed' }
-            }
-            if (synItem?.saved_item_id && typeof synItem.saved_item_id === 'number') {
-              return api.updateLibraryItem(synItem.saved_item_id, patch)
-            }
-            return { ...synItem, ...patch }
-          }
-
-          const commonProps = {
-            item: activeModalItem,
-            backLabel,
-            onClose: () => setDetailStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : [])),
-            onUpdate: handleItemUpdate,
-            onDelete: handleDelete,
-            onOpenEntityItem: handleOpenEntityItem,
-            onSyntheticPatch: handleSyntheticPatch,
-            onSaveSynthetic: activeModalItem?.synthetic ? () => handleSaveSynthetic(activeModalItem) : null,
-            onToggleSyntheticChecked: activeModalItem?.synthetic ? () => handleToggleSyntheticChecked(activeModalItem) : null,
-            toast,
-          }
-          const detailKeySuffix = activeModalItem?.synthetic ? `syn-${activeModalItem.checklistItemId || activeModalItem.title}` : activeModalItem.id
-          if (detailScreen === 'video') return <PcVideoDetail key={`pc-video-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'article' || detailScreen === 'post') return <PcArticleDetail key={`pc-article-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'book') return <PcBookDetail key={`pc-book-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'note') return <PcNoteDetail key={`pc-note-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'movie') return <PcMovieDetail key={`pc-movie-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'game') return <PcGameDetail key={`pc-game-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'podcast') return <PcPodcastDetail key={`pc-podcast-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'place') {
-            return (
-              <PcPlaceDetail
-                key={`pc-place-${detailKeySuffix}`}
-                {...commonProps}
-                onSelectItem={(nextItem) => setActiveModalItem(nextItem)}
-                onOpenPlacesMap={() => {
-                  setDetailStack([])
-                  setShowPlacesMap(true)
-                }}
-              />
-            )
-          }
-          if (detailScreen === 'product') return <PcProductDetail key={`pc-product-${detailKeySuffix}`} {...commonProps} />
-          if (detailScreen === 'recipe') return <PcRecipeDetail key={`pc-recipe-${detailKeySuffix}`} {...commonProps} />
-          return (
+      <AnimatePresence mode="popLayout" initial={false}>
+        {activeModalItem ? (
+          <motion.div
+            key="detail-studio"
+            style={{ width: '100%', height: '100%', willChange: 'transform, opacity' }}
+            initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.992 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.99 }}
+            transition={{ duration: prefersReduced ? 0.1 : 0.28, ease: [0.19, 1, 0.22, 1] }}
+          >
             <LibraryDetailModal
-              key="detail-studio"
               item={activeModalItem}
               items={displayedItems}
               onNavigate={(nextItem) => setActiveModalItem(nextItem)}
@@ -1241,112 +979,278 @@ export default function Library() {
                 setShowExportModal(true)
               }}
             />
-          )
-        })() : (
+          </motion.div>
+        ) : (
           <motion.div
-            key="grid-canvas"
-            className="view-inner view-inner--wide lib-view-inner"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
+            key="library-browser"
+            className="lib-two-col-layout"
+            style={{ willChange: 'transform, opacity' }}
+            initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.99 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.985 }}
+            transition={{ duration: prefersReduced ? 0.1 : 0.24, ease: [0.19, 1, 0.22, 1] }}
           >
-            {showTagManager ? (
-              <TagManagerView
-                open={showTagManager}
-                onClose={() => setShowTagManager(false)}
-                onTagsChanged={load}
-                showToast={toast}
-              />
-            ) : showLibrarySettings ? (
-              <PcLibrarySettings
-                tagCounts={tagCounts}
-                onBack={() => setShowLibrarySettings(false)}
-                onOpenTags={() => {
-                  setShowLibrarySettings(false)
-                  setShowTagManager(true)
-                }}
-                onLayoutChange={handleLayoutChange}
-                showToast={toast}
-              />
-            ) : showPlacesMap ? (
-              <PcPlacesMap
-                places={items.filter((it) => getLibraryDetailScreen(it, it.resources) === 'place')}
-                onSelectPlace={(placeItem) => {
-                  setShowPlacesMap(false)
-                  setActiveModalItem(placeItem)
-                }}
-                onBack={() => setShowPlacesMap(false)}
-              />
-            ) : (
-              <>
-                <MultiSelectBar
-                  visible={isSelectMode}
-                  selectedCount={selectedIds.size}
-                  isAllSelected={visibleItems.length > 0 && selectedIds.size === visibleItems.length}
-                  onSelectAll={() => {
-                    if (selectedIds.size === visibleItems.length) {
-                      setSelectedIds(new Set())
-                    } else {
-                      setSelectedIds(new Set(visibleItems.map((it) => it.id)))
-                    }
-                  }}
-                  onCancel={() => {
-                    setIsSelectMode(false)
-                    setSelectedIds(new Set())
-                  }}
-                  onDelete={() => {
-                    const targets = visibleItems.filter((it) => selectedIds.has(it.id))
-                    handleRequestDelete(targets)
-                  }}
-                />
-                <PcLibraryShell
-                  items={displayedItems}
-                  visibleItems={visibleItems}
-                  counts={counts}
-                  tagCounts={tagCounts}
-                  lists={lists}
-                  loaded={loaded}
-                  error={error}
-                  isSyncing={isSyncing}
-                  layout={layout}
-                  order={order}
-                  total={total}
-                  hasMore={hasMoreItems}
-                  onLoadMore={handleLoadMore}
-                  busyId={busyId}
-                  selectedKinds={selectedKinds}
-                  selectedTags={selectedTags}
-                  onLayoutChange={handleLayoutChange}
-                  onOrderChange={setOrder}
-                  onSelectKinds={handleSelectKinds}
-                  onSelectTags={setSelectedTags}
-                  onSelectItem={handleSelectCard}
-                  onReindex={handleReindex}
-                  onEnrich={handleEnrich}
-                  onDelete={handleDelete}
-                  onTagClick={handleTagFilterClick}
-                  onTogglePin={handleTogglePin}
-                  onProgressChange={handleProgressChange}
-                  onSaveReminder={handleSaveReminder}
-                  onClearReminder={handleClearReminder}
-                  onReorder={handleReorder}
-                  onSync={handleSync}
-                  onRefresh={load}
-                  onRefreshLists={loadLists}
-                  onAddResource={handleAddResource}
-                  onAutoCluster={handleAutoCluster}
-                  onOpenMerge={() => setShowMergeModal(true)}
-                  onOpenManageLists={() => setShowManageListsModal(true)}
-                  onOpenCreateList={() => setShowCreateListModal(true)}
-                  onOpenFilter={() => setShowFilterDrawer(true)}
-                  onOpenShare={() => setShowShare((prev) => !prev)}
-                  onOpenSettings={() => setShowLibrarySettings(true)}
-                  onRetryLoad={load}
-                  toast={toast}
-                />
-              </>
+            <LibraryTagRail
+              total={total}
+              counts={counts}
+              categoryCounts={categoryCounts}
+              tagCounts={tagCounts}
+              appCounts={appCounts}
+              ratingCounts={ratingCounts}
+              lists={lists}
+              selectedListId={selectedListId}
+              onSelectList={setSelectedListId}
+              selectedKind={selectedKinds[0] || ''}
+              selectedCategory={selectedCategories[0] || ''}
+              selectedTag={selectedTags[0] || ''}
+              selectedRating={selectedRatings[0] || ''}
+              selectedProgress={selectedProgress}
+              onSelectKind={(k) => handleSelectKinds(k ? [k] : [])}
+              onSelectCategory={(c) => setSelectedCategories(c ? [c] : [])}
+              onSelectTag={(t) => setSelectedTags(t ? [t] : [])}
+              onSelectRating={(r) => setSelectedRatings(r ? [r] : [])}
+              onSelectProgress={setSelectedProgress}
+              onClearFilters={handleClearFilters}
+              onOpenCreateList={() => setShowCreateListModal(true)}
+              onOpenSettings={() => navigate('/settings')}
+              isOpen={railOpen}
+              onClose={() => setRailOpen(false)}
+            />
+
+            <motion.div
+              key="grid-canvas"
+              className="view-inner view-inner--wide lib-view-inner"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+            >
+              {/* Unified Studio Command Deck */}
+              <LibraryToolbar
+              total={total}
+              showing={displayedItems.length}
+              isProcessingCount={isProcessingCount}
+              query={query}
+              onQueryChange={setQuery}
+              searchRef={searchInputRef}
+              quickCaptureText={quickCaptureText}
+              onQuickCaptureChange={setQuickCaptureText}
+              onQuickCaptureSubmit={handleQuickCaptureSubmit}
+              captureRef={captureInputRef}
+              order={order}
+              onOrderChange={setOrder}
+              layout={layout}
+              onLayoutChange={handleLayoutChange}
+              showShare={showShare}
+              onToggleShare={() => setShowShare((prev) => !prev)}
+              hasMusic={hasMusic}
+              onOpenExport={handleOpenExport}
+              onOpenAddModal={(mode) => {
+                setAddModalMode(mode || 'anything')
+                setShowAddModal(true)
+              }}
+              onOpenMergeModal={() => setShowMergeModal(true)}
+              counts={counts}
+              selectedKinds={selectedKinds}
+              onSelectKinds={handleSelectKinds}
+              lists={lists}
+              selectedListId={selectedListId}
+              onSelectList={setSelectedListId}
+              onOpenCreateList={() => setShowCreateListModal(true)}
+              onOpenManageLists={() => setShowManageListsModal(true)}
+              onAutoCluster={handleAutoCluster}
+              isClustering={isClustering}
+              quickFilters={quickFilters}
+              onQuickFiltersChange={setQuickFilters}
+              isSelectMode={isSelectMode}
+              onToggleSelectMode={() => setIsSelectMode((v) => !v)}
+              onSync={handleSync}
+              isSyncing={isSyncing}
+            />
+
+            {/* Selected List Banner */}
+            {selectedListDetail && (
+              <div className="lib-selected-list-banner">
+                <div className="lib-selected-list-info">
+                  <div className="lib-selected-list-title-row">
+                    <Icon
+                      name={(selectedListDetail.is_smart || selectedListDetail.list?.is_smart) ? 'spark' : 'folder'}
+                      size={16}
+                      className={(selectedListDetail.is_smart || selectedListDetail.list?.is_smart) ? 'text-amber-400' : ''}
+                    />
+                    <h2 className="lib-selected-list-title">
+                      {selectedListDetail.title || selectedListDetail.list?.title || 'Selected List'}
+                    </h2>
+                    {Boolean(selectedListDetail.is_smart || selectedListDetail.list?.is_smart) && (
+                      <span className="lib-smart-badge">Smart Clustered</span>
+                    )}
+                  </div>
+                  {(selectedListDetail.description || selectedListDetail.list?.description) && (
+                    <p className="lib-selected-list-desc">
+                      {selectedListDetail.description || selectedListDetail.list?.description}
+                    </p>
+                  )}
+                </div>
+                <div className="lib-selected-list-stats">
+                  <span>{selectedListDetail.items?.length || 0} items</span>
+                  <span>•</span>
+                  <span>{selectedListDetail.links?.length || 0} links</span>
+                  <button
+                    type="button"
+                    className="lib-selected-list-clear-btn"
+                    onClick={() => setSelectedListId(null)}
+                  >
+                    View all items
+                  </button>
+                </div>
+              </div>
             )}
+
+            {/* Extracted Outbound Links within Selected List */}
+            {selectedListDetail?.links?.length > 0 && (
+              <div className="lib-list-links-shelf">
+                <div className="lib-list-links-shelf-title">
+                  <Icon name="link" size={12} />
+                  <span>Harvested Outbound Links in List ({selectedListDetail.links.length})</span>
+                </div>
+                <div className="lib-list-links-shelf-scroll">
+                  {selectedListDetail.links.map((link) => (
+                    <a
+                      key={link.id}
+                      href={link.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="lib-list-link-pill"
+                      title={link.url}
+                    >
+                      <span className="lib-list-link-domain">{link.domain}</span>
+                      <span className="lib-list-link-text">{link.title || link.url}</span>
+                      <Icon name="external-link" size={11} />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Layout Area: Active Filter Strip (when active) + Content Canvas */}
+            <div className="lib-layout w-full flex flex-col gap-4">
+              {hasFilter && (
+                <LibraryFilterBar
+                  selectedKinds={selectedKinds}
+                  selectedCategories={selectedCategories}
+                  selectedTags={selectedTags}
+                  selectedRatings={selectedRatings}
+                  query={query}
+                  onSelectKinds={handleSelectKinds}
+                  onSelectCategories={setSelectedCategories}
+                  onSelectTags={setSelectedTags}
+                  onSelectRatings={setSelectedRatings}
+                  onClearQuery={() => setQuery('')}
+                  onClearFilters={handleClearFilters}
+                />
+              )}
+
+              <main className="lib-content-main w-full">
+                {!loaded && items.length === 0 ? (
+                  <SkeletonLibraryGrid cards={9} />
+                ) : error ? (
+                  <ErrorState message={error} onRetry={load} />
+                ) : displayedItems.length === 0 ? (
+                  <div className="lib-empty-container">
+                    <EmptyState size="md">
+                      <EmptyState.Header pattern="none">
+                        <div className="lib-empty-icon-wrap">
+                          <Icon name={activeFilterCount > 0 ? 'filter' : 'bookmark'} size={24} />
+                        </div>
+                      </EmptyState.Header>
+                      <EmptyState.Content>
+                        <EmptyState.Title className="lib-empty-title">
+                          {activeFilterCount > 0 ? 'No matching knowledge found' : 'Your library is empty'}
+                        </EmptyState.Title>
+                        <EmptyState.Description className="lib-empty-desc">
+                          {activeFilterCount > 0
+                            ? 'Try modifying your search or clearing active filters to see all resources.'
+                            : 'Paste an article, YouTube video, PDF, or note above to start building your personal library.'}
+                        </EmptyState.Description>
+                      </EmptyState.Content>
+                      <EmptyState.Footer>
+                        {activeFilterCount > 0 ? (
+                          <HouseButton
+                            type="button"
+                            className="lib-btn"
+                            onClick={handleClearFilters}
+                          >
+                            Reset filters
+                          </HouseButton>
+                        ) : (
+                          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                            <HouseButton
+                              type="button"
+                              className="lib-btn lib-btn--primary"
+                              onClick={() => {
+                                setAddModalMode('url')
+                                setShowAddModal(true)
+                              }}
+                            >
+                              <Icon name="plus" size={14} />
+                              <span>Add first resource</span>
+                            </HouseButton>
+                            <HouseButton
+                              type="button"
+                              className="lib-btn"
+                              onClick={handleSync}
+                              disabled={isSyncing}
+                            >
+                              <Icon name="refresh" size={13} className={isSyncing ? 'animate-spin text-accent' : ''} style={{ marginRight: 6 }} />
+                              <span>{isSyncing ? 'Syncing Drive…' : 'Sync from Google Drive'}</span>
+                            </HouseButton>
+                          </div>
+                        )}
+                      </EmptyState.Footer>
+                    </EmptyState>
+                  </div>
+                ) : layout === 'grid' ? (
+                  <LibraryGrid
+                    items={visibleItems}
+                    total={total}
+                    showing={visibleItems.length}
+                    totalShowing={displayedItems.length}
+                    hasMore={hasMoreItems}
+                    onLoadMore={handleLoadMore}
+                    busyId={busyId}
+                    onSelect={handleSelectCard}
+                    onReindex={handleReindex}
+                    onEnrich={handleEnrich}
+                    onDelete={handleDelete}
+                    onTagClick={handleTagFilterClick}
+                    onTogglePin={handleTogglePin}
+                    onProgressChange={handleProgressChange}
+                    onSaveReminder={handleSaveReminder}
+                    onClearReminder={handleClearReminder}
+                    onReorder={handleReorder}
+                  />
+                ) : (
+                  <LibraryListView
+                    items={visibleItems}
+                    totalShowing={displayedItems.length}
+                    hasMore={hasMoreItems}
+                    onLoadMore={handleLoadMore}
+                    busyId={busyId}
+                    onSelect={handleSelectCard}
+                    onReindex={handleReindex}
+                    onEnrich={handleEnrich}
+                    onDelete={handleDelete}
+                    onTagClick={handleTagFilterClick}
+                    onTogglePin={handleTogglePin}
+                    onProgressChange={handleProgressChange}
+                    onSaveReminder={handleSaveReminder}
+                    onClearReminder={handleClearReminder}
+                    onReorder={handleReorder}
+                  />
+                )}
+              </main>
+            </div>
+
         {/* Add Content Modal */}
         <AddContentModal
           open={showAddModal}
@@ -1406,105 +1310,7 @@ export default function Library() {
               onClose={() => setShowExportModal(false)}
               toast={toast}
             />
-
-            {/* Phase 04: Save & Share States */}
-            <ShareSaveSheet
-              open={Boolean(shareSaveData)}
-              shareData={shareSaveData}
-              collections={lists}
-              onClose={() => setShareSaveData(null)}
-              onSaved={(saved) => {
-                if (saved?.id) {
-                  setRecentSavedIds((prev) => [saved.id, ...prev.slice(0, 4)])
-                }
-                load()
-              }}
-              onOpenItem={(it) => setActiveModalItem(it)}
-              onUndo={() => load()}
-              showToast={toast}
-            />
-
-            {(isProcessingCount > 0 || failedItemsCount > 0 || recentSavedIds.length > 0) && !showSavingStates && (
-              <button
-                type="button"
-                className="lb-pc-p4-btn"
-                style={{ position: 'fixed', right: 22, bottom: 22, zIndex: 55, borderRadius: 20 }}
-                onClick={() => setShowSavingStates(true)}
-              >
-                <span>
-                  {isProcessingCount > 0
-                    ? `Syncing ${isProcessingCount} ${isProcessingCount === 1 ? 'save' : 'saves'}`
-                    : failedItemsCount > 0
-                      ? `${failedItemsCount} need attention`
-                      : 'Recent saves'}
-                </span>
-              </button>
-            )}
-
-            {showSavingStates && (
-              <div style={{ position: 'fixed', right: 22, top: 72, zIndex: 65 }}>
-                <SavingStatesPopover
-                  open={showSavingStates}
-                  items={items}
-                  recentSavedIds={recentSavedIds}
-                  onClose={() => setShowSavingStates(false)}
-                  onRefresh={load}
-                  onOpenItem={(it) => setActiveModalItem(it)}
-                  showToast={toast}
-                />
-              </div>
-            )}
-
-            {/* Phase 05: Filter & Sort Drawer */}
-            <FilterSortDrawer
-              open={showFilterDrawer}
-              onClose={() => setShowFilterDrawer(false)}
-              filters={{
-                types: selectedKinds,
-                tags: selectedTags,
-                savedRange,
-                status: selectedStatus || (selectedRatings.includes('5') ? 'favorites' : ''),
-                sort: sortBy,
-              }}
-              onApply={handleApplyFilterSort}
-            />
-
-            {/* Phase 06: Item Action Menu & Confirm Delete */}
-            <ItemActionMenu
-              open={itemMenuState.open}
-              position={itemMenuState.position}
-              item={itemMenuState.item}
-              isFavorite={Boolean(
-                itemMenuState.item?.is_favorite ||
-                itemMenuState.item?.favorite ||
-                itemMenuState.item?.rating === 5
-              )}
-              onClose={() => setItemMenuState({ open: false, item: null, position: null })}
-              onToggleFavorite={async (it) => {
-                const nextFav = !(it.is_favorite || it.favorite || it.rating === 5)
-                try {
-                  const updated = await api.updateLibraryItem(it.id, { is_favorite: nextFav })
-                  handleItemUpdate(updated)
-                  toast(nextFav ? 'Added to favorites' : 'Removed from favorites', 'ok')
-                } catch (err) {
-                  toast(err?.message || 'Could not update favorite', 'bad')
-                }
-              }}
-              onReEnrich={(it) => handleEnrich(it)}
-              onOpenOriginal={(it) => {
-                if (it?.url) window.open(it.url, '_blank', 'noopener,noreferrer')
-              }}
-              onDelete={(it) => handleRequestDelete(it)}
-            />
-
-            <ConfirmDeleteDialog
-              open={confirmDeleteState.open}
-              count={confirmDeleteState.items.length}
-              itemName={confirmDeleteState.items[0]?.title}
-              linkCount={confirmDeleteState.items[0]?.extracted_links_count || 0}
-              onConfirm={handleConfirmDelete}
-              onCancel={() => setConfirmDeleteState({ open: false, items: [] })}
-            />
+          </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -79,10 +79,12 @@ export default function NearbyScreen({
         value="nearby"
         onChange={(next) => {
           if (next === 'transfers') onOpenTab('files')
+          else if (next === 'shared') onOpenTab('shared')
           else if (next === 'pc') onOpenTab('files-pc')
         }}
         options={[
           { id: 'transfers', label: 'Transfers' },
+          { id: 'shared', label: 'Synced' },
           { id: 'pc', label: 'PC files' },
           { id: 'nearby', label: 'Nearby' },
         ]}

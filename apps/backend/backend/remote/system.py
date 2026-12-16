@@ -337,6 +337,7 @@ def find_application_icon_path(name: str) -> str | None:
         "calculator": ["accessories-calculator", "org.gnome.Calculator", "calc"],
         "evince": ["org.gnome.Evince", "document-viewer", "org.gnome.Papers"],
         "papers": ["org.gnome.Papers", "org.gnome.Evince", "document-viewer"],
+        "python": ["python", "python3", "text-x-python"],
     }
     for a in list(aliases):
         if a.lower() in alias_map:
@@ -346,6 +347,9 @@ def find_application_icon_path(name: str) -> str | None:
     search_dirs = [
         str(home / "MacTahoe-icon-theme" / "src" / "apps" / "scalable"),
         str(home / "MacTahoe-icon-theme" / "links" / "apps" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "src" / "mimes" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "links" / "mimes" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "src" / "places" / "scalable"),
         str(home / "MacTahoe-icon-theme" / "bold" / "apps" / "symbolic"),
         str(home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"),
         str(home / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps"),

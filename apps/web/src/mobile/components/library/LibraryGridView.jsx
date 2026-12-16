@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Search, Play, Utensils, BookOpen, Film, Gamepad2, FileText } from 'lucide-react'
 import { KIND_META, canonicalKind, INK, MUTED, BLUE } from './tokens.js'
 import { EmptyLibraryState } from './LibraryListView.jsx'
 import { Skeleton } from '../libraryUi.jsx'
@@ -67,7 +68,9 @@ export default function LibraryGridView({
     if (activeFilter !== 'all' || statusFilter !== 'all') {
       return (
         <div style={{ textAlign: 'center', padding: '44px 16px' }}>
-          <div style={{ fontSize: 38, marginBottom: 12 }}>🔍</div>
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12, color: MUTED }}>
+            <Search size={34} strokeWidth={1.8} aria-hidden="true" />
+          </div>
           <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: INK }}>
             {activeFilter !== 'all'
               ? `No ${(KIND_META[activeFilter]?.plural || `${activeFilter} saves`).toLowerCase()} saved yet`
@@ -131,10 +134,10 @@ export default function LibraryGridView({
               cursor: 'pointer',
               display: 'flex',
               flexDirection: 'column',
-              borderRadius: 18,
+              borderRadius: isSelected ? 20 : 0,
               minWidth: 0,
               width: '100%',
-              overflow: 'hidden',
+              overflow: 'visible',
               boxShadow: isSelected ? `0 0 0 2px ${BLUE}` : 'none',
               padding: isSelected ? 2 : 0,
             }}
@@ -145,6 +148,7 @@ export default function LibraryGridView({
                 position: 'relative',
                 width: '100%',
                 aspectRatio: '1 / 1',
+                flexShrink: 0,
                 borderRadius: 18,
                 overflow: 'hidden',
                 background: meta.color,
@@ -153,8 +157,13 @@ export default function LibraryGridView({
                 justifyContent: 'center',
               }}
             >
-              <span style={{ fontSize: 28, opacity: 0.6, color: meta.darkText ? INK : '#FFFFFF' }}>
-                {kind === 'video' ? '▶' : kind === 'recipe' ? '🍳' : kind === 'book' ? '📖' : kind === 'movie' ? '🎬' : '📄'}
+              <span style={{ opacity: 0.65, color: meta.darkText ? INK : '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                {kind === 'video' ? <Play size={26} strokeWidth={1.9} />
+                  : kind === 'recipe' ? <Utensils size={26} strokeWidth={1.9} />
+                  : kind === 'book' ? <BookOpen size={26} strokeWidth={1.9} />
+                  : kind === 'movie' ? <Film size={26} strokeWidth={1.9} />
+                  : kind === 'game' ? <Gamepad2 size={26} strokeWidth={1.9} />
+                  : <FileText size={26} strokeWidth={1.9} />}
               </span>
               <LibraryThumbnail item={item} />
 
@@ -294,7 +303,7 @@ export default function LibraryGridView({
                 margin: '6px 2px 0',
                 fontSize: 13,
                 fontWeight: 600,
-                lineHeight: '17px',
+                lineHeight: '18px',
                 color: INK,
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',

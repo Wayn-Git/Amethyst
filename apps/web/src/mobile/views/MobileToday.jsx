@@ -20,17 +20,17 @@ function formatWhen(value) {
 }
 
 function getResolvedBase() {
-  const tm = getTransportManager?.()
-  const tmHost = tm?.getState?.()?.hostUrl
-  if (tmHost && !tmHost.includes('localhost') && !tmHost.includes('127.0.0.1')) {
+  const tmState = getTransportManager?.()?.getState?.()
+  const tmHost = tmState?.hostUrl
+  if (tmHost && (tmState?.path === 'relayed' || (!tmHost.includes('localhost') && !tmHost.includes('127.0.0.1')))) {
     return tmHost.replace(/\/+$/, '')
   }
+  const base = getBase().replace(/\/api$/, '')
+  if (base && (tmState?.path === 'relayed' || (!base.includes('localhost') && !base.includes('127.0.0.1')))) return base
   const id = storedIdentity()
   if (id?.hostUrl && !id.hostUrl.includes('localhost') && !id.hostUrl.includes('127.0.0.1')) {
     return id.hostUrl.replace(/\/+$/, '')
   }
-  const base = getBase().replace(/\/api$/, '')
-  if (base && !base.includes('localhost') && !base.includes('127.0.0.1')) return base
   try {
     const pcHost = safeStorage.getItem('amethyst.pc_host') || localStorage.getItem('amethyst.pc_host')
     if (pcHost && !pcHost.includes('localhost')) {

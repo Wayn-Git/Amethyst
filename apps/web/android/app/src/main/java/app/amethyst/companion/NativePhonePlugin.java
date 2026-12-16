@@ -1,13 +1,17 @@
 package app.amethyst.companion;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.DownloadManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -33,10 +37,12 @@ import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -46,11 +52,15 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.telephony.SmsManager;
+import android.util.Base64;
 import android.util.Log;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -65,6 +75,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -112,6 +123,9 @@ public class NativePhonePlugin extends Plugin {
     private Thread phoneWsThread;
     private volatile AmethystPhoneSocket phoneWs;
     private volatile boolean phoneWsConnected = false;
+    private volatile long lastPhonePongMs = 0L;
+    private final List<String> candidateHosts = new ArrayList<>();
+    private int hostIndex = 0;
     private final ExecutorService wsExec = Executors.newCachedThreadPool();
     private Ringtone ringtone;
     private volatile boolean executing = false;
@@ -168,11 +182,40 @@ public class NativePhonePlugin extends Plugin {
 
     @PluginMethod
     public void configure(PluginCall call) {
-        hostUrl = trimSlash(call.getString("hostUrl", ""));
+        String nextHost = trimSlash(call.getString("hostUrl", ""));
+        String tunnelHost = trimSlash(call.getString("tunnelUrl", ""));
+        if (tunnelHost.isEmpty()) {
+            tunnelHost = trimSlash(AmethystLinkPlugin.getActiveTunnelUrl());
+        }
         token = call.getString("token", "");
-        if (hostUrl.isEmpty() || token.isEmpty()) {
+        if (nextHost.isEmpty() && !tunnelHost.isEmpty()) {
+            nextHost = tunnelHost;
+        }
+        if (nextHost.isEmpty() || token.isEmpty()) {
             call.reject("hostUrl and token are required", "BAD_PARAMETERS");
             return;
+        }
+        synchronized (candidateHosts) {
+            candidateHosts.clear();
+            candidateHosts.add(nextHost);
+            JSArray hostsArr = call.getArray("hosts");
+            if (hostsArr != null) {
+                for (int i = 0; i < hostsArr.length(); i++) {
+                    String h = trimSlash(hostsArr.optString(i, ""));
+                    if (!h.isEmpty() && !candidateHosts.contains(h)) {
+                        candidateHosts.add(h);
+                    }
+                }
+            }
+            if (!tunnelHost.isEmpty() && !candidateHosts.contains(tunnelHost)) {
+                candidateHosts.add(tunnelHost);
+            }
+            hostIndex = 0;
+        }
+        boolean hostChanged = !nextHost.equals(hostUrl);
+        hostUrl = nextHost;
+        if (hostChanged && running) {
+            closePhoneSocket();
         }
         JSObject result = new JSObject();
         result.put("polling", running);
@@ -285,6 +328,33 @@ public class NativePhonePlugin extends Plugin {
             case "bluetooth":
                 intent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
                 break;
+            case "battery":
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                } else {
+                    intent = new Intent(Settings.ACTION_SETTINGS);
+                }
+                break;
+            case "usage_access":
+                intent = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+                break;
+            case "accessibility":
+                intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                break;
+            case "wireless":
+                intent = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                break;
+            case "files":
+            case "all_files":
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                    intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                }
+                break;
             default:
                 call.reject("Unknown permission request", "BAD_PARAMETERS");
                 return;
@@ -343,6 +413,7 @@ public class NativePhonePlugin extends Plugin {
                     @Override
                     public void onOpen() {
                         phoneWsConnected = true;
+                        lastPhonePongMs = System.currentTimeMillis();
                         notifyEventsAvailable();
                     }
 
@@ -373,9 +444,16 @@ public class NativePhonePlugin extends Plugin {
                 backoff = 500;
                 synchronized (closeWait) {
                     while (running && !socketClosed[0] && sock.isOpen()) {
-                        closeWait.wait(10000);
-                        if (running && sock.isOpen()) {
-                            sock.sendText("{\"type\":\"ping\",\"time\":" + System.currentTimeMillis() + "}");
+                        closeWait.wait(7000);
+                        if (!running || socketClosed[0] || !sock.isOpen()) break;
+                        long sentAt = System.currentTimeMillis();
+                        if (!sock.sendText("{\"type\":\"ping\",\"time\":" + sentAt + "}")) {
+                            break;
+                        }
+                        closeWait.wait(3000);
+                        if (running && !socketClosed[0] && lastPhonePongMs < sentAt) {
+                            Log.w(TAG, "phone ws pong timeout; closing stale socket");
+                            break;
                         }
                     }
                 }
@@ -384,12 +462,20 @@ public class NativePhonePlugin extends Plugin {
             } catch (Exception err) {
                 phoneWsConnected = false;
                 Log.w(TAG, "phone ws connect failed: " + err.getMessage());
+                rotateCandidateHostOnFailure();
             }
             closePhoneSocket();
             if (!running) return;
             try {
-                Thread.sleep(backoff);
-                backoff = Math.min(8000, backoff * 2);
+                // Only apply exponential backoff after trying a full cycle of candidates.
+                long delay = 100;
+                synchronized (candidateHosts) {
+                    if (candidateHosts.size() <= 1 || hostIndex == 0) {
+                        delay = backoff;
+                        backoff = Math.min(8000, backoff * 2);
+                    }
+                }
+                Thread.sleep(delay);
             } catch (InterruptedException interrupted) {
                 return;
             }
@@ -408,7 +494,30 @@ public class NativePhonePlugin extends Plugin {
     private void handleWsMessage(String text) {
         try {
             JSONObject msg = new JSONObject(text);
-            if (!"command".equals(msg.optString("type"))) return;
+            String type = msg.optString("type");
+            if ("pong".equals(type)) {
+                lastPhonePongMs = System.currentTimeMillis();
+                return;
+            }
+            if ("screen_start".equals(type)) {
+                handleScreenStartFromWs(msg);
+                return;
+            }
+            if ("screen_stop".equals(type)) {
+                ScreenCaptureService.stopActive(getContext(), msg.optString("reason", "viewer_stopped"));
+                return;
+            }
+            if ("screen_keyframe".equals(type)) {
+                NativeScreenController ctrl = ScreenCaptureService.getActiveController();
+                if (ctrl != null) ctrl.requestKeyframe();
+                return;
+            }
+            if ("screen_ack".equals(type)) {
+                NativeScreenController ctrl = ScreenCaptureService.getActiveController();
+                if (ctrl != null) ctrl.onAck(msg.optLong("bytes", 0L));
+                return;
+            }
+            if (!"command".equals(type)) return;
             JSONObject command = msg.optJSONObject("command");
             if (command == null) return;
             String id = command.optString("id");
@@ -584,6 +693,22 @@ public class NativePhonePlugin extends Plugin {
                 return listFiles(payload.getString("path", ""), payload.getInteger("limit", 50));
             case "files.download":
                 return downloadFile(payload.getString("uri", ""));
+            case "files.saveLocal":
+                return saveLocalSharedFile(
+                    payload.getString("name", "amethyst-file"),
+                    payload.getString("mime", "application/octet-stream"),
+                    payload.getString("base64", "")
+                );
+            case "files.listLocal":
+                return listLocalSharedFiles(payload.getInteger("limit", 60));
+            case "files.openLocal":
+                return openLocalSharedFile(
+                    payload.getString("uri", ""),
+                    payload.getString("name", ""),
+                    payload.getString("mime", "")
+                );
+            case "files.openSharedFolder":
+                return openLocalSharedFolder();
             case "control.get":
                 return controls();
             case "control.set":
@@ -846,6 +971,208 @@ public class NativePhonePlugin extends Plugin {
         drain(connection.getInputStream());
     }
 
+    private String sanitizeSharedFileName(String raw) {
+        String base = raw == null ? "amethyst-file" : raw.trim();
+        int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+        if (slash >= 0) base = base.substring(slash + 1);
+        base = base.replaceAll("[\\r\\n\\u0000]", "");
+        return base.isEmpty() ? "amethyst-file" : base;
+    }
+
+    private JSObject saveLocalSharedFile(String rawName, String rawMime, String base64) throws Exception {
+        if (base64 == null || base64.isEmpty()) throw new Exception("No file bytes provided");
+        byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+        String name = sanitizeSharedFileName(rawName);
+        String mime = (rawMime == null || rawMime.trim().isEmpty()) ? "application/octet-stream" : rawMime.trim();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContext().getContentResolver();
+            Uri existingUri = findMediaStoreDownloadUri(resolver, name);
+            if (existingUri != null) {
+                try (OutputStream out = resolver.openOutputStream(existingUri, "wt")) {
+                    if (out != null) {
+                        out.write(bytes);
+                        out.flush();
+                        JSObject result = new JSObject();
+                        result.put("ok", true);
+                        result.put("name", name);
+                        result.put("mime", mime);
+                        result.put("size", bytes.length);
+                        result.put("uri", existingUri.toString());
+                        result.put("relativePath", "Downloads/Amethyst/" + name);
+                        return result;
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to inserting a fresh MediaStore entry
+                }
+            }
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            values.put(MediaStore.Downloads.MIME_TYPE, mime);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Amethyst");
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new Exception("Unable to create file in Downloads/Amethyst");
+            try (OutputStream out = resolver.openOutputStream(uri, "w")) {
+                if (out == null) throw new Exception("Unable to write to Downloads/Amethyst");
+                out.write(bytes);
+                out.flush();
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Downloads.IS_PENDING, 0);
+            resolver.update(uri, done, null, null);
+            JSObject result = new JSObject();
+            result.put("ok", true);
+            result.put("name", name);
+            result.put("mime", mime);
+            result.put("size", bytes.length);
+            result.put("uri", uri.toString());
+            result.put("relativePath", "Downloads/Amethyst/" + name);
+            return result;
+        }
+
+        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File amethystDir = new File(downloadsDir, "Amethyst");
+        if (!amethystDir.exists()) amethystDir.mkdirs();
+        File target = new File(amethystDir, name);
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
+            fos.write(bytes);
+            fos.flush();
+        }
+        Uri contentUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", target);
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        result.put("name", name);
+        result.put("mime", mime);
+        result.put("size", bytes.length);
+        result.put("uri", contentUri.toString());
+        result.put("relativePath", "Downloads/Amethyst/" + name);
+        return result;
+    }
+
+    private Uri findMediaStoreDownloadUri(ContentResolver resolver, String displayName) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+        String[] projection = new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.RELATIVE_PATH};
+        String selection = MediaStore.Downloads.DISPLAY_NAME + "=? AND " + MediaStore.Downloads.RELATIVE_PATH + " LIKE ?";
+        String[] args = new String[]{displayName, "%Downloads/Amethyst%"};
+        try (Cursor c = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, null)) {
+            if (c != null && c.moveToFirst()) {
+                long id = c.getLong(0);
+                return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private JSObject listLocalSharedFiles(Integer limit) {
+        int cap = limit == null ? 60 : Math.max(1, Math.min(limit, 200));
+        JSArray items = new JSArray();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContext().getContentResolver();
+            String[] projection = new String[]{
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.MIME_TYPE,
+                MediaStore.Downloads.SIZE,
+                MediaStore.Downloads.DATE_MODIFIED,
+                MediaStore.Downloads.RELATIVE_PATH
+            };
+            String selection = MediaStore.Downloads.RELATIVE_PATH + " LIKE ?";
+            String[] args = new String[]{"%Amethyst%"};
+            String sort = MediaStore.Downloads.DATE_MODIFIED + " DESC";
+            try (Cursor c = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, sort)) {
+                if (c != null) {
+                    while (c.moveToNext() && items.length() < cap) {
+                        long id = c.getLong(0);
+                        String name = c.getString(1);
+                        String mime = c.getString(2);
+                        long size = c.getLong(3);
+                        long modified = c.getLong(4) * 1000L;
+                        Uri uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
+                        JSObject row = new JSObject();
+                        row.put("name", name != null ? name : "file");
+                        row.put("mime", mime != null ? mime : "application/octet-stream");
+                        row.put("size", size);
+                        row.put("modified", modified);
+                        row.put("uri", uri.toString());
+                        row.put("relativePath", "Downloads/Amethyst/" + (name != null ? name : "file"));
+                        items.put(row);
+                    }
+                }
+            } catch (Exception err) {
+                Log.w(TAG, "Failed querying Downloads/Amethyst: " + err.getMessage());
+            }
+        } else {
+            File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            File amethystDir = new File(downloadsDir, "Amethyst");
+            File[] files = amethystDir.exists() ? amethystDir.listFiles() : null;
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile() || items.length() >= cap) continue;
+                    JSObject row = new JSObject();
+                    row.put("name", f.getName());
+                    row.put("mime", "application/octet-stream");
+                    row.put("size", f.length());
+                    row.put("modified", f.lastModified());
+                    row.put("relativePath", "Downloads/Amethyst/" + f.getName());
+                    items.put(row);
+                }
+            }
+        }
+        JSObject result = new JSObject();
+        result.put("folder", "Downloads/Amethyst");
+        result.put("items", items);
+        return result;
+    }
+
+    private JSObject openLocalSharedFile(String rawUri, String rawName, String rawMime) throws Exception {
+        Uri target = (rawUri != null && !rawUri.trim().isEmpty()) ? Uri.parse(rawUri.trim()) : null;
+        if (target == null && rawName != null && !rawName.trim().isEmpty()) {
+            target = findMediaStoreDownloadUri(getContext().getContentResolver(), sanitizeSharedFileName(rawName));
+        }
+        if (target == null) throw new Exception("File not saved in Downloads/Amethyst yet");
+        String mime = (rawMime == null || rawMime.trim().isEmpty()) ? getContext().getContentResolver().getType(target) : rawMime.trim();
+        if (mime == null || mime.isEmpty()) mime = "*/*";
+        Intent view = new Intent(Intent.ACTION_VIEW);
+        view.setDataAndType(target, mime);
+        view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        getContext().startActivity(Intent.createChooser(view, rawName != null && !rawName.isEmpty() ? rawName : "Open file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        return result;
+    }
+
+    private JSObject openLocalSharedFolder() {
+        Context ctx = getContext();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Uri docUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FAmethyst");
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(docUri, "vnd.android.document/directory");
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(ctx.getPackageManager()) != null) {
+                    ctx.startActivity(intent);
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    return res;
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            Intent dlIntent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+            dlIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(dlIntent);
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            return res;
+        } catch (Exception err) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", err.getMessage());
+            return res;
+        }
+    }
+
     private JSObject controls() {
         JSObject result = new JSObject();
         AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
@@ -941,7 +1268,44 @@ public class NativePhonePlugin extends Plugin {
     // ------------------------------------------------------------------
     // HTTP
 
+    private String rotateCandidateHostOnFailure() {
+        synchronized (candidateHosts) {
+            String liveTunnel = trimSlash(AmethystLinkPlugin.getActiveTunnelUrl());
+            if (!liveTunnel.isEmpty() && !candidateHosts.contains(liveTunnel)) {
+                candidateHosts.add(liveTunnel);
+            }
+            if (candidateHosts.size() <= 1) {
+                return "";
+            }
+            String prev = hostUrl;
+            // Jump straight to live QUIC tunnel if we failed on another host and haven't tried tunnel next.
+            if (!liveTunnel.isEmpty() && !liveTunnel.equals(prev)) {
+                int tunnelIdx = candidateHosts.indexOf(liveTunnel);
+                if (tunnelIdx >= 0) {
+                    hostIndex = tunnelIdx;
+                    hostUrl = liveTunnel;
+                    return hostUrl;
+                }
+            }
+            hostIndex = (hostIndex + 1) % candidateHosts.size();
+            hostUrl = candidateHosts.get(hostIndex);
+            return hostUrl.equals(prev) ? "" : hostUrl;
+        }
+    }
+
     private String request(String method, String path, String body) throws Exception {
+        try {
+            return executeRequestOnce(method, path, body);
+        } catch (IOException ioErr) {
+            String rotated = rotateCandidateHostOnFailure();
+            if (!rotated.isEmpty()) {
+                return executeRequestOnce(method, path, body);
+            }
+            throw ioErr;
+        }
+    }
+
+    private String executeRequestOnce(String method, String path, String body) throws Exception {
         HttpURLConnection connection = open(method, path);
         if (body != null) {
             connection.setDoOutput(true);
@@ -962,7 +1326,7 @@ public class NativePhonePlugin extends Plugin {
     private HttpURLConnection open(String method, String path) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(hostUrl + path).openConnection();
         connection.setRequestMethod(method);
-        connection.setConnectTimeout(8000);
+        connection.setConnectTimeout(2500);
         connection.setReadTimeout(20000);
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Authorization", "Bearer " + token);
@@ -1034,6 +1398,44 @@ public class NativePhonePlugin extends Plugin {
         perms.put("contacts", hasRuntimePermission(Manifest.permission.READ_CONTACTS));
         perms.put("callLog", hasRuntimePermission(Manifest.permission.READ_CALL_LOG));
         perms.put("callPhone", hasRuntimePermission(Manifest.permission.CALL_PHONE));
+        boolean batteryOk = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                batteryOk = pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
+            } catch (Exception ignored) {
+                batteryOk = false;
+            }
+        }
+        perms.put("battery", batteryOk);
+        boolean usageOk = false;
+        try {
+            android.app.AppOpsManager appOps = (android.app.AppOpsManager) getContext().getSystemService(Context.APP_OPS_SERVICE);
+            int mode = appOps != null
+                ? appOps.checkOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), getContext().getPackageName())
+                : android.app.AppOpsManager.MODE_IGNORED;
+            usageOk = mode == android.app.AppOpsManager.MODE_ALLOWED;
+        } catch (Exception ignored) {
+            usageOk = false;
+        }
+        perms.put("usageAccess", usageOk);
+        boolean accOk = false;
+        try {
+            String enabledServices = Settings.Secure.getString(getContext().getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            accOk = enabledServices != null && enabledServices.contains(getContext().getPackageName());
+        } catch (Exception ignored) {
+            accOk = false;
+        }
+        perms.put("accessibility", accOk);
+        boolean allFilesOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || android.os.Environment.isExternalStorageManager();
+        perms.put("allFiles", allFilesOk);
+        boolean wirelessOk = false;
+        try {
+            wirelessOk = Settings.Global.getInt(getContext().getContentResolver(), "adb_wifi_enabled", 0) == 1;
+        } catch (Exception ignored) {
+            wirelessOk = false;
+        }
+        perms.put("wirelessDebug", wirelessOk);
         return perms;
     }
 
@@ -1119,6 +1521,33 @@ public class NativePhonePlugin extends Plugin {
                 break;
             case "bluetooth":
                 intent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+                break;
+            case "battery":
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                } else {
+                    intent = new Intent(Settings.ACTION_SETTINGS);
+                }
+                break;
+            case "usage_access":
+                intent = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+                break;
+            case "accessibility":
+                intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                break;
+            case "wireless":
+                intent = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+                break;
+            case "files":
+            case "all_files":
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                    intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                }
                 break;
             default:
                 intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
@@ -2260,10 +2689,29 @@ public class NativePhonePlugin extends Plugin {
         resetGyroState();
         ensureGyroWs();
 
+        final float[] grav = new float[] {0f, 0f, 1f};
+        Sensor gravSensor = gyroSensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
+
         gyroListener = new SensorEventListener() {
             @Override
             public void onSensorChanged(SensorEvent event) {
-                if (event.sensor.getType() != Sensor.TYPE_GYROSCOPE || event.values.length < 3) return;
+                int sType = event.sensor.getType();
+                if (sType == Sensor.TYPE_GRAVITY && event.values.length >= 3) {
+                    float gx = event.values[0];
+                    float gy = event.values[1];
+                    float gz = event.values[2];
+                    float gLen = (float) Math.sqrt(gx * gx + gy * gy + gz * gz);
+                    if (gLen > 0.5f) {
+                        float nx = gx / gLen;
+                        float ny = gy / gLen;
+                        float nz = gz / gLen;
+                        grav[0] += 0.08f * (nx - grav[0]);
+                        grav[1] += 0.08f * (ny - grav[1]);
+                        grav[2] += 0.08f * (nz - grav[2]);
+                    }
+                    return;
+                }
+                if (sType != Sensor.TYPE_GYROSCOPE || event.values.length < 3) return;
                 float wx = event.values[0];
                 float wy = event.values[1];
                 float wz = event.values[2];
@@ -2274,21 +2722,19 @@ public class NativePhonePlugin extends Plugin {
                         : Math.max(0.001f, Math.min(0.1f, (event.timestamp - gyroLastNs) * 1e-9f));
                 gyroLastNs = event.timestamp;
 
-                // Sensor.TYPE_GYROSCOPE is OS-calibrated in rad/s:
-                // Horizontal: pan right = -Z (flat) and -Y (upright); Vertical: tilt down = -X
-                float rawX = -(wz + wy);
+                float rawX = -(wx * grav[0] + wy * grav[1] + wz * grav[2]);
                 float rawY = -wx;
                 double mag = Math.hypot(rawX, rawY);
                 float dzX = 0f;
                 float dzY = 0f;
-                if (mag > 0.035) {
-                    float factor = (float) ((mag - 0.035) / mag);
+                if (mag > 0.045) {
+                    float factor = (float) ((mag - 0.045) / mag);
                     dzX = rawX * factor;
                     dzY = rawY * factor;
                 }
 
-                gyroSmoothX += 0.40f * (dzX - gyroSmoothX);
-                gyroSmoothY += 0.40f * (dzY - gyroSmoothY);
+                gyroSmoothX += 0.35f * (dzX - gyroSmoothX);
+                gyroSmoothY += 0.35f * (dzY - gyroSmoothY);
 
                 if (dzX == 0f && dzY == 0f && Math.hypot(gyroSmoothX, gyroSmoothY) < 0.005) {
                     gyroSmoothX = 0f;
@@ -2337,6 +2783,9 @@ public class NativePhonePlugin extends Plugin {
             public void onAccuracyChanged(Sensor sensor, int accuracy) {}
         };
 
+        if (gravSensor != null) {
+            gyroSensorManager.registerListener(gyroListener, gravSensor, SensorManager.SENSOR_DELAY_GAME);
+        }
         gyroSensorManager.registerListener(gyroListener, gyro, SensorManager.SENSOR_DELAY_GAME);
         JSObject res = new JSObject();
         res.put("ok", true);
@@ -2381,6 +2830,269 @@ public class NativePhonePlugin extends Plugin {
         }
         gyroWsOpen = false;
         resetGyroState();
+    }
+
+    private volatile NativeWebcamController webcamController;
+
+    private NativeWebcamController ensureWebcamController() {
+        if (webcamController == null) {
+            webcamController = new NativeWebcamController(getContext(), getBridge());
+        }
+        webcamController.setConnectionInfo(hostUrl, token);
+        return webcamController;
+    }
+
+    @PluginMethod
+    public void startNativeWebcam(PluginCall call) {
+        String facing = call.getString("facing", "back");
+        int resolution = call.getInt("resolution", 1080);
+        int fps = call.getInt("fps", 30);
+        float zoom = call.getFloat("zoom", 1.0f);
+        boolean torch = Boolean.TRUE.equals(call.getBoolean("torch", false));
+        boolean streaming = Boolean.TRUE.equals(call.getBoolean("streaming", true));
+        ensureWebcamController().start(facing, resolution, fps, zoom, torch, streaming);
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void updateNativeWebcam(PluginCall call) {
+        String facing = call.getString("facing", "back");
+        int resolution = call.getInt("resolution", 1080);
+        int fps = call.getInt("fps", 30);
+        float zoom = call.getFloat("zoom", 1.0f);
+        boolean torch = Boolean.TRUE.equals(call.getBoolean("torch", false));
+        boolean streaming = Boolean.TRUE.equals(call.getBoolean("streaming", true));
+        ensureWebcamController().update(facing, resolution, fps, zoom, torch, streaming);
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void stopNativeWebcam(PluginCall call) {
+        if (webcamController != null) {
+            webcamController.stop();
+        }
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void getCameraCapabilities(PluginCall call) {
+        String facing = call.getString("facing", "back");
+        int wantedFacing = "front".equals(facing)
+            ? CameraCharacteristics.LENS_FACING_FRONT
+            : CameraCharacteristics.LENS_FACING_BACK;
+        boolean hasFlash = false;
+        boolean supports4k = false;
+        boolean supports1080p = false;
+        float minZoomRatio = 1.0f;
+        float maxZoomRatio = 4.0f;
+        int maxFps = 30;
+        try {
+            CameraManager manager = (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+            if (manager != null) {
+                for (String id : manager.getCameraIdList()) {
+                    CameraCharacteristics chars = manager.getCameraCharacteristics(id);
+                    Integer lensFacing = chars.get(CameraCharacteristics.LENS_FACING);
+                    if (lensFacing == null || lensFacing != wantedFacing) continue;
+
+                    Boolean flash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                    if (Boolean.TRUE.equals(flash)) {
+                        hasFlash = true;
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        android.util.Range<Float> zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                        if (zoomRange != null) {
+                            minZoomRatio = Math.max(0.4f, zoomRange.getLower());
+                            maxZoomRatio = Math.max(minZoomRatio, zoomRange.getUpper());
+                        }
+                    } else {
+                        Float maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+                        if (maxDigital != null && maxDigital > 1.0f) {
+                            maxZoomRatio = maxDigital;
+                        }
+                    }
+
+                    android.hardware.camera2.params.StreamConfigurationMap map =
+                        chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                    if (map != null) {
+                        android.util.Size[] sizes = map.getOutputSizes(android.graphics.SurfaceTexture.class);
+                        if (sizes != null) {
+                            for (android.util.Size sz : sizes) {
+                                if (sz.getWidth() >= 3840 && sz.getHeight() >= 2160) supports4k = true;
+                                if (sz.getWidth() >= 1920 && sz.getHeight() >= 1080) supports1080p = true;
+                                if (sz.getWidth() >= 1280 && sz.getHeight() >= 720) {
+                                    long minDurNs = map.getOutputMinFrameDuration(android.graphics.SurfaceTexture.class, sz);
+                                    if (minDurNs > 0 && minDurNs <= 17_000_000L) {
+                                        maxFps = Math.max(maxFps, 60);
+                                    }
+                                }
+                            }
+                        }
+                        try {
+                            android.util.Range<Integer>[] hsRanges = map.getHighSpeedVideoFpsRanges();
+                            if (hsRanges != null) {
+                                for (android.util.Range<Integer> r : hsRanges) {
+                                    if (r.getUpper() != null && r.getUpper() > maxFps) {
+                                        maxFps = r.getUpper();
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {}
+                    }
+
+                    android.util.Range<Integer>[] fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+                    if (fpsRanges != null) {
+                        for (android.util.Range<Integer> r : fpsRanges) {
+                            if (r.getUpper() != null && r.getUpper() > maxFps) {
+                                maxFps = r.getUpper();
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        JSObject out = new JSObject();
+        out.put("facing", "front".equals(facing) ? "front" : "back");
+        out.put("hasFlash", hasFlash);
+        out.put("supports4k", supports4k);
+        out.put("supports1080p", supports1080p);
+        out.put("minZoomRatio", (double) minZoomRatio);
+        out.put("maxZoomRatio", (double) maxZoomRatio);
+        out.put("maxFps", Math.min(60, maxFps));
+        call.resolve(out);
+    }
+
+    private ActivityResultLauncher<Intent> screenCaptureLauncher;
+    private volatile int pendingScreenMaxSize = 1920;
+    private volatile int pendingScreenFps = 60;
+    private volatile int pendingScreenBitrate = 8_000_000;
+    private volatile PluginCall pendingScreenCall = null;
+
+    @Override
+    public void load() {
+        super.load();
+        ScreenCaptureService.setSocketBridge(new NativeScreenController.SocketBridge() {
+            @Override
+            public AmethystPhoneSocket socket() {
+                return phoneWs;
+            }
+
+            @Override
+            public void onEnded(String reason) {
+                notifyScreenState("ended", reason);
+            }
+        });
+        if (getActivity() != null) {
+            screenCaptureLauncher = getActivity().registerForActivityResult(
+                    new ActivityResultContracts.StartActivityForResult(),
+                    result -> {
+                        PluginCall call = pendingScreenCall;
+                        pendingScreenCall = null;
+                        if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                            Intent svc = new Intent(getContext(), ScreenCaptureService.class);
+                            svc.setAction(ScreenCaptureService.ACTION_START);
+                            svc.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.getResultCode());
+                            svc.putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, result.getData());
+                            svc.putExtra(ScreenCaptureService.EXTRA_MAX_SIZE, pendingScreenMaxSize);
+                            svc.putExtra(ScreenCaptureService.EXTRA_FPS, pendingScreenFps);
+                            svc.putExtra(ScreenCaptureService.EXTRA_BITRATE, pendingScreenBitrate);
+                            ContextCompat.startForegroundService(getContext(), svc);
+                            if (call != null) {
+                                JSObject res = new JSObject();
+                                res.put("state", "starting");
+                                call.resolve(res);
+                            }
+                        } else {
+                            sendScreenStateWs("denied", "permission_denied");
+                            notifyScreenState("denied", "permission_denied");
+                            if (call != null) {
+                                call.reject("Screen capture permission denied");
+                            }
+                        }
+                    }
+            );
+        }
+    }
+
+    private void handleScreenStartFromWs(JSONObject msg) {
+        NativeScreenController active = ScreenCaptureService.getActiveController();
+        if (active != null && active.isRunning()) return;
+        pendingScreenMaxSize = msg.optInt("maxSize", 1920);
+        pendingScreenFps = msg.optInt("fps", 60);
+        pendingScreenBitrate = msg.optInt("bitrate", 8_000_000);
+        sendScreenStateWs("starting", null);
+        launchScreenConsent(null);
+    }
+
+    private void launchScreenConsent(PluginCall call) {
+        Activity act = getActivity();
+        if (act == null || screenCaptureLauncher == null) {
+            sendScreenStateWs("ended", "capture_failed");
+            if (call != null) call.reject("Activity unavailable for screen capture");
+            return;
+        }
+        MediaProjectionManager mpm = (MediaProjectionManager) act.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null) {
+            sendScreenStateWs("ended", "capture_failed");
+            if (call != null) call.reject("MediaProjectionManager unavailable");
+            return;
+        }
+        pendingScreenCall = call;
+        act.runOnUiThread(() -> screenCaptureLauncher.launch(mpm.createScreenCaptureIntent()));
+    }
+
+    private void sendScreenStateWs(String state, String reason) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "screen_state");
+            obj.put("state", state);
+            if (reason != null) obj.put("reason", reason);
+            AmethystPhoneSocket sock = phoneWs;
+            if (sock != null && sock.isOpen()) sock.sendText(obj.toString());
+        } catch (Exception ignored) {}
+    }
+
+    private void notifyScreenState(String state, String reason) {
+        JSObject ev = new JSObject();
+        ev.put("state", state);
+        if (reason != null) ev.put("reason", reason);
+        notifyListeners("screenState", ev);
+    }
+
+    @PluginMethod
+    public void startScreen(PluginCall call) {
+        if (hostUrl == null || hostUrl.isEmpty() || token == null || token.isEmpty()) {
+            call.reject("Companion is not paired");
+            return;
+        }
+        NativeScreenController active = ScreenCaptureService.getActiveController();
+        if (active != null && active.isRunning()) {
+            JSObject res = new JSObject();
+            res.put("state", "streaming");
+            call.resolve(res);
+            return;
+        }
+        pendingScreenMaxSize = call.getInt("maxSize", 1920);
+        pendingScreenFps = call.getInt("fps", 60);
+        pendingScreenBitrate = call.getInt("bitrate", 8_000_000);
+        sendScreenStateWs("starting", null);
+        launchScreenConsent(call);
+    }
+
+    @PluginMethod
+    public void stopScreen(PluginCall call) {
+        ScreenCaptureService.stopActive(getContext(), "user_stopped");
+        JSObject res = new JSObject();
+        res.put("state", "ended");
+        call.resolve(res);
     }
 
     private static JSObject jsonToJs(JSONObject source) {

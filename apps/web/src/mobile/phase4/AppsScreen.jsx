@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   FileText,
   Globe,
@@ -7,6 +7,7 @@ import {
   Music,
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
+import { fetchRemoteImageUrl, getCachedRemoteImageUrl } from '../liveBridge'
 import { Phase3SkyShell } from '../phase3/Phase3Chrome'
 import { PHASE4_MAX_APP_WINDOWS } from './phase4Data'
 
@@ -16,6 +17,44 @@ const APP_ICONS = {
   music: Music,
   notes: FileText,
   browser: Globe,
+}
+
+function AppWindowIcon({ iconUrl, FallbackIcon }) {
+  const [src, setSrc] = useState(() => (iconUrl ? getCachedRemoteImageUrl(iconUrl) || iconUrl : ''))
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    setFailed(false)
+    if (!iconUrl) {
+      setSrc('')
+      return
+    }
+    const cached = getCachedRemoteImageUrl(iconUrl)
+    if (cached) {
+      setSrc(cached)
+      return
+    }
+    setSrc(iconUrl)
+    fetchRemoteImageUrl(iconUrl).then((resolved) => {
+      if (active && resolved) setSrc(resolved)
+    })
+    return () => { active = false }
+  }, [iconUrl])
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt=""
+        className="m4-app-pick-icon"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+  return (
+    <div className="m2-avatar-circle m2-avatar-circle--blue">
+      <FallbackIcon size={17} strokeWidth={2} />
+    </div>
+  )
 }
 
 /**
@@ -51,7 +90,7 @@ export function AppsScreen({
       )}
 
       {groups.map((group) => {
-        const items = appWindows.filter((w) => w.group === group)
+        const items = appWindows.filter((w) => (w.group || 'Tools') === group)
         if (!items.length) return null
         return (
           <div key={group}>
@@ -72,9 +111,7 @@ export function AppsScreen({
                 return (
                   <div key={item.id} className="m2-list-row">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <div className="m2-avatar-circle m2-avatar-circle--blue">
-                        <Icon size={17} strokeWidth={2} />
-                      </div>
+                      <AppWindowIcon iconUrl={item.iconUrl} FallbackIcon={Icon} />
                       <div>
                         <p className="m2-list-title">{item.name}</p>
                         <p className="m2-list-sub">{stateLabel}</p>

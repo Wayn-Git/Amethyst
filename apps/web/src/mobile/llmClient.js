@@ -96,11 +96,20 @@ export function resolveProviderConfig(llmConfig, targetProvider = null) {
 export function getDefaultModelForProvider(provider) {
   const p = (provider || '').toLowerCase()
   if (p === 'anthropic') return 'claude-3-5-sonnet-20241022'
-  if (p === 'google' || p === 'gemini') return 'gemini-3.5-flash'
+  if (p === 'google' || p === 'gemini') return 'gemini-3.5-flash-lite'
   if (p === 'openai') return 'gpt-4o'
   if (p === 'openrouter') return 'anthropic/claude-3.5-sonnet'
   if (p === 'groq') return 'llama-3.3-70b-versatile'
   return 'default'
+}
+
+function normalizeGeminiModel(model, fallback = 'gemini-3.5-flash-lite') {
+  let clean = String(model || fallback).trim()
+  if (clean.startsWith('models/')) clean = clean.slice(7)
+  if (clean === 'gemini-2.0-flash' || clean === 'gemini-2.5-flash' || clean === 'gemini-2.5-flash-lite') {
+    return 'gemini-3.5-flash-lite'
+  }
+  return clean || fallback
 }
 
 /**
@@ -301,11 +310,7 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
   // 2. Google Gemini
   // IMPORTANT: Key is passed via header 'x-goog-api-key', NEVER in query parameter.
   if (provider === 'google' || provider === 'gemini') {
-    let cleanModel = (model || 'gemini-3.5-flash').trim()
-    if (cleanModel.startsWith('models/')) cleanModel = cleanModel.slice(7)
-    if (cleanModel === 'gemini-2.0-flash' || cleanModel === 'gemini-2.5-flash' || cleanModel === 'gemini-3.5-flash-lite') {
-      cleanModel = 'gemini-3.5-flash'
-    }
+    const cleanModel = normalizeGeminiModel(model, 'gemini-3.5-flash')
 
     const geminiData = {
       system_instruction: { parts: [{ text: systemPrompt }] },
@@ -315,13 +320,23 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
       geminiData.generationConfig = { responseMimeType: 'application/json' }
     }
 
-    const res = await http({
+    let res = await http({
       url: `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`,
       headers: {
         'x-goog-api-key': apiKey,
       },
       data: geminiData,
     })
+
+    if ((res.status === 404 || res.status >= 500) && cleanModel !== 'gemini-3.5-flash-lite') {
+      res = await http({
+        url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+        data: geminiData,
+      })
+    }
 
     if (res.status === 401 || res.status === 403) {
       const err = new Error('Re-scan QR on your PC')
@@ -491,14 +506,7 @@ export async function summarizeWithLlm({
   throw (lastError || new Error('All configured LLM providers failed.'))
 }
 
-/**
- * Perform a full multi-turn chat completion with optional tool calls and streaming.
- * Routes each call by the provider's own entry, never guessing by model name.
- * Handles Anthropic, Google Gemini, and OpenAI-compatible providers.
- */
-export async function chatWithLlm({
-  llmConfig,
-  selectedModel = null,
+async function executeProviderChat(active, {
   messages = [],
   tools = [],
   systemPrompt = '',
@@ -506,45 +514,10 @@ export async function chatWithLlm({
   signal = null,
   http = httpPost,
 }) {
-  if (signal?.aborted) {
-    const err = new Error('Turn interrupted by user')
-    err.name = 'AbortError'
-    throw err
-  }
-
-  let providerIndex = null
-  let requestedModel = null
-
-  if (selectedModel && typeof selectedModel === 'object') {
-    providerIndex = selectedModel.providerIndex ?? null
-    requestedModel = selectedModel.model || null
-  } else if (typeof selectedModel === 'string') {
-    if (selectedModel.includes(':')) {
-      const parts = selectedModel.split(':')
-      const parsedIdx = parseInt(parts[0], 10)
-      if (!Number.isNaN(parsedIdx)) {
-        providerIndex = parsedIdx
-        requestedModel = parts.slice(1).join(':')
-      } else {
-        requestedModel = selectedModel
-      }
-    } else {
-      requestedModel = selectedModel
-    }
-  }
-
-  const active = resolveProviderConfig(llmConfig, providerIndex)
-  if (!active || !active.api_key) {
-    const err = new Error('Re-scan QR on your PC')
-    err.authError = true
-    err.source = 'llm'
-    throw err
-  }
-
-  const provider = active.provider
-  const model = requestedModel || active.model || getDefaultModelForProvider(provider)
-  const apiKey = active.api_key
-  const baseUrl = active.base_url
+  const provider = (active.provider || 'anthropic').toLowerCase()
+  const model = active.model || getDefaultModelForProvider(provider)
+  const apiKey = active.api_key || active.apiKey || ''
+  const baseUrl = active.base_url || active.baseUrl || ''
 
   // 1. ANTHROPIC (Messages API)
   if (provider === 'anthropic') {
@@ -728,13 +701,24 @@ export async function chatWithLlm({
       payload.tools = geminiTools
     }
 
-    const res = await http({
-      url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    const cleanModel = normalizeGeminiModel(model, 'gemini-3.5-flash-lite')
+    let res = await http({
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`,
       headers: {
         'x-goog-api-key': apiKey,
       },
       data: payload,
     })
+
+    if ((res.status === 404 || res.status >= 500) && cleanModel !== 'gemini-3.5-flash-lite') {
+      res = await http({
+        url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+        data: payload,
+      })
+    }
 
     if (signal?.aborted) {
       const err = new Error('Turn interrupted by user')
@@ -919,4 +903,80 @@ export async function chatWithLlm({
   }
 
   return { text, tool_calls: toolCalls, raw: res.data }
+}
+
+/**
+ * Perform a full multi-turn chat completion with automatic provider fallback.
+ */
+export async function chatWithLlm({
+  llmConfig,
+  selectedModel = null,
+  messages = [],
+  tools = [],
+  systemPrompt = '',
+  onDelta = null,
+  signal = null,
+  http = httpPost,
+}) {
+  if (signal?.aborted) {
+    const err = new Error('Turn interrupted by user')
+    err.name = 'AbortError'
+    throw err
+  }
+
+  let providerIndex = null
+  let requestedModel = null
+
+  if (selectedModel && typeof selectedModel === 'object') {
+    providerIndex = selectedModel.providerIndex ?? null
+    requestedModel = selectedModel.model || null
+  } else if (typeof selectedModel === 'string') {
+    if (selectedModel.includes(':')) {
+      const parts = selectedModel.split(':')
+      const parsedIdx = parseInt(parts[0], 10)
+      if (!Number.isNaN(parsedIdx)) {
+        providerIndex = parsedIdx
+        requestedModel = parts.slice(1).join(':')
+      } else {
+        requestedModel = selectedModel
+      }
+    } else {
+      requestedModel = selectedModel
+    }
+  }
+
+  const ordered = getOrderedProviders(llmConfig, providerIndex)
+  if (ordered.length === 0) {
+    const active = resolveProviderConfig(llmConfig, providerIndex)
+    if (!active || !active.api_key) {
+      const err = new Error('Re-scan QR on your PC')
+      err.authError = true
+      err.source = 'llm'
+      throw err
+    }
+    return executeProviderChat(
+      { ...active, model: requestedModel || active.model },
+      { messages, tools, systemPrompt, onDelta, signal, http }
+    )
+  }
+
+  let lastError = null
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const p = ordered[idx]
+    const active = {
+      provider: (p.provider || 'anthropic').toLowerCase(),
+      model: (idx === 0 && requestedModel) ? requestedModel : (p.model || getDefaultModelForProvider(p.provider)),
+      api_key: p.api_key || p.apiKey || '',
+      base_url: p.base_url || p.baseUrl || '',
+    }
+    try {
+      return await executeProviderChat(active, { messages, tools, systemPrompt, onDelta, signal, http })
+    } catch (err) {
+      if (signal?.aborted || err.name === 'AbortError') throw err
+      lastError = err
+      console.warn(`[llmClient] Chat provider ${active.provider} (${active.model || 'default'}) failed (${err.message}). Trying fallback...`)
+    }
+  }
+
+  throw (lastError || new Error('All configured LLM providers failed.'))
 }

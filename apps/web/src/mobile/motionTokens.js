@@ -1,6 +1,7 @@
 /* Unified Mobile Motion Language — 60fps compositor-only tokens & Framer Motion presets.
  * Honors both OS `prefers-reduced-motion` and the in-app Reduced Motion override. */
 
+export const M_EASE_CUSTOM = [0.19, 1, 0.22, 1]
 export const M_EASE_OUT = [0.22, 1, 0.36, 1]
 export const M_EASE_IN_OUT = [0.77, 0, 0.175, 1]
 export const M_EASE_SHEET = [0.32, 0.72, 0, 1]
@@ -85,17 +86,45 @@ export function getTabSlideVariants(reduced = false) {
     enter: (dir = 1) => ({
       opacity: 0,
       x: dir * 18,
+      scale: 0.992,
     }),
     center: {
       opacity: 1,
       x: 0,
-      transition: { duration: 0.22, ease: M_EASE_OUT },
+      scale: 1,
+      transition: { duration: 0.24, ease: M_EASE_CUSTOM },
     },
     exit: (dir = 1) => ({
       opacity: 0,
-      x: dir * -14,
-      transition: { duration: 0.16, ease: M_EASE_OUT },
+      x: dir * -18,
+      scale: 0.992,
+      transition: { duration: 0.19, ease: M_EASE_SHEET },
     }),
+  }
+}
+
+export function getBackdropRecessVariants(reduced = false) {
+  if (reduced) {
+    return {
+      resting: { opacity: 1, transition: { duration: 0.1 } },
+      recessed: { opacity: 0.88, transition: { duration: 0.1 } },
+    }
+  }
+  return {
+    resting: {
+      scale: 1,
+      opacity: 1,
+      y: 0,
+      borderRadius: 0,
+      transition: { duration: 0.28, ease: M_EASE_CUSTOM },
+    },
+    recessed: {
+      scale: 0.955,
+      opacity: 0.72,
+      y: -4,
+      borderRadius: 24,
+      transition: { duration: 0.3, ease: M_EASE_CUSTOM },
+    },
   }
 }
 
@@ -108,16 +137,62 @@ export function getPushPageVariants(reduced = false) {
     }
   }
   return {
-    initial: { x: '100%', opacity: 0.96 },
+    initial: { x: '100%', opacity: 0.98 },
     animate: {
       x: 0,
       opacity: 1,
-      transition: { duration: 0.28, ease: M_EASE_OUT },
+      transition: { duration: 0.32, ease: M_EASE_CUSTOM },
     },
     exit: {
       x: '100%',
-      opacity: 0.96,
-      transition: { duration: 0.21, ease: M_EASE_SHEET },
+      opacity: 0.94,
+      transition: { duration: 0.23, ease: M_EASE_SHEET },
+    },
+  }
+}
+
+export function getSubTabVariants(reduced = false) {
+  if (reduced) {
+    return {
+      enter: { opacity: 0 },
+      center: { opacity: 1, transition: { duration: 0.1 } },
+      exit: { opacity: 0, transition: { duration: 0.08 } },
+    }
+  }
+  return {
+    enter: (dir = 1) => ({ opacity: 0, x: dir * 24 }),
+    center: {
+      opacity: 1,
+      x: 0,
+      transition: { duration: 0.24, ease: M_EASE_CUSTOM },
+    },
+    exit: (dir = 1) => ({
+      opacity: 0,
+      x: dir * -16,
+      transition: { duration: 0.13, ease: M_EASE_SHEET },
+    }),
+  }
+}
+
+export function getCrossfadeScaleVariants(reduced = false) {
+  if (reduced) {
+    return {
+      initial: { opacity: 0 },
+      animate: { opacity: 1, transition: { duration: 0.1 } },
+      exit: { opacity: 0, transition: { duration: 0.08 } },
+    }
+  }
+  return {
+    initial: { opacity: 0, scale: 0.985 },
+    animate: {
+      opacity: 1,
+      scale: 1,
+      transition: { duration: 0.22, ease: M_EASE_CUSTOM },
+    },
+    exit: {
+      opacity: 0,
+      scale: 0.985,
+      transition: { duration: 0.15, ease: M_EASE_SHEET },
     },
   }
 }

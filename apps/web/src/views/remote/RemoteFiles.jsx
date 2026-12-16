@@ -1,9 +1,11 @@
 import { Button as HouseButton, Input as HouseInput, Textarea as HouseTextarea } from '../../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { copyText } from '../../api.js'
 import Icon from '../../components/Icon.jsx'
 import Skeleton from '../../components/Skeleton.jsx'
 import { api, getBase } from '../../api.js'
 import * as syncClient from '../../lib/sync/client.js'
+import { FileThumbOrIcon } from '../../mobile/phase3/FilePreview.jsx'
 
 function formatBytes(bytes) {
   if (!bytes || bytes === 0) return '0 B'
@@ -15,6 +17,9 @@ function formatBytes(bytes) {
 
 export default function RemoteFiles() {
   const [files, setFiles] = useState([])
+  const [sharedNotes, setSharedNotes] = useState([])
+  const [noteInput, setNoteInput] = useState('')
+  const [savingNote, setSavingNote] = useState(false)
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [clipboardText, setClipboardText] = useState('')
@@ -26,8 +31,14 @@ export default function RemoteFiles() {
 
   const loadFiles = useCallback(async () => {
     try {
-      const res = await api.remoteFiles()
-      setFiles(res.files || [])
+      const snap = await api.get('/remote/shared').catch(() => null)
+      if (snap && Array.isArray(snap.files)) {
+        setFiles(snap.files)
+        setSharedNotes(Array.isArray(snap.notes) ? snap.notes : [])
+      } else {
+        const res = await api.remoteFiles()
+        setFiles(res.files || [])
+      }
     } catch (err) {
       setNotice(`Failed to load files: ${err.message}`)
     } finally {
@@ -90,6 +101,33 @@ export default function RemoteFiles() {
       setNotice(`Failed to update clipboard: ${err.message}`)
     } finally {
       setClipboardLoading(false)
+    }
+  }
+
+  const handleAddSharedNote = async () => {
+    const clean = noteInput.trim()
+    if (!clean || savingNote) return
+    setSavingNote(true)
+    try {
+      const res = await api.post('/remote/shared/notes', { text: clean, source: 'pc' })
+      if (res?.note) {
+        setSharedNotes((prev) => [res.note, ...prev.filter((n) => n.id !== res.note.id)])
+      }
+      setNoteInput('')
+      setNotice('Saved note/link to Shared folder.')
+    } catch (err) {
+      setNotice(`Failed to save shared note: ${err.message}`)
+    } finally {
+      setSavingNote(false)
+    }
+  }
+
+  const handleDeleteSharedNote = async (noteId) => {
+    try {
+      await api.delete(`/remote/shared/notes/${encodeURIComponent(noteId)}`)
+      setSharedNotes((prev) => prev.filter((n) => n.id !== noteId))
+    } catch (err) {
+      setNotice(`Delete failed: ${err.message}`)
     }
   }
 
@@ -213,7 +251,22 @@ export default function RemoteFiles() {
                   border: '1px solid var(--hairline-strong)',
                 }}
               >
-                <div style={{ minWidth: 0, flex: 1, paddingRight: 8 }}>
+                <div style={{ minWidth: 0, flex: 1, display: 'flex', alignItems: 'center', gap: 10, paddingRight: 8 }}>
+                  <FileThumbOrIcon
+                    fileName={file.name}
+                    mime={file.mime}
+                    kind={file.kind}
+                    ext={file.ext}
+                    remoteName={file.name}
+                    thumbUrl={
+                      file.hasThumb || file.kind === 'image' || file.kind === 'video'
+                        ? `/remote/files/thumbnail/${encodeURIComponent(file.name)}?size=192`
+                        : ''
+                    }
+                    size={36}
+                    radius={8}
+                  />
+                  <div style={{ minWidth: 0, flex: 1 }}>
                   <div
                     style={{
                       fontSize: 13,
@@ -227,7 +280,8 @@ export default function RemoteFiles() {
                     {file.name}
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-faint)', marginTop: 2 }}>
-                    {formatBytes(file.size)} {file.modified ? `· ${file.modified}` : ''}
+                    {formatBytes(file.size_bytes ?? file.size)} {file.modified_at ? `· ${file.modified_at}` : ''}
+                  </div>
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -308,6 +362,93 @@ export default function RemoteFiles() {
             Push to PC Clipboard
           </HouseButton>
         </div>
+      </div>
+
+      {/* 3. Shared Folder Links & Notes */}
+      <div
+        style={{
+          background: 'var(--bg-inset)',
+          border: '1px solid var(--hairline-strong)',
+          borderRadius: 8,
+          padding: 16,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <strong style={{ fontSize: 14, color: 'var(--text)' }}>Shared Folder Links &amp; Notes</strong>
+          <span style={{ fontSize: 11, color: 'var(--text-sub)' }}>{sharedNotes.length} synced</span>
+        </div>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+          <HouseInput
+            type="text"
+            className="pair-input"
+            value={noteInput}
+            onChange={(e) => setNoteInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleAddSharedNote()
+            }}
+            placeholder="Save URL or text note into Shared Folder…"
+            style={{ flex: 1, fontSize: 13 }}
+          />
+          <HouseButton
+            type="button"
+            className="pair-go"
+            onClick={handleAddSharedNote}
+            disabled={savingNote || !noteInput.trim()}
+            style={{ padding: '6px 14px', fontSize: 12 }}
+          >
+            {savingNote ? 'Saving…' : 'Save'}
+          </HouseButton>
+        </div>
+        {sharedNotes.length === 0 ? (
+          <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>No saved notes or links yet.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {sharedNotes.map((note) => (
+              <div
+                key={note.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'rgba(0,0,0,0.12)',
+                  border: '1px solid var(--hairline-strong)',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {note.title || note.text}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-sub)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {note.url || note.text}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <HouseButton
+                    type="button"
+                    className="set-btn-sm"
+                    onClick={() => {
+                      copyText(note.url || note.text)
+                      setNotice('Copied shared note')
+                    }}
+                  >
+                    Copy
+                  </HouseButton>
+                  <HouseButton
+                    type="button"
+                    className="set-btn-sm"
+                    onClick={() => handleDeleteSharedNote(note.id)}
+                    style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)' }}
+                  >
+                    <Icon name="trash" size={13} />
+                  </HouseButton>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

@@ -150,6 +150,112 @@ await test('request routes to hostUrl when direct and throws when standalone or 
   }
 })
 
+await test('races multiple candidate hosts in parallel and selects fastest reachable host', async () => {
+  mockFetch(async (url) => {
+    if (url.startsWith('http://192.168.1.99:8000')) {
+      throw new Error('ECONNREFUSED')
+    }
+    if (url.startsWith('http://192.168.1.55:8000')) {
+      await new Promise((r) => setTimeout(r, 40))
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    if (url.startsWith('http://10.0.0.12:8000')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    return { ok: false, status: 404 }
+  })
+
+  try {
+    const tm = new TransportManager({
+      getHostUrl: () => 'http://192.168.1.99:8000',
+      getHostUrls: () => ['http://192.168.1.55:8000', 'http://10.0.0.12:8000'],
+      getToken: () => 'token-race',
+    })
+
+    const path = await tm.probe()
+    assert.equal(path, 'direct')
+    assert.equal(tm.getState().hostUrl, 'http://10.0.0.12:8000')
+    assert.ok(tm.getState().latency >= 0)
+  } finally {
+    restoreFetch()
+  }
+})
+
+await test('falls back to Amethyst Link QUIC tunnel when LAN candidates fail', async () => {
+  const calls = []
+  mockFetch(async (url) => {
+    calls.push(url)
+    if (url.startsWith('http://192.168.1.50:8000')) {
+      throw new Error('ECONNREFUSED')
+    }
+    if (url.startsWith('http://127.0.0.1:49152/api/remote/status')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    if (url.startsWith('http://127.0.0.1:49152/api/remote/media')) {
+      return { ok: true, status: 200, json: async () => ({ volume: 50 }) }
+    }
+    return { ok: false, status: 404 }
+  })
+
+  try {
+    const tm = new TransportManager({
+      getHostUrl: () => 'http://192.168.1.50:8000',
+      getTunnelUrl: () => 'http://127.0.0.1:49152',
+      getTunnelStatus: () => ({ running: true, connected: true, path: 'direct', rttMs: 14 }),
+      getToken: () => 'token-quic',
+    })
+
+    const path = await tm.probe()
+    assert.equal(path, 'relayed')
+    assert.equal(tm.getState().hostUrl, 'http://127.0.0.1:49152')
+    assert.equal(tm.getState().tunnelPath, 'direct')
+    assert.equal(tm.getState().latency, 14)
+
+    await tm.request('/remote/media')
+    assert.equal(calls[calls.length - 1], 'http://127.0.0.1:49152/api/remote/media')
+  } finally {
+    restoreFetch()
+  }
+})
+
+await test('races tunnel against hanging LAN and preserves hostUrl mid-probe', async () => {
+  mockFetch(async (url, opts) => {
+    if (url.startsWith('http://192.168.1.50:8000')) {
+      return await new Promise((_, reject) => {
+        opts?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))
+      })
+    }
+    if (url.startsWith('http://127.0.0.1:49152/api/remote/status')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    return { ok: false, status: 404 }
+  })
+
+  try {
+    const tm = new TransportManager({
+      getHostUrl: () => 'http://192.168.1.50:8000',
+      getTunnelUrl: () => 'http://127.0.0.1:49152',
+      getTunnelStatus: () => ({ running: true, connected: true, path: 'direct', rttMs: 22 }),
+      getToken: () => 'token-race-quic',
+    })
+
+    const t0 = Date.now()
+    const path = await tm.probe()
+    const firstElapsed = Date.now() - t0
+    assert.equal(path, 'relayed')
+    assert.equal(tm.getState().hostUrl, 'http://127.0.0.1:49152')
+    assert.ok(firstElapsed < 500, `expected <500ms race failover, got ${firstElapsed}ms`)
+
+    const bgProbe = tm.probe()
+    assert.equal(tm.getState().hostUrl, 'http://127.0.0.1:49152')
+    const secondPath = await bgProbe
+    assert.equal(secondPath, 'relayed')
+    assert.equal(tm.getState().hostUrl, 'http://127.0.0.1:49152')
+  } finally {
+    restoreFetch()
+  }
+})
+
 if (failCount > 0) {
   process.exit(1)
 } else {

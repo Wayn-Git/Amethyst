@@ -35,14 +35,22 @@ export function normalizeTransferJob(raw, index = 0) {
   const status = TRANSFER_STATUSES.has(raw?.status) ? raw.status : 'queued'
   const fileName = String(raw?.fileName || raw?.name || `file-${index + 1}`)
   const id = String(raw?.id || `tx-${index + 1}-${computeChecksum(fileName).slice(0, 8)}`)
+  const extMatch = fileName.match(/\.([^.]+)$/)
+  const ext = String(raw?.ext || (extMatch ? extMatch[1] : '')).toLowerCase()
+  const allowedKinds = new Set(['file', 'image', 'video', 'audio', 'code', 'doc', 'archive', 'app', 'clipboard'])
   return {
     id,
     direction: raw?.direction === 'pc-to-phone' || raw?.direction === 'nearby' ? raw.direction : 'phone-to-pc',
     source: String(raw?.source || 'This phone'),
     target: String(raw?.target || 'cavelinux'),
     fileName,
+    remoteName: raw?.remoteName ? String(raw.remoteName) : '',
+    path: raw?.path ? String(raw.path) : '',
+    ext,
     mime: String(raw?.mime || 'application/octet-stream'),
-    kind: ['file', 'image', 'audio', 'clipboard'].includes(raw?.kind) ? raw.kind : 'file',
+    kind: allowedKinds.has(raw?.kind) ? raw.kind : 'file',
+    localUrl: raw?.localUrl ? String(raw.localUrl) : '',
+    thumbUrl: raw?.thumbUrl ? String(raw.thumbUrl) : '',
     size,
     transferredBytes,
     progress,

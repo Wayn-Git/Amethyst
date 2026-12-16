@@ -17,7 +17,7 @@ import {
 import AppButton from '../../components/ui/AppButton.jsx'
 import { SkyShell, SkyGroup, SkyRow, SkyCheckPill, SkyInfoCard } from './SkyShell.jsx'
 import { INITIAL_PERMISSIONS, countAllowedPermissions } from './onboardingState.js'
-import { getNativeCapabilities, openNativePermissionSettings } from '../liveBridge.js'
+import { getNativeCapabilities, openNativePermissionSettings, requestFeaturePermissions } from '../liveBridge.js'
 import './onboarding.css'
 
 const ICON_MAP = {
@@ -48,29 +48,89 @@ export default function OnbPermissions({
 
   useEffect(() => {
     let alive = true
-    getNativeCapabilities().then((caps) => {
-      if (!alive || !caps?.native) return
-      if (caps.notificationListenerConnected || caps.notifications) {
-        onUpdatePermission?.('notifications', 'allowed')
-      }
-    }).catch(() => {})
-    return () => { alive = false }
+    const syncNative = () => {
+      getNativeCapabilities().then((caps) => {
+        if (!alive || !caps?.native) return
+        const p = caps.permissions || {}
+        const granted = {
+          notifications: Boolean(caps.notificationListenerConnected || p.notificationListenerConnected || p.notificationAccess || caps.notifications),
+          camera: Boolean(p.camera),
+          microphone: Boolean(p.microphone),
+          photos_videos: Boolean(p.media),
+          files: Boolean(p.allFiles || p.media),
+          nearby_devices: Boolean(p.bluetooth),
+          sms_contacts: Boolean(p.sms && p.contacts),
+          phone_calls: Boolean(p.callLog || p.callPhone),
+          battery: Boolean(p.battery),
+          accessibility: Boolean(p.accessibility),
+          usage_access: Boolean(p.usageAccess),
+          wireless_debug: Boolean(p.wirelessDebug),
+        }
+        for (const [k, ok] of Object.entries(granted)) {
+          onUpdatePermission?.(k, ok ? 'allowed' : (k === 'wireless_debug' ? 'setup' : 'unasked'))
+        }
+      }).catch(() => {})
+    }
+    syncNative()
+    const onFocus = () => syncNative()
+    const onVis = () => { if (document.visibilityState === 'visible') syncNative() }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      alive = false
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [onUpdatePermission])
 
   const handleAllow = async () => {
     if (!activePerm) return
-    const osKeyMap = {
+    const key = activePerm.key
+    const osSettingsMap = {
       notifications: 'notifications',
-      accessibility: 'dnd',
-      usage_access: 'write',
+      accessibility: 'accessibility',
+      usage_access: 'usage_access',
+      battery: 'battery',
+      wireless_debug: 'wireless',
+      files: 'files',
+    }
+    const runtimeMap = {
+      camera: 'camera',
+      microphone: 'microphone',
+      photos_videos: 'media',
       nearby_devices: 'bluetooth',
+      sms_contacts: 'sms_contacts',
+      phone_calls: 'phone_calls',
     }
-    const osTarget = osKeyMap[activePerm.key]
-    if (osTarget) {
-      await openNativePermissionSettings(osTarget)
+    if (osSettingsMap[key]) {
+      await openNativePermissionSettings(osSettingsMap[key]).catch(() => {})
+    } else if (runtimeMap[key]) {
+      await requestFeaturePermissions(runtimeMap[key], activePerm.reason || '').catch(() => {})
     }
-    onUpdatePermission?.(activePerm.key, 'allowed')
     setActivePerm(null)
+    setTimeout(() => {
+      getNativeCapabilities().then((caps) => {
+        if (!caps?.native) return
+        const p = caps.permissions || {}
+        const mapCheck = {
+          notifications: Boolean(caps.notificationListenerConnected || p.notificationListenerConnected || p.notificationAccess || caps.notifications),
+          camera: Boolean(p.camera),
+          microphone: Boolean(p.microphone),
+          photos_videos: Boolean(p.media),
+          files: Boolean(p.allFiles || p.media),
+          nearby_devices: Boolean(p.bluetooth),
+          sms_contacts: Boolean(p.sms && p.contacts),
+          phone_calls: Boolean(p.callLog || p.callPhone),
+          battery: Boolean(p.battery),
+          accessibility: Boolean(p.accessibility),
+          usage_access: Boolean(p.usageAccess),
+          wireless_debug: Boolean(p.wirelessDebug),
+        }
+        if (key in mapCheck) {
+          onUpdatePermission?.(key, mapCheck[key] ? 'allowed' : (key === 'wireless_debug' ? 'setup' : 'unasked'))
+        }
+      }).catch(() => {})
+    }, 850)
   }
 
   const handleDeny = () => {
@@ -105,7 +165,7 @@ export default function OnbPermissions({
               <SkyRow
                 key={perm.key}
                 icon={<IconCmp size={18} strokeWidth={1.8} />}
-                title={perm.label}
+                title={perm.required ? `${perm.label} · Required` : perm.label}
                 subtitle={isDenied ? `${perm.reason} · Denied` : perm.reason}
                 dangerSubtitle={isDenied}
                 trailing={isAllowed ? (

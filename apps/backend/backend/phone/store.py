@@ -193,6 +193,16 @@ def claim_next(conn: sqlite3.Connection, device_id: str) -> dict[str, Any] | Non
     return _row_to_command(fresh)
 
 
+def mark_running(conn: sqlite3.Connection, command_id: str) -> None:
+    """Mark a WS-pushed pending command as running so HTTP pollers do not double-claim it."""
+    ensure_schema(conn)
+    conn.execute(
+        "UPDATE phone_commands SET state = 'running', updated_at = ? WHERE id = ? AND state = 'pending'",
+        (_now_iso(), command_id),
+    )
+    conn.commit()
+
+
 def complete(
     conn: sqlite3.Connection,
     device_id: str,

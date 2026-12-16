@@ -73,6 +73,7 @@ export function getDeduplicatedSummary(item) {
   // Prefer summary, then notes, then excerpt; strip Drive metadata-only headers
   const stripMetaHeaders = (val) =>
     String(val || '')
+      .replace(/(?:^|\n)---\s*(?:\r?\n)?id:\s*\d+[\s\S]*?(?:\r?\n---|\s*$)/gi, '')
       .replace(/\*\*(?:URL|Source|Author|Date|Processed|Tags|Category):\*\*\s*(?:https?:\/\/\S+|[^\n*]+?)(?=\s+\*\*[A-Za-z]+:\*\*|\s*\n|$)/gi, '')
       .trim()
 
@@ -274,12 +275,8 @@ function LibraryCardComponent({
   }, [isCarousel, slides, currentSlideIndex, item.id, youtubeId, item.thumbnail_path])
 
   const [imgLoaded, setImgLoaded] = useState(false)
-  const [imgContain, setImgContain] = useState(false)
-  const [naturalRatio, setNaturalRatio] = useState(null)
   useEffect(() => {
     setImgLoaded(false)
-    setImgContain(false)
-    setNaturalRatio(null)
   }, [currentImageUrl])
 
   const handleImageError = useCallback((e) => {
@@ -339,24 +336,11 @@ function LibraryCardComponent({
   )
 
   const isNote = item.kind === 'note'
-  const isPoster = item.kind === 'movie' || item.kind === 'book'
-
-  const applyNaturalAspect = useCallback((w, h) => {
-    if (!w || !h || w <= 0 || h <= 0) return
-    const raw = w / h
-    const clamped = Math.max(0.54, Math.min(2.05, raw))
-    setNaturalRatio(Number(clamped.toFixed(4)))
-    if (raw > 2.2) {
-      setImgContain(true)
-    } else if (raw >= 1.85 && (isNote || isCarousel)) {
-      setImgContain(true)
-    }
-  }, [isNote, isCarousel])
 
   const cardVariant = variant || (
     isFeatured ? 'wide' :
     isNote ? 'note' :
-    isVertical || isPoster ? 'portrait' :
+    isVertical ? 'portrait' :
     isSlidePost ? 'square' :
     isVideo ? 'landscape' : 'standard'
   )
@@ -379,16 +363,10 @@ function LibraryCardComponent({
     ) || null
   }, [parsedResources])
 
-  // Extract external discovered links (skip internal media/slides/search stubs/clutter)
+  // Extract external discovered links
   const linkResources = useMemo(() => {
-    return parsedResources.filter((r) => {
-      if (!r || typeof r !== 'object' || !r.url) return false
-      const t = String(r.type || '').toLowerCase().trim()
-      if (['music', 'slide', 'image', 'photo', 'avatar', 'video', 'mp4'].includes(t)) return false
-      const u = String(r.url).trim()
-      if (u.startsWith('/api/') || /^https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|imdb\.com\/find)\b/i.test(u)) return false
-      return true
-    })
+    return parsedResources
+      .filter((r) => r && typeof r === 'object' && Boolean(r.url) && r.type !== 'music')
   }, [parsedResources])
 
   // Deduplicate and filter tags (max 3 displayed to prevent cutoff, with +N counter)
@@ -402,7 +380,7 @@ function LibraryCardComponent({
     for (const t of item.tags) {
       if (!t || typeof t !== 'string') continue
       const clean = t.trim().toLowerCase().replace(/^#+/, '')
-      if (!clean || clean.length < 2) continue
+      if (!clean || clean.length < 2 || clean === '[]' || clean === 'null') continue
       if (clean === appLower || clean === catLower || clean === kindLower || clean === authorLower) continue
       if (clean === 'general' || clean === 'post' || clean === 'other' || clean === 'video' || clean === 'article') continue
       if (!deduped.includes(clean)) {
@@ -486,14 +464,13 @@ function LibraryCardComponent({
       onDrop={onDrop}
       onDragEnd={onDragEnd}
       className={`lib-card lib-card--${cardVariant} ${isPost ? 'lib-card--post' : ''} ${isLiveProcessing ? 'lib-card--processing' : ''} ${item.rating === 5 ? 'lib-card--essential' : ''} ${isDragOver ? 'lib-card--drag-over' : ''} ${isDragged ? 'lib-card--dragged' : ''}`}
-      style={naturalRatio ? { '--pc-card-ratio': String(naturalRatio) } : undefined}
       onClick={handleCardClick}
       aria-label={item.title || 'Knowledge resource'}
     >
       {/* Flush Hero Media with Native Video and Carousel Navigation */}
       {hasThumbnail ? (
         <div className="lib-card-media-wrap">
-          <div className={`lib-card-media ${imgContain ? 'lib-card-media--contain' : ''}`}>
+          <div className="lib-card-media">
             {isPlayingVideo ? (
               <div className="lib-card-video-active-wrap" onClick={(e) => e.stopPropagation()}>
                 {isYouTube && youtubeId && !hasLocalVideo ? (
@@ -512,11 +489,6 @@ function LibraryCardComponent({
                     autoPlay
                     playsInline
                     preload="metadata"
-                    onLoadedMetadata={(e) => {
-                      const vw = e.currentTarget?.videoWidth || 0
-                      const vh = e.currentTarget?.videoHeight || 0
-                      applyNaturalAspect(vw, vh)
-                    }}
                     onEnded={() => setIsPlayingVideo(false)}
                   />
                 )}
@@ -542,17 +514,9 @@ function LibraryCardComponent({
                   loading="lazy"
                   decoding="async"
                   ref={(img) => {
-                    if (img && img.complete && !imgLoaded) {
-                      applyNaturalAspect(img.naturalWidth, img.naturalHeight)
-                      setImgLoaded(true)
-                    }
+                    if (img && img.complete && !imgLoaded) setImgLoaded(true)
                   }}
-                  onLoad={(e) => {
-                    const nw = e.currentTarget?.naturalWidth || 0
-                    const nh = e.currentTarget?.naturalHeight || 0
-                    applyNaturalAspect(nw, nh)
-                    setImgLoaded(true)
-                  }}
+                  onLoad={() => setImgLoaded(true)}
                   onError={handleImageError}
                 />
                 {/* Subtle bottom vignette only */}

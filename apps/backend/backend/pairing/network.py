@@ -83,3 +83,35 @@ def get_lan_ipv4_addresses() -> list[str]:
             pass
 
     return sorted(hosts)
+
+
+_TAILNET_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def is_tailnet_ipv4(addr: str) -> bool:
+    try:
+        return ipaddress.IPv4Address(addr) in _TAILNET_NET
+    except (ipaddress.AddressValueError, ValueError):
+        return False
+
+
+def get_tailnet_ipv4_addresses() -> list[str]:
+    """Return Tailscale / CGNAT IPv4 addresses (100.64.0.0/10) as secondary candidates."""
+    hosts: set[str] = set()
+    try:
+        import psutil
+
+        for _iface_name, addrs in psutil.net_if_addrs().items():
+            for a in addrs:
+                if a.family == socket.AF_INET and is_tailnet_ipv4(a.address):
+                    hosts.add(a.address)
+    except Exception as exc:
+        log.debug("psutil tailnet discovery error: %s", exc)
+    return sorted(hosts)
+
+
+def get_candidate_ipv4_addresses() -> list[str]:
+    """Return physical LAN IPv4s first, followed by any active Tailscale IPv4s."""
+    lan = get_lan_ipv4_addresses()
+    tailnet = [ip for ip in get_tailnet_ipv4_addresses() if ip not in lan]
+    return lan + tailnet

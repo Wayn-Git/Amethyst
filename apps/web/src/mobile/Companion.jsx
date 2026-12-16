@@ -2,8 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App } from '@capacitor/app'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { BookOpen, CheckCircle2, Home, Plus, Sparkles } from 'lucide-react'
-import { api } from '../api.js'
+import { api, getApiOrigin } from '../api.js'
 import AppButton from '../components/ui/AppButton.jsx'
+import { storedIdentity } from '../lib/credentials.js'
+import { safeStorage } from '../lib/storage.js'
+import { getTransportManager } from '../lib/sync/transportManager.js'
+import { addLinkNetworkListener, ensureLinkTunnel, getCachedTunnelUrl, refreshLinkStatus } from '../lib/phone/link.js'
 import {
   captureRemoteScreenshot,
   dialLiveNumber,
@@ -22,6 +26,8 @@ import {
   fetchLiveSmsThreads,
   fetchLiveTimeline,
   fetchRemoteFilesQueue,
+  fetchSharedFolder,
+  getRemoteTransferThumbUrl,
   hydratePhase2Snapshot,
   hydratePhase5Snapshot,
   isLiveBackendAvailable,
@@ -29,7 +35,9 @@ import {
   normalizeMediaPayload,
   normalizeRadiosPayload,
   normalizeTaskRow,
+  prefetchRemoteAssets,
   probePcReconnect,
+  readPhoneClipboardText,
   reconnectRemoteSocket,
   requestFeaturePermissions,
   requestPcWake,
@@ -68,23 +76,27 @@ import {
   saveLivePhase2State,
 } from './phase2/phase2Data.js'
 import HomeTab from './phase2/HomeTab.jsx'
-import LibraryTab from './phase2/LibraryTab.jsx'
 import AskTab from './phase2/AskTab.jsx'
 import TasksTab from './phase2/TasksTab.jsx'
 import ConfirmScreen from './phase2/ConfirmScreen.jsx'
 import SearchScreen from './phase2/SearchScreen.jsx'
-import ItemDetailScreen from './phase2/ItemDetailScreen.jsx'
 import NewCollectionSheet from './phase2/NewCollectionSheet.jsx'
 import AddTaskSheet from './phase2/AddTaskSheet.jsx'
+import MobileLibrary from './views/MobileLibrary.jsx'
+import MobileLibraryItem from './views/MobileLibraryItem.jsx'
+import MobileAskLibrary from './views/MobileAskLibrary.jsx'
+import { resumePendingPipelineItems } from './capturePipeline.js'
 import './phase2/phase2.css'
 import './phase3/phase3.css'
 import './phase4/phase4.css'
 import './phase5/phase5.css'
 import './phase5/mobileMotion.css'
 import {
+  getBackdropRecessVariants,
   getPushPageVariants,
   getTabSlideVariants,
   isReducedMotionActive,
+  M_EASE_CUSTOM,
   M_SPRING_PILL,
   triggerHaptic,
 } from './motionTokens.js'
@@ -118,6 +130,7 @@ import { CameraScreen } from './phase4/CameraScreen.jsx'
 import { ScannerScreen } from './phase4/ScannerScreen.jsx'
 import { MirrorScreen } from './phase4/MirrorScreen.jsx'
 import { RemoteScreen } from './phase4/RemoteScreen.jsx'
+import { RemotePcScreen } from './phase4/RemotePcScreen.jsx'
 import { AirMouseScreen } from './phase4/AirMouseScreen.jsx'
 import { PresentScreen } from './phase4/PresentScreen.jsx'
 import { PCScreen } from './phase4/PCScreen.jsx'
@@ -135,6 +148,7 @@ import {
   loadLivePhase3State,
   persistEncryptedClips,
   saveLivePhase3State,
+  togglePinnedFolder,
 } from './phase3/phase3Data.js'
 import {
   cancel as cancelTransfer,
@@ -152,6 +166,7 @@ import DisconnectedScreen from './phase3/DisconnectedScreen.jsx'
 import ClipboardScreen from './phase3/ClipboardScreen.jsx'
 import FilesScreen from './phase3/FilesScreen.jsx'
 import FilesPCScreen from './phase3/FilesPCScreen.jsx'
+import SharedFolderScreen from './phase3/SharedFolderScreen.jsx'
 import NearbyScreen from './phase3/NearbyScreen.jsx'
 import PhotosScreen from './phase3/PhotosScreen.jsx'
 import AlertsScreen from './phase3/AlertsScreen.jsx'
@@ -194,6 +209,7 @@ const OVERLAY_URL_MAP = {
   clipboard: '/pc/clipboard',
   files: '/pc/files',
   'files-pc': '/pc/files/pc',
+  shared: '/pc/shared',
   nearby: '/pc/nearby',
   photos: '/pc/photos',
   alerts: '/notifications',
@@ -211,6 +227,7 @@ const OVERLAY_URL_MAP = {
   remote: '/pc/remote',
   'air-mouse': '/pc/remote/air-mouse',
   present: '/pc/remote/present',
+  'remote-screen': '/pc/remote/screen',
   'pc-screen': '/pc/screen',
   deck: '/pc/deck',
   'deck-apps': '/pc/deck/apps',
@@ -254,6 +271,7 @@ function resolveInitialRoute() {
   }
   if (path === '/pc/disconnected') return { tab: 'home', stack: [{ type: 'disconnected' }] }
   if (path === '/pc/clipboard') return { tab: 'home', stack: [{ type: 'clipboard' }] }
+  if (path === '/pc/shared') return { tab: 'home', stack: [{ type: 'shared' }] }
   if (path === '/pc/files/pc') return { tab: 'home', stack: [{ type: 'files' }, { type: 'files-pc' }] }
   if (path === '/pc/files') return { tab: 'home', stack: [{ type: 'files' }] }
   if (path === '/pc/nearby') return { tab: 'home', stack: [{ type: 'files' }, { type: 'nearby' }] }
@@ -275,6 +293,7 @@ function resolveInitialRoute() {
   if (path === '/pc/mirror') return { tab: 'home', stack: [{ type: 'mirror' }] }
   if (path === '/pc/remote/air-mouse') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'air-mouse' }] }
   if (path === '/pc/remote/present') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'present' }] }
+  if (path === '/pc/remote/screen') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'remote-screen' }] }
   if (path === '/pc/remote') return { tab: 'home', stack: [{ type: 'remote' }] }
   if (path === '/pc/screen') return { tab: 'home', stack: [{ type: 'pc-screen' }] }
   if (path === '/pc/deck/edit') return { tab: 'home', stack: [{ type: 'deck' }, { type: 'edit-deck', group: 'main' }] }
@@ -340,6 +359,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true
   )
   const [providersMeta, setProvidersMeta] = useState({ summary: 'Gemini, Composio, models', hasError: false })
+  const [libraryOverlayOpen, setLibraryOverlayOpen] = useState(false)
+  const [screenshotPreview, setScreenshotPreview] = useState(null)
+
+  useEffect(() => {
+    try {
+      resumePendingPipelineItems()
+    } catch {}
+  }, [])
 
   const commitPhase4 = useCallback((updater) => {
     setPhase4((prev) => {
@@ -417,6 +444,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const shellRef = useRef(null)
   const lastLocalVolumeAtRef = useRef(0)
   const scrollPositionsRef = useRef({})
+  const liveTransferAssetsRef = useRef(new Map())
 
   // Live appearance propagation (text size + reduced motion override)
   useEffect(() => {
@@ -469,10 +497,126 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     }
   }, [refreshProviderSummary])
 
+  const commitTransfers = useCallback((updater) => {
+    setTransferQueue((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      saveLiveTransferQueue(next)
+      return next
+    })
+  }, [])
+
+  const mergeRemoteTransferFiles = useCallback(
+    (remoteList) => {
+      if (!Array.isArray(remoteList) || remoteList.length === 0) return
+      const byName = new Map(remoteList.map((f) => [f.remoteName || f.fileName, f]))
+      commitTransfers((prev) => {
+        const updated = prev.map((job) => {
+          const match = byName.get(job.remoteName || job.fileName)
+          if (!match) return job
+          return {
+            ...job,
+            size: match.size || job.size,
+            transferredBytes: job.status === 'complete' ? (match.size || job.size) : job.transferredBytes,
+            ext: match.ext || job.ext,
+            mime: match.mime || job.mime,
+            kind: match.kind || job.kind,
+            remoteName: match.remoteName || job.remoteName || job.fileName,
+            thumbUrl: match.thumbUrl || job.thumbUrl,
+          }
+        })
+        const existingNames = new Set(updated.map((j) => j.remoteName || j.fileName))
+        const newRemote = remoteList.filter((f) => !existingNames.has(f.remoteName || f.fileName))
+        return newRemote.length > 0 ? [...newRemote, ...updated] : updated
+      })
+    },
+    [commitTransfers]
+  )
+
   // Hydrate Phase 2 state (PC status, Library, Tasks, Conversations) from live backend when reachable
   useEffect(() => {
     let active = true
-    ensureNativePhoneRelayRunning()
+    let lastTmPath = 'offline'
+    const tm = getTransportManager({
+      getHostUrl: () => {
+        const pc = safeStorage.getItem('amethyst.pc_host') || ''
+        if (pc && (!pc.includes('127.0.0.1') || pc === 'http://127.0.0.1:8000')) return pc
+        return storedIdentity()?.hostUrl || ''
+      },
+      getHostUrls: () => {
+        const id = storedIdentity()
+        let storedHosts = []
+        try {
+          const raw = JSON.parse(safeStorage.getItem('amethyst.pc_hosts') || '[]')
+          if (Array.isArray(raw)) storedHosts = raw
+        } catch {}
+        return [
+          safeStorage.getItem('amethyst.pc_host'),
+          id?.hostUrl,
+          ...(Array.isArray(id?.hosts) ? id.hosts : []),
+          ...storedHosts,
+        ].filter((u) => Boolean(u) && (!String(u).includes('127.0.0.1') || String(u) === 'http://127.0.0.1:8000'))
+      },
+      getTunnelUrl: () => getCachedTunnelUrl(),
+      ensureTunnelUrl: () => ensureLinkTunnel(storedIdentity()?.linkEndpointId || '').then((r) => r?.tunnelUrl || ''),
+      getTunnelStatus: () => refreshLinkStatus(),
+      getToken: () => storedIdentity()?.token || '',
+      onStateChange: (tmState) => {
+        if (!active) return
+        const prevPath = lastTmPath
+        lastTmPath = tmState.path
+        if (tmState.path === 'direct' && tmState.hostUrl) {
+          const prevHost = safeStorage.getItem('amethyst.pc_host') || ''
+          if (prevHost !== tmState.hostUrl) {
+            safeStorage.setItem('amethyst.pc_host', tmState.hostUrl)
+            reconnectRemoteSocket({ force: true })
+          }
+          if (prevPath !== 'direct') {
+            runHydration()
+          }
+          ensureNativePhoneRelayRunning({ activeHost: tmState.hostUrl }).then((res) => {
+            if (active && res?.tunnelUrl && tm.getState().path !== 'direct') {
+              tm.probe().catch(() => {})
+            }
+          })
+        } else if (tmState.path === 'relayed' && tmState.hostUrl) {
+          const prevHost = safeStorage.getItem('amethyst.pc_host') || ''
+          if (prevHost !== tmState.hostUrl) {
+            safeStorage.setItem('amethyst.pc_host', tmState.hostUrl)
+          }
+          ensureNativePhoneRelayRunning({ activeHost: tmState.hostUrl })
+          reconnectRemoteSocket({ force: prevPath !== 'relayed' || prevHost !== tmState.hostUrl })
+          if (prevPath !== 'relayed') {
+            handleUpdatePc({ connected: true })
+            runHydration()
+          }
+        } else if (tmState.path === 'offline' || tmState.path === 'standalone') {
+          handleUpdatePc({ connected: false, sharingScreen: false })
+        }
+      },
+    })
+    tm.startAutoProbe(20000)
+    let netTimer = null
+    let unsubNet = () => {}
+    addLinkNetworkListener(() => {
+      if (!active) return
+      if (netTimer) clearTimeout(netTimer)
+      netTimer = setTimeout(() => {
+        if (active) tm.probe().catch(() => {})
+      }, 450)
+    }).then((fn) => {
+      if (active) unsubNet = fn
+      else fn?.()
+    })
+    tm.waitForInitialProbe?.(1200).then((resolvedPath) => {
+      if (!active) return
+      if (resolvedPath !== 'direct' && resolvedPath !== 'relayed') {
+        ensureNativePhoneRelayRunning().then((res) => {
+          if (active && res?.tunnelUrl && tm.getState().path !== 'direct') {
+            tm.probe().catch(() => {})
+          }
+        })
+      }
+    })
     const runHydration = async () => {
       if (!isLiveBackendAvailable()) return
       try {
@@ -507,6 +651,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         })
         const statusMetrics = snap.metrics
         const pcSnap = snap.pc
+        if (statusMetrics?.appDefaults || pcSnap?.media) {
+          prefetchRemoteAssets({ appDefaults: statusMetrics?.appDefaults, media: pcSnap?.media })
+        }
         if (statusMetrics || pcSnap) {
           setPhase4((prev) => ({
             ...prev,
@@ -580,6 +727,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }))
       } else if (ev === 'status_state') {
         const statusMetrics = extractStatusMetrics(data)
+        if (statusMetrics?.appDefaults) {
+          prefetchRemoteAssets({ appDefaults: statusMetrics.appDefaults })
+        }
         const batteryCap = typeof data.battery?.capacity === 'number' ? data.battery.capacity : undefined
         if (batteryCap !== undefined) {
           setState((prev) => ({
@@ -597,6 +747,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         const rawMedia = ev === 'media_state' ? data : (data.result?.players || data.result?.now_playing ? data.result : { ...data.result, volume: data.result?.volume })
         const mediaPatch = normalizeMediaPayload(rawMedia)
         if (mediaPatch) {
+          if (mediaPatch.media) {
+            prefetchRemoteAssets({ media: mediaPatch.media })
+          }
           const ignoreRemoteVol = Date.now() - lastLocalVolumeAtRef.current < 350
           setState((prev) => {
             const next = {
@@ -678,8 +831,19 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           saveLivePhase3State(next)
           return next
         })
-      } else if (ev === 'files_changed') {
-        fetchRemoteFilesQueue().catch(() => {})
+      } else if (ev === 'files_changed' || ev === 'shared_changed') {
+        fetchRemoteFilesQueue(state.pc?.name || 'cavelinux')
+          .then((list) => {
+            if (list) mergeRemoteTransferFiles(list)
+          })
+          .catch(() => {})
+        fetchSharedFolder()
+          .then((snap) => {
+            if (snap && Array.isArray(snap.notes)) {
+              commitPhase3((prev) => ({ ...prev, sharedNotes: snap.notes }))
+            }
+          })
+          .catch(() => {})
       }
     })
     return () => {
@@ -687,7 +851,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility)
       }
+      if (netTimer) clearTimeout(netTimer)
+      unsubNet()
       unsubSync()
+      tm.stopAutoProbe()
     }
   }, [])
 
@@ -726,22 +893,15 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     })
   }, [])
 
-  const commitTransfers = useCallback((updater) => {
-    setTransferQueue((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater
-      saveLiveTransferQueue(next)
-      return next
-    })
-  }, [])
-
   // Hydrate Phase 3 & Phase 4 live data (PC clipboard, files, timeline, notifications, photos, SMS, contacts, calls, apps)
   useEffect(() => {
     let active = true
     const runPhase3Hydration = async () => {
-      const [clipsRes, timelineRes, filesRes, alertsRes, photosRes, smsRes, contactsRes, callsRes, appsRes] = await Promise.allSettled([
+      const [clipsRes, timelineRes, filesRes, sharedRes, alertsRes, photosRes, smsRes, contactsRes, callsRes, appsRes] = await Promise.allSettled([
         fetchLiveClips(),
         fetchLiveTimeline(state.pc?.name || 'cavelinux'),
         fetchRemoteFilesQueue(state.pc?.name || 'cavelinux'),
+        fetchSharedFolder(),
         fetchLiveNotifications(),
         fetchLivePhotos(24),
         fetchLiveSmsThreads(20),
@@ -784,6 +944,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           callsRes.status === 'fulfilled' && Array.isArray(callsRes.value) && callsRes.value.length > 0
             ? callsRes.value
             : prev.callRecents
+        const nextSharedNotes =
+          sharedRes.status === 'fulfilled' && Array.isArray(sharedRes.value?.notes)
+            ? sharedRes.value.notes
+            : prev.sharedNotes
         return {
           ...prev,
           clips: nextClips,
@@ -793,6 +957,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           conversations: nextConversations,
           contacts: nextContacts,
           callRecents: nextCalls,
+          sharedNotes: nextSharedNotes,
         }
       })
       if (appsRes.status === 'fulfilled' && Array.isArray(appsRes.value) && appsRes.value.length > 0) {
@@ -802,18 +967,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }))
       }
       if (filesRes.status === 'fulfilled' && Array.isArray(filesRes.value) && filesRes.value.length > 0) {
-        commitTransfers((prev) => {
-          const existingNames = new Set(prev.map((j) => j.fileName))
-          const newRemote = filesRes.value.filter((f) => !existingNames.has(f.fileName))
-          return newRemote.length > 0 ? [...prev, ...newRemote] : prev
-        })
+        mergeRemoteTransferFiles(filesRes.value)
       }
     }
     if (isLiveBackendAvailable()) runPhase3Hydration()
     return () => {
       active = false
     }
-  }, [state.pc?.name, commitPhase3, commitPhase4, commitTransfers])
+  }, [state.pc?.name, commitPhase3, commitPhase4, mergeRemoteTransferFiles])
 
   // Hydrate Phase 5 settings, PC telemetry, and appearance from backend
   useEffect(() => {
@@ -906,6 +1067,149 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       id: `toast-${now}-${Math.random().toString(36).slice(2, 6)}`,
     })
   }, [])
+
+  const executeLiveUpload = useCallback(
+    (job, rawFile) => {
+      if (!rawFile || !isLiveBackendAvailable()) return
+      liveTransferAssetsRef.current.set(job.id, { rawFile })
+      uploadFileToPc(rawFile, job.fileName)
+        .then((saved) => {
+          const remoteName = saved?.name || job.fileName
+          const nextKind = saved?.kind || job.kind
+          const nextThumb =
+            nextKind === 'image' || nextKind === 'video' ? getRemoteTransferThumbUrl(remoteName) : job.thumbUrl
+          commitTransfers((prev) =>
+            prev.map((j) =>
+              j.id === job.id
+                ? {
+                    ...j,
+                    remoteName,
+                    ext: saved?.ext || j.ext,
+                    mime: saved?.mime || j.mime,
+                    kind: nextKind,
+                    thumbUrl: nextThumb || j.thumbUrl,
+                    size: Number(saved?.size_bytes ?? saved?.size ?? j.size) || j.size,
+                    transferredBytes: Number(saved?.size_bytes ?? saved?.size ?? j.size) || j.size,
+                    status: 'complete',
+                    progress: 100,
+                    verified: true,
+                    rate: '',
+                    error: null,
+                  }
+                : j
+            )
+          )
+          pushTimeline({
+            type: 'files',
+            icon: nextKind === 'image' ? 'img' : 'file',
+            title: remoteName,
+            detail: `Sent to ${state.pc.name}`,
+            refId: job.id,
+          })
+          showToast(`Sent ${remoteName} to ${state.pc.name}`)
+        })
+        .catch((err) => {
+          commitTransfers((prev) =>
+            prev.map((j) =>
+              j.id === job.id ? { ...j, status: 'failed', error: err?.message || 'Upload failed', rate: '' } : j
+            )
+          )
+          showToast(err?.message || `Failed sending ${job.fileName}`)
+        })
+    },
+    [commitTransfers, pushTimeline, state.pc.name, showToast]
+  )
+
+  const executeLiveDownload = useCallback(
+    (job, entry) => {
+      if (!entry || !isLiveBackendAvailable()) return
+      liveTransferAssetsRef.current.set(job.id, { pcEntry: entry })
+      downloadPcFileToPhone(entry)
+        .then((dl) => {
+          commitTransfers((prev) =>
+            prev.map((j) =>
+              j.id === job.id
+                ? {
+                    ...j,
+                    status: 'complete',
+                    progress: 100,
+                    size: dl.size || j.size,
+                    transferredBytes: dl.size || j.size,
+                    verified: true,
+                    rate: '',
+                    error: null,
+                  }
+                : j
+            )
+          )
+          if (dl.savedPath) {
+            showToast(`Saved ${dl.name} to ${dl.savedPath}`)
+          } else {
+            showToast(`Downloaded ${dl.name}`)
+          }
+        })
+        .catch((err) => {
+          commitTransfers((prev) =>
+            prev.map((j) =>
+              j.id === job.id ? { ...j, status: 'failed', error: err?.message || 'Download failed', rate: '' } : j
+            )
+          )
+          showToast(err?.message || `Failed downloading ${job.fileName}`)
+        })
+    },
+    [commitTransfers, showToast]
+  )
+
+  const handleTogglePinFolder = useCallback(
+    (folder) => {
+      let nowPinned = false
+      commitPhase3((prev) => {
+        const nextPinned = togglePinnedFolder(prev.pinnedFolders, folder)
+        nowPinned = nextPinned.length > (prev.pinnedFolders || []).length
+        return { ...prev, pinnedFolders: nextPinned }
+      })
+      showToast(nowPinned ? `Pinned ${folder?.name || 'folder'}` : `Unpinned ${folder?.name || 'folder'}`)
+    },
+    [commitPhase3, showToast]
+  )
+
+  const handleSendClipboardText = useCallback(
+    async (explicitText = '') => {
+      let textToSend = String(explicitText || '').trim()
+      if (!textToSend) {
+        textToSend = await readPhoneClipboardText()
+      }
+      if (!textToSend) {
+        showToast('Clipboard is empty — type or copy text first')
+        return
+      }
+      if (isLiveBackendAvailable()) {
+        api.remoteClipboardSet(textToSend).catch(() => {})
+      }
+      const nextClips = appendClip(phase3.clips, {
+        id: `clip-${Date.now()}`,
+        type: 'text',
+        preview: textToSend.slice(0, 120),
+        fullValue: textToSend,
+        sourceDevice: 'phone',
+        direction: 'phone-to-pc',
+        timeLabel: 'Text, from phone, now',
+        pinned: false,
+        sensitive: false,
+        createdAt: Date.now(),
+      })
+      commitPhase3((prev) => ({ ...prev, clips: nextClips }))
+      persistEncryptedClips(nextClips)
+      pushTimeline({
+        type: 'clipboard',
+        icon: 'clip',
+        title: 'Sent clipboard',
+        detail: `Sent to ${state.pc.name}`,
+      })
+      showToast(`Clipboard sent to ${state.pc.name}`)
+    },
+    [phase3.clips, state.pc.name, commitPhase3, pushTimeline, showToast]
+  )
 
   // Preserve scroll position when moving between tabs
   const saveCurrentTabScroll = useCallback((tabKey) => {
@@ -1543,6 +1847,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         camera: 'camera',
         microphone: 'microphone',
         nearby_devices: 'bluetooth',
+        sms_contacts: 'sms_contacts',
+        phone_calls: 'phone_calls',
       }
       const mapped = nativeMap[key]
       if (mapped) {
@@ -1551,10 +1857,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     }
   }, [])
 
-  const selectedLibraryItem =
-    overlay?.type === 'item'
-      ? state.libraryItems.find((it) => it.id === overlay.itemId) || state.libraryItems[0]
-      : null
+  const selectedLibraryItem = useMemo(() => {
+    if (overlay?.type !== 'item') return null
+    if (overlay.item) return overlay.item
+    const needle = String(overlay.itemId || '')
+    const match = state.libraryItems.find((it) => String(it.id) === needle || String(it._remoteId) === needle)
+    if (match) return match._raw || match
+    return needle ? { id: needle } : state.libraryItems[0]?._raw || state.libraryItems[0] || null
+  }, [overlay, state.libraryItems])
 
   const isLandscapeOverlay =
     overlay?.type === 'pc-screen' || overlay?.type === 'gamepad'
@@ -1623,7 +1933,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'nav.camera') {
-      handleOpenPhase3('camera')
+      handleOpenPhase3('camera', { autoStart: true })
       return
     }
     if (tile.cmd === 'nav.present') {
@@ -1639,16 +1949,29 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'media.playPause') {
-      const next = !phase4.metrics.pcPlaying
+      const activePlayerId = tile.playerId || state.pc?.media?.playerId || state.pc?.media?.players?.[0]?.playerId || null
+      const curPlaying = typeof tile.playing === 'boolean' ? tile.playing : Boolean(phase4.metrics.pcPlaying)
+      const next = !curPlaying
       commitPhase4((prev) => ({
         ...prev,
         metrics: { ...prev.metrics, pcPlaying: next },
       }))
       commitState((prev) => ({
         ...prev,
-        pc: { ...prev.pc, media: { ...prev.pc.media, playing: next } },
+        pc: {
+          ...prev.pc,
+          media: {
+            ...prev.pc.media,
+            playing: next,
+            players: Array.isArray(prev.pc?.media?.players)
+              ? prev.pc.media.players.map((p) =>
+                  !activePlayerId || p.playerId === activePlayerId ? { ...p, playing: next } : p
+                )
+              : prev.pc?.media?.players,
+          },
+        },
       }))
-      dispatchRemoteCommand('media.playPause')
+      dispatchRemoteCommand('media.playPause', activePlayerId)
       return
     }
     if (tile.cmd === 'media.mute') {
@@ -1665,7 +1988,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'media.next' || tile.cmd === 'media.prev') {
-      dispatchRemoteCommand(tile.cmd)
+      const activePlayerId = tile.playerId || state.pc?.media?.playerId || state.pc?.media?.players?.[0]?.playerId || null
+      dispatchRemoteCommand(tile.cmd, activePlayerId)
       return
     }
     if (tile.cmd === 'media.mic') {
@@ -1702,16 +2026,22 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'capture.screenshot') {
+      showToast(`Capturing ${state.pc.name} screen…`)
       captureRemoteScreenshot().then((shot) => {
-        commitPhase4((prev) => ({
-          ...prev,
-          mirror: {
-            ...prev.mirror,
-            lastScreenshotAt: Date.now(),
-            lastScreenshotImage: shot?.image || prev.mirror?.lastScreenshotImage,
-          },
-        }))
-        showToast(shot?.image ? `Screenshot captured on ${state.pc.name}` : `Screenshot saved on ${state.pc.name}`)
+        if (shot?.image) {
+          commitPhase4((prev) => ({
+            ...prev,
+            mirror: {
+              ...prev.mirror,
+              lastScreenshotAt: Date.now(),
+              lastScreenshotImage: shot.image,
+            },
+          }))
+          setScreenshotPreview(shot.image)
+          showToast(`Screenshot saved on ${state.pc.name}`)
+        } else {
+          showToast(`Screenshot failed on ${state.pc.name}`)
+        }
       })
       return
     }
@@ -1773,7 +2103,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'app.focus') {
-      dispatchRemoteCommand('app.focus', tile.targetDesktopId || tile.appId || tile.label)
+      const target = tile.targetDesktopId || tile.appId || tile.label
+      dispatchRemoteCommand('app.focus', target)
+      showToast(`Opening ${tile.targetName || tile.label} on ${state.pc.name}…`)
       return
     }
     dispatchRemoteCommand(tile.cmd, tile.label)
@@ -1782,6 +2114,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
 
   const tabSlideVariants = useMemo(() => getTabSlideVariants(reducedMotion), [reducedMotion])
   const pushPageVariants = useMemo(() => getPushPageVariants(reducedMotion), [reducedMotion])
+  const backdropRecessVariants = useMemo(() => getBackdropRecessVariants(reducedMotion), [reducedMotion])
+  const hasDepthOverlay = Boolean(overlay && overlay.type !== 'search') || Boolean(tab === 'library' && libraryOverlayOpen)
 
   const tasksStatusText = permsSummary.todoConnected
     ? phase5.tasksPrefs?.tokenExpired
@@ -1802,21 +2136,35 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }`}
         ref={shellRef}
       >
-        <AnimatePresence mode="wait" custom={tabDir} initial={false}>
-          <motion.div
-            key={tab}
-            custom={tabDir}
-            variants={tabSlideVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', willChange: 'transform, opacity' }}
-          >
+        <motion.div
+          className="m-tab-stage"
+          variants={backdropRecessVariants}
+          initial={false}
+          animate={hasDepthOverlay ? 'recessed' : 'resting'}
+        >
+          <AnimatePresence mode="popLayout" custom={tabDir} initial={false}>
+            <motion.div
+              key={tab}
+              custom={tabDir}
+              variants={tabSlideVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                willChange: 'transform, opacity',
+                backfaceVisibility: 'hidden',
+              }}
+            >
             {tab === 'home' && (
               <HomeTab
                 state={effectiveState}
                 permsSummary={permsSummary}
                 transferQueue={transferQueue}
+                pinnedFolders={phase3.pinnedFolders}
                 timelineCount={phase3.timeline.length}
                 onUpdatePc={handleUpdatePc}
                 onToggleGroup={handleToggleGroup}
@@ -1829,43 +2177,20 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 onOpenNewCollection={() => setOverlay({ type: 'new-collection' })}
                 onOpenAddTask={() => setOverlay({ type: 'add-task' })}
                 onOpenPairing={handleOpenPairing}
+                onReconnect={async () => {
+                  showToast('Reconnecting…')
+                  const probe = await probePcReconnect().catch(() => ({ ok: false }))
+                  if (probe?.ok) {
+                    handleUpdatePc({ connected: true })
+                    showToast({ message: `Connected to ${state.pc.name}`, tone: 'success' })
+                  } else {
+                    handleUpdatePc({ connected: false, sharingScreen: false })
+                    showToast({ message: 'PC still unreachable', tone: 'error' })
+                  }
+                }}
                 onOpenPermissions={() => setOverlay({ type: 'permissions' })}
                 onOpenPhase3={handleOpenPhase3}
-                onSendClipboardToPc={async () => {
-                  let textToSend = `Synced snippet to ${state.pc.name}`
-                  try {
-                    if (navigator.clipboard?.readText) {
-                      const clip = await navigator.clipboard.readText()
-                      if (clip && clip.trim()) textToSend = clip.trim()
-                    }
-                  } catch {
-                    // Use fallback snippet when clipboard read permission unavailable
-                  }
-                  if (isLiveBackendAvailable()) {
-                    api.remoteClipboardSet(textToSend).catch(() => {})
-                  }
-                  const nextClips = appendClip(phase3.clips, {
-                    id: `clip-${Date.now()}`,
-                    type: 'text',
-                    preview: textToSend.slice(0, 80),
-                    fullValue: textToSend,
-                    sourceDevice: 'phone',
-                    direction: 'phone-to-pc',
-                    timeLabel: 'Text, from phone, now',
-                    pinned: false,
-                    sensitive: false,
-                    createdAt: Date.now(),
-                  })
-                  commitPhase3((prev) => ({ ...prev, clips: nextClips }))
-                  persistEncryptedClips(nextClips)
-                  pushTimeline({
-                    type: 'clipboard',
-                    icon: 'clip',
-                    title: 'Sent clipboard',
-                    detail: `Sent to ${state.pc.name}`,
-                  })
-                  showToast(`Clipboard sent to ${state.pc.name}`)
-                }}
+                onSendClipboardToPc={() => handleSendClipboardText('')}
                 onRingPc={async () => {
                   showToast(`Ringing ${state.pc.name}…`)
                   await triggerRingPc(state.pc.id)
@@ -1879,21 +2204,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
             )}
 
             {tab === 'library' && (
-              <LibraryTab
-                state={state}
-                networkOnline={networkOnline}
-                defaultView={phase5.libraryPrefs?.defaultView || 'list'}
-                onOpenSearch={() => setOverlay({ type: 'search' })}
-                onOpenItem={(itemId) => setOverlay({ type: 'item', itemId })}
-                onOpenNewCollection={() => setOverlay({ type: 'new-collection' })}
-                onOpenLibrarySettings={() => pushOverlay({ type: 'settings-library' })}
-                onChangeDefaultView={(v) =>
-                  commitPhase5((prev) => ({
-                    ...prev,
-                    libraryPrefs: { ...prev.libraryPrefs, defaultView: v },
-                  }))
-                }
-                onToast={showToast}
+              <MobileLibrary
+                onSelectItem={(item) => {
+                  if (!item) return
+                  pushOverlay({ type: 'item', itemId: String(item.id), item })
+                }}
+                onOpenAsk={(ctx) => pushOverlay({ type: 'ask-library', context: ctx || null })}
+                onOpenCapture={() => window.dispatchEvent(new CustomEvent('amethyst:library:create'))}
+                onOverlayChange={setLibraryOverlayOpen}
               />
             )}
 
@@ -1918,12 +2236,21 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 onOpenAddTask={() => setOverlay({ type: 'add-task' })}
               />
             )}
-          </motion.div>
-        </AnimatePresence>
+            </motion.div>
+          </AnimatePresence>
+        </motion.div>
 
         {/* Bottom 4-tab floating pill + Quick-Add FAB */}
-        {!overlay && (
-          <div className="m2-nav-dock">
+        <AnimatePresence initial={false}>
+          {!overlay && !(tab === 'library' && libraryOverlayOpen) && (
+            <motion.div
+              key="m2-nav-dock"
+              className="m2-nav-dock"
+              initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.96 }}
+              transition={{ duration: reducedMotion ? 0.1 : 0.22, ease: M_EASE_CUSTOM }}
+            >
             <nav className="m2-nav-pill" aria-label="Primary navigation">
               {TABS.map(({ id, label, Icon }) => {
                 const active = tab === id
@@ -1957,16 +2284,21 @@ export default function Companion({ onUnpair, onOpenPairing }) {
             <AppButton
               variant="plain"
               className="m2-fab"
-              aria-label="Quick add"
+              aria-label={tab === 'library' ? 'Add to Library' : 'Quick add'}
               onClick={() => {
                 triggerHaptic('light')
-                setOverlay({ type: 'search' })
+                if (tab === 'library') {
+                  window.dispatchEvent(new CustomEvent('amethyst:library:create'))
+                } else {
+                  setOverlay({ type: 'search' })
+                }
               }}
             >
               <Plus size={24} strokeWidth={2.2} aria-hidden="true" />
             </AppButton>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Instant un-animated Search per Phase 02 contract */}
         {overlay?.type === 'search' && (
@@ -1992,15 +2324,24 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         )}
 
         {/* Animated right-push detail & form sheets */}
-        <AnimatePresence>
+        <AnimatePresence mode="wait" initial={false}>
           {overlay && overlay.type !== 'search' && (
             <motion.div
-              key={`${overlay.type}:${overlay.conversationId || overlay.action || ''}`}
-              variants={pushPageVariants}
+              key={`${overlay.type}:${overlay.itemId || overlay.conversationId || overlay.action || ''}`}
+              className="m-push-sheet"
+              variants={
+                ['files', 'shared', 'files-pc', 'nearby'].includes(overlay.type)
+                  ? {
+                      initial: { opacity: 0, x: 10 },
+                      animate: { opacity: 1, x: 0, transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } },
+                      exit: { opacity: 0, transition: { duration: 0.08, ease: 'easeOut' } },
+                    }
+                  : pushPageVariants
+              }
               initial="initial"
               animate="animate"
               exit="exit"
-              style={{ position: 'absolute', inset: 0, zIndex: 80, pointerEvents: 'auto', willChange: 'transform, opacity' }}
+              style={{ position: 'absolute', inset: 0, zIndex: 80, pointerEvents: 'auto', willChange: 'transform, opacity', backfaceVisibility: 'hidden' }}
             >
               {overlay.type === 'confirm' && (
                 <ConfirmScreen
@@ -2012,34 +2353,55 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 />
               )}
 
-              {overlay.type === 'item' && (
-                <ItemDetailScreen
-                  item={selectedLibraryItem}
-                  collections={state.collections}
-                  onClose={popOverlay}
-                  onToggleSaved={handleToggleSaved}
-                  onToggleItemCollection={handleToggleItemCollection}
-                  onAskAboutItem={(it) => {
-                    const askChat = {
-                      id: `chat-item-${it.id}`,
-                      title: it.title.slice(0, 32),
-                      meta: 'Just now',
-                      model: 'Gemini 2.5 Flash',
-                      messages: [
-                        { id: `m-u-${Date.now()}`, role: 'user', text: `Tell me more about ${it.title}.` },
-                        {
-                          id: `m-a-${Date.now() + 1}`,
-                          role: 'assistant',
-                          text: `${it.title}: ${it.snippet}`,
-                          citations: [{ type: 'library', id: it.id, label: it.title }],
-                        },
-                      ],
-                    }
-                    handleUpsertChat(askChat)
-                    setOverlay(null)
-                    switchTab('ask')
+              {overlay.type === 'item' && selectedLibraryItem && (
+                <div style={{ position: 'relative', width: '100%', height: '100%', background: '#F2F2F7', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  <MobileLibraryItem
+                    key={`mobile-lib-item-${selectedLibraryItem.id || overlay.itemId}`}
+                    item={selectedLibraryItem}
+                    onBack={popOverlay}
+                    onAskAgent={(it) => {
+                      const title = it?.title || 'Saved item'
+                      const summaryText = it?.summary || it?.description || it?.snippet || `Ready to discuss "${title}".`
+                      const askChat = {
+                        id: `chat-item-${it?.id || Date.now()}`,
+                        title: String(title).slice(0, 32),
+                        meta: 'Just now',
+                        model: state.selectedModelId || 'Gemini 2.5 Flash',
+                        messages: [
+                          { id: `m-u-${Date.now()}`, role: 'user', text: `Tell me more about ${title}.` },
+                          {
+                            id: `m-a-${Date.now() + 1}`,
+                            role: 'assistant',
+                            text: summaryText,
+                            citations: [{ type: 'library', id: String(it?.id || ''), label: title }],
+                          },
+                        ],
+                      }
+                      handleUpsertChat(askChat)
+                      setOverlay(null)
+                      switchTab('ask')
+                    }}
+                    onDeleteItem={(deletedId) => {
+                      const needle = String(deletedId ?? selectedLibraryItem?.id ?? '')
+                      commitState((prev) => ({
+                        ...prev,
+                        libraryItems: prev.libraryItems.filter((it) => String(it.id) !== needle && String(it._remoteId) !== needle),
+                        savedCountTotal: Math.max(0, (prev.savedCountTotal || 1) - 1),
+                      }))
+                      window.dispatchEvent(new CustomEvent('amethyst:library:refresh'))
+                      popOverlay()
+                    }}
+                  />
+                </div>
+              )}
+
+              {overlay.type === 'ask-library' && (
+                <MobileAskLibrary
+                  onBack={popOverlay}
+                  onSelectItem={(it) => {
+                    if (!it) return
+                    pushOverlay({ type: 'item', itemId: String(it.id), item: it })
                   }}
-                  onToast={showToast}
                 />
               )}
 
@@ -2129,6 +2491,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   bankingPause={phase3.bankingPause}
                   onBack={popOverlay}
                   onDone={() => setOverlay(null)}
+                  onSendClip={handleSendClipboardText}
                   onTogglePin={(clipId) => {
                     const nextClips = phase3.clips.map((c) =>
                       c.id === clipId ? { ...c, pinned: !c.pinned } : c
@@ -2163,17 +2526,51 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
                   queue={transferQueue}
-                  sharedFolders={phase3.sharedFolders}
+                  pinnedFolders={phase3.pinnedFolders}
+                  sharedNotesCount={(phase3.sharedNotes || []).length}
+                  getRawFile={(id) => liveTransferAssetsRef.current.get(id)?.rawFile || null}
+                  onSaveJobCopy={async (job, raw) => {
+                    try {
+                      const res = await downloadPcFileToPhone(
+                        raw ? { ...job, rawFile: raw } : job
+                      )
+                      showToast(res?.savedPath ? `Saved ${res.name} to ${res.savedPath}` : `Saved ${res.name}`)
+                    } catch (err) {
+                      showToast(err?.message || `Failed saving ${job.fileName}`)
+                    }
+                  }}
                   onBack={popOverlay}
                   onOpenTab={(nextType) => pushOverlay({ type: nextType })}
+                  onOpenSharedFolder={() => pushOverlay({ type: 'shared' })}
+                  onOpenPinnedFolder={(pin) =>
+                    pin.overlayType === 'shared'
+                      ? pushOverlay({ type: 'shared' })
+                      : pushOverlay({ type: 'files-pc', initialPath: pin.path })
+                  }
+                  onTogglePinFolder={handleTogglePinFolder}
                   onPause={(id) => commitTransfers((prev) => pauseTransfer(prev, id))}
-                  onResume={(id) =>
+                  onResume={(id) => {
+                    const target = transferQueue.find((j) => j.id === id)
                     commitTransfers((prev) => resumeTransfer(prev, id, { pcConnected: state.pc.connected }))
-                  }
-                  onRetry={(id) =>
+                    if (state.pc.connected && isLiveBackendAvailable() && target) {
+                      const asset = liveTransferAssetsRef.current.get(id)
+                      if (asset?.rawFile) executeLiveUpload(target, asset.rawFile)
+                      else if (asset?.pcEntry || target.path) executeLiveDownload(target, asset?.pcEntry || { name: target.fileName, path: target.path })
+                    }
+                  }}
+                  onRetry={(id) => {
+                    const target = transferQueue.find((j) => j.id === id)
                     commitTransfers((prev) => retryTransfer(prev, id, { pcConnected: state.pc.connected }))
-                  }
-                  onCancel={(id) => commitTransfers((prev) => cancelTransfer(prev, id))}
+                    if (state.pc.connected && isLiveBackendAvailable() && target) {
+                      const asset = liveTransferAssetsRef.current.get(id)
+                      if (asset?.rawFile) executeLiveUpload(target, asset.rawFile)
+                      else if (asset?.pcEntry || target.path) executeLiveDownload(target, asset?.pcEntry || { name: target.fileName, path: target.path })
+                    }
+                  }}
+                  onCancel={(id) => {
+                    liveTransferAssetsRef.current.delete(id)
+                    commitTransfers((prev) => cancelTransfer(prev, id))
+                  }}
                   onEnqueue={(items, opts) => {
                     const res = enqueueTransfer(transferQueue, items, {
                       pcConnected: state.pc.connected,
@@ -2181,59 +2578,132 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     })
                     const createdJobs = res.added
                     commitTransfers(res.queue)
-                    if (state.pc.connected && isLiveBackendAvailable()) {
-                      createdJobs.forEach((job, idx) => {
-                        const raw = items[idx]?.rawFile
-                        if (!raw) return
-                        uploadFileToPc(raw, job.fileName)
-                          .then(() => {
-                            commitTransfers((prev) =>
-                              prev.map((j) =>
-                                j.id === job.id
-                                  ? { ...j, status: 'complete', progress: 100, transferredBytes: j.size, verified: true, rate: '' }
-                                  : j
-                              )
-                            )
-                            pushTimeline({
-                              type: 'files',
-                              icon: job.kind === 'image' ? 'img' : 'file',
-                              title: job.fileName,
-                              detail: `Sent to ${state.pc.name}`,
-                              refId: job.id,
-                            })
-                            showToast(`Sent ${job.fileName} to ${state.pc.name}`)
-                          })
-                          .catch((err) => {
-                            commitTransfers((prev) =>
-                              prev.map((j) =>
-                                j.id === job.id ? { ...j, status: 'failed', error: err?.message || 'Upload failed', rate: '' } : j
-                              )
-                            )
-                            showToast(err?.message || `Failed sending ${job.fileName}`)
-                          })
-                      })
-                    }
+                    createdJobs.forEach((job, idx) => {
+                      const raw = items[idx]?.rawFile
+                      if (raw) {
+                        liveTransferAssetsRef.current.set(job.id, { rawFile: raw })
+                        if (state.pc.connected && isLiveBackendAvailable()) {
+                          executeLiveUpload(job, raw)
+                        }
+                      }
+                    })
                     showToast(
                       state.pc.connected
                         ? `Sending ${items[0]?.fileName || 'file'}…`
                         : 'Saved to queue — Send when reconnected'
                     )
                   }}
-                  onUpdateSharedFolders={(folders) =>
-                    commitPhase3((prev) => ({ ...prev, sharedFolders: folders }))
-                  }
                   onOpenDisconnected={() => pushOverlay({ type: 'disconnected' })}
+                  onToast={showToast}
+                />
+              )}
+
+              {overlay.type === 'shared' && (
+                <SharedFolderScreen
+                  pcName={state.pc.name}
+                  pcConnected={state.pc.connected}
+                  pinned={(phase3.pinnedFolders || []).some(
+                    (p) => p.id === 'shared' || p.overlayType === 'shared' || p.path === '/Amethyst Synced'
+                  )}
+                  sharedFiles={[]}
+                  sharedNotes={phase3.sharedNotes || []}
+                  onSyncSnapshot={(snap) => {
+                    if (Array.isArray(snap?.notes)) {
+                      commitPhase3((prev) => ({ ...prev, sharedNotes: snap.notes }))
+                    }
+                    if (Array.isArray(snap?.files)) {
+                      const pcNameNow = state.pc?.name || 'cavelinux'
+                      mergeRemoteTransferFiles(
+                        snap.files
+                          .filter((f) => !f.is_dir)
+                          .map((f) => ({
+                            id: `remote-file-${f.name}`,
+                            direction: 'pc-to-phone',
+                            source: pcNameNow,
+                            target: 'Amethyst Transfers',
+                            fileName: f.fileName || f.name,
+                            remoteName: f.remoteName || f.fileName || f.name,
+                            ext: f.ext || '',
+                            mime: f.mime || 'application/octet-stream',
+                            kind: f.kind || 'file',
+                            thumbUrl:
+                              f.thumbUrl ||
+                              ((f.kind === 'image' || f.kind === 'video')
+                                ? getRemoteTransferThumbUrl(f.remoteName || f.fileName || f.name)
+                                : ''),
+                            size: Number(f.size_bytes ?? f.size ?? 0),
+                            transferredBytes: Number(f.size_bytes ?? f.size ?? 0),
+                            progress: 100,
+                            status: 'complete',
+                            verified: true,
+                          }))
+                      )
+                    }
+                  }}
+                  onTogglePin={() =>
+                    handleTogglePinFolder({
+                      id: 'shared',
+                      name: 'Shared folder',
+                      path: '/Downloads/Amethyst Transfers',
+                      overlayType: 'shared',
+                    })
+                  }
+                  onUploadPickedFiles={async (picked) => {
+                    const jobs = picked.map((f) => ({
+                      fileName: f.name,
+                      mime: f.type || 'application/octet-stream',
+                      kind: (f.type || '').startsWith('image/')
+                        ? 'image'
+                        : (f.type || '').startsWith('video/')
+                          ? 'video'
+                          : 'file',
+                      localUrl:
+                        ((f.type || '').startsWith('image/') || (f.type || '').startsWith('video/')) &&
+                        typeof URL !== 'undefined' &&
+                        URL.createObjectURL
+                          ? URL.createObjectURL(f)
+                          : '',
+                      size: f.size || 0,
+                      rawFile: f,
+                      direction: 'phone-to-pc',
+                      source: 'This phone',
+                      target: state.pc.name,
+                    }))
+                    const res = enqueueTransfer(transferQueue, jobs, {
+                      pcConnected: state.pc.connected,
+                      duplicatePolicy: 'keep-both',
+                    })
+                    commitTransfers(res.queue)
+                    res.added.forEach((job, idx) => {
+                      const raw = jobs[idx]?.rawFile
+                      if (raw && state.pc.connected && isLiveBackendAvailable()) {
+                        executeLiveUpload(job, raw)
+                      }
+                    })
+                    showToast(
+                      state.pc.connected ? `Adding ${jobs[0]?.fileName || 'file'} to Shared folder…` : 'Queued for Shared folder'
+                    )
+                  }}
+                  onOpenPcFolder={(targetPath) =>
+                    pushOverlay({ type: 'files-pc', initialPath: targetPath || '/Downloads/Amethyst Transfers' })
+                  }
+                  onBack={popOverlay}
                   onToast={showToast}
                 />
               )}
 
               {overlay.type === 'files-pc' && (
                 <FilesPCScreen
+                  key={overlay.initialPath || '/'}
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
                   filesPermission={permStateFor('files')}
+                  initialPath={overlay.initialPath || '/'}
+                  pinnedFolders={phase3.pinnedFolders}
                   sortBy={phase3.pcBrowserSort}
                   onChangeSort={(sort) => commitPhase3((prev) => ({ ...prev, pcBrowserSort: sort }))}
+                  onTogglePinFolder={handleTogglePinFolder}
+                  onOpenSharedFolder={() => replaceOverlay({ type: 'shared' })}
                   onBack={popOverlay}
                   onOpenTab={(nextType) => {
                     if (nextType === 'files') popOverlay()
@@ -2243,8 +2713,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     const jobs = entries.map((e) => ({
                       fileName: e.name,
                       path: e.path,
+                      ext: e.ext || '',
+                      mime: e.mime || 'application/octet-stream',
+                      thumbUrl: e.thumbUrl || '',
                       size: e.bytes || 1200 * 1024,
-                      kind: e.kind === 'image' ? 'image' : 'file',
+                      kind: e.kind || 'file',
                       direction: 'pc-to-phone',
                       source: state.pc.name,
                       target: 'This phone',
@@ -2258,32 +2731,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     if (state.pc.connected && isLiveBackendAvailable()) {
                       createdJobs.forEach((job, idx) => {
                         const entry = entries[idx]
-                        if (!entry?.path) return
-                        downloadPcFileToPhone(entry)
-                          .then((dl) => {
-                            commitTransfers((prev) =>
-                              prev.map((j) =>
-                                j.id === job.id
-                                  ? {
-                                      ...j,
-                                      status: 'complete',
-                                      progress: 100,
-                                      size: dl.size || j.size,
-                                      transferredBytes: dl.size || j.size,
-                                      verified: true,
-                                      rate: '',
-                                    }
-                                  : j
-                              )
-                            )
-                          })
-                          .catch((err) => {
-                            commitTransfers((prev) =>
-                              prev.map((j) =>
-                                j.id === job.id ? { ...j, status: 'failed', error: err?.message || 'Download failed', rate: '' } : j
-                              )
-                            )
-                          })
+                        if (entry?.path) executeLiveDownload(job, entry)
                       })
                     }
                     showToast(`Queued ${entries.length} download${entries.length === 1 ? '' : 's'}`)
@@ -3118,6 +3566,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 <CameraScreen
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
+                  autoStart={Boolean(overlay.autoStart)}
                   camera={phase4.camera}
                   permissions={phase4Perms}
                   onGrantPermission={(k) => {
@@ -3127,7 +3576,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onUpdateCamera={(patch) =>
                     commitPhase4((prev) => ({ ...prev, camera: { ...prev.camera, ...patch } }))
                   }
-                  onStreamFrame={(dataUrl, facing) => sendPhoneCameraFrame(dataUrl, facing)}
+                  onStreamFrame={(dataUrl, meta) => sendPhoneCameraFrame(dataUrl, meta)}
                   onStopStream={() => stopPhoneCameraStream()}
                   onOpenScanner={() => pushOverlay({ type: 'scanner' })}
                   onOpenPhotos={() => handleOpenPhase3('photos')}
@@ -3260,7 +3709,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onGrantPermission={(k) => handleUpdatePermission(k, 'allowed')}
                   onSelectMode={(mode) => {
                     if (mode === 'touchpad') return
-                    pushOverlay({ type: mode })
+                    if (mode === 'screen') pushOverlay({ type: 'remote-screen' })
+                    else pushOverlay({ type: mode })
                   }}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
@@ -3270,6 +3720,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }}
                   onSendDelta={(dx, dy) => {
                     sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
                   }}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
                   onReconnect={async () => {
@@ -3294,6 +3747,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSelectMode={(mode) => {
                     if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
                     else if (mode === 'present') replaceOverlay({ type: 'present' })
+                    else if (mode === 'screen') replaceOverlay({ type: 'remote-screen' })
                   }}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
@@ -3303,6 +3757,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }}
                   onSendDelta={(dx, dy) => {
                     sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
                   }}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
                   onBack={popOverlay}
@@ -3319,6 +3776,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSelectMode={(mode) => {
                     if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
                     else if (mode === 'air-mouse') replaceOverlay({ type: 'air-mouse' })
+                    else if (mode === 'screen') replaceOverlay({ type: 'remote-screen' })
                   }}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
@@ -3326,8 +3784,45 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSendDelta={(dx, dy) => {
                     sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
                   }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
+                  }}
                   onEndPresentation={() => pushOverlay({ type: 'confirm', action: 'end-present' })}
                   onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
+                  onBack={popOverlay}
+                  onToast={showToast}
+                />
+              )}
+
+              {overlay.type === 'remote-screen' && (
+                <RemotePcScreen
+                  pcName={state.pc.name}
+                  pcConnected={state.pc.connected}
+                  remote={phase4.remote}
+                  onSelectMode={(mode) => {
+                    if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
+                    else if (mode === 'air-mouse') replaceOverlay({ type: 'air-mouse' })
+                    else if (mode === 'present') replaceOverlay({ type: 'present' })
+                  }}
+                  onSendCommand={(cmd, label) => {
+                    dispatchRemoteCommand(cmd, label)
+                  }}
+                  onSendDelta={(dx, dy) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
+                  }}
+                  onOpenFullScreen={() => pushOverlay({ type: 'pc-screen' })}
+                  onReconnect={async () => {
+                    const probe = await probePcReconnect()
+                    if (probe.ok) {
+                      handleUpdatePc({ connected: true })
+                      showToast(`Connected to ${state.pc.name}`)
+                    } else {
+                      showToast(`${state.pc.name} unreachable`)
+                    }
+                  }}
                   onBack={popOverlay}
                   onToast={showToast}
                 />
@@ -3350,6 +3845,12 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onSendCommand={(cmd, label) => {
                     dispatchRemoteCommand(cmd, label)
                     showToast(`${label} on ${state.pc.name}`)
+                  }}
+                  onSendDelta={(dx, dy) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', dx, dy })
+                  }}
+                  onSendAbsolute={(x, y) => {
+                    sendRemoteWsOrRest({ type: 'mouse_move', absolute: true, x, y })
                   }}
                   onRequestPowerAction={(actionKey) => {
                     const map = { 'sleep-pc': 'sleep', 'shutdown-pc': 'shutdown' }
@@ -3378,6 +3879,27 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
                   hasMediaPlayer={Boolean(state.pc?.media?.players?.length)}
+                  media={state.pc?.media}
+                  onPauseAllMedia={() => {
+                    dispatchRemoteCommand('media.pauseAll')
+                    commitPhase4((prev) => ({
+                      ...prev,
+                      metrics: { ...prev.metrics, pcPlaying: false },
+                    }))
+                    commitState((prev) => ({
+                      ...prev,
+                      pc: {
+                        ...prev.pc,
+                        media: {
+                          ...prev.pc.media,
+                          playing: false,
+                          players: Array.isArray(prev.pc?.media?.players)
+                            ? prev.pc.media.players.map((p) => ({ ...p, playing: false }))
+                            : prev.pc?.media?.players,
+                        },
+                      },
+                    }))
+                  }}
                   session={phase4.session}
                   metrics={phase4.metrics}
                   mirror={phase4.mirror}
@@ -3518,10 +4040,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onBack={popOverlay}
                   onOpenRoute={(targetType) => pushOverlay({ type: targetType })}
                   onOpenPairing={handleOpenPairing}
-                  onTogglePcPhoneMaster={(enabled) =>
-                    commitPhase5((prev) => ({
-                      ...prev,
-                      pcPhoneToggles: {
+                  onTogglePcPhoneMaster={(enabled) => {
+                    let nextToggles = null
+                    commitPhase5((prev) => {
+                      nextToggles = {
                         ...prev.pcPhoneToggles,
                         enabled,
                         capabilities: enabled
@@ -3532,13 +4054,17 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                                 { ...v, enabled: false },
                               ])
                             ),
-                      },
-                    }))
-                  }
-                  onTogglePcPhoneCapability={(capKey, enabled, permissionOverride) =>
-                    commitPhase5((prev) => ({
-                      ...prev,
-                      pcPhoneToggles: {
+                      }
+                      return { ...prev, pcPhoneToggles: nextToggles }
+                    })
+                    if (nextToggles && isLiveBackendAvailable()) {
+                      api.savePreferences({ pc_phone_toggles: nextToggles }).catch(() => {})
+                    }
+                  }}
+                  onTogglePcPhoneCapability={(capKey, enabled, permissionOverride) => {
+                    let nextToggles = null
+                    commitPhase5((prev) => {
+                      nextToggles = {
                         ...prev.pcPhoneToggles,
                         capabilities: {
                           ...prev.pcPhoneToggles.capabilities,
@@ -3548,13 +4074,29 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                             ...(permissionOverride ? { permission: permissionOverride } : {}),
                           },
                         },
-                      },
-                    }))
-                  }
-                  onRevokeAllPcPhoneToggles={() =>
-                    commitPhase5((prev) => ({
-                      ...prev,
-                      pcPhoneToggles: {
+                      }
+                      return { ...prev, pcPhoneToggles: nextToggles }
+                    })
+                    if (nextToggles && isLiveBackendAvailable()) {
+                      api.savePreferences({ pc_phone_toggles: nextToggles }).catch(() => {})
+                    }
+                    if (enabled) {
+                      getNativeCapabilities().then((caps) => {
+                        if (!caps?.native) return
+                        if ((capKey === 'dnd' || capKey === 'ringer') && !caps.dnd) {
+                          openNativePermissionSettings('dnd').catch(() => {})
+                        } else if (capKey === 'brightness' && !caps.writeSettings) {
+                          openNativePermissionSettings('write').catch(() => {})
+                        } else if (capKey === 'torch' && !caps.permissions?.camera) {
+                          requestFeaturePermissions('camera', 'Allow camera access for PC torch control.').catch(() => {})
+                        }
+                      }).catch(() => {})
+                    }
+                  }}
+                  onRevokeAllPcPhoneToggles={() => {
+                    let nextToggles = null
+                    commitPhase5((prev) => {
+                      nextToggles = {
                         ...prev.pcPhoneToggles,
                         enabled: false,
                         capabilities: Object.fromEntries(
@@ -3563,9 +4105,13 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                             { ...v, enabled: false },
                           ])
                         ),
-                      },
-                    }))
-                  }
+                      }
+                      return { ...prev, pcPhoneToggles: nextToggles }
+                    })
+                    if (nextToggles && isLiveBackendAvailable()) {
+                      api.savePreferences({ pc_phone_toggles: nextToggles }).catch(() => {})
+                    }
+                  }}
                   onToast={showToast}
                   reducedMotion={reducedMotion}
                 />
@@ -3819,6 +4365,53 @@ export default function Companion({ onUnpair, onOpenPairing }) {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {screenshotPreview && (
+          <div
+            className="m4-sheet-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="PC Screenshot"
+            onClick={() => setScreenshotPreview(null)}
+            style={{ zIndex: 200 }}
+          >
+            <div
+              className="m4-sheet-card"
+              onClick={(e) => e.stopPropagation()}
+              style={{ maxWidth: '94vw', padding: 14 }}
+            >
+              <div className="m4-sheet-head" style={{ marginBottom: 10 }}>
+                <h2 className="m4-sheet-title">{state.pc.name} Screenshot</h2>
+                <button
+                  type="button"
+                  className="m4-row-pill"
+                  onClick={() => setScreenshotPreview(null)}
+                >
+                  Close
+                </button>
+              </div>
+              <img
+                src={screenshotPreview}
+                alt={`${state.pc.name} screenshot`}
+                style={{ width: '100%', maxHeight: '62vh', objectFit: 'contain', borderRadius: 12, background: '#11141c' }}
+              />
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="m4-row-pill"
+                  onClick={() => {
+                    captureRemoteScreenshot().then((shot) => {
+                      if (shot?.image) setScreenshotPreview(shot.image)
+                      else showToast(`Screenshot failed on ${state.pc.name}`)
+                    })
+                  }}
+                >
+                  Retake
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <Phase5ToastHost
           toast={toast}

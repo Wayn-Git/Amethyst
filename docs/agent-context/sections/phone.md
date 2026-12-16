@@ -12,6 +12,7 @@
 - Focused backend tests and an API acceptance run through the ASGI gateway with an isolated native paired peer passed capability lookup, SMS-thread listing, contact search, storage listing, upload, and session start/stop. This validates the gateway/native-peer path, not a physical Android phone.
 - No Android devices were attached during verification (`adb devices` was empty). Android identity presentation, permission prompts and denial/revocation, device-specific feature availability, and real-device pairing/transfers remain unverified. Never describe gateway acceptance or a successful build as complete Android verification.
 - NectarLink CLI is GPL-3.0-or-later with an upstream additional permission; core libraries use MPL-2.0. Preserve source/license notices and review redistribution obligations and NectarLink name/logo rights.
+- To remove the legacy CLI surface or fork and rebrand the protocol, follow [the isolation reference pack](../../reference/nectarlink-isolation/README.md). It lists every constant that separates Amethyst from NectarLink and the exact wrapper, UI, and build touchpoints.
 
 ## Native companion bridge (milestone 1)
 
@@ -53,3 +54,11 @@ third-party APK.
 - The Android Java has not been compiled in this environment: the installed SDK
   has no `android-36` platform. Permission prompts, notification mirroring,
   ringing, controls, and file transfer remain unverified on a physical phone.
+
+### Screen mirroring
+
+Phase 1 (view-only) live H.264 screen mirroring is implemented across `backend/phone/screen.py` (`ScreenHub`), `backend/phone/router.py` (`WS /api/phone/screen/ws`, `GET /api/phone/screen/status`, `POST /api/phone/screen/stop`, `0x05` binary branch on `/api/phone/ws`), `apps/web/src/views/phonehub/PhoneScreenMirror.jsx`, `apps/web/src/lib/phone/h264.js`, and Android `NativeScreenController.java` / `ScreenCaptureService.java`. The `POST /api/phone/mirror` `scrcpy` action remains as fallback for non-companion devices. Physical-device Android verification remains pending.
+
+### Off-LAN QUIC tunnel (`amethyst-link`)
+
+`apps/native/amethyst-link` provides an isolated `iroh` 1.3 QUIC P2P + `n0` relay tunnel (`ALPN_TUNNEL = b"amethyst/0"`, `ALPN_PAIR = b"amethyst-pair/0"`, `amethyst-link://pair?v=0`, state in `AMETHYST_HOME/link`) completely separated from legacy NectarLink (`b"nectarlink/0"`, `AMETHYST_HOME/nectarlink`). `backend/link/service.py` runs `amethyst-link serve` against an internal `RemoteTunnelMiddleware`-wrapped loopback ingress (`scope["amethyst_tunnel"] = True` so `RemoteCallerGuard` always requires device bearer auth and permissions). On Android, `AmethystLinkPlugin.java` and `TransportManager` (`apps/web/src/lib/sync/transportManager.js`) race direct LAN/Tailscale hosts first and fall back to the local `127.0.0.1:<port>` QUIC tunnel when off-LAN. Building `libamethyst_link.so` for Android requires `ANDROID_NDK_HOME` + `cargo-ndk` (`python scripts/build_amethyst_link.py --android`).

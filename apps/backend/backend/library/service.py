@@ -32,7 +32,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from backend.db.connection import get_connection
-from backend.library.store import KINDS, LibraryStore, app_tag_for_url, media_path, opt_thumbnail_path, slide_path, text_path, thumbnail_path
+from backend.library.store import KINDS, LibraryStore, app_tag_for_url, media_path, slide_path, text_path, thumbnail_path
 from backend.mcp.ssrf import UnsafeURL, check_url_async
 from backend.media.reel import is_reel_url
 from backend.retrieval import store as index_store
@@ -64,96 +64,6 @@ _SWEEP_ATTEMPTS: dict[int, float] = {}
 #: Below this, the "text" is a cookie banner or a paywall stub rather than an
 #: article, and indexing it would pollute the index with a page nobody read.
 MIN_INDEXABLE_CHARS = 200
-
-_GENERIC_EXACT_TITLES = frozenset({
-    "instagram",
-    "reel",
-    "an instagram post",
-    "instagram reel",
-    "saved link",
-    "x post",
-    "twitter post",
-    "reddit post",
-    "threads post",
-    "tiktok video",
-    "youtube video",
-    "pinterest pin",
-    "x",
-    "twitter",
-    "reddit",
-    "tiktok",
-    "youtube",
-    "threads",
-    "pinterest",
-    "post",
-    "untitled",
-})
-
-_GENERIC_TITLE_PREFIXES = (
-    "post by ",
-    "video by ",
-    "thread by ",
-    "instagram reel ",
-    "instagram reel (",
-    "post on ",
-    "reddit post in r/",
-    "http://",
-    "https://",
-)
-
-_COMMON_DOMAIN_TLDS = frozenset({
-    "com", "org", "net", "io", "dev", "co", "me", "app", "ai",
-    "ly", "it", "tv", "fm", "gg", "xyz", "edu", "gov",
-    "uk", "de", "fr", "jp", "ca", "au", "in",
-})
-
-_SOCIAL_DOMAINS = (
-    "instagram.com",
-    "instagr.am",
-    "x.com",
-    "twitter.com",
-    "t.co",
-    "reddit.com",
-    "redd.it",
-    "tiktok.com",
-    "youtube.com",
-    "youtu.be",
-    "threads.net",
-    "threads.com",
-    "pinterest.com",
-    "pin.it",
-)
-
-
-def is_generic_social_or_url_title(title: str, url: str = "") -> bool:
-    """Return True when title is a placeholder, social handle/prefix, bare URL/domain, or truncated slice."""
-    t = (title or "").strip()
-    if not t:
-        return True
-    lower = t.lower()
-    clean_url = (url or "").strip()
-    if clean_url and (t == clean_url or lower == clean_url.lower()):
-        return True
-    if lower in _GENERIC_EXACT_TITLES:
-        return True
-    if lower.startswith(_GENERIC_TITLE_PREFIXES):
-        return True
-    if re.match(r"^@[a-z0-9_.-]+(?:\s*:|\s+on\s+x\b|\s*$)", lower):
-        return True
-    if "t.co/" in lower or "instagram.com" in lower:
-        return True
-    if any(f"{dom}/" in lower for dom in _SOCIAL_DOMAINS):
-        return True
-    if " " not in lower:
-        domain_m = re.match(r"^(?:www\.|m\.|old\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:/\S*)?$", lower)
-        if domain_m:
-            host = domain_m.group(1)
-            tld = host.rsplit(".", 1)[-1]
-            if "/" in lower or host in _SOCIAL_DOMAINS or tld in _COMMON_DOMAIN_TLDS:
-                return True
-    if t.endswith("…") or t.endswith("..."):
-        return True
-    return False
 
 _KIND_BY_HOST = {
     "youtube.com": "video",
@@ -191,64 +101,12 @@ _KIND_BY_HOST = {
     "threads.com": "post",
     "tiktok.com": "video",
     "www.tiktok.com": "video",
-    # Books
-    "openlibrary.org": "book",
-    "www.openlibrary.org": "book",
-    "books.google.com": "book",
-    "goodreads.com": "book",
-    "www.goodreads.com": "book",
-    # Games
-    "steampowered.com": "game",
-    "store.steampowered.com": "game",
-    "rawg.io": "game",
-    "www.rawg.io": "game",
-    # Movies & Shows
-    "themoviedb.org": "movie",
-    "www.themoviedb.org": "movie",
-    "imdb.com": "movie",
-    "www.imdb.com": "movie",
-    # Apps & Tools
-    "github.com": "app",
-    "www.github.com": "app",
 }
 
 #: Spotify mixes music (/track, /album, /artist) with podcasts (/show,
 #: /episode) on the same host, so a flat host map picks the wrong bucket
 #: half the time.  A path prefix check after the map miss decides.
 _SPOTIFY_PODCAST_PREFIXES = ("/show", "/episode")
-
-
-def _external_link_resources(
-    external_links: list[dict] | None,
-    *,
-    existing: list[dict] | None = None,
-) -> list[dict]:
-    """Convert social external_links dicts into deduplicated resource entries."""
-    seen: set[str] = {
-        str(r.get("url") or "").strip().rstrip("/").lower()
-        for r in (existing or [])
-        if isinstance(r, dict) and r.get("url")
-    }
-    resources: list[dict] = []
-    for link in external_links or []:
-        if not isinstance(link, dict):
-            continue
-        link_url = str(link.get("url") or "").strip()
-        if not link_url:
-            continue
-        key = link_url.rstrip("/").lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        display = str(link.get("display_url") or "").strip()
-        name = str(link.get("title") or "").strip() or display or link_url
-        resources.append({
-            "type": "link",
-            "name": name[:120],
-            "detail": display[:200] if display else "Link from post",
-            "url": link_url,
-        })
-    return resources
 
 
 class LibraryError(ValueError):
@@ -302,13 +160,7 @@ def _json_dict(raw) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def as_dict(
-    row,
-    *,
-    include_content: bool = True,
-    store=None,
-    collections_map: dict | None = None,
-) -> dict:
+def as_dict(row, *, include_content: bool = True, store=None) -> dict:
     """One item, as the interface and the model both see it."""
     from backend.library.enrich import infer_category
 
@@ -342,10 +194,6 @@ def as_dict(
     if not status or status not in ("received", "processing", "enriching", "ready", "failed"):
         status = "ready"
     data["status"] = status
-    data["save_state"] = status
-
-    from backend.library.query import map_to_canonical_state
-    data["state"] = map_to_canonical_state(data.get("progress"))
 
     item_id = data.get("id")
 
@@ -436,12 +284,6 @@ def as_dict(
     elif data.get("has_thumbnail") and item_id:
         data["thumbnail_url"] = f"/api/library/{item_id}/thumbnail"
 
-    # Strip base64 payloads: return thumbnail_url only
-    if isinstance(data.get("thumbnail_url"), str) and data["thumbnail_url"].startswith("data:"):
-        data["thumbnail_url"] = f"/api/library/{item_id}/thumbnail" if item_id else None
-    if isinstance(data.get("thumbnail"), str) and data["thumbnail"].startswith("data:"):
-        data.pop("thumbnail", None)
-
     # 3. Fallback & resolution for media path
     media_p = Path(data["media_path"]) if data.get("media_path") else None
     if media_p and not media_p.is_file():
@@ -482,39 +324,7 @@ def as_dict(
     data["deleted_at"] = data.get("deleted_at") or None
     data["latitude"] = data.get("latitude")
     data["longitude"] = data.get("longitude")
-    data["extra_data"] = _json_dict(data.get("extra_data")) or {}
-    data["summary_fields"] = _json_dict(data.get("summary_fields")) or {}
-
-    from backend.library.enrichment.card_description import build_card_description
-    desc_line, sum_fields = build_card_description(data)
-    data["description"] = desc_line
-    data["card_description"] = desc_line
-    if not data["summary_fields"]:
-        data["summary_fields"] = sum_fields
-
-    extra = data.get("extra_data") or {}
-    if isinstance(extra, str):
-        extra = _json_dict(extra) or {}
-    overview = extra.get("overview_block") or {}
-    if isinstance(overview, str):
-        # Older rows can store the nested block as a JSON string; parsing it
-        # here keeps list endpoints from failing on a single legacy row.
-        overview = _json_dict(overview) or {}
-    elif not isinstance(overview, dict):
-        overview = {}
-    data["overview_block"] = overview
-    takeaways = overview.get("takeaways") or extra.get("key_points") or extra.get("takeaways") or (
-        [ing.get("name") for ing in overview.get("ingredients", []) if ing.get("name")]
-    ) or overview.get("tips") or overview.get("pros") or []
-    if not takeaways and data.get("summary"):
-        lines = [l.strip() for l in str(data["summary"]).split("\n") if l.strip()]
-        takeaways = [re.sub(r"^[-*•]\s*", "", l) for l in lines if re.match(r"^[-*•]\s*", l)]
-    data["takeaways"] = takeaways
-    data["key_points"] = extra.get("key_points") or takeaways
-    data["items"] = extra.get("items") or []
-    data["layout_type"] = extra.get("layout_type") or ("principles" if data["items"] else "takeaways")
-    data["summary_model"] = data.get("enrichment_model")
-
+    data["extra_data"] = _json_dict(data.get("extra_data"))
     data["position"] = int(data.get("position") or 0)
     data["remind_at"] = data.get("remind_at") or None
     data["remind_action"] = data.get("remind_action") or "revisit"
@@ -523,9 +333,7 @@ def as_dict(
 
     if item_id:
         try:
-            if collections_map is not None:
-                cols = collections_map.get(item_id, [])
-            elif store is not None:
+            if store is not None:
                 cols = store.get_item_collections(item_id)
             else:
                 from backend.library.store import LibraryStore
@@ -605,123 +413,6 @@ class LibraryService:
 
     # -- capture ---------------------------------------------------------
 
-    async def stage_skeleton(
-        self,
-        url: str,
-        *,
-        title: str | None = None,
-        kind: str | None = None,
-        category: str | None = None,
-        notes: str | None = None,
-        caption: str | None = None,
-        source_ref: str | None = None,
-        tags: list[str] | None = None,
-        force: bool = False,
-    ) -> Captured:
-        """Immediately create a lightweight skeleton card (<1s) and enrich asynchronously."""
-        from backend.library.enrich import normalize_url, infer_kind
-        from backend.mcp.ssrf import check_url_async, UnsafeURL
-        from backend.library.events import get_event_bus
-        from backend.library.capture_jobs import classify_failure_reason
-
-        raw_input = str(url or "").strip()
-        clean_caption = caption.strip() if isinstance(caption, str) and caption.strip() else None
-        url = normalize_url(raw_input)
-        if not url:
-            raise LibraryError("a url is needed")
-
-        try:
-            await check_url_async(url)
-        except UnsafeURL as exc:
-            raise LibraryError(str(exc)) from exc
-
-        existing = None
-        if source_ref:
-            existing = self.store.by_source_ref(source_ref)
-        if existing is None:
-            existing = self.store.by_url(url)
-
-        if existing is not None and not force:
-            is_skeleton = (
-                existing["status"] in ("received", "processing", "failed")
-                or (existing["title"] == existing["url"] and not existing["text_path"] and not existing["thumbnail_path"])
-            )
-            if not is_skeleton and not existing["deleted_at"]:
-                return Captured(as_dict(existing), already_logged=True)
-            item_id = existing["id"]
-            self.store.update(
-                item_id,
-                title=(title or existing["title"] or url)[:400],
-                status="received",
-                notes=notes or existing["notes"],
-            )
-        else:
-            inferred_kind = kind or infer_kind(url, title or "", notes or clean_caption or "")
-            if inferred_kind not in KINDS:
-                inferred_kind = "article"
-            item_id = self.store.create(
-                kind=inferred_kind,
-                title=(title or url)[:400],
-                url=url,
-                category=category,
-                notes=notes,
-                source_ref=source_ref,
-            )
-            self.store.update(item_id, status="received")
-
-        if tags:
-            try:
-                self.store.bulk_tag([item_id], tags)
-            except Exception:
-                pass
-
-        bus = get_event_bus()
-        bus.publish(
-            "item_created",
-            item_id,
-            status="received",
-            data={"item_id": item_id, "title": title or url, "url": url, "status": "received"},
-        )
-
-        async def _background_process() -> None:
-            bus.publish(
-                "item_state_changed",
-                item_id,
-                status="processing",
-                data={"item_id": item_id, "status": "processing"},
-            )
-            self.store.update(item_id, status="processing")
-            try:
-                await self.capture_url(
-                    url,
-                    kind=kind,
-                    category=category,
-                    notes=notes,
-                    caption=clean_caption,
-                    title=title,
-                    source_ref=source_ref,
-                    existing_id=item_id,
-                    force=True,
-                )
-            except Exception as exc:
-                reason = classify_failure_reason(exc)
-                self.store.update(item_id, status="failed", capture_note=f"{reason}: {exc}")
-                bus.publish(
-                    "item_failed",
-                    item_id,
-                    status="failed",
-                    data={"item_id": item_id, "status": "failed", "reason": reason, "error": str(exc)},
-                )
-
-        try:
-            task = asyncio.get_running_loop().create_task(_background_process())
-            _BACKGROUND_TASKS.add(task)
-            task.add_done_callback(_BACKGROUND_TASKS.discard)
-        except RuntimeError:
-            pass
-
-        return Captured(as_dict(self.store.get(item_id)), already_logged=False)
-
     async def capture_url(
         self,
         url: str,
@@ -730,7 +421,6 @@ class LibraryService:
         category: str | None = None,
         consumed_on: str | None = None,
         notes: str | None = None,
-        caption: str | None = None,
         title: str | None = None,
         source_ref: str | None = None,
         existing_id: int | None = None,
@@ -746,7 +436,6 @@ class LibraryService:
         from backend.library.enrich import normalize_url
 
         raw_input = str(url or "").strip()
-        clean_caption = caption.strip() if isinstance(caption, str) and caption.strip() else None
         url = normalize_url(raw_input)
         if not url:
             raise LibraryError("a url is needed")
@@ -758,7 +447,7 @@ class LibraryService:
                 notes = surrounding[:2000]
         if not kind:
             from backend.library.enrich import infer_kind
-            kind = infer_kind(url, title or "", notes or clean_caption or "")
+            kind = infer_kind(url, title or "")
         if kind and kind not in KINDS:
             raise LibraryError(f"unknown kind '{kind}'. One of: {', '.join(KINDS)}")
 
@@ -794,14 +483,9 @@ class LibraryService:
             from backend.library.reels import ReelCapture, ReelError
 
             try:
-                capture_kwargs: dict[str, object] = {
-                    "notes": notes,
-                    "requested_kind": kind,
-                    "existing_id": existing_id,
-                }
-                if clean_caption:
-                    capture_kwargs["caption"] = clean_caption
-                return await ReelCapture(self).capture(url, **capture_kwargs)
+                return await ReelCapture(self).capture(
+                    url, notes=notes, requested_kind=kind, existing_id=existing_id
+                )
             except (ReelError, Exception) as exc:
                 capture_note = str(exc)
                 log.info("reel capture could not open %s: %s", url, exc)
@@ -809,8 +493,6 @@ class LibraryService:
                 m_code = re.search(r"/(?:reel|reels|p)/([A-Za-z0-9_-]+)", url)
                 shortcode = m_code.group(1) if m_code else ""
                 fallback_title = title or (f"Instagram Reel {shortcode}" if shortcode else "Instagram Reel")
-                fallback_text = clean_caption or ""
-                fallback_source = "caption" if clean_caption else "none"
                 return await self.capture_media(
                     title=fallback_title,
                     kind=kind or "video",
@@ -820,8 +502,8 @@ class LibraryService:
                     consumed_on=consumed_on,
                     notes=notes,
                     source_ref=url,
-                    text=fallback_text,
-                    text_source=fallback_source,
+                    text="",
+                    text_source="none",
                     capture_note=capture_note,
                     existing_id=existing_id,
                 )
@@ -873,9 +555,7 @@ class LibraryService:
                     log.info("social reader failed for %s: %s", url, exc)
             if reader_text:
                 meta = await x_oembed(url)
-                x_r1_text = clean_caption if (clean_caption and len(reader_text.strip()) < 15) else reader_text
-                x_r1_source = "caption" if (clean_caption and len(reader_text.strip()) < 15) else "page"
-                captured = await self.capture_media(
+                return await self.capture_media(
                     title=(meta or {}).get("title") or url,
                     kind=kind or kind_for(url),
                     category=category,
@@ -885,37 +565,17 @@ class LibraryService:
                     consumed_on=consumed_on,
                     notes=notes,
                     source_ref=source_ref,
-                    text=x_r1_text,
-                    text_source=x_r1_source,
+                    text=reader_text,
+                    text_source="page",
                     capture_note="",
                     existing_id=existing_id,
                 )
-                raw_ext_links = (meta or {}).get("external_links")
-                if not captured.already_logged and raw_ext_links:
-                    item_id = captured.item["id"]
-                    existing_res = _json_list(captured.item.get("resources"))
-                    new_ext_res = _external_link_resources(raw_ext_links, existing=existing_res)
-                    if new_ext_res:
-                        merged = existing_res + new_ext_res
-                        self.store.update(item_id, resources=json.dumps(merged))
-                        with contextlib.suppress(Exception):
-                            from backend.library.links import harvest_and_store_links
-                            harvest_and_store_links(self.store, item_id, reader_text, merged)
-                        return Captured(as_dict(self.store.get(item_id)))
-                return captured
             meta = await x_oembed(url)
             if meta:
                 title = title or meta["title"]
                 author = meta.get("author") or None
                 site = meta.get("site")
-                raw_meta_text = meta.get("text") or ""
-                use_caption_fallback = bool(clean_caption) and (
-                    not raw_meta_text.strip()
-                    or len(raw_meta_text.strip()) < 15
-                    or "could not be retrieved from x's public endpoints" in raw_meta_text.lower()
-                )
-                text = clean_caption if use_caption_fallback else raw_meta_text
-                x_text_source = "caption" if use_caption_fallback else "thread text"
+                text = meta.get("text") or ""
                 published_on = None
                 # oEmbed answered, so the capture is complete; the reader's
                 # failure (a stale cookie, say) is a detail, and it is logged.
@@ -961,7 +621,7 @@ class LibraryService:
                 initial_status = "enriching" if (can_enrich and len(text.strip()) >= 15) else "ready"
                 updates = {
                     "capture_note": note or None,
-                    "text_source": x_text_source,
+                    "text_source": "thread text",
                     "status": initial_status,
                 }
                 if app_tag:
@@ -976,12 +636,8 @@ class LibraryService:
                     video_item = {"type": "video", "name": "Video", "url": meta["video_url"]}
                     all_resources.insert(0, video_item)
                     updates["kind"] = "video"
-                all_resources.extend(
-                    _external_link_resources(meta.get("external_links"), existing=all_resources)
-                )
                 if all_resources:
                     updates["resources"] = json.dumps(all_resources)
-                if meta.get("video_url"):
                     async def _cache_video(i_id: int, v_u: str):
                         try:
                             import httpx
@@ -1001,16 +657,6 @@ class LibraryService:
                     except Exception:
                         pass
                 self.store.update(item_id, **updates)
-                if all_resources:
-                    with contextlib.suppress(Exception):
-                        from backend.library.links import harvest_and_store_links
-                        harvest_and_store_links(self.store, item_id, text, all_resources)
-                from backend.library.events import get_event_bus
-                bus = get_event_bus()
-                if initial_status == "enriching":
-                    bus.publish("item_state_changed", item_id, status="enriching", data={"item_id": item_id, "status": "enriching"})
-                elif initial_status == "ready":
-                    bus.publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
                 thumb_url = meta.get("thumbnail_url")
                 if thumb_url:
                     await self._save_thumb(item_id, thumb_url)
@@ -1027,13 +673,10 @@ class LibraryService:
         page = None
         author: str | None = None
         site: str | None = None
-        text = ""
-        published_on = None
         text_source = "none"
         duration_seconds = None
         thumb_url: str | None = None
         threads_slides: list[str] | None = None
-        external_links: list[dict] | None = None
         if is_youtube(url):
             info = None
             try:
@@ -1131,19 +774,7 @@ class LibraryService:
                 author = author or meta.get("author")
                 text = meta.get("text") or ""
                 thumb_url = meta.get("thumbnail_url")
-                if meta.get("slide_urls"):
-                    threads_slides = meta["slide_urls"]
-                if meta.get("external_links"):
-                    external_links = meta["external_links"]
-                if meta.get("video_url"):
-                    kind = "video"
-                    threads_slides = threads_slides or []
-                is_thin_reddit = (
-                    not text.strip()
-                    or text.strip() == (title or "").strip()
-                    or bool(re.fullmatch(r"Subreddit:\s*r/\S+", text.strip(), re.I))
-                )
-                if text and not (clean_caption and is_thin_reddit):
+                if text:
                     text_source = "post"
             capture_note = ""
             published_on = None
@@ -1155,84 +786,24 @@ class LibraryService:
             except FetchError as exc:
                 capture_note = str(exc)
             page = await _rendered_if_empty(url, page)
-            from backend.web.reader import is_authwall_text, is_generic_brand_icon, linkedin_slug_title
-            raw_page_text = page.text if page else ""
-            raw_page_title = page.title if page else None
-            authwall_reason = is_authwall_text(raw_page_text, url)
-            if authwall_reason:
-                log.info("Detected authwall (%s) for %s; discarding login-wall chrome", authwall_reason, url)
-                raw_page_text = ""
-                if raw_page_title and any(
-                    bad in raw_page_title.lower()
-                    for bad in ("agree & join", "sign in", "log in", "security verification", "just a moment", "skip to main content")
-                ):
-                    raw_page_title = None
-                if "linkedin.com" in (urlparse(url).hostname or "").lower() and not title:
-                    title = linkedin_slug_title(url) or title
-            title = title or raw_page_title
-            author = (None if authwall_reason else (page.author if page else None))
+            title = title or (page.title if page else None)
+            author = page.author if page else None
             site = page.site if page else None
             published_on = page.published_on if page else None
-            text = raw_page_text
+            text = page.text if page else ""
             if text:
                 text_source = "page"
             if page and page.image:
-                if not (authwall_reason and is_generic_brand_icon(page.image)) and not is_generic_brand_icon(page.image):
-                    thumb_url = page.image
-            if authwall_reason:
-                capture_note = "Page requires login/auth — saved link metadata"
-            elif page and page.note:
-                capture_note = page.note
-
-            # Wayback Machine fallback for dead, deleted, or paywalled articles
-            if not text or authwall_reason or (page and getattr(page, "note", None) and any(w in str(page.note).lower() for w in ("empty", "paywall", "blocked", "forbidden", "not found"))):
-                from backend.library.enrichment.wayback import WaybackClient
+                thumb_url = page.image
+            if not thumb_url and url:
                 try:
-                    wb = WaybackClient()
-                    snapshot = await wb.fetch_archived_content(url)
-                    if snapshot and snapshot.get("html"):
-                        from backend.web.reader import FetchedPage, extract_metadata, reduce_html, _title_from_url
-                        meta = extract_metadata(snapshot["html"])
-                        wb_text = reduce_html(snapshot["html"])
-                        if wb_text and wb_text.strip() and not is_authwall_text(wb_text, url):
-                            page = FetchedPage(
-                                url=url,
-                                final_url=snapshot.get("url") or url,
-                                title=meta.get("title") or (page.title if page else None) or _title_from_url(url),
-                                text=wb_text,
-                                site=meta.get("site") or (page.site if page else None),
-                                author=meta.get("author") or (page.author if page else None),
-                                published_on=meta.get("published_on"),
-                                image=meta.get("image") or (page.image if page else None),
-                                note=f"retrieved from Wayback Machine ({snapshot.get('timestamp')})",
-                            )
-                            title = page.title
-                            author = page.author
-                            site = page.site
-                            if page.image and not is_generic_brand_icon(page.image):
-                                thumb_url = page.image
-                            text = page.text
-                            text_source = "wayback machine"
-                            capture_note = page.note
-                except Exception as wb_exc:
-                    log.debug("wayback fallback for %s failed: %s", url, wb_exc)
-
-        if clean_caption and (
-            not text
-            or not text.strip()
-            or text_source in ("none", "title")
-            or len(text.strip()) < 15
-            or (
-                page
-                and getattr(page, "note", None)
-                and any(
-                    w in str(page.note).lower()
-                    for w in ("empty", "paywall", "blocked", "forbidden", "not found", "error", "failed", "403", "401", "login", "sign in", "no readable text")
-                )
-            )
-        ):
-            text = clean_caption
-            text_source = "caption"
+                    host = (urlparse(url).hostname or "").lower()
+                    if host and not any(h in host for h in ("localhost", "127.0.0.1")):
+                        thumb_url = f"https://www.google.com/s2/favicons?domain={host}&sz=128"
+                except Exception:
+                    pass
+            if page and page.note:
+                capture_note = page.note
 
         if existing_id is not None:
             item_id = existing_id
@@ -1276,19 +847,12 @@ class LibraryService:
             updates["text_source"] = text_source
         if duration_seconds is not None:
             updates["duration_seconds"] = duration_seconds
-        resource_items: list[dict] = []
         if threads_slides:
-            resource_items.extend([
+            slide_items = [
                 {"type": "slide", "name": f"Photo {i + 1}", "url": u, "index": i}
                 for i, u in enumerate(threads_slides)
-            ])
-        if external_links:
-            resource_items.extend(
-                _external_link_resources(external_links, existing=resource_items)
-            )
-        if resource_items:
-            updates["resources"] = json.dumps(resource_items)
-        if threads_slides:
+            ]
+            updates["resources"] = json.dumps(slide_items)
             try:
                 asyncio.create_task(self.fetch_slides_for_item(item_id))
             except Exception:
@@ -1300,13 +864,6 @@ class LibraryService:
             updates["tags"] = json.dumps([app_tag])
 
         self.store.update(item_id, **updates)
-        if resource_items:
-            with contextlib.suppress(Exception):
-                from backend.library.links import harvest_and_store_links
-                harvest_and_store_links(self.store, item_id, text, resource_items)
-
-        from backend.library.events import get_event_bus
-        get_event_bus().publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
 
         # Save the thumbnail to disk so the card shows an image across all websites
         if thumb_url:
@@ -1393,25 +950,15 @@ class LibraryService:
         if kind not in KINDS:
             raise LibraryError(f"unknown kind '{kind}'. One of: {', '.join(KINDS)}")
 
-        clean_url = (url or "").strip() or None
-        parsed_site = (urlparse(clean_url).hostname or "").removeprefix("www.") if clean_url else None
         existing = self.store.by_source_ref(source_ref) if source_ref else None
-        if not existing and not clean_url and kind == "note":
-            existing_note = self.store.conn.execute(
-                "SELECT * FROM library_items WHERE kind = 'note' AND (url IS NULL OR url = '') "
-                "AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND deleted_at IS NULL LIMIT 1",
-                (title[:400],),
-            ).fetchone()
-            if existing_note:
-                return Captured(as_dict(existing_note, store=self.store), already_logged=True)
         item_id = existing["id"] if existing else self.store.create(
             source_ref=source_ref,
             kind=kind,
             title=title[:400],
             category=category,
-            url=clean_url,
+            url=(url or "").strip() or None,
             author=author,
-            site=parsed_site or None,
+            site=None,
             consumed_on=consumed_on or date.today().isoformat(),
             notes=notes,
             rating=_rating(rating),
@@ -1580,9 +1127,6 @@ class LibraryService:
             updates["duration_seconds"] = duration_seconds
         self.store.update(item_id, **updates)
 
-        from backend.library.events import get_event_bus
-        get_event_bus().publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
-
         if initial_status == "enriching":
             self._enrich_later(item_id)
 
@@ -1618,8 +1162,6 @@ class LibraryService:
             if resp.status_code == 200 and resp.content and len(resp.content) >= 300:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(resp.content)
-                with contextlib.suppress(Exception):
-                    opt_thumbnail_path(item_id).unlink(missing_ok=True)
                 self.store.update(item_id, thumbnail_path=str(target))
             else:
                 log.debug("thumbnail fetch returned %s (bytes: %d) for item %s", resp.status_code, len(resp.content) if resp.content else 0, item_id)
@@ -1651,163 +1193,87 @@ class LibraryService:
                             workspace=str(target.parent),
                         )
                         if code == 0 and target.is_file() and target.stat().st_size > 500:
-                            with contextlib.suppress(Exception):
-                                opt_thumbnail_path(item_id).unlink(missing_ok=True)
                             self.store.update(item_id, thumbnail_path=str(target))
                             return True
                     except Exception as exc:
                         log.debug("frame extract failed for item %s: %s", item_id, exc)
 
         url = row.get("url")
-        thumb_url = None
-        if row.get("thumbnail_url") and isinstance(row["thumbnail_url"], str) and row["thumbnail_url"].startswith("http"):
-            thumb_url = row["thumbnail_url"]
+        if not url:
+            return False
 
-        if not thumb_url and url:
-            if is_reel_url(url):
-                from backend.media.reel import fetch_reel
-                try:
-                    reel = await fetch_reel(url, None)
-                    thumb_url = reel.thumbnail_url or (reel.slide_urls[0] if reel.slide_urls else None)
-                except Exception as exc:
-                    log.debug("reel thumbnail fetch failed for %s: %s", url, exc)
-            elif is_youtube(url):
-                try:
-                    info = await asyncio.to_thread(_extract_youtube_info, url)
-                    if info and info.get("thumbnail"):
-                        thumb_url = info.get("thumbnail")
-                except Exception:
-                    pass
-                if not thumb_url:
-                    meta = await youtube_oembed(url)
-                    if meta and meta.get("thumbnail_url"):
-                        thumb_url = meta.get("thumbnail_url")
-            elif is_reddit(url):
-                meta = await reddit_post(url)
+        thumb_url = None
+        if is_reel_url(url):
+            from backend.media.reel import fetch_reel
+            try:
+                reel = await fetch_reel(url, None)
+                thumb_url = reel.thumbnail_url or (reel.slide_urls[0] if reel.slide_urls else None)
+            except Exception as exc:
+                log.debug("reel thumbnail fetch failed for %s: %s", url, exc)
+        elif is_youtube(url):
+            try:
+                info = await asyncio.to_thread(_extract_youtube_info, url)
+                if info and info.get("thumbnail"):
+                    thumb_url = info.get("thumbnail")
+            except Exception:
+                pass
+            if not thumb_url:
+                meta = await youtube_oembed(url)
                 if meta and meta.get("thumbnail_url"):
                     thumb_url = meta.get("thumbnail_url")
-            elif is_x_post(url):
-                meta = await x_oembed(url)
-                if meta and meta.get("thumbnail_url"):
-                    thumb_url = meta.get("thumbnail_url")
-            elif is_pinterest(url):
-                meta = await pinterest_oembed(url)
-                if meta and meta.get("thumbnail_url"):
-                    thumb_url = meta.get("thumbnail_url")
-                if not thumb_url:
-                    try:
-                        page = await self._fetch(url)
-                        if page and page.image:
-                            thumb_url = page.image
-                    except Exception:
-                        pass
-            elif is_threads(url):
-                meta = await threads_oembed(url)
-                if meta and meta.get("thumbnail_url"):
-                    thumb_url = meta.get("thumbnail_url")
-                if not thumb_url:
-                    try:
-                        page = await self._fetch(url)
-                        if page and page.image:
-                            thumb_url = page.image
-                    except Exception:
-                        pass
-            else:
+        elif is_reddit(url):
+            meta = await reddit_post(url)
+            if meta and meta.get("thumbnail_url"):
+                thumb_url = meta.get("thumbnail_url")
+        elif is_x_post(url):
+            meta = await x_oembed(url)
+            if meta and meta.get("thumbnail_url"):
+                thumb_url = meta.get("thumbnail_url")
+        elif is_pinterest(url):
+            meta = await pinterest_oembed(url)
+            if meta and meta.get("thumbnail_url"):
+                thumb_url = meta.get("thumbnail_url")
+            if not thumb_url:
                 try:
                     page = await self._fetch(url)
                     if page and page.image:
                         thumb_url = page.image
                 except Exception:
                     pass
-
-            from backend.web.reader import is_generic_brand_icon
-            if thumb_url and is_generic_brand_icon(thumb_url):
-                thumb_url = None
-
-        # Check resources or entity for image/poster/cover
-        if not thumb_url and row.get("resources"):
+        elif is_threads(url):
+            meta = await threads_oembed(url)
+            if meta and meta.get("thumbnail_url"):
+                thumb_url = meta.get("thumbnail_url")
+            if not thumb_url:
+                try:
+                    page = await self._fetch(url)
+                    if page and page.image:
+                        thumb_url = page.image
+                except Exception:
+                    pass
+        else:
             try:
-                import json as _json
-                res_list = _json.loads(row["resources"]) if isinstance(row["resources"], str) else (row["resources"] or [])
-                for r in res_list:
-                    if isinstance(r, dict) and r.get("type") in ("image", "slide", "poster", "cover"):
-                        u = r.get("url") or r.get("remote_url") or r.get("thumbnail")
-                        if u and isinstance(u, str) and u.startswith("http"):
-                            thumb_url = u
-                            break
+                page = await self._fetch(url)
+                if page and page.image:
+                    thumb_url = page.image
             except Exception:
                 pass
 
-        if not thumb_url:
-            for field in ("entity", "extra_data"):
-                raw_f = row.get(field)
-                if raw_f:
-                    try:
-                        import json as _json
-                        data = _json.loads(raw_f) if isinstance(raw_f, str) else raw_f
-                        if isinstance(data, dict):
-                            for key in ("cover", "poster", "image", "backdrop", "thumbnail"):
-                                val = data.get(key)
-                                if val and isinstance(val, str) and val.startswith("http"):
-                                    thumb_url = val
-                                    break
-                        if thumb_url:
-                            break
-                    except Exception:
-                        pass
-
-        # Kind-specific open metadata providers (zero-key: TheMealDB, Wikipedia, OpenLibrary, Steam)
-        title = (row.get("title") or "").strip()
-        kind = row.get("kind") or "article"
-
-        if not thumb_url and (kind == "recipe" or "recipe" in (row.get("tags") or "") or "recipe" in title.lower()):
+        # High-res favicon/touch-icon fallback only for regular webpages (never for social/video feeds)
+        EXCLUDED_FAVICON_HOSTS = (
+            "localhost", "127.0.0.1", "drive.google.com", "google.com",
+            "x.com", "twitter.com", "instagram.com", "instagr.am",
+            "tiktok.com", "youtube.com", "youtu.be", "reddit.com",
+            "redd.it", "threads.net", "pinterest.com", "pin.it",
+        )
+        if not thumb_url and url:
             try:
-                from backend.library.providers.themealdb import TheMealDBProvider
-                prov = TheMealDBProvider()
-                clean_title = re.sub(r"[^\w\s]", "", title).strip()
-                res = await prov.fetch(clean_title)
-                if res and res.fields.get("cover") and res.fields["cover"].value:
-                    thumb_url = res.fields["cover"].value
-                if not thumb_url:
-                    first_word = clean_title.split()[0] if clean_title else "pasta"
-                    search_res = await prov.search(first_word, limit=1)
-                    if search_res and search_res[0].image:
-                        thumb_url = search_res[0].image
-            except Exception as exc:
-                log.debug("TheMealDB recipe thumbnail fetch failed: %s", exc)
-
-        if not thumb_url and kind == "movie" and title:
-            try:
-                clean_title = re.sub(r"[^\w\s:.-]", "", title).strip()
-                import urllib.parse, httpx
-                wiki_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(clean_title)}"
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(wiki_url, headers={"User-Agent": "Amethyst/1.0"})
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        thumb_url = data.get("thumbnail", {}).get("source")
-            except Exception as exc:
-                log.debug("Wikipedia movie poster fetch failed: %s", exc)
-
-        if not thumb_url and kind == "book" and title:
-            try:
-                from backend.library.providers.openlibrary import OpenLibraryProvider
-                prov = OpenLibraryProvider()
-                res = await prov.search(title, limit=1)
-                if res and res[0].image:
-                    thumb_url = res[0].image
-            except Exception as exc:
-                log.debug("OpenLibrary book cover fetch failed: %s", exc)
-
-        if not thumb_url and kind == "game" and title:
-            try:
-                from backend.library.providers.steam import SteamProvider
-                prov = SteamProvider()
-                res = await prov.search(title, limit=1)
-                if res and res[0].image:
-                    thumb_url = res[0].image
-            except Exception as exc:
-                log.debug("Steam game cover fetch failed: %s", exc)
+                from urllib.parse import urlparse
+                host = (urlparse(url).hostname or "").lower()
+                if host and not any(h in host for h in EXCLUDED_FAVICON_HOSTS):
+                    thumb_url = f"https://www.google.com/s2/favicons?domain={host}&sz=128"
+            except Exception:
+                pass
 
         if thumb_url:
             await self._save_thumb(item_id, thumb_url)
@@ -1841,27 +1307,18 @@ class LibraryService:
                 existing_res = _json.loads(row["resources"])
                 for r in existing_res:
                     if isinstance(r, dict) and r.get("type") in ("slide", "image"):
-                        u = r.get("remote_url") or r.get("url")
+                        u = r.get("url")
                         if u and u.startswith("http"):
                             slide_urls.append(u)
             except Exception:
                 pass
-
-        if not slide_urls and url and "x.com" in url.lower():
-            try:
-                from backend.web.reader import x_oembed
-                xm = await x_oembed(url)
-                if xm and xm.get("slide_urls"):
-                    slide_urls = [u for u in xm["slide_urls"] if isinstance(u, str) and u.startswith("http")]
-            except Exception as exc:
-                log.debug("x_oembed slide fetch failed for %s: %s", item_id, exc)
 
         if not slide_urls:
             return []
 
         saved_paths: list[str] = []
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            for i, s_url in enumerate(slide_urls[:30]):
+            for i, s_url in enumerate(slide_urls[:10]):
                 target = slide_path(item_id, i)
                 if not (target.is_file() and target.stat().st_size > 500):
                     try:
@@ -1883,21 +1340,11 @@ class LibraryService:
                                 if not t_target.is_file() or t_target.stat().st_size < 500:
                                     t_target.parent.mkdir(parents=True, exist_ok=True)
                                     t_target.write_bytes(resp.content)
-                                    with contextlib.suppress(Exception):
-                                        opt_thumbnail_path(item_id).unlink(missing_ok=True)
                                     self.store.update(item_id, thumbnail_path=str(t_target))
                     except Exception as exc:
                         log.debug("could not fetch slide %d for item %s: %s", i, item_id, exc)
                 else:
                     saved_paths.append(str(target))
-                    if i == 0:
-                        t_target = thumbnail_path(item_id)
-                        if not t_target.is_file() or t_target.stat().st_size < 500:
-                            t_target.parent.mkdir(parents=True, exist_ok=True)
-                            t_target.write_bytes(target.read_bytes())
-                            with contextlib.suppress(Exception):
-                                opt_thumbnail_path(item_id).unlink(missing_ok=True)
-                            self.store.update(item_id, thumbnail_path=str(t_target))
 
         # Update resources to reflect local slide endpoints while keeping remote_url
         slide_items = [
@@ -2080,23 +1527,9 @@ class LibraryService:
             "duration_seconds": duration_seconds,
             "status": "ready",
         }
-        if url and (site == "instagram.com" or "instagram.com" in url or "instagr.am" in url):
-            m_code = re.search(r"/(?:reel|reels|p)/([A-Za-z0-9_-]+)", url)
-            shortcode = m_code.group(1) if m_code else ""
-            embed_url = f"https://www.instagram.com/reel/{shortcode}/embed/" if shortcode else url
-            updates["resources"] = json.dumps([{
-                "type": "video",
-                "name": "Instagram Video",
-                "url": url,
-                "embed_url": embed_url,
-                "platform": "instagram",
-            }])
         if app_tag:
             updates["tags"] = json.dumps([app_tag])
         self.store.update(item_id, **updates)
-
-        from backend.library.events import get_event_bus
-        get_event_bus().publish("item_ready", item_id, status="ready", data={"item_id": item_id, "status": "ready"})
         with contextlib.suppress(Exception):
             from backend.library.storage.sync import trigger_auto_sync
             trigger_auto_sync(item_id)
@@ -2138,184 +1571,6 @@ class LibraryService:
         self.store.update(item_id, **fields)
         return as_dict(self.store.get(item_id))
 
-    async def _hydrate_roundup_checklist(
-        self,
-        items: list[dict],
-        existing_items: list[dict] | None = None,
-    ) -> list[dict]:
-        """Hydrate entity_checklist entries concurrently while preserving check/save state."""
-        from backend.library.providers.registry import ProviderRegistry
-
-        prev_by_key: dict[tuple[str, str], dict] = {}
-        for old in existing_items or []:
-            if not isinstance(old, dict):
-                continue
-            o_title = str(old.get("title") or "").strip().lower()
-            o_kind = str(old.get("kind") or "").strip().lower()
-            if o_title:
-                prev_by_key[(o_kind, o_title)] = old
-
-        reg = ProviderRegistry.get_instance()
-        import inspect as _inspect
-        _lookup_params = _inspect.signature(reg.lookup).parameters
-        _supports_include_extras = "include_extras" in _lookup_params or any(
-            p.kind == _inspect.Parameter.VAR_KEYWORD for p in _lookup_params.values()
-        )
-
-        async def _call_lookup(l_kind: str, ident: str):
-            if _supports_include_extras:
-                return await asyncio.wait_for(reg.lookup(l_kind, ident, include_extras=False), timeout=12.0)
-            return await asyncio.wait_for(reg.lookup(l_kind, ident), timeout=12.0)
-
-        sem = asyncio.Semaphore(5)
-
-        def _norm_cmp(s: str) -> str:
-            s = re.sub(r"\s*\([^)]*\)", "", s or "").strip().lower()
-            s = re.sub(r"^the\s+", "", s)
-            return re.sub(r"[^a-z0-9]", "", s)
-
-        async def _hydrate_one(entry: dict, idx: int) -> dict:
-            item_copy = dict(entry)
-            title = str(item_copy.get("title") or "").strip()
-            kind = str(item_copy.get("kind") or "movie").strip().lower()
-            prev = prev_by_key.get((kind, title.lower())) or {}
-            if prev.get("checked"):
-                item_copy["checked"] = True
-            if prev.get("saved_item_id") and not item_copy.get("saved_item_id"):
-                item_copy["saved_item_id"] = prev["saved_item_id"]
-            if prev.get("id") and not item_copy.get("id"):
-                item_copy["id"] = prev["id"]
-            if prev.get("poster") and not item_copy.get("poster"):
-                item_copy["poster"] = prev["poster"]
-            if prev.get("entity_data") and not item_copy.get("entity_data"):
-                item_copy["entity_data"] = prev["entity_data"]
-            if not item_copy.get("rank"):
-                item_copy["rank"] = idx + 1
-
-            existing_ed = item_copy.get("entity_data") if isinstance(item_copy.get("entity_data"), dict) else {}
-            already_rich = bool(item_copy.get("poster") and existing_ed.get("synopsis"))
-            if already_rich or idx >= 150 or not title or kind not in ("movie", "book", "game", "product", "place"):
-                return item_copy
-
-            async with sem:
-                try:
-                    p_res = None
-                    url_hint = str(item_copy.get("url") or "").strip()
-                    if url_hint.startswith(("http://", "https://")):
-                        p_res = await _call_lookup(kind, url_hint)
-                    if not p_res or not p_res.get("fields"):
-                        search_queries = [title]
-                        split_primary = re.split(r"\s*(?:&|/|\band\b)\s*", title, maxsplit=1)[0].strip()
-                        if split_primary and split_primary.lower() != title.lower() and len(split_primary) >= 3:
-                            search_queries.append(split_primary)
-                        chosen = None
-                        for sq in search_queries:
-                            hits = await asyncio.wait_for(reg.search(kind, sq, limit=5), timeout=8.0)
-                            if hits:
-                                sq_norm = _norm_cmp(sq)
-                                for h in hits:
-                                    h_id = h["id"] if isinstance(h, dict) else getattr(h, "id", "")
-                                    h_title = (h.get("title") if isinstance(h, dict) else getattr(h, "title", "")) or ""
-                                    if any(b in str(h_id).lower() for b in ("(film series)", "franchise", "soundtrack", "list of ")):
-                                        continue
-                                    if sq_norm and (_norm_cmp(str(h_title)) == sq_norm or _norm_cmp(str(h_id)) == sq_norm or sq.lower() in str(h_id).lower()):
-                                        chosen = h_id
-                                        break
-                                if not chosen:
-                                    valid_h = next(
-                                        (
-                                            h for h in hits
-                                            if not any(b in str(h["id"] if isinstance(h, dict) else getattr(h, "id", "")).lower() for b in ("soundtrack", "list of ", "(film series)"))
-                                        ),
-                                        hits[0],
-                                    )
-                                    chosen = valid_h["id"] if isinstance(valid_h, dict) else getattr(valid_h, "id", "")
-                                if chosen:
-                                    break
-                        if chosen:
-                            p_res = await _call_lookup(kind, str(chosen))
-                        if (not p_res or not p_res.get("fields")) and kind == "movie":
-                            p_res = await _call_lookup(kind, title)
-                    if p_res and p_res.get("fields"):
-                        f_map = {
-                            k: (v.get("value") if isinstance(v, dict) else v)
-                            for k, v in p_res["fields"].items()
-                        }
-                        e_data = dict(item_copy.get("entity_data") or {})
-                        for k, v in f_map.items():
-                            if v is not None and v != "":
-                                e_data[k] = v
-                        poster = f_map.get("cover") or f_map.get("poster") or item_copy.get("poster")
-                        if poster:
-                            item_copy["poster"] = poster
-                            e_data["poster"] = poster
-                        if f_map.get("rating") and not item_copy.get("rating"):
-                            item_copy["rating"] = f_map["rating"]
-                        if not item_copy.get("url"):
-                            actions = f_map.get("actions") or []
-                            if isinstance(actions, list):
-                                preferred = next(
-                                    (
-                                        a for a in actions
-                                        if isinstance(a, dict)
-                                        and a.get("url")
-                                        and str(a.get("kind") or "").lower() != "trailer"
-                                        and not ("youtube.com" in str(a.get("url")).lower() and "trailer" in str(a.get("label") or "").lower())
-                                    ),
-                                    None,
-                                )
-                                if preferred:
-                                    item_copy["url"] = preferred.get("url")
-                            if not item_copy.get("url") and f_map.get("url"):
-                                item_copy["url"] = f_map["url"]
-                        if not item_copy.get("subtitle"):
-                            attrs = f_map.get("attributes") if isinstance(f_map.get("attributes"), dict) else {}
-                            attrs_ci = {str(k).lower(): v for k, v in attrs.items()}
-                            creator_val = (
-                                attrs_ci.get("director")
-                                or attrs_ci.get("creator")
-                                or attrs_ci.get("author")
-                                or attrs_ci.get("developer")
-                                or attrs_ci.get("publisher")
-                                or attrs_ci.get("location")
-                                or f_map.get("director")
-                                or f_map.get("author")
-                                or f_map.get("developer")
-                            )
-                            meta_val = (
-                                attrs_ci.get("released")
-                                or attrs_ci.get("year")
-                                or attrs_ci.get("release_date")
-                                or attrs_ci.get("price")
-                                or f_map.get("year")
-                                or f_map.get("price")
-                            )
-                            item_copy["subtitle"] = " · ".join(str(p) for p in (creator_val, meta_val) if p)
-                        cur_note = str(item_copy.get("note") or "").strip()
-                        if not cur_note or cur_note.lower().startswith(("featured in ", "mentioned in ")):
-                            raw_desc = str(
-                                f_map.get("synopsis")
-                                or f_map.get("description")
-                                or f_map.get("overview")
-                                or ""
-                            ).strip()
-                            if raw_desc:
-                                first_sent = re.split(r"(?<=[.!?])\s+|\n", raw_desc, maxsplit=1)[0].strip()
-                                if len(first_sent) > 140:
-                                    first_sent = first_sent[:137].rstrip(" ,;:-") + "…"
-                                if first_sent:
-                                    item_copy["note"] = first_sent
-                        item_copy["entity_data"] = e_data
-                except Exception as exc:
-                    log.debug("roundup checklist hydration skipped for %r (%s): %s", title, kind, exc)
-
-            return item_copy
-
-        hydrated = await asyncio.gather(
-            *(_hydrate_one(entry, idx) for idx, entry in enumerate(items) if isinstance(entry, dict))
-        )
-        return list(hydrated)
-
     async def enrich(
         self,
         item_id: int,
@@ -2323,7 +1578,6 @@ class LibraryService:
         client=None,
         provider: str | None = None,
         model: str | None = None,
-        force: bool = False,
     ) -> dict:
         """Say what this item is about, from the text it actually has.
 
@@ -2351,145 +1605,28 @@ class LibraryService:
 
         text_source = row["text_source"] or ("page" if row["url"] else "note")
 
-        # Detect Instagram reel or post in url, title, notes, or body
-        reel_url = None
-        for cand in (row.get("url"), row.get("title"), row.get("notes"), body):
-            if not cand:
-                continue
-            cand_str = str(cand).strip()
-            if is_reel_url(cand_str):
-                if not cand_str.startswith("http://") and not cand_str.startswith("https://"):
-                    cand_str = "https://" + cand_str.lstrip("/")
-                reel_url = cand_str
-                break
-            m = re.search(r"https?://(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", cand_str, re.IGNORECASE)
-            if not m:
-                m = re.search(r"(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", cand_str, re.IGNORECASE)
-            if m:
-                matched = m.group(0).strip()
-                if not matched.startswith("http://") and not matched.startswith("https://"):
-                    matched = "https://" + matched.lstrip("/")
-                reel_url = matched
-                break
-
-        src_lower = (text_source or "").lower()
-        has_rich_reel_content = any(
-            marker in src_lower for marker in ("slide analysis", "visual content", "transcript")
-        )
-        # When manually re-enriching an Instagram item (`force=True`), upgrade stale
-        # captures (e.g. thumbnail-only OCR or 150x150 slides) without wiping full extractions.
-        if force and reel_url:
-            slide0 = slide_path(item_id, 0)
-            needs_slide_refresh = "/p/" in reel_url.lower() and (
-                "slide analysis" not in src_lower
-                or not slide0.is_file()
-                or slide0.stat().st_size < 12_000
-            )
-            frame_hits = len(re.findall(r"Slide/Frame\s+\d+", body or ""))
-            needs_video_refresh = (
-                not needs_slide_refresh
-                and ("/reel/" in reel_url.lower() or "/reels/" in reel_url.lower())
-                and frame_hits < 2
-            )
-            if needs_slide_refresh or needs_video_refresh:
-                try:
-                    import tempfile as _tf
-                    from backend.config import load_instagram
-                    from backend.library.reels import ReelCapture
-                    from backend.media.reel import fetch_reel
-
-                    reels_cap = ReelCapture(self)
-                    ig_settings = load_instagram()
-                    if needs_slide_refresh:
-                        reel = await fetch_reel(reel_url, dest=None)
-                        if reel.caption and not body.strip():
-                            await self.replace_text(item_id, reel.caption, text_source="caption")
-                        if reel.slide_urls:
-                            await reels_cap._process_slides(item_id, reel)
-                    else:
-                        with _tf.TemporaryDirectory(prefix=f"amethyst-reenrich-{item_id}-") as tmpdir:
-                            reel = await fetch_reel(reel_url, dest=Path(tmpdir) / str(item_id))
-                            if reel.caption and not body.strip():
-                                await self.replace_text(item_id, reel.caption, text_source="caption")
-                            await reels_cap._process_video(item_id, reel, ig_settings, scratch=Path(tmpdir))
-                    refreshed_row = self.store.get(item_id)
-                    if refreshed_row and refreshed_row["text_path"]:
-                        row = dict(refreshed_row)
-                        text_source = row["text_source"] or text_source
-                        src_lower = (text_source or "").lower()
-                        has_rich_reel_content = any(
-                            marker in src_lower for marker in ("slide analysis", "visual content", "transcript")
-                        )
+        # Only re-capture if item is an incomplete skeleton missing essential content
+        if row["url"] and is_reel_url(row["url"]) and (
+            row["title"] in ("Instagram", row["url"])
+            and not row.get("text_path")
+            and not row.get("thumbnail_path")
+        ):
+            from backend.config import load_instagram
+            from backend.library.reels import ReelCapture
+            ig_settings = load_instagram()
+            try:
+                rc = ReelCapture(self, settings=ig_settings)
+                recaptured = await rc.capture(row["url"], existing_id=item_id)
+                updated_row = self.store.get(item_id)
+                if updated_row:
+                    row = dict(updated_row)
+                    if row["text_path"]:
                         body, heading = enrichment.body_of(
                             Path(row["text_path"]).read_text(encoding="utf-8")
                         )
-                except Exception as exc:
-                    log.debug("force reel media refresh failed for %s: %s", item_id, exc)
-
-        needs_reel_backfill = bool(reel_url) and not has_rich_reel_content and (
-            src_lower in ("", "none", "title", "link", "page")
-            or not body.strip()
-            or "instagram.com" in body.lower()
-            or not row.get("thumbnail_path")
-            or not row.get("title")
-            or "instagram.com" in (row.get("title") or "").lower()
-        )
-
-        if needs_reel_backfill:
-            row["url"] = reel_url
-            row["kind"] = "video"
-            row["site"] = "instagram.com"
-            self.store.update(item_id, url=reel_url, kind="video", site="instagram.com")
-
-            from backend.media.reel import fetch_reel
-            try:
-                reel = await fetch_reel(reel_url)
-                if reel:
-                    ig_updates = {}
-                    if reel.author and not row.get("author"):
-                        ig_updates["author"] = reel.author
-                        row["author"] = reel.author
-                    if reel.title and (
-                        not row.get("title")
-                        or "instagram.com" in (row.get("title") or "").lower()
-                        or row.get("title") in ("Instagram", "reel", reel_url)
-                    ):
-                        ig_updates["title"] = reel.title
-                        row["title"] = reel.title
-                    if (
-                        reel.caption
-                        and not has_rich_reel_content
-                        and (not body.strip() or len(reel.caption.strip()) > len(body.strip()))
-                    ):
-                        body = reel.caption
-                        heading = "Caption"
-                        text_source = "caption"
-                        ig_updates["text_source"] = "caption"
-                        await self.replace_text(item_id, body, text_source="caption")
-                    if reel.thumbnail_url and not row.get("thumbnail_path"):
-                        try:
-                            await self._save_thumb(item_id, reel.thumbnail_url)
-                            saved_thumb = self.store.get(item_id)
-                            if saved_thumb and saved_thumb["thumbnail_path"]:
-                                row["thumbnail_path"] = saved_thumb["thumbnail_path"]
-                        except Exception as e:
-                            log.debug("could not save reel thumb: %s", e)
-                    if ig_updates:
-                        self.store.update(item_id, **ig_updates)
-                        refreshed = self.store.get(item_id)
-                        if refreshed:
-                            row = dict(refreshed)
+                    text_source = row["text_source"] or "caption"
             except Exception as exc:
-                log.warning("fetch_reel failed for %s during enrich: %s", item_id, exc)
-
-        def _append_section(existing_body: str, existing_heading: str, section_name: str, extra: str) -> str:
-            cleaned = (existing_body or "").strip()
-            addition = extra.strip()
-            if not cleaned:
-                return addition
-            base_heading = existing_heading if existing_heading in enrichment.BODY_HEADINGS else "Caption"
-            prefix = cleaned if cleaned.lstrip().startswith("## ") else f"## {base_heading}\n\n{cleaned}"
-            return f"{prefix}\n\n## {section_name}\n\n{addition}"
+                log.debug("re-extraction of reel during enrich skipped/failed: %s", exc)
 
         if row.get("media_path") and Path(row["media_path"]).is_file():
             # If transcript is missing, try audio extraction and transcription
@@ -2504,9 +1641,9 @@ class LibraryService:
                             res = await transcribe(a_file)
                             if res and res.text and res.text.strip():
                                 t_text = res.text.strip()
-                                new_body = _append_section(body, heading, "Transcript", t_text)
+                                body = f"{body}\n\n## Transcript\n\n{t_text}" if body else t_text
                                 text_source = f"{text_source} and transcript" if text_source not in ("none", "") else "transcript"
-                                await self.replace_text(item_id, new_body, text_source=text_source)
+                                await self.replace_text(item_id, body, text_source=text_source)
                                 updated_row = self.store.get(item_id)
                                 if updated_row and updated_row["text_path"]:
                                     body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
@@ -2523,15 +1660,9 @@ class LibraryService:
                     try:
                         frames = await extract_frames(Path(row["media_path"]), frames_dir)
                         if frames:
-                            frame_prompt = (
-                                "Read EVERY frame carefully in order. Extract ALL visible on-screen text, titles, headings, "
-                                "numbered items, laws, tips, UI/animation libraries, tools, websites, and URLs/domains shown "
-                                "across EVERY frame (never summarize only a subset). "
-                                "ALWAYS respond in English unless the on-screen text is clearly in another language."
-                            )
-                            vtext = await extract_visual_text([f.read_bytes() for f in frames], prompt=frame_prompt)
+                            vtext = await extract_visual_text([f.read_bytes() for f in frames])
                             if vtext:
-                                new_body = _append_section(body, heading, "Visual Content", vtext)
+                                new_body = f"{body}\n\n## Visual Content\n\n{vtext}" if body else vtext
                                 new_source = f"{text_source} and visual content" if text_source not in ("none", "") else "visual content"
                                 await self.replace_text(item_id, new_body, text_source=new_source)
                                 updated_row = self.store.get(item_id)
@@ -2543,86 +1674,6 @@ class LibraryService:
                         shutil.rmtree(frames_dir, ignore_errors=True)
                 except Exception as exc:
                     log.debug("frame re-extraction during enrich failed: %s", exc)
-
-        # Extract full carousel slides via vision when item has multiple slides and lacks full Slide Analysis
-        slide_bytes_list: list[bytes] = []
-        slide_res_count = sum(
-            1 for r in _json_list(row.get("resources"))
-            if isinstance(r, dict) and r.get("type") in ("slide", "image")
-        )
-        has_second_cached = slide_path(item_id, 1).is_file()
-        is_ig_or_threads_post = bool(
-            row.get("url")
-            and (
-                ("instagram.com/p/" in row["url"].lower())
-                or ("threads.com/" in row["url"].lower())
-                or ("threads.net/" in row["url"].lower())
-            )
-        )
-        has_carousel_slides = slide_res_count >= 2 or has_second_cached or (is_ig_or_threads_post and slide_res_count == 0)
-        needs_slide_ocr = (
-            "## slide analysis" not in body.lower()
-            or "slide 2" not in body.lower()
-            or (force and len(body.strip()) < max(350, slide_res_count * 60))
-        )
-        if has_carousel_slides and needs_slide_ocr:
-            if not has_second_cached or slide_res_count == 0:
-                with contextlib.suppress(Exception):
-                    await self.fetch_slides_for_item(item_id)
-            for idx in range(20):
-                sp = slide_path(item_id, idx)
-                if sp.is_file() and sp.stat().st_size > 500:
-                    slide_bytes_list.append(sp.read_bytes())
-        if slide_bytes_list:
-            try:
-                from backend.runtime.vision import extract_visual_text
-                slide_prompt = (
-                    f"You are inspecting a {len(slide_bytes_list)}-slide carousel post. "
-                    "Read EVERY slide carefully from Slide 1 to Slide "
-                    f"{len(slide_bytes_list)} in order. Extract ALL visible headings, section categories, "
-                    "creator handles, mods/tools/products/movies/books/games/places, and details shown across EVERY slide "
-                    "(never summarize a subset or skip titles). Label them clearly as `Slide 1: ...`, `Slide 2: ...`, etc."
-                )
-                vtext = await extract_visual_text(slide_bytes_list, prompt=slide_prompt)
-                if vtext and vtext.strip():
-                    clean_body_base = re.sub(
-                        r"\n+##\s+Slide Analysis\b[\s\S]*$", "", body, flags=re.IGNORECASE
-                    ).strip()
-                    new_body = _append_section(clean_body_base, heading, "Slide Analysis", vtext.strip())
-                    new_source = f"{text_source} and slide analysis" if text_source not in ("none", "") and "slide analysis" not in text_source else (text_source or "slide analysis")
-                    await self.replace_text(item_id, new_body, text_source=new_source)
-                    updated_row = self.store.get(item_id)
-                    if updated_row and updated_row["text_path"]:
-                        body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                        text_source = updated_row["text_source"]
-                        row = dict(updated_row)
-            except Exception as exc:
-                log.debug("carousel slide visual extraction during enrich failed for %s: %s", item_id, exc)
-
-        # If visual content has not been extracted, but thumbnail exists, extract visual text from thumbnail
-        if (
-            "visual content" not in (text_source or "")
-            and "slide analysis" not in (text_source or "")
-            and row.get("thumbnail_path")
-            and Path(row["thumbnail_path"]).is_file()
-            and (row.get("kind") in ("video", "post", "article") or len(body.strip()) < 200 or not enrichment.URL_PATTERN.search(body))
-        ):
-            try:
-                from backend.runtime.vision import extract_visual_text
-                t_bytes = Path(row["thumbnail_path"]).read_bytes()
-                if len(t_bytes) > 500:
-                    vtext = await extract_visual_text([t_bytes])
-                    if vtext and vtext.strip():
-                        new_body = _append_section(body, heading, "Visual Content", vtext.strip())
-                        new_source = f"{text_source} and visual content" if text_source not in ("none", "") else "visual content"
-                        await self.replace_text(item_id, new_body, text_source=new_source)
-                        updated_row = self.store.get(item_id)
-                        if updated_row and updated_row["text_path"]:
-                            body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                            text_source = updated_row["text_source"]
-                            row = dict(updated_row)
-            except Exception as exc:
-                log.debug("thumbnail visual extraction during enrich failed for %s: %s", item_id, exc)
 
         # If body is still empty but URL exists, re-fetch page/post
         if not body.strip() and row["url"]:
@@ -2677,72 +1728,29 @@ class LibraryService:
             known_urls = []
             if row.get("url"):
                 known_urls.append(row["url"])
-            _JUNK_HOSTS = {
-                "facebook.com", "fb.com", "urlscan.io", "semrush.com",
-                "trustpilot.com", "beavercheck.com", "similarweb.com",
-                "ahrefs.com", "sitechecker.pro", "quora.com", "pinterest.com",
-            }
-            def _is_polluted_url(u: str) -> bool:
-                lu = (u or "").lower()
-                if "google.com/search" in lu or "bing.com/search" in lu or "imdb.com/find/" in lu:
-                    return True
-                try:
-                    h = urlparse(u).netloc.lower().removeprefix("www.")
-                    return any(h == j or h.endswith(f".{j}") for j in _JUNK_HOSTS)
-                except Exception:
-                    return False
-
-            if not force and row.get("resources"):
+            if row.get("resources"):
                 try:
                     for r in _json_list(row["resources"]):
                         if isinstance(r, dict):
-                            if r.get("url") and r["url"].startswith("http") and not _is_polluted_url(r["url"]):
+                            if r.get("url") and r["url"].startswith("http"):
                                 known_urls.append(r["url"])
-                            if r.get("remote_url") and r["remote_url"].startswith("http") and not _is_polluted_url(r["remote_url"]):
+                            if r.get("remote_url") and r["remote_url"].startswith("http"):
                                 known_urls.append(r["remote_url"])
                 except Exception:
                     pass
-            known_urls.extend(u for u in enrichment.extract_urls(body) if not _is_polluted_url(u))
-            if row.get("notes"):
-                known_urls.extend(u for u in enrichment.extract_urls(row["notes"]) if not _is_polluted_url(u))
-            if row.get("text_content"):
-                known_urls.extend(u for u in enrichment.extract_urls(row["text_content"]) if not _is_polluted_url(u))
+            known_urls.extend(enrichment.extract_urls(body))
             known_urls = list(dict.fromkeys(u for u in known_urls if u))
 
-            web_context = ""
-            research_urls: list[str] = []
-            try:
-                from backend.library.enrichment.web_research import gather_web_research
-                research_bundle = await gather_web_research(
-                    title=row.get("title") or "",
-                    url=row.get("url") or "",
-                    body=body,
-                    category=row.get("category") or "",
-                    kind=row.get("kind") or "",
-                    known_urls=known_urls,
-                    timeout=8.5,
-                )
-                web_context = (research_bundle.get("context_text") or "").strip()
-                research_urls = [u for u in (research_bundle.get("urls") or []) if u and u.startswith("http")]
-            except Exception as wr_exc:
-                log.debug("web_research gather skipped for item %s: %s", item_id, wr_exc)
-
-            combined_known_urls = list(dict.fromkeys([*known_urls, *research_urls]))
-            import inspect as _inspect
-            enrich_kwargs: dict[str, Any] = {
-                "title": row["title"],
-                "kind": row["kind"],
-                "text_source": text_source,
-                "client": client,
-                "provider": provider,
-                "model": model,
-                "known_urls": combined_known_urls,
-            }
-            with contextlib.suppress(Exception):
-                if web_context and "web_research" in _inspect.signature(enrichment.enrich_text).parameters:
-                    enrich_kwargs["web_research"] = web_context
-
-            result = await enrichment.enrich_text(body, **enrich_kwargs)
+            result = await enrichment.enrich_text(
+                body,
+                title=row["title"],
+                kind=row["kind"],
+                text_source=text_source,
+                client=client,
+                provider=provider,
+                model=model,
+                known_urls=known_urls,
+            )
 
             existing_tags = _json_list(row["tags"])
             app_tag = app_tag_for_url(row["url"])
@@ -2774,590 +1782,31 @@ class LibraryService:
             if not clean_summary and row.get("summary"):
                 clean_summary = row.get("summary")
 
-            from backend.library.enrichment.summarizer import LibrarySummarizer
-            from backend.library.enrichment.links_resolver import resolve_links_and_entities
-            from backend.library.enrichment.card_description import build_card_description
-
-            summarizer = LibrarySummarizer()
-            sum_kwargs: dict[str, Any] = {
-                "title": row["title"],
-                "text": body,
-                "kind": row["kind"],
-                "category": result.category if result else (row.get("category") or "general"),
-                "text_source": text_source,
-                "client": client,
-                "provider": provider,
-                "model": model,
-                "bypass_cache": force,
-            }
-            with contextlib.suppress(Exception):
-                if web_context and "web_research" in _inspect.signature(summarizer.summarize_item).parameters:
-                    sum_kwargs["web_research"] = web_context
-            sum_res = await summarizer.summarize_item(**sum_kwargs)
-
-            grounded_entities = sum_res.get("entities") or []
-            grounding_source = f"{body}\n{web_context}".strip() if web_context else body
-            resolved_links = await resolve_links_and_entities(
-                urls=known_urls,
-                named_entities=grounded_entities,
-                source_text=grounding_source,
-                allow_web_search=True,
-            )
-            for r in resolved_links:
-                r_url = r.get("url")
-                r_name = (r.get("name") or "").strip().lower()
-                is_r_search = bool(r_url and ("google.com/search" in r_url or "bing.com/search" in r_url))
-                if r_url:
-                    existing_same_name = next(
-                        (
-                            mr
-                            for mr in merged_resources
-                            if isinstance(mr, dict)
-                            and r_name
-                            and (mr.get("name") or "").strip().lower() == r_name
-                            and (
-                                not mr.get("url")
-                                or (
-                                    not is_r_search
-                                    and (
-                                        "google.com/search" in str(mr.get("url") or "")
-                                        or "bing.com/search" in str(mr.get("url") or "")
-                                    )
-                                )
-                            )
-                        ),
-                        None,
-                    )
-                    if existing_same_name is not None:
-                        existing_same_name["url"] = r_url
-                        if r.get("favicon"):
-                            existing_same_name["favicon"] = r["favicon"]
-                        if r.get("provider"):
-                            existing_same_name["provider"] = r["provider"]
-                    elif not any(mr.get("url") == r_url for mr in merged_resources if isinstance(mr, dict)):
-                        merged_resources.append(r)
-                elif r_name:
-                    if not any((mr.get("name") or "").strip().lower() == r_name for mr in merged_resources if isinstance(mr, dict)):
-                        merged_resources.append(r)
-
-            # Drop null / search-stub duplicates when a real direct URL exists for that same name
-            _real_names = {
-                (mr.get("name") or "").strip().lower()
-                for mr in merged_resources
-                if isinstance(mr, dict)
-                and mr.get("url")
-                and "google.com/search" not in str(mr.get("url"))
-                and "bing.com/search" not in str(mr.get("url"))
-                and (mr.get("name") or "").strip()
-            }
-            if _real_names:
-                merged_resources = [
-                    mr
-                    for mr in merged_resources
-                    if not (
-                        isinstance(mr, dict)
-                        and (mr.get("name") or "").strip().lower() in _real_names
-                        and (
-                            not mr.get("url")
-                            or "google.com/search" in str(mr.get("url"))
-                            or "bing.com/search" in str(mr.get("url"))
-                        )
-                    )
-                ]
-
-            from backend.library.enrichment.links_resolver import (
-                INTERNAL_MEDIA_DOMAINS,
-                PLATFORM_HOSTS,
-                SHORTENER_DOMAINS,
-            )
-
-            def _is_clean_resource(r: dict) -> bool:
-                u = r.get("url") or ""
-                if _is_polluted_url(u):
-                    return False
-                try:
-                    host = urlparse(u).netloc.replace("www.", "").lower()
-                    if any(host.endswith(d) or host == d for d in INTERNAL_MEDIA_DOMAINS):
-                        return False
-                    if any(host.endswith(d) or host == d for d in SHORTENER_DOMAINS):
-                        return False
-                    if host in PLATFORM_HOSTS and ("/status/" in u or "/reel/" in u or "/p/" in u):
-                        return False
-                except Exception:
-                    pass
-                return True
-
-            merged_resources = [r for r in merged_resources if isinstance(r, dict) and _is_clean_resource(r)]
-
-            merged_resources = enrichment.dedupe_resources(merged_resources)
-
-            extra_dict = _json_dict(row.get("extra_data")) or {}
-            prev_overview_block = extra_dict.get("overview_block") if isinstance(extra_dict.get("overview_block"), dict) else {}
-            prev_checklist_items = prev_overview_block.get("items") if isinstance(prev_overview_block.get("items"), list) else []
-            raw_ob = sum_res.get("overview_block")
-            if isinstance(raw_ob, dict) and raw_ob:
-                ob = dict(raw_ob)
-                new_items = ob.get("items") if isinstance(ob.get("items"), list) else []
-                # Never overwrite a richer existing checklist with a partial caption-only subset
-                if (
-                    prev_overview_block.get("type") == "entity_checklist"
-                    and len(prev_checklist_items) >= 2
-                    and (ob.get("type") != "entity_checklist" or len(prev_checklist_items) > len(new_items))
-                ):
-                    merged_items = list(prev_checklist_items)
-                    seen_keys = {
-                        (
-                            str(it.get("kind") or prev_overview_block.get("list_kind") or "").lower(),
-                            str(it.get("title") or "").strip().lower(),
-                        )
-                        for it in merged_items
-                        if isinstance(it, dict) and it.get("title")
-                    }
-                    for cand in new_items:
-                        if not isinstance(cand, dict) or not cand.get("title"):
-                            continue
-                        k = (
-                            str(cand.get("kind") or ob.get("list_kind") or "").lower(),
-                            str(cand.get("title") or "").strip().lower(),
-                        )
-                        if k not in seen_keys:
-                            seen_keys.add(k)
-                            merged_items.append(cand)
-                    ob = {
-                        **prev_overview_block,
-                        "type": "entity_checklist",
-                        "list_kind": prev_overview_block.get("list_kind") or ob.get("list_kind"),
-                        "list_title": ob.get("list_title") or prev_overview_block.get("list_title"),
-                        "items": merged_items,
-                    }
-                if ob.get("type") == "entity_checklist" and isinstance(ob.get("items"), list) and len(ob.get("items")) >= 2:
-                    ob["items"] = await self._hydrate_roundup_checklist(ob["items"], existing_items=prev_checklist_items)
-                extra_dict["overview_block"] = ob
-
-            llm_unavailable = bool(
-                result
-                and result.note
-                and not result.summary
-                and not sum_res.get("provider")
-                and sum_res.get("note")
-            )
-            if not llm_unavailable:
-                if not clean_summary or clean_summary == body.strip():
-                    if sum_res.get("summary"):
-                        clean_summary = sum_res["summary"]
-                elif sum_res.get("summary") and not sum_res.get("note") and len(sum_res["summary"]) > len(clean_summary):
-                    clean_summary = sum_res["summary"]
-
-            # Ensure clean_summary includes key takeaways if available from overview block
-            ob_takeaways = [str(t).strip() for t in (extra_dict.get("overview_block", {}).get("takeaways") or sum_res.get("takeaways") or []) if str(t).strip()]
-            if ob_takeaways:
-                extra_dict["key_points"] = ob_takeaways
-                extra_dict["takeaways"] = ob_takeaways
-            clean_str = (clean_summary or "").strip()
-            has_bullets = any(re.match(r"^[-*•]\s*", l.strip()) for l in clean_str.splitlines())
-            if ob_takeaways and not has_bullets and not sum_res.get("note") and "Takeaways" not in clean_str and "Key Points" not in clean_str and "Breakdown" not in clean_str:
-                if clean_str:
-                    clean_summary = f"{clean_str}\n\nKey Takeaways:\n" + "\n".join(f"- {t}" for t in ob_takeaways)
-                else:
-                    clean_summary = "Key Takeaways:\n" + "\n".join(f"- {t}" for t in ob_takeaways)
-
-            active_ob_early = extra_dict.get("overview_block") if isinstance(extra_dict.get("overview_block"), dict) else {}
-            ob_kind_early = (active_ob_early.get("list_kind") or "").strip().lower()
-            sum_cat = (sum_res.get("category") or "").strip().lower() if isinstance(sum_res, dict) else ""
-            if active_ob_early.get("type") == "entity_checklist" and ob_kind_early in enrichment.CATEGORIES:
-                resolved_category = ob_kind_early
-            elif result.category in ("general", "tool") and sum_cat in enrichment.CATEGORIES:
-                resolved_category = sum_cat
-            else:
-                resolved_category = result.category
-
-            # A video, reel, or post is a container, not the movie or game its
-            # subject happens to be. If the summarizer labels the container as a
-            # catalog item, provider enrichment would replace the real video with
-            # metadata for an unrelated match (a game unboxing became the 1987
-            # film "Savage Hunt"). Keep the container neutral; its child entities
-            # carry the catalog category and render under "Found in this post".
-            _is_video_host = (row.get("kind") or "").strip().lower() in ("video", "reel", "post")
-            _is_curated_roundup = (
-                active_ob_early.get("type") == "entity_checklist"
-                and len(active_ob_early.get("items") or []) >= 2
-            )
-            if (
-                _is_video_host
-                and not _is_curated_roundup
-                and resolved_category in ("movie", "game", "book", "podcast", "product", "app")
-            ):
-                log.info(
-                    "clamping category %s to general for %s host %s",
-                    resolved_category,
-                    row.get("kind"),
-                    item_id,
-                )
-                resolved_category = "general"
-
-            desc_line, sum_fields = build_card_description({
-                **row,
-                "kind": row["kind"],
-                "category": resolved_category or (result.category if result else row.get("category", "general")),
-                "summary": clean_summary,
-                "extra_data": extra_dict,
-                "entity": result.entity if (result and getattr(result, "entity", None)) else row.get("entity"),
-            })
-            extra_dict["description_line"] = desc_line
-
-            resolved_enrich_model = (
-                f"{result.provider}:{result.model}" if result.provider and result.model and result.provider != "local"
-                else (f"{sum_res.get('provider')}:{sum_res.get('model')}" if sum_res.get("provider") and sum_res.get("model") and sum_res.get("provider") != "local"
-                else (f"{provider}:{model}" if provider and model
-                else (f"{result.provider}:{result.model}" if result.provider and result.model else "local")))
-            )
-
-            _cjk_re = re.compile(r"[\u4e00-\u9fff]")
-            _source_has_cjk = bool(_cjk_re.search(body or ""))
-            if not _source_has_cjk and clean_summary and len(_cjk_re.findall(clean_summary)) >= 4:
-                clean_summary = (row.get("notes") or "").strip() or None
-
             update_fields = {
                 "status": "ready",
-                "kind": row.get("kind") or "article",
-                "site": row.get("site"),
-                "category": resolved_category,
+                "category": result.category,
                 "summary": clean_summary,
                 "tags": json.dumps(combined_tags) if combined_tags else None,
                 "resources": json.dumps(merged_resources) if merged_resources else None,
-                "extra_data": json.dumps(extra_dict),
-                "summary_fields": json.dumps(sum_fields),
                 "enrichment_note": result.note,
-                "enrichment_model": resolved_enrich_model,
+                "enrichment_model": (
+                    f"{result.provider}:{result.model}" if result.provider and result.model else None
+                ),
                 "enriched_at": enrichment.stamp(),
             }
-            if row.get("author") and not update_fields.get("author"):
-                update_fields["author"] = row["author"]
-
-            active_overview_block = extra_dict.get("overview_block") if isinstance(extra_dict.get("overview_block"), dict) else {}
-            is_roundup = (
-                active_overview_block.get("type") == "entity_checklist"
-                and len(active_overview_block.get("items") or []) >= 2
-            )
-
-            existing_title = (row.get("title") or "").strip()
-            existing_lower = existing_title.lower()
-            prev_entity_dict = _json_dict(row.get("entity")) or {}
-            prev_entity_title = (prev_entity_dict.get("title") or "").strip().lower()
-            is_hijacked_roundup_title = bool(
-                is_roundup and prev_entity_title and existing_lower == prev_entity_title
-            )
-            is_generic_title = (
-                is_generic_social_or_url_title(existing_title, row.get("url") or "")
-                or is_hijacked_roundup_title
-                or (not _source_has_cjk and len(_cjk_re.findall(existing_title)) >= 3)
-            )
-            used_chosen_title = False
-            if is_generic_title and not extra_dict.get("title_edited"):
-                chosen_title = None
-                cand_suggested = (sum_res.get("suggested_title") or "").strip() if isinstance(sum_res, dict) else ""
-                cand_check = (
-                    cand_suggested.rstrip("…").rstrip()
-                    if len(cand_suggested.split()) >= 2
-                    else cand_suggested
-                )
+            if getattr(result, "entity", None):
+                update_fields["entity"] = json.dumps(result.entity)
                 if (
-                    cand_suggested
-                    and (_source_has_cjk or len(_cjk_re.findall(cand_suggested)) < 3)
-                    and not is_generic_social_or_url_title(cand_check, row.get("url") or "")
-                ):
-                    chosen_title = cand_suggested
-
-                if not chosen_title:
-                    if is_roundup:
-                        roundup_title = (active_overview_block.get("list_title") or "").strip()
-                        if roundup_title:
-                            chosen_title = roundup_title
-                    elif result and isinstance(getattr(result, "entity", None), dict):
-                        cand = (result.entity.get("title") or "").strip()
-                        if cand and (_source_has_cjk or len(_cjk_re.findall(cand)) < 3):
-                            chosen_title = cand
-
-                if chosen_title:
-                    update_fields["title"] = chosen_title
-                    used_chosen_title = True
-                elif clean_summary:
-                    first_sentence = re.split(r"(?<=[.!?])\s+|\n", clean_summary.strip(), maxsplit=1)[0].strip()
-                    first_sentence = re.sub(r"\s+", " ", first_sentence).rstrip(".,;:")
-                    if 6 <= len(first_sentence) <= 84:
-                        update_fields["title"] = first_sentence
-                    elif len(first_sentence) > 84:
-                        update_fields["title"] = first_sentence[:80].rstrip() + "…"
-            elif row.get("title"):
-                update_fields["title"] = row["title"]
-            # Authoritative Provider Registry enrichment for all structured media types
-            # (movie, game, book, podcast, recipe, product, place, app)
-            target_kind = None
-            cat = resolved_category or (result.category if result else None) or row.get("category")
-            kind = row.get("kind")
-            if cat in ("movie", "game", "book", "podcast", "recipe", "place", "product", "app"):
-                target_kind = cat
-            elif kind in ("movie", "game", "book", "podcast", "recipe", "place", "product", "app"):
-                target_kind = kind
-            elif grounded_entities and cat != "tool" and not _is_video_host:
-                _is_social_kind = kind in ("video", "post", "reel")
-                for ent in grounded_entities:
-                    e_type = (ent.get("type") if isinstance(ent, dict) else "").lower()
-                    if e_type in ("movie", "film", "show"):
-                        target_kind = "movie"
-                        break
-                    elif e_type in ("book", "podcast", "recipe", "place", "product"):
-                        target_kind = e_type
-                        break
-                    elif e_type == "game" and not _is_social_kind:
-                        target_kind = "game"
-                        break
-                    elif e_type == "app":
-                        e_name = (ent.get("name") or "").strip()
-                        if "/" in e_name and " " not in e_name:
-                            target_kind = "app"
-                            break
-
-            base_entity = {} if is_roundup else (dict(result.entity) if (result and getattr(result, "entity", None)) else {})
-            if not base_entity and not is_roundup:
-                # A failed or unavailable summarizer must not block authoritative
-                # provider enrichment. Reuse the stored entity so movies, games,
-                # books, and other structured items still get live metadata.
-                prev_entity = _json_dict(row.get("entity")) or {}
-                if isinstance(prev_entity, dict) and prev_entity:
-                    base_entity = dict(prev_entity)
-            if base_entity:
-                if not base_entity.get("category") and resolved_category:
-                    base_entity["category"] = resolved_category
-                if not base_entity.get("type"):
-                    base_entity["type"] = base_entity.get("category") or resolved_category or row.get("kind") or "article"
-            provider_matched = False
-            if base_entity and target_kind == "app":
-                _app_cand = (row.get("url") or base_entity.get("title") or "").strip()
-                if "github.com" not in _app_cand.lower() and not ("/" in _app_cand and " " not in _app_cand):
-                    target_kind = None
-            if is_roundup:
-                update_fields["entity"] = None
-            elif target_kind:
-                try:
-                    from backend.library.providers.registry import ProviderRegistry
-                    reg = ProviderRegistry.get_instance()
-                    lookup_target = row.get("url") or row.get("title") or ""
-                    p_res = None
-                    _is_social_src = any(
-                        sh in lookup_target.lower()
-                        for sh in ("instagram.com", "tiktok.com", "x.com", "twitter.com", "reddit.com", "threads.com", "threads.net", "youtube.com", "youtu.be")
-                    )
-                    if (lookup_target.startswith("http://") or lookup_target.startswith("https://")) and not _is_social_src:
-                        p_res = await reg.lookup(target_kind, lookup_target)
-
-                    if not p_res or not p_res.get("fields"):
-                        # Search by recognized entity name or title
-                        search_target = ""
-                        # Priority 1: Grounded entity matching target_kind
-                        if grounded_entities:
-                            for ent in grounded_entities:
-                                e_name = (ent.get("name") if isinstance(ent, dict) else str(ent)).strip()
-                                e_type = (ent.get("type") if isinstance(ent, dict) else "").lower()
-                                if e_name and (e_type in (target_kind, "movie", "film", "show") or target_kind in ("movie", "recipe", "book")):
-                                    search_target = e_name
-                                    break
-
-                        # Priority 2: base_entity title
-                        if not search_target and base_entity.get("title"):
-                            search_target = str(base_entity["title"]).strip()
-
-                        # Priority 3: current row title if not generic social filler
-                        if not search_target and row.get("title"):
-                            rt = str(row["title"]).strip()
-                            if rt not in ("Instagram", "YouTube", "TikTok", "Reddit", "Reel", row.get("url")) and "instagram.com" not in rt.lower():
-                                search_target = rt
-
-                        # Priority 4: first grounded entity
-                        if not search_target and grounded_entities:
-                            first_e = grounded_entities[0]
-                            search_target = (first_e.get("name") if isinstance(first_e, dict) else str(first_e)).strip()
-
-                        if search_target:
-                            search_target = re.sub(r"^(watch|review|clip of|scene from|how to make)\s+", "", search_target, flags=re.IGNORECASE).strip()
-                            s_items = await reg.search(target_kind, search_target, limit=5)
-                            if s_items:
-                                chosen_id = None
-                                q_tokens = re.findall(r"[a-z0-9]+", search_target.lower())
-                                for itm in s_items:
-                                    i_id = itm["id"] if isinstance(itm, dict) else getattr(itm, "id", "")
-                                    i_title = (itm.get("title") if isinstance(itm, dict) else getattr(itm, "title", "")) or ""
-                                    if "(film series)" in str(i_id).lower() or "franchise" in str(i_id).lower():
-                                        continue
-                                    if search_target.lower() in (str(i_id).lower(), str(i_title).lower()):
-                                        chosen_id = i_id
-                                        break
-                                if not chosen_id and q_tokens:
-                                    for itm in s_items:
-                                        i_id = itm["id"] if isinstance(itm, dict) else getattr(itm, "id", "")
-                                        i_title = (itm.get("title") if isinstance(itm, dict) else getattr(itm, "title", "")) or ""
-                                        if "(film series)" in str(i_id).lower() or "franchise" in str(i_id).lower():
-                                            continue
-                                        c_tokens = re.findall(r"[a-z0-9]+", f"{i_title} {i_id}".lower())
-                                        if all(t in c_tokens for t in q_tokens):
-                                            chosen_id = i_id
-                                            break
-                                if not chosen_id and target_kind not in ("game", "movie"):
-                                    for itm in s_items:
-                                        i_id = itm["id"] if isinstance(itm, dict) else getattr(itm, "id", "")
-                                        if "(film series)" not in str(i_id).lower() and "franchise" not in str(i_id).lower():
-                                            chosen_id = i_id
-                                            break
-                                if not chosen_id and s_items and target_kind not in ("game", "movie"):
-                                    first_itm = s_items[0]
-                                    chosen_id = first_itm["id"] if isinstance(first_itm, dict) else getattr(first_itm, "id", "")
-                                if chosen_id:
-                                    p_res = await reg.lookup(target_kind, str(chosen_id))
-                            if (not p_res or not p_res.get("fields")) and target_kind in ("game", "movie"):
-                                p_res = await reg.lookup(target_kind, search_target)
-
-                    if p_res and p_res.get("fields"):
-                        provider_matched = True
-                        f_map = {}
-                        for k, f_val in p_res["fields"].items():
-                            f_map[k] = f_val.get("value") if isinstance(f_val, dict) else f_val
-
-                        if target_kind != "movie":
-                            for _movie_only in ("cast_crew", "where_to_watch", "ratings", "trailers"):
-                                base_entity.pop(_movie_only, None)
-                            if isinstance(base_entity.get("attributes"), dict):
-                                for _mk in ("Cast", "Runtime", "Director"):
-                                    base_entity["attributes"].pop(_mk, None)
-
-                        for k, v in f_map.items():
-                            if v is not None and v != "":
-                                if k == "attributes" and isinstance(v, dict) and isinstance(base_entity.get("attributes"), dict):
-                                    merged_attrs = dict(base_entity["attributes"])
-                                    lower_new = {str(nk).strip().lower() for nk in v}
-                                    for old_k in list(merged_attrs.keys()):
-                                        if str(old_k).strip().lower() in lower_new:
-                                            merged_attrs.pop(old_k, None)
-                                    merged_attrs.update(v)
-                                    base_entity["attributes"] = merged_attrs
-                                elif k == "actions" and isinstance(v, list):
-                                    existing_actions = base_entity.get("actions") or []
-                                    existing_urls = {a.get("url") for a in existing_actions if isinstance(a, dict)}
-                                    new_actions = list(existing_actions)
-                                    for act in v:
-                                        if isinstance(act, dict) and act.get("url") not in existing_urls:
-                                            new_actions.append(act)
-                                            existing_urls.add(act.get("url"))
-                                    base_entity["actions"] = new_actions
-                                elif k == "where_to_watch" and isinstance(v, dict):
-                                    # Provider payload is authoritative for the region and
-                                    # includes every bucket, so replace instead of merging
-                                    # stale availability from an older enrichment.
-                                    base_entity["where_to_watch"] = v
-                                    extra_dict["where_to_watch"] = v
-                                    update_fields["extra_data"] = json.dumps(extra_dict)
-                                elif k not in base_entity or not base_entity[k]:
-                                    base_entity[k] = v
-                                elif k in ("poster", "cover", "backdrop") and v:
-                                    base_entity[k] = v
-
-                        # Cover/poster download: NEVER overwrite an existing captured thumbnail
-                        # on social reels/posts/tools with third-party provider search art.
-                        cover_url = f_map.get("cover") or f_map.get("poster")
-                        _has_existing_thumb = bool(
-                            row.get("thumbnail_path") and Path(str(row["thumbnail_path"])).is_file()
-                        )
-                        _has_slides = any(
-                            isinstance(r, dict) and str(r.get("type") or "").lower() in ("slide", "image", "video")
-                            for r in merged_resources
-                        )
-                        _allow_cover_replace = (
-                            not _has_existing_thumb
-                            or (not _is_social_src and not _has_slides and target_kind in ("movie", "book", "game"))
-                        )
-                        if cover_url and isinstance(cover_url, str) and cover_url.startswith("http"):
-                            if _allow_cover_replace:
-                                base_entity["poster"] = cover_url
-                                try:
-                                    await self._save_thumb(item_id, cover_url)
-                                    saved_t = self.store.get(item_id)
-                                    if saved_t and saved_t["thumbnail_path"]:
-                                        update_fields["thumbnail_path"] = saved_t["thumbnail_path"]
-                                except Exception as th_err:
-                                    log.debug("saving high-res provider cover failed: %s", th_err)
-
-                        # Sync trailers into resources
-                        if f_map.get("trailers"):
-                            base_entity["trailers"] = f_map["trailers"]
-                            for tr in f_map["trailers"]:
-                                if isinstance(tr, dict) and tr.get("url"):
-                                    if not any(isinstance(r, dict) and r.get("url") == tr["url"] for r in merged_resources):
-                                        merged_resources.append({
-                                            "type": "video",
-                                            "name": tr.get("title") or "Trailer",
-                                            "url": tr["url"],
-                                            "detail": "Official Trailer",
-                                        })
-                                        update_fields["resources"] = json.dumps(merged_resources)
-
-                        # For recipes: update checklist & overview_block if extracted
-                        if target_kind == "recipe":
-                            ob = extra_dict.get("overview_block") or {}
-                            if f_map.get("ingredients") or f_map.get("steps"):
-                                ob["type"] = "ingredients_and_steps"
-                                if f_map.get("ingredients"):
-                                    ob["ingredients"] = f_map["ingredients"]
-                                    cl = [{"text": ing, "done": False} for ing in f_map["ingredients"]]
-                                    update_fields["checklist"] = json.dumps(cl)
-                                if f_map.get("steps"):
-                                    ob["steps"] = f_map["steps"]
-                                extra_dict["overview_block"] = ob
-                                update_fields["extra_data"] = json.dumps(extra_dict)
-
-                except Exception as p_exc:
-                    log.debug("provider registry lookup during enrich failed: %s", p_exc)
-
-            if base_entity:
-                base_entity, merged_resources = enrichment.consolidate_single_product_links(
-                    base_entity, merged_resources, category=resolved_category
-                )
-                update_fields["resources"] = json.dumps(merged_resources) if merged_resources else None
-                update_fields["entity"] = json.dumps(base_entity)
-                if base_entity.get("title"):
-                    cur_title = (row.get("title") or "").strip()
-                    is_social_or_generic = (
-                        is_generic_social_or_url_title(cur_title, row.get("url") or "")
-                        or len(cur_title) > 40
-                        or any(w in cur_title.lower() for w in ("funniest", "scene", "scenes", "clip", "pov", "wait for it", "watch till", "crazy", "unbelievable", "reel", "post"))
-                    )
-                    already_improved_title = (
-                        used_chosen_title
-                        and bool(update_fields.get("title"))
-                        and update_fields["title"] != row.get("title")
-                    )
-                    if (
-                        not extra_dict.get("title_edited")
-                        and (
-                            (provider_matched and target_kind in ("movie", "book", "game", "recipe"))
-                            or (not already_improved_title and (is_social_or_generic or target_kind in ("movie", "book", "game", "recipe")))
-                        )
-                    ):
-                        update_fields["title"] = base_entity["title"]
-            else:
-                update_fields["entity"] = None
+                    row["title"] in ("Instagram", "YouTube", "TikTok", "Reddit", "Twitter", "X", row.get("url"))
+                    or not row.get("title")
+                ) and result.entity.get("title"):
+                    update_fields["title"] = result.entity["title"]
 
             self.store.update(item_id, **update_fields)
 
             if body.strip():
-                from dataclasses import replace as dc_replace
-                prov = resolved_enrich_model.split(":")[0] if ":" in resolved_enrich_model else result.provider
-                mod = resolved_enrich_model.split(":")[1] if ":" in resolved_enrich_model else result.model
-                if clean_summary:
-                    try:
-                        result = dc_replace(result, summary=clean_summary, provider=prov, model=mod)
-                    except Exception:
-                        pass
                 rendered = enrichment.render_markdown(
-                    title=update_fields.get("title") or row["title"],
+                    title=row["title"],
                     body=body,
                     body_heading=heading,
                     enrichment=result,
@@ -3379,12 +1828,6 @@ class LibraryService:
             curr = self.store.get(item_id)
             if curr and curr["status"] == "enriching":
                 self.store.update(item_id, status="ready", enriched_at=enrichment.stamp())
-
-        try:
-            from backend.library.storage.sync import trigger_auto_sync
-            trigger_auto_sync(item_id)
-        except Exception as sync_exc:
-            log.debug("post-enrich auto-sync trigger skipped for %s: %s", item_id, sync_exc)
 
         return as_dict(self.store.get(item_id))
 
@@ -3454,12 +1897,6 @@ class LibraryService:
         for field in ("text_path", "thumbnail_path", "media_path"):
             if row[field]:
                 Path(row[field]).unlink(missing_ok=True)
-        try:
-            from backend.library.storage.drive_cleanup import schedule_drive_cleanup
-
-            schedule_drive_cleanup(item_id, row["external_id"])
-        except Exception as exc:
-            log.warning("Could not schedule drive cleanup for item %s: %s", item_id, exc)
         return self.store.delete(item_id)
 
     # -- reading ---------------------------------------------------------
@@ -3494,9 +1931,7 @@ class LibraryService:
                 limit=limit,
                 offset=offset,
             )
-            item_ids = [r["id"] for r in rows if "id" in r.keys()]
-            cols_map = self.store.get_items_collections_batch(item_ids)
-            return [as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map) for row in rows]
+            return [as_dict(row, include_content=include_content, store=self.store) for row in rows]
 
         # A category filter has to find what `as_dict` *calls* an item, not
         # only what the column stores. Items filed as null or 'general' get an
@@ -3510,8 +1945,6 @@ class LibraryService:
         )
         if not list_id:
             rows += self.store.unfiled(kind=kind, tag=tag, order=order)
-        item_ids = [r["id"] for r in rows if "id" in r.keys()]
-        cols_map = self.store.get_items_collections_batch(item_ids)
         items: list[dict] = []
         seen: set[int] = set()
         for row in rows:
@@ -3520,7 +1953,7 @@ class LibraryService:
             if row["id"] in seen:
                 continue
             seen.add(row["id"])
-            item = as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map)
+            item = as_dict(row, include_content=include_content, store=self.store)
             if item.get("category") == category:
                 items.append(item)
         reverse = str(order).lower() != "asc"
@@ -3546,8 +1979,8 @@ class LibraryService:
         # infers a category for an item stored as null or 'general', computed
         # directly from row columns in-memory without hitting disk for text files.
         unfiled = self.store.conn.execute(
-            "SELECT kind, tags, resources FROM library_items WHERE (category IS NULL OR category = ''"
-            " OR category = 'general') AND (deleted_at IS NULL OR deleted_at = '')"
+            "SELECT kind, tags, resources FROM library_items WHERE category IS NULL OR category = ''"
+            " OR category = 'general'"
         ).fetchall()
         from backend.library.enrich import infer_category
         for row in unfiled:
@@ -3563,7 +1996,6 @@ class LibraryService:
                 "SELECT json_each.value AS tag, COUNT(DISTINCT library_items.id) AS count "
                 "FROM library_items, json_each(library_items.tags) "
                 "WHERE library_items.tags IS NOT NULL "
-                "  AND (library_items.deleted_at IS NULL OR library_items.deleted_at = '') "
                 "GROUP BY json_each.value ORDER BY count DESC, tag ASC LIMIT 100"
             ).fetchall()
             return {row["tag"]: row["count"] for row in rows}
@@ -3574,8 +2006,7 @@ class LibraryService:
         counts: dict[str, int] = {}
         try:
             rows = self.store.conn.execute(
-                "SELECT url FROM library_items WHERE url IS NOT NULL "
-                "  AND (deleted_at IS NULL OR deleted_at = '')"
+                "SELECT url FROM library_items WHERE url IS NOT NULL"
             ).fetchall()
             for row in rows:
                 app = app_tag_for_url(row["url"])
@@ -3685,12 +2116,10 @@ class LibraryService:
         # 1. SQL keyword search across all library item metadata
         try:
             text_rows = self.store.search_text(query, limit=limit)
-            item_ids = [r["id"] for r in text_rows if "id" in r.keys()]
-            cols_map = self.store.get_items_collections_batch(item_ids)
             for r in text_rows:
                 seen.add(r["id"])
                 out.append({
-                    **as_dict(r, include_content=False, store=self.store, collections_map=cols_map),
+                    **as_dict(r, include_content=False),
                     "excerpt": r["private_notes"] or r["notes"] or r["summary"] or r["title"],
                     "score": 1.0,
                 })
@@ -3712,8 +2141,6 @@ class LibraryService:
                 ).fetchall()
                 document_for = {row["chunk_id"]: row["document_id"] for row in rows}
                 items = self.store.by_document_ids(sorted({row["document_id"] for row in rows}))
-                item_ids = [it["id"] for it in items.values() if "id" in it.keys()]
-                cols_map = self.store.get_items_collections_batch(item_ids)
 
                 for hit in hits:
                     document_id = document_for.get(hit.chunk_id)
@@ -3722,7 +2149,7 @@ class LibraryService:
                         continue
                     seen.add(item["id"])
                     out.append({
-                        **as_dict(item, include_content=False, store=self.store, collections_map=cols_map),
+                        **as_dict(item, include_content=False),
                         "excerpt": _excerpt(hit.content),
                         "score": hit.score,
                     })
@@ -3745,362 +2172,35 @@ class LibraryService:
         except Exception:
             return 0
 
-        from backend.library.enrichment.quota import (
-            clear_quota_state,
-            is_quota_error,
-            is_sweep_paused,
-            pause_sweep,
-        )
-
-        if force:
-            _SWEEP_ATTEMPTS.clear()
-            clear_quota_state()
-        elif is_sweep_paused():
-            return 0
-
         import time
         now = time.time()
+        if force:
+            _SWEEP_ATTEMPTS.clear()
 
-        # Clean up attempts older than 30 minutes so retryable items can be revisited
-        expired = [item_id for item_id, t in _SWEEP_ATTEMPTS.items() if now - t > 1800]
+        # Clean up attempts older than 10 minutes so items can be retried eventually
+        expired = [item_id for item_id, t in _SWEEP_ATTEMPTS.items() if now - t > 600]
         for item_id in expired:
             _SWEEP_ATTEMPTS.pop(item_id, None)
 
         recent_ids = tuple(_SWEEP_ATTEMPTS.keys())
-        rows = await asyncio.to_thread(self.store.unsummarized, limit=max_items, exclude_ids=recent_ids, include_stale=True)
+        rows = self.store.unsummarized(limit=max_items, exclude_ids=recent_ids)
         if not rows:
             return 0
 
         processed = 0
         for row in rows:
-            if is_sweep_paused():
-                log.info("halting auto-enrichment sweep: LLM quota exhausted")
-                break
             item_id = row["id"]
             _SWEEP_ATTEMPTS[item_id] = now
             try:
-                log.info("auto-enriching library item %d: %s", item_id, row["title"] or "")
-                res = await self.enrich(item_id, force=force)
+                log.info("auto-enriching unsummarized library item %d: %s", item_id, row["title"] or "")
+                await self.enrich(item_id)
                 processed += 1
-                note = res.get("enrichment_note") if isinstance(res, dict) else None
-                if note and is_quota_error(note):
-                    pause_sweep(note)
-                    log.warning("halting auto-enrichment sweep on item %d due to quota error: %s", item_id, note)
-                    break
             except Exception as exc:
                 log.warning("auto-enrichment sweep failed for item %d: %s", item_id, exc)
-                if is_quota_error(exc):
-                    pause_sweep(exc)
-                    log.warning("halting auto-enrichment sweep due to 429 quota error")
-                    break
-            if is_sweep_paused():
-                log.info("halting auto-enrichment sweep: LLM quota exhausted")
-                break
             # Gentle throttle between items to prevent rate limiting
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(1.2)
 
         return processed
-
-    def browse_tags(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
-        import base64
-        import json
-        from backend.library.query import encode_cursor
-
-        limit = max(1, min(limit, 100))
-        where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
-        params: list[Any] = []
-        if q and q.strip():
-            where.append("t.name LIKE ?")
-            params.append(f"%{q.strip().lower()}%")
-
-        where_clause = " WHERE " + " AND ".join(where)
-        sql = f"""
-            SELECT t.id, t.name, COUNT(DISTINCT i.id) as item_count
-            FROM library_tags t
-            JOIN library_item_tags it ON it.tag_id = t.id
-            JOIN library_items i ON i.id = it.item_id
-            {where_clause}
-            GROUP BY t.id
-            HAVING item_count > 0
-            ORDER BY item_count DESC, t.name ASC
-        """
-        rows = self.store.conn.execute(sql, params).fetchall()
-
-        cur_data = None
-        if cursor and cursor.strip():
-            try:
-                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
-            except Exception:
-                pass
-
-        start_idx = 0
-        if cur_data and cur_data.get("browse") == "tags":
-            cur_c = cur_data.get("c", 0)
-            cur_n = cur_data.get("n", "")
-            for idx, r in enumerate(rows):
-                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["name"] > cur_n):
-                    start_idx = idx
-                    break
-            else:
-                start_idx = len(rows)
-
-        page = rows[start_idx : start_idx + limit]
-        has_more = (start_idx + limit) < len(rows)
-        next_cursor = None
-        if has_more and page:
-            last = page[-1]
-            next_cursor = encode_cursor({"browse": "tags", "c": last["item_count"], "n": last["name"]})
-
-        result_items = []
-        for r in page:
-            tid, tname, cnt = r["id"], r["name"], r["item_count"]
-            sample_rows = self.store.conn.execute(
-                """
-                SELECT i.id, i.thumbnail_path, i.url
-                FROM library_item_tags it
-                JOIN library_items i ON i.id = it.item_id
-                WHERE it.tag_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
-                ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
-                """,
-                (tid,),
-            ).fetchall()
-            samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
-            result_items.append({"name": tname, "count": cnt, "sample_items": samples})
-
-        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(rows)}
-
-    def browse_creators(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
-        import base64
-        import json
-        from backend.library.query import encode_cursor
-
-        limit = max(1, min(limit, 100))
-        where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
-        params: list[Any] = []
-        if q and q.strip():
-            where.append("c.name LIKE ?")
-            params.append(f"%{q.strip().lower()}%")
-
-        where_clause = " WHERE " + " AND ".join(where)
-        sql = f"""
-            SELECT c.id, c.name, c.platform, c.avatar_url, COUNT(DISTINCT i.id) as item_count
-            FROM library_creators c
-            JOIN library_items i ON i.creator_id = c.id
-            {where_clause}
-            GROUP BY c.id
-            HAVING item_count > 0
-            ORDER BY item_count DESC, c.name ASC
-        """
-        rows = self.store.conn.execute(sql, params).fetchall()
-
-        cur_data = None
-        if cursor and cursor.strip():
-            try:
-                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
-            except Exception:
-                pass
-
-        start_idx = 0
-        if cur_data and cur_data.get("browse") == "creators":
-            cur_c = cur_data.get("c", 0)
-            cur_id = cur_data.get("id", 0)
-            for idx, r in enumerate(rows):
-                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
-                    start_idx = idx
-                    break
-            else:
-                start_idx = len(rows)
-
-        page = rows[start_idx : start_idx + limit]
-        has_more = (start_idx + limit) < len(rows)
-        next_cursor = None
-        if has_more and page:
-            last = page[-1]
-            next_cursor = encode_cursor({"browse": "creators", "c": last["item_count"], "id": last["id"]})
-
-        result_items = []
-        for r in page:
-            cid = r["id"]
-            sample_rows = self.store.conn.execute(
-                """
-                SELECT i.id, i.thumbnail_path, i.url
-                FROM library_items i
-                WHERE i.creator_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
-                ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
-                """,
-                (cid,),
-            ).fetchall()
-            samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
-            result_items.append({
-                "id": cid,
-                "name": r["name"],
-                "platform": r["platform"],
-                "avatar_url": r["avatar_url"],
-                "count": r["item_count"],
-                "sample_items": samples,
-            })
-
-        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(rows)}
-
-    def browse_sources(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
-        import base64
-        import json
-        from backend.library.query import encode_cursor
-
-        limit = max(1, min(limit, 100))
-        where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
-        params: list[Any] = []
-        if q and q.strip():
-            where.append("(s.host LIKE ? OR s.name LIKE ?)")
-            params.extend([f"%{q.strip().lower()}%", f"%{q.strip().lower()}%"])
-
-        where_clause = " WHERE " + " AND ".join(where)
-        sql = f"""
-            SELECT s.id, s.host, s.name, s.icon_url, COUNT(DISTINCT i.id) as item_count
-            FROM library_sources s
-            JOIN library_items i ON i.source_id = s.id
-            {where_clause}
-            GROUP BY s.id
-            HAVING item_count > 0
-            ORDER BY item_count DESC, s.host ASC
-        """
-        rows = self.store.conn.execute(sql, params).fetchall()
-
-        cur_data = None
-        if cursor and cursor.strip():
-            try:
-                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
-            except Exception:
-                pass
-
-        start_idx = 0
-        if cur_data and cur_data.get("browse") == "sources":
-            cur_c = cur_data.get("c", 0)
-            cur_id = cur_data.get("id", 0)
-            for idx, r in enumerate(rows):
-                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
-                    start_idx = idx
-                    break
-            else:
-                start_idx = len(rows)
-
-        page = rows[start_idx : start_idx + limit]
-        has_more = (start_idx + limit) < len(rows)
-        next_cursor = None
-        if has_more and page:
-            last = page[-1]
-            next_cursor = encode_cursor({"browse": "sources", "c": last["item_count"], "id": last["id"]})
-
-        result_items = []
-        for r in page:
-            sid = r["id"]
-            sample_rows = self.store.conn.execute(
-                """
-                SELECT i.id, i.thumbnail_path, i.url
-                FROM library_items i
-                WHERE i.source_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
-                ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
-                """,
-                (sid,),
-            ).fetchall()
-            samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
-            result_items.append({
-                "id": sid,
-                "host": r["host"],
-                "name": r["name"],
-                "icon_url": r["icon_url"],
-                "count": r["item_count"],
-                "sample_items": samples,
-            })
-
-        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(rows)}
-
-    def browse_dates(self, limit: int = 40, cursor: str | None = None, tz: str | None = None) -> dict[str, Any]:
-        import base64
-        from collections import defaultdict
-        from datetime import datetime, timezone
-        import json
-        from zoneinfo import ZoneInfo
-        from backend.library.query import encode_cursor
-
-        limit = max(1, min(limit, 100))
-        rows = self.store.conn.execute(
-            """
-            SELECT id, saved_at, created_at, thumbnail_path, url
-            FROM library_items
-            WHERE (deleted_at IS NULL OR deleted_at = '')
-            ORDER BY COALESCE(saved_at, created_at) DESC
-            """
-        ).fetchall()
-
-        target_tz = None
-        if tz and tz.strip():
-            try:
-                target_tz = ZoneInfo(tz.strip())
-            except Exception:
-                pass
-
-        groups: dict[str, list[dict]] = defaultdict(list)
-        for r in rows:
-            ts_val = r["saved_at"] or r["created_at"] or "2026-01-01 00:00:00"
-            clean = str(ts_val).strip()
-            if clean.endswith("Z"):
-                clean = clean[:-1] + "+00:00"
-            try:
-                dt = datetime.fromisoformat(clean)
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                if target_tz:
-                    dt = dt.astimezone(target_tz)
-                period = dt.strftime("%Y-%m")
-            except Exception:
-                period = clean[:7] if len(clean) >= 7 else "Unknown"
-
-            groups[period].append({
-                "item_id": r["id"],
-                "thumbnail_url": f"/api/library/{r['id']}/thumbnail",
-            })
-
-        sorted_periods = sorted(groups.keys(), reverse=True)
-
-        cur_data = None
-        if cursor and cursor.strip():
-            try:
-                cur_data = json.loads(base64.urlsafe_b64decode(cursor.strip().encode("ascii")).decode("utf-8"))
-            except Exception:
-                pass
-
-        start_idx = 0
-        if cur_data and cur_data.get("browse") == "dates":
-            cur_p = cur_data.get("p", "")
-            for idx, p in enumerate(sorted_periods):
-                if p < cur_p:
-                    start_idx = idx
-                    break
-            else:
-                start_idx = len(sorted_periods)
-
-        page_periods = sorted_periods[start_idx : start_idx + limit]
-        has_more = (start_idx + limit) < len(sorted_periods)
-        next_cursor = None
-        if has_more and page_periods:
-            next_cursor = encode_cursor({"browse": "dates", "p": page_periods[-1]})
-
-        result_items = []
-        for p in page_periods:
-            item_list = groups[p]
-            try:
-                dt_label = datetime.strptime(p, "%Y-%m").strftime("%B %Y")
-            except Exception:
-                dt_label = p
-            result_items.append({
-                "period": p,
-                "label": dt_label,
-                "count": len(item_list),
-                "sample_items": item_list[:3],
-            })
-
-        return {"items": result_items, "has_more": has_more, "next_cursor": next_cursor, "total": len(sorted_periods)}
 
 
 

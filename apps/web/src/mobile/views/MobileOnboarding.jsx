@@ -77,6 +77,7 @@ export default function MobileOnboarding({
   onGetStarted,
   onPaired,
   onComplete,
+  onCancel,
   direction: initialDirection = 1,
   initialStep,
 }) {
@@ -246,7 +247,7 @@ export default function MobileOnboarding({
           >
             <OnbScan
               onScan={handleQrScanned}
-              onClose={() => goTo('welcome', -1)}
+              onClose={() => (onCancel ? onCancel() : goTo('welcome', -1))}
               onOpenHelp={() => openHelpFrom('pair')}
               onEnterCode={() => goTo('code', 1, { path: 'pc', pairingTransport: 'wifi' })}
               onNotify={(msg) => showToast(msg)}

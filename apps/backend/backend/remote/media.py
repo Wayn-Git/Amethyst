@@ -399,6 +399,108 @@ def _friendly_app_name(player_id: str) -> str:
     return short.replace("_", " ").replace("-", " ").title()
 
 
+def _player_icon_name(player_id: str) -> str:
+    short = player_id.removeprefix("org.mpris.MediaPlayer2.").split(".instance")[0]
+    lower = short.lower()
+    icon_map = {
+        "zen": "zen-browser",
+        "firefox": "firefox",
+        "chromium": "chromium",
+        "chrome": "google-chrome",
+        "brave": "brave-browser",
+        "vivaldi": "vivaldi",
+        "spotify": "spotify-client",
+        "vlc": "vlc",
+        "mpv": "mpv",
+        "celluloid": "io.github.celluloid_player.Celluloid",
+        "rhythmbox": "rhythmbox",
+        "elisa": "elisa",
+    }
+    for key, icon_name in icon_map.items():
+        if key in lower:
+            return icon_name
+    return short
+
+
+def _normalize_app_and_icon(app_name: str) -> tuple[str, str]:
+    low = (app_name or "").strip().lower()
+    if "zen" in low:
+        return "Mozilla Zen", "zen-browser"
+    if "firefox" in low:
+        return "Firefox", "firefox"
+    if "spotify" in low:
+        return "Spotify", "spotify-client"
+    if "chrome" in low:
+        return "Google Chrome", "google-chrome"
+    if "chromium" in low:
+        return "Chromium", "chromium"
+    if "brave" in low:
+        return "Brave", "brave-browser"
+    if "vlc" in low:
+        return "VLC", "vlc"
+    if "mpv" in low:
+        return "mpv", "mpv"
+    if "discord" in low:
+        return "Discord", "discord"
+    return (app_name or "Audio").strip(), low
+
+
+def _list_sink_inputs() -> list[dict[str, Any]]:
+    """Parse active PulseAudio/PipeWire sink-inputs for per-tab/per-stream control."""
+    if not sys.platform.startswith("linux") or not shutil.which("pactl"):
+        return []
+    try:
+        res = subprocess.run(
+            ["pactl", "list", "sink-inputs"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return []
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    streams: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    for raw_line in res.stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith("Sink Input #"):
+            if cur is not None:
+                streams.append(cur)
+            sid = line.removeprefix("Sink Input #").strip()
+            cur = {"id": sid, "corked": False, "muted": False, "volume": None, "app": "", "title": ""}
+            continue
+        if cur is None:
+            continue
+        if line.startswith("Corked:"):
+            cur["corked"] = line.split(":", 1)[1].strip().lower() == "yes"
+        elif line.startswith("Mute:"):
+            cur["muted"] = line.split(":", 1)[1].strip().lower() == "yes"
+        elif line.startswith("Volume:"):
+            m = re.search(r"(\d+)%", line)
+            if m:
+                cur["volume"] = int(m.group(1))
+        elif line.startswith("application.name ="):
+            cur["app"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("media.name ="):
+            cur["title"] = line.split("=", 1)[1].strip().strip('"')
+    if cur is not None:
+        streams.append(cur)
+
+    out: list[dict[str, Any]] = []
+    for st in streams:
+        app_raw = st["app"]
+        title = st["title"]
+        if not app_raw or "amethyst" in app_raw.lower() or "nectarlink" in app_raw.lower():
+            continue
+        if not title or title.lower() in {"audiocallbackdriver", "playback"}:
+            continue
+        app_name, app_icon = _normalize_app_and_icon(app_raw)
+        out.append({**st, "app_name": app_name, "app_icon": app_icon})
+    return out
+
+
 def artwork_url(value) -> str | None:
     """Keep local desktop / test contract for artwork URLs."""
     if not isinstance(value, str) or len(value) > 8192:
@@ -589,12 +691,14 @@ def get_playback_status(player: str | None = None) -> dict[str, Any]:
             local_art = artwork_url(raw_art)
             art_key, remote_art = cache_artwork(raw_art)
             app_name = _friendly_app_name(player_id)
+            app_icon = _player_icon_name(player_id)
             sessions.append(
                 {
                     "supported": True,
                     "active_player": player_id.removeprefix("org.mpris.MediaPlayer2."),
                     "player_id": player_id,
                     "app_name": app_name,
+                    "app_icon": app_icon,
                     "status": status,
                     "title": metadata.get("xesam:title", ""),
                     "artists": artists,
@@ -635,6 +739,81 @@ def get_playback_status(player: str | None = None) -> dict[str, Any]:
             AttributeError,
         ):
             continue
+    # Merge PipeWire/PulseAudio sink-inputs so multi-tab browser streams appear individually.
+    sink_inputs = _list_sink_inputs()
+    for si in sink_inputs:
+        si_app = si["app_name"]
+        si_title = si["title"]
+        matched_mpris = next(
+            (
+                s for s in sessions
+                if (s.get("app_name") or "").lower() == si_app.lower()
+                and (
+                    (s.get("title") or "").strip().lower() == si_title.strip().lower()
+                    or si_title.strip().lower() in (s.get("title") or "").strip().lower()
+                    or (s.get("title") or "").strip().lower() in si_title.strip().lower()
+                    or (len([x for x in sink_inputs if x["app_name"].lower() == si_app.lower()]) == 1 and not s.get("sink_input_id"))
+                )
+            ),
+            None,
+        )
+        if matched_mpris is not None and not matched_mpris.get("sink_input_id"):
+            matched_mpris["sink_input_id"] = si["id"]
+            if si.get("volume") is not None:
+                matched_mpris["volume"] = si["volume"]
+            continue
+        is_active = not si["corked"] and not si["muted"]
+        sessions.append(
+            {
+                "supported": True,
+                "active_player": f"sink-input:{si['id']}",
+                "player_id": f"sink-input:{si['id']}",
+                "sink_input_id": si["id"],
+                "app_name": si_app,
+                "app_icon": si["app_icon"],
+                "status": "Playing" if is_active else "Paused",
+                "title": si_title,
+                "artists": [si_app],
+                "artist": si_app,
+                "album": "",
+                "artwork_url": None,
+                "remote_artwork_url": None,
+                "art_key": None,
+                "track_id": f"sink-input:{si['id']}",
+                "duration": None,
+                "position": 0,
+                "position_ts": now,
+                "can_seek": False,
+                "volume": si["volume"],
+                "shuffle": None,
+                "loop_status": None,
+                "controls": {
+                    "previous": False,
+                    "next": False,
+                    "play": True,
+                    "pause": True,
+                    "seek": False,
+                },
+            }
+        )
+
+    # Disambiguate multiple sessions from the same app (e.g. multiple browser tabs/windows)
+    app_counts: dict[str, int] = {}
+    for s in sessions:
+        name = s.get("app_name") or "Media"
+        app_counts[name] = app_counts.get(name, 0) + 1
+    seen_app_idx: dict[str, int] = {}
+    for s in sessions:
+        name = s.get("app_name") or "Media"
+        if app_counts.get(name, 0) > 1:
+            idx = seen_app_idx.get(name, 0) + 1
+            seen_app_idx[name] = idx
+            title = (s.get("title") or "").strip()
+            short_title = (title[:18] + "…") if len(title) > 18 else title
+            s["session_label"] = f"{name} · {short_title}" if short_title else f"{name} #{idx}"
+        else:
+            s["session_label"] = name
+
     selected = next((session for session in sessions if session["player_id"] == player), None) if player else (
         min(sessions, key=lambda item: {"Playing": 0, "Paused": 1}.get(item["status"], 2)) if sessions else None
     )
@@ -642,7 +821,36 @@ def get_playback_status(player: str | None = None) -> dict[str, Any]:
 
 
 def media_control(action: str, player: str | None = None) -> dict[str, Any]:
-    """Control exactly one session; never broadcast across desktop players."""
+    """Control one session (MPRIS or PipeWire sink-input), or pause all active sessions."""
+    norm = action.lower().replace("_", "-")
+    if norm == "pause-all":
+        paused: list[str] = []
+        for pid in _get_mpris_players():
+            try:
+                _busctl("call", pid, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Pause")
+                paused.append(pid)
+            except (OSError, subprocess.SubprocessError):
+                continue
+        for si in _list_sink_inputs():
+            if not si["corked"] and not si["muted"] and shutil.which("pactl"):
+                try:
+                    subprocess.run(["pactl", "set-sink-input-mute", si["id"], "1"], check=False, timeout=1.5)
+                    paused.append(f"sink-input:{si['id']}")
+                except (OSError, subprocess.SubprocessError):
+                    continue
+        return {"ok": True, "action": "pause-all", "players": paused}
+    if player and player.startswith("sink-input:"):
+        sid = player.split(":", 1)[1]
+        if not sid.isdigit() or not shutil.which("pactl"):
+            return {"ok": False, "error": "Invalid audio stream"}
+        arg = {"play": "0", "pause": "1", "play-pause": "toggle"}.get(norm)
+        if arg is None:
+            return {"ok": False, "error": f"Unsupported stream action: {action}"}
+        try:
+            subprocess.run(["pactl", "set-sink-input-mute", sid, arg], check=True, timeout=1.5)
+            return {"ok": True, "action": action, "players": [player]}
+        except (OSError, subprocess.SubprocessError):
+            return {"ok": False, "error": "Could not update audio stream"}
     methods = {
         "play-pause": "PlayPause",
         "play": "Play",
@@ -651,7 +859,7 @@ def media_control(action: str, player: str | None = None) -> dict[str, Any]:
         "previous": "Previous",
         "stop": "Stop",
     }
-    method = methods.get(action.lower().replace("_", "-"))
+    method = methods.get(norm)
     if not method:
         return {"ok": False, "error": f"Invalid action: {action}"}
     player = player or get_playback_status().get("player_id")

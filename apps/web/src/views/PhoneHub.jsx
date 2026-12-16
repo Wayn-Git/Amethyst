@@ -13,6 +13,8 @@ import PhoneCallsSection from './phonehub/PhoneCallsSection.jsx'
 import PhonePhotosSection from './phonehub/PhonePhotosSection.jsx'
 import PhoneAppsSection from './phonehub/PhoneAppsSection.jsx'
 import { PhoneDeckSection, PhoneGuideSection, PhoneSettingsSection } from './phonehub/PhoneMetaSections.jsx'
+import PhoneScreenMirror from './phonehub/PhoneScreenMirror.jsx'
+import { parseAvcCodecString } from '../lib/phone/h264.js'
 import {
   askPhonePermission,
   extractFirstUrl,
@@ -119,6 +121,7 @@ export default function PhoneHub() {
   const [webcamShot, setWebcamShot] = useState('')
   const [webcamSource, setWebcamSource] = useState('phone')
   const [phoneCamLive, setPhoneCamLive] = useState(false)
+  const [phoneCamMeta, setPhoneCamMeta] = useState(null)
 
   // Pairing modal state
   const [v2Pair, setV2Pair] = useState(null)
@@ -165,7 +168,6 @@ export default function PhoneHub() {
     if (!dev) return
     if (dev.nativeDevice && dev.nativeDevice.permissions?.phone === true) {
       const id = dev.nativeDevice.id
-      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
       const [stRes, ctrlRes, notifRes, clipRes, photosRes] = await Promise.allSettled([
         runNativePhoneCommand(id, 'status.get', {}, 9000),
         runNativePhoneCommand(id, 'control.get', {}, 9000),
@@ -173,8 +175,6 @@ export default function PhoneHub() {
         runNativePhoneCommand(id, 'clipboard.get', {}, 7000),
         runNativePhoneCommand(id, 'photos.list', { limit: 8 }, 7000),
       ])
-      const rtt = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0))
-      setPingMs((prev) => (typeof prev === 'number' && prev < 30 ? prev : rtt))
 
       if (stRes.status === 'fulfilled' && stRes.value) {
         setPhoneStatus(stRes.value)
@@ -673,6 +673,10 @@ export default function PhoneHub() {
   }
 
   const handleMirrorScreen = async () => {
+    if (activeDevice?.nativeDevice?.id) {
+      setModal('screen-mirror')
+      return
+    }
     setBusy(true)
     try {
       const adbMirror = await api.post('/phone/mirror', {})
@@ -685,17 +689,26 @@ export default function PhoneHub() {
     }
   }
 
+  const phoneCamBlobUrlRef = useRef('')
+  const phoneCamCanvasRef = useRef(null)
+  const phoneCamRotationRef = useRef(0)
+  const [phoneCamH264Ready, setPhoneCamH264Ready] = useState(false)
+
   const handleOpenCamera = async (src = 'phone') => {
     setModal('camera')
     setWebcamSource(src)
     if (src === 'phone') {
       const pStatus = await api.get('/remote/phone-camera/status').catch(() => null)
       if (pStatus?.active || pStatus?.has_frame) {
-        setPhoneCamLive(true)
-        setWebcamShot(appendAuthToken(`${getBase()}/remote/phone-camera/stream?t=${Date.now()}`))
+        setPhoneCamLive(Boolean(pStatus?.active))
+        setPhoneCamMeta(pStatus)
+        if (!pStatus?.active) {
+          setWebcamShot(appendAuthToken(`${getBase()}/remote/phone-camera/snapshot?format=binary&t=${Date.now()}`))
+        }
         return
       }
       setPhoneCamLive(false)
+      setPhoneCamMeta(null)
       setWebcamShot('')
     } else {
       try {
@@ -707,6 +720,148 @@ export default function PhoneHub() {
       }
     }
   }
+
+  useEffect(() => {
+    if (modal !== 'camera' || webcamSource !== 'phone') return undefined
+    const timer = setInterval(async () => {
+      const pStatus = await api.get('/remote/phone-camera/status').catch(() => null)
+      if (pStatus?.active) {
+        setPhoneCamLive(true)
+        setPhoneCamMeta(pStatus)
+      } else {
+        setPhoneCamLive(false)
+        if (!pStatus?.has_frame) {
+          setPhoneCamMeta(null)
+          setWebcamShot('')
+        }
+      }
+    }, 1500)
+    return () => clearInterval(timer)
+  }, [modal, webcamSource])
+
+  useEffect(() => {
+    phoneCamRotationRef.current = Number(phoneCamMeta?.rotation || 0)
+  }, [phoneCamMeta?.rotation])
+
+  useEffect(() => {
+    const isH264 = phoneCamMeta?.codec === 'h264' && typeof window.VideoDecoder === 'function'
+    if (modal !== 'camera' || webcamSource !== 'phone' || !phoneCamLive) {
+      setPhoneCamH264Ready(false)
+      if (phoneCamBlobUrlRef.current) {
+        URL.revokeObjectURL(phoneCamBlobUrlRef.current)
+        phoneCamBlobUrlRef.current = ''
+      }
+      return undefined
+    }
+    let closed = false
+    const rawBase = getBase()
+    const absBase = rawBase.startsWith('http')
+      ? rawBase
+      : `${window.location.origin}${rawBase.startsWith('/') ? '' : '/'}${rawBase}`
+    const wsBase = absBase.replace(/^http/i, 'ws').replace(/\/+$/, '')
+
+    if (isH264) {
+      let configured = false
+      const decoder = new window.VideoDecoder({
+        output: (frame) => {
+          if (closed) {
+            frame.close()
+            return
+          }
+          const canvas = phoneCamCanvasRef.current
+          if (!canvas) {
+            frame.close()
+            return
+          }
+          const rot = ((phoneCamRotationRef.current % 360) + 360) % 360
+          const fw = frame.displayWidth || frame.codedWidth
+          const fh = frame.displayHeight || frame.codedHeight
+          const swap = rot === 90 || rot === 270
+          const cw = swap ? fh : fw
+          const ch = swap ? fw : fh
+          if (canvas.width !== cw || canvas.height !== ch) {
+            canvas.width = cw
+            canvas.height = ch
+          }
+          const ctx = canvas.getContext('2d', { alpha: false })
+          if (ctx) {
+            ctx.save()
+            ctx.translate(cw / 2, ch / 2)
+            if (rot) ctx.rotate((rot * Math.PI) / 180)
+            ctx.drawImage(frame, -fw / 2, -fh / 2, fw, fh)
+            ctx.restore()
+            setPhoneCamH264Ready(true)
+          }
+          frame.close()
+        },
+        error: () => {
+          configured = false
+        },
+      })
+
+      const ws = new WebSocket(appendAuthToken(`${wsBase}/remote/phone-camera/ws?mode=h264`))
+      ws.binaryType = 'arraybuffer'
+      ws.onmessage = (evt) => {
+        if (closed || !(evt.data instanceof ArrayBuffer) || evt.data.byteLength <= 2) return
+        const view = new Uint8Array(evt.data)
+        const isKey = (view[1] & 0x01) !== 0
+        const h264 = view.subarray(2)
+        if (!configured) {
+          if (!isKey) return
+          try {
+            decoder.configure({
+              codec: parseAvcCodecString(h264),
+              optimizeForLatency: true,
+            })
+            configured = true
+          } catch {
+            return
+          }
+        }
+        if (decoder.decodeQueueSize > 3 && !isKey) {
+          return
+        }
+        try {
+          decoder.decode(
+            new window.EncodedVideoChunk({
+              type: isKey ? 'key' : 'delta',
+              timestamp: performance.now() * 1000,
+              data: h264,
+            })
+          )
+        } catch {
+          configured = false
+        }
+      }
+      return () => {
+        closed = true
+        setPhoneCamH264Ready(false)
+        try { ws.close() } catch {}
+        try { decoder.close() } catch {}
+      }
+    }
+
+    const ws = new WebSocket(appendAuthToken(`${wsBase}/remote/phone-camera/ws`))
+    ws.binaryType = 'blob'
+    ws.onmessage = (evt) => {
+      if (closed || !(evt.data instanceof Blob)) return
+      const nextUrl = URL.createObjectURL(evt.data)
+      const prevUrl = phoneCamBlobUrlRef.current
+      phoneCamBlobUrlRef.current = nextUrl
+      setWebcamShot(nextUrl)
+      if (prevUrl) {
+        setTimeout(() => URL.revokeObjectURL(prevUrl), 100)
+      }
+    }
+    return () => {
+      closed = true
+      try { ws.close() } catch {}
+      if (phoneCamBlobUrlRef.current) {
+        URL.revokeObjectURL(phoneCamBlobUrlRef.current)
+        phoneCamBlobUrlRef.current = ''
+      }
+    }
+  }, [modal, webcamSource, phoneCamLive, phoneCamMeta?.codec])
 
   const handleLoadPhoneFiles = async (dirPath = '') => {
     if (!activeDevice) { openPairingModal(); return }
@@ -1100,18 +1255,63 @@ export default function PhoneHub() {
               <AppButton variant="plain" className={webcamSource === 'pc' ? 'nl-dark' : 'nl-soft'} onClick={() => handleOpenCamera('pc')}>
                 PC webcam
               </AppButton>
+              {webcamSource === 'phone' && phoneCamLive && (
+                <AppButton
+                  variant="plain"
+                  className="nl-soft"
+                  onClick={async () => {
+                    await api.post('/remote/phone-camera/stop', {}).catch(() => {})
+                    setPhoneCamLive(false)
+                    setPhoneCamMeta(null)
+                    setWebcamShot('')
+                  }}
+                >
+                  Stop stream
+                </AppButton>
+              )}
             </div>
-            {webcamShot ? (
-              <img src={webcamShot} alt="Camera feed" style={{ width: '100%', borderRadius: 16 }} />
-            ) : (
-              <p className="nl-muted">
-                {webcamSource === 'phone'
-                  ? 'Phone webcam is not streaming yet. Start Webcam in the Amethyst Android app.'
-                  : 'No PC camera frame available yet.'}
+            {webcamSource === 'phone' && phoneCamMeta && (
+              <p className="nl-muted" style={{ marginBottom: 8 }}>
+                {[
+                  phoneCamMeta.width && phoneCamMeta.height ? `${phoneCamMeta.width}×${phoneCamMeta.height}` : null,
+                  phoneCamMeta.fps ? `${phoneCamMeta.fps} fps` : null,
+                  phoneCamMeta.facing ? `${phoneCamMeta.facing} camera` : null,
+                  phoneCamMeta.zoom ? `${Number(phoneCamMeta.zoom).toFixed(1)}x` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </p>
+            )}
+            {webcamSource === 'phone' && phoneCamLive && phoneCamMeta?.codec === 'h264' ? (
+              <canvas
+                ref={phoneCamCanvasRef}
+                style={{ width: '100%', maxHeight: '72vh', objectFit: 'contain', borderRadius: 16, background: '#101216', display: phoneCamH264Ready ? 'block' : 'none' }}
+              />
+            ) : null}
+            {webcamSource === 'phone' && phoneCamLive && phoneCamMeta?.codec === 'h264' && !phoneCamH264Ready ? (
+              <p className="nl-muted">Connecting H.264 stream…</p>
+            ) : null}
+            {!(webcamSource === 'phone' && phoneCamLive && phoneCamMeta?.codec === 'h264') && (
+              webcamShot ? (
+                <img src={webcamShot} alt="Camera feed" style={{ width: '100%', borderRadius: 16 }} />
+              ) : (
+                <p className="nl-muted">
+                  {webcamSource === 'phone'
+                    ? 'Phone webcam is not streaming yet. Tap Webcam in the Amethyst phone app.'
+                    : 'No PC camera frame available yet.'}
+                </p>
+              )
             )}
           </div>
         </div>
+      )}
+
+      {modal === 'screen-mirror' && (
+        <PhoneScreenMirror
+          deviceId={activeDevice?.nativeDevice?.id || ''}
+          deviceName={activeDevice?.name || ''}
+          onClose={() => setModal(null)}
+        />
       )}
 
       {modal === 'advanced' && (
