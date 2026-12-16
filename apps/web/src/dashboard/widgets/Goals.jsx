@@ -3,8 +3,8 @@ import { WidgetRenderer } from '@tugan/widgets'
 import { Input } from '../../components/ui/input.tsx'
 import Button from '../../components/ui/AppButton.jsx'
 import LocalReview from './LocalReview.jsx'
-import template from '../../../../widgets/task.goals/template.txt?raw'
-import design from '../../../../widgets/task.goals/design.json'
+import template from '../../../../../packages/widgets/catalog/task.goals/template.txt?raw'
+import design from '../../../../../packages/widgets/catalog/task.goals/design.json'
 import './task-generated.css'
 
 const dateLabel = value => {

@@ -1,0 +1,386 @@
+/* Scoped styles for Phase 11: Recipe detail and Cooking Mode */
+
+.pc11-hero {
+  position: relative;
+  height: 360px;
+  border-radius: 12px;
+  background: var(--pc-t-recipe, var(--t-recipe));
+  color: var(--pc-mute2, var(--mute2));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--pc-line, var(--line));
+  overflow: hidden;
+}
+
+.pc11-hero.is-vertical {
+  height: 430px;
+  background: #0b0d12;
+}
+
+.pc11-hero.is-vertical .lib-player {
+  position: relative;
+  z-index: 1;
+  width: auto;
+  aspect-ratio: 9 / 16;
+  max-width: 100%;
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.48);
+}
+
+.pc11-hero img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pc11-hero .pc-media-portrait-fg {
+  width: auto !important;
+  height: 100% !important;
+  object-fit: contain !important;
+}
+
+.pc11-hero-play {
+  position: absolute;
+  z-index: 2;
+  width: 54px;
+  height: 54px;
+  border-radius: 27px;
+  border: 0;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pc11-ing-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 46px;
+  border-bottom: 1px solid var(--pc-line2, var(--line2));
+  cursor: pointer;
+  background: transparent;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+  width: 100%;
+  text-align: left;
+  padding: 0;
+  font-family: inherit;
+  color: var(--pc-ink, var(--ink));
+}
+
+.pc11-ing-row:last-child {
+  border-bottom: 0;
+}
+
+.pc11-ing-check {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1.5px var(--pc-mute2, var(--mute2));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pc11-ing-check.is-checked {
+  background: var(--pc-blue, var(--blue));
+  color: #fff;
+  box-shadow: none;
+}
+
+.pc11-step-row {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--pc-line2, #1F1F21);
+  color: var(--pc-ink, #F2F2F3);
+}
+
+.pc11-step-row:last-child {
+  border-bottom: 0;
+}
+
+.pc11-step-num {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  background: var(--pc-soft, var(--soft));
+  color: var(--pc-blue-ink, var(--blue-ink));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.pc11-step-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--pc-surf3, var(--surf3));
+  color: var(--pc-mute, var(--mute));
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Cooking Mode overlay */
+.pc11-cook-overlay {
+  --pc-win: #0A0A0F;
+  --pc-panel: #111112;
+  --pc-surf: #171718;
+  --pc-surf2: #1D1D1F;
+  --pc-surf3: #262628;
+  --pc-line: #262628;
+  --pc-line2: #1F1F21;
+  --pc-ink: #F2F2F3;
+  --pc-mute: #9A9AA0;
+  --pc-mute2: #6C6C72;
+  --pc-blue: #3B82F6;
+  --pc-blue-ink: #7AA9FA;
+  --pc-soft: rgba(59, 130, 246, 0.16);
+  --pc-ok: #3DD16F;
+  --pc-okbg: rgba(61, 209, 111, 0.14);
+  --pc-track: #2E2E31;
+
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--pc-panel);
+  color: var(--pc-ink);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+:root[data-theme='light'] .pc11-cook-overlay,
+:root[data-theme-mode='light'] .pc11-cook-overlay,
+html.light .pc11-cook-overlay {
+  --pc-win: #F5F5F7;
+  --pc-panel: #FFFFFF;
+  --pc-surf: #FFFFFF;
+  --pc-surf2: #F4F4F6;
+  --pc-surf3: #E8E8EC;
+  --pc-line: #E2E2E7;
+  --pc-line2: #ECECF0;
+  --pc-ink: #151517;
+  --pc-mute: #6B6B73;
+  --pc-mute2: #8E8E96;
+  --pc-blue: #2563EB;
+  --pc-blue-ink: #1D4ED8;
+  --pc-soft: rgba(37, 99, 235, 0.12);
+  --pc-ok: #16A34A;
+  --pc-okbg: rgba(22, 163, 74, 0.12);
+  --pc-track: #E5E5EA;
+}
+
+.pc11-cook-label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pc-mute2);
+}
+
+.pc11-cook-body {
+  flex: 1;
+  max-width: 1280px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 28px 40px 48px;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 620px) minmax(0, 520px);
+  gap: 64px;
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .pc11-cook-body {
+    grid-template-columns: 1fr;
+    gap: 32px;
+    padding: 20px 24px 40px;
+  }
+}
+
+.pc11-cook-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.pc11-cook-switch {
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--pc-track);
+  position: relative;
+  display: inline-block;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 140ms ease;
+}
+
+.pc11-cook-switch.is-on {
+  background: var(--pc-ok);
+}
+
+.pc11-cook-switch-knob {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #fff;
+  transition: transform 140ms ease;
+}
+
+.pc11-cook-switch.is-on .pc11-cook-switch-knob {
+  transform: translateX(16px);
+}
+
+.pc11-cook-step-hero {
+  margin-top: 44px;
+  display: flex;
+  gap: 22px;
+  align-items: flex-start;
+}
+
+.pc11-cook-badge {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  background: var(--pc-blue);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  font-weight: 800;
+}
+
+.pc11-cook-h1 {
+  margin: 0;
+  font-size: 44px;
+  line-height: 48px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  color: var(--pc-ink);
+}
+
+.pc11-cook-desc {
+  margin: 10px 0 0;
+  font-size: 20px;
+  line-height: 28px;
+  color: var(--pc-mute);
+}
+
+.pc11-cook-need-grid {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.pc11-cook-need-card {
+  background: var(--pc-surf);
+  border: 1px solid var(--pc-line);
+  color: var(--pc-ink);
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 160px;
+}
+
+.pc11-cook-timer-row {
+  margin-top: 32px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.pc11-cook-timer-box {
+  background: var(--pc-surf);
+  border: 1px solid var(--pc-line);
+  color: var(--pc-ink);
+  border-radius: 10px;
+  padding: 18px 22px;
+  width: 230px;
+  box-sizing: border-box;
+}
+
+.pc11-cook-all-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--pc-surf2);
+  border: 1px solid var(--pc-line);
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--pc-ink);
+}
+
+.pc11-cook-all-item.is-done {
+  background: var(--pc-okbg);
+}
+
+.pc11-cook-all-item.is-current {
+  background: var(--pc-soft);
+  border-color: transparent;
+  box-shadow: 0 0 0 1.5px var(--pc-blue);
+}
+
+.pc11-cook-all-dot {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  background: var(--pc-track);
+  color: var(--pc-mute);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.pc11-cook-all-item.is-done .pc11-cook-all-dot {
+  background: var(--pc-ok);
+  color: #0B0B0D;
+}
+
+.pc11-cook-all-item.is-current .pc11-cook-all-dot {
+  background: var(--pc-blue);
+  color: #fff;
+}
+
+.pc11-cook-progress-track {
+  height: 3px;
+  width: 100%;
+  background: var(--pc-track);
+}
+
+.pc11-cook-progress-fill {
+  height: 3px;
+  background: var(--pc-blue);
+  transition: width 200ms ease;
+}

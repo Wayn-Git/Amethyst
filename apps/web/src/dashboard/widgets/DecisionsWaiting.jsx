@@ -1,8 +1,8 @@
 import { useMemo, useState, useEffect } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
 import { request } from '../api.js'
-import template from '../../../../widgets/need.decisions/template.txt?raw'
-import fixture from '../../../../widgets/need.decisions/data.fixture.json'
+import template from '../../../../../packages/widgets/catalog/need.decisions/template.txt?raw'
+import fixture from '../../../../../packages/widgets/catalog/need.decisions/data.fixture.json'
 import './decisions/decisions.css'
 
 const DIRECTIONS = [

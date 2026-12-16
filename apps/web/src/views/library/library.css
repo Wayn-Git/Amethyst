@@ -58,7 +58,7 @@
   width: 100%;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-rail-nav-btn:hover {
@@ -108,12 +108,13 @@
 }
 
 .lib-view-inner {
-  max-width: 1240px;
+  max-width: 1440px;
+  margin: 0 auto;
   width: 100%;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 24px 32px 64px;
+  padding: 28px 36px 64px;
 }
 
 @media (max-width: 768px) {
@@ -211,7 +212,7 @@
   background: var(--surface);
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 140ms var(--lib-ease-out), border-color 140ms var(--lib-ease-out), color 140ms var(--lib-ease-out), opacity 140ms var(--lib-ease-out), transform 140ms var(--lib-ease-out), box-shadow 140ms var(--lib-ease-out);
+  transition: all 140ms var(--lib-ease-out);
 }
 
 .lib-header-action-btn:hover {
@@ -223,7 +224,7 @@
 .lib-header-action-btn--active {
   background: var(--surface-2);
   color: var(--accent);
-  border-color: var(--accent-line);
+  border-color: rgba(147, 51, 234, 0.4);
 }
 
 .lib-kbd--primary {
@@ -255,12 +256,12 @@
 
 .lib-command-bar:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), 0 4px 20px var(--accent-wash);
+  box-shadow: 0 0 0 1px var(--accent), 0 4px 20px rgba(147, 51, 234, 0.08);
 }
 
 .lib-command-bar--capturing {
-  border-color: var(--accent-line);
-  box-shadow: 0 0 0 1px var(--accent-line), 0 4px 20px var(--accent-soft);
+  border-color: rgba(147, 51, 234, 0.6);
+  box-shadow: 0 0 0 1px rgba(147, 51, 234, 0.3), 0 4px 20px rgba(147, 51, 234, 0.1);
 }
 
 .lib-capture-row {
@@ -328,7 +329,7 @@
   color: #fff;
   border: none;
   cursor: pointer;
-  box-shadow: 0 1px 6px var(--accent-line);
+  box-shadow: 0 1px 6px rgba(147, 51, 234, 0.3);
   transition: transform 120ms var(--lib-ease-out), filter 120ms ease;
 }
 
@@ -448,7 +449,7 @@
 .lib-rail-toggle-btn--active {
   background: var(--surface-2);
   color: var(--accent);
-  border-color: var(--accent-line);
+  border-color: rgba(113, 50, 245, 0.3);
 }
 
 .lib-filter-count-badge {
@@ -553,7 +554,7 @@
   border: 1px solid var(--hairline);
   background: var(--raised);
   color: var(--text);
-  transition: background-color 150ms var(--lib-ease-out), border-color 150ms var(--lib-ease-out), color 150ms var(--lib-ease-out), opacity 150ms var(--lib-ease-out), transform 150ms var(--lib-ease-out), box-shadow 150ms var(--lib-ease-out);
+  transition: all 150ms var(--lib-ease-out);
 }
 
 .lib-btn:hover {
@@ -569,7 +570,7 @@
   background: var(--accent);
   color: #ffffff;
   border-color: var(--accent);
-  box-shadow: 0 1px 6px var(--accent-soft);
+  box-shadow: 0 1px 6px rgba(113, 50, 245, 0.25);
 }
 
 .lib-btn--primary:hover {
@@ -672,7 +673,7 @@
 }
 
 .lib-rail-item--active {
-  background: var(--accent-soft);
+  background: rgba(113, 50, 245, 0.1);
   color: var(--accent);
   font-weight: 600;
 }
@@ -712,39 +713,23 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
-  min-width: 0;
   height: 28px;
   padding: 0 8px;
-  box-sizing: border-box;
-  overflow: hidden;
   border-radius: var(--r-xs, 6px);
   background: var(--surface-2);
   border: 1px solid var(--hairline);
   margin: 4px 0 8px;
-  color: var(--text-faint);
   transition: border-color 140ms ease;
 }
 
-.lib-rail-tag-search svg {
-  flex-shrink: 0;
-}
-
 .lib-rail-tag-search:focus-within {
-  border-color: var(--accent, var(--hairline-strong));
+  border-color: var(--hairline-strong);
 }
 
-.lib-rail-tag-search input,
-.lib-rail-tag-input {
-  flex: 1;
-  min-width: 0;
+.lib-rail-tag-search input {
   width: 100%;
-  height: 100%;
-  padding: 0;
-  margin: 0;
   border: none;
   background: transparent;
-  box-shadow: none;
   font-family: var(--font-sans);
   font-size: 12px;
   color: var(--text);
@@ -933,7 +918,7 @@
   border-radius: 4px;
   background: var(--hairline);
   color: var(--text-faint);
-  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, opacity 130ms ease, transform 130ms ease, box-shadow 130ms ease;
+  transition: all 130ms ease;
 }
 
 .lib-tab-btn--active .lib-tab-count {
@@ -962,7 +947,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   white-space: nowrap;
 }
 
@@ -1009,7 +994,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   white-space: nowrap;
 }
 
@@ -1037,7 +1022,7 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-filter-clear-btn:hover {
@@ -1201,7 +1186,7 @@
   font-size: 12px;
   cursor: pointer;
   text-align: left;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-dropdown-item:hover {
@@ -1210,7 +1195,7 @@
 }
 
 .lib-dropdown-item.is-active {
-  background: var(--accent-soft);
+  background: rgba(113, 50, 245, 0.12);
   color: var(--accent);
   font-weight: 600;
 }
@@ -1267,7 +1252,7 @@
   font-size: 11px;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   user-select: none;
 }
 
@@ -1278,7 +1263,7 @@
 }
 
 .lib-filter-chip.is-active {
-  background: var(--accent-wash, var(--accent-soft));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.12));
   border-color: var(--accent);
   color: var(--accent);
   font-weight: 500;
@@ -1346,35 +1331,34 @@
 }
 
 .lib-bento-grid {
-  column-count: 1;
-  column-gap: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
   width: 100%;
 }
 
 @media (min-width: 580px) {
   .lib-bento-grid {
-    column-count: 2;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (min-width: 960px) {
   .lib-bento-grid {
-    column-count: 3;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
 @media (min-width: 1360px) {
   .lib-bento-grid {
-    column-count: 4;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
 .lib-bento-grid-item {
-  display: inline-block;
   width: 100%;
-  break-inside: avoid;
-  margin-bottom: 16px;
-  vertical-align: top;
+  min-width: 0;
   contain: layout style;
 }
 
@@ -1426,7 +1410,7 @@
 
 .lib-card--processing {
   border-style: dashed;
-  border-color: var(--accent-line);
+  border-color: rgba(113, 50, 245, 0.4);
   position: relative;
   overflow: hidden;
   animation: lib-card-pulse 2.4s ease-in-out infinite;
@@ -1438,8 +1422,8 @@
 
 
 @keyframes lib-card-pulse {
-  0%, 100% { border-color: var(--accent-soft); }
-  50%      { border-color: var(--accent-line); }
+  0%, 100% { border-color: rgba(113, 50, 245, 0.25); }
+  50%      { border-color: rgba(113, 50, 245, 0.55); }
 }
 
 /* --------------------------------------------------------------------------
@@ -1725,6 +1709,24 @@
   margin-bottom: 6px;
 }
 
+.lib-card-note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lib-card-note-quote {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .lib-card--note .lib-card-summary {
   font-size: 12.5px;
   line-height: 1.5;
@@ -1916,9 +1918,9 @@
 .lib-card-play-btn:hover {
   opacity: 1 !important;
   transform: translate(-50%, -50%) scale(1.1) !important;
-  background: var(--accent-line) !important;
+  background: rgba(113, 50, 245, 0.92) !important;
   border-color: rgba(255, 255, 255, 0.4) !important;
-  box-shadow: 0 8px 24px var(--accent-line) !important;
+  box-shadow: 0 8px 24px rgba(113, 50, 245, 0.5) !important;
 }
 
 .lib-card-play-btn:active {
@@ -2081,7 +2083,7 @@
   cursor: pointer;
   padding: 0;
   z-index: 10;
-  transition: background-color 120ms var(--lib-ease-out), border-color 120ms var(--lib-ease-out), color 120ms var(--lib-ease-out), opacity 120ms var(--lib-ease-out), transform 120ms var(--lib-ease-out), box-shadow 120ms var(--lib-ease-out);
+  transition: all 120ms var(--lib-ease-out);
 }
 
 .lib-card-video-close-btn:hover {
@@ -2208,7 +2210,7 @@
   color: var(--text-muted);
   cursor: pointer;
   padding: 0;
-  transition: background-color 120ms var(--lib-ease-out), border-color 120ms var(--lib-ease-out), color 120ms var(--lib-ease-out), opacity 120ms var(--lib-ease-out), transform 120ms var(--lib-ease-out), box-shadow 120ms var(--lib-ease-out);
+  transition: all 120ms var(--lib-ease-out);
   text-decoration: none;
 }
 
@@ -2296,8 +2298,6 @@
   font-size: 9px;
   color: var(--text-muted);
   text-transform: uppercase;
-  flex-shrink: 0;
-  white-space: nowrap;
 }
 
 /* Card Title - Crisp & Proportional */
@@ -2468,13 +2468,13 @@
   color: var(--accent);
   padding: 8px 10px;
   border-radius: 7px;
-  background: var(--accent-wash);
+  background: rgba(113, 50, 245, 0.08);
 }
 
 .lib-card-spinner {
   width: 12px;
   height: 12px;
-  border: 2px solid var(--accent-soft);
+  border: 2px solid rgba(113, 50, 245, 0.2);
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: lib-spin 0.7s infinite linear;
@@ -2537,7 +2537,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-card-link-chip:hover {
@@ -2602,13 +2602,13 @@
   font-weight: 500;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 140ms var(--lib-ease-out), border-color 140ms var(--lib-ease-out), color 140ms var(--lib-ease-out), opacity 140ms var(--lib-ease-out), transform 140ms var(--lib-ease-out), box-shadow 140ms var(--lib-ease-out);
+  transition: all 140ms var(--lib-ease-out);
   user-select: none;
 }
 
 .lib-card-tag-badge:hover {
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
+  background: rgba(113, 50, 245, 0.1);
+  border-color: rgba(113, 50, 245, 0.3);
   color: var(--accent);
   transform: translateY(-1px);
 }
@@ -2629,9 +2629,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  row-gap: 6px;
-  column-gap: 8px;
+  gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--hairline);
   margin-top: 8px;
@@ -2641,10 +2639,7 @@
 .lib-card-footer-left {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  row-gap: 2px;
-  column-gap: 5px;
-  min-width: 0;
+  gap: 5px;
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--text-faint);
@@ -2653,13 +2648,11 @@
 .lib-card-date {
   color: var(--text-dim);
   font-weight: 500;
-  white-space: nowrap;
 }
 
 .lib-card-duration,
 .lib-card-readtime {
   color: var(--text-faint);
-  white-space: nowrap;
 }
 
 /* Semantic Curator Rating Badge (Crisp 4px Rectangle) */
@@ -2778,9 +2771,9 @@
 .lib-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: var(--radius-cards, 10px);
+  gap: 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius-cards, 6px);
   background: var(--raised);
   border: 1px solid var(--hairline);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.02);
@@ -2789,7 +2782,7 @@
 }
 
 .lib-row:hover {
-  border-color: var(--accent-line);
+  border-color: rgba(113, 50, 245, 0.3);
   background: var(--surface-2);
 }
 
@@ -2798,9 +2791,9 @@
 }
 
 .lib-row-leading {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-sm, 6px);
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm, 4px);
   background: var(--surface-2);
   border: 1px solid var(--hairline);
   overflow: hidden;
@@ -2818,26 +2811,22 @@
 }
 
 .lib-row-main {
-  flex: 1 1 200px;
-  min-width: 160px;
-  overflow: hidden;
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .lib-row-title-line {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: 8px;
   overflow: hidden;
 }
 
 .lib-row-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text);
   margin: 0;
@@ -2858,47 +2847,18 @@
 .lib-row-meta-line {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  gap: 8px;
   font-size: 11px;
   color: var(--text-muted);
-}
-
-.lib-row-tags {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-@media (max-width: 1480px) {
-  .lib-row-tags .lib-tag-pill:nth-child(n+2) {
-    display: none;
-  }
-}
-
-@media (max-width: 1320px) {
-  .lib-row-tags {
-    display: none;
-  }
 }
 
 .lib-row-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex-shrink: 0;
-  opacity: 0.78;
+  opacity: 0.7;
   transition: opacity 150ms ease;
-}
-
-.lib-row-actions .lib-dock-btn {
-  width: 26px;
-  height: 26px;
-  min-width: 26px;
-  padding: 0;
 }
 
 .lib-row:hover .lib-row-actions {
@@ -3027,7 +2987,7 @@
   font-weight: 500;
   cursor: pointer;
   text-decoration: none;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
 }
 
@@ -3336,14 +3296,14 @@
 .lib-dropzone--active,
 .lib-dropzone:hover {
   border-color: var(--accent);
-  background: var(--accent-wash);
+  background: rgba(113, 50, 245, 0.04);
 }
 
 .lib-dropzone-icon {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: var(--accent-soft);
+  background: rgba(113, 50, 245, 0.1);
   color: var(--accent);
   display: flex;
   align-items: center;
@@ -3506,7 +3466,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms cubic-bezier(0.16, 1, 0.3, 1), border-color 130ms cubic-bezier(0.16, 1, 0.3, 1), color 130ms cubic-bezier(0.16, 1, 0.3, 1), opacity 130ms cubic-bezier(0.16, 1, 0.3, 1), transform 130ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 130ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 130ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .lib-synthesis-action-btn:hover,
@@ -3567,7 +3527,7 @@
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-synthesis-expand-btn:hover {
@@ -3765,7 +3725,7 @@
   font-size: 13px;
   font-weight: 500;
   text-decoration: none !important;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
@@ -3935,7 +3895,7 @@
   border: 1px solid var(--hairline);
   text-decoration: none;
   color: inherit;
-  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), color 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 140ms cubic-bezier(0.16, 1, 0.3, 1);
   position: relative;
   cursor: pointer;
 }
@@ -3986,8 +3946,8 @@
 
 .lib-resource-card:hover .lib-resource-icon {
   color: var(--accent);
-  background: var(--accent-wash, var(--accent-soft));
-  border-color: var(--accent-line, var(--accent-soft));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.12));
+  border-color: var(--accent-line, rgba(113, 50, 245, 0.28));
 }
 
 .lib-resource-info {
@@ -4052,7 +4012,7 @@
   justify-content: center;
   color: var(--text-faint);
   flex-shrink: 0;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
 }
 
 .lib-resource-card:hover .lib-resource-launch {
@@ -4077,7 +4037,7 @@
   border-radius: var(--radius-lg, 10px);
   background: var(--surface);
   border: 1px solid var(--hairline);
-  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), color 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .lib-song-card:hover {
@@ -4098,8 +4058,8 @@
   width: 36px;
   height: 36px;
   border-radius: 8px;
-  background: var(--accent-wash, var(--accent-soft));
-  border: 1px solid var(--accent-line, var(--accent-soft));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.1));
+  border: 1px solid var(--accent-line, rgba(113, 50, 245, 0.25));
   color: var(--accent);
   display: flex;
   align-items: center;
@@ -4158,7 +4118,7 @@
   background: var(--surface-2);
   color: var(--text);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   text-decoration: none;
 }
 
@@ -4169,8 +4129,8 @@
 }
 
 .lib-song-btn--primary {
-  background: var(--accent-wash, var(--accent-soft));
-  border-color: var(--accent-line, var(--accent-line));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.1));
+  border-color: var(--accent-line, rgba(113, 50, 245, 0.3));
   color: var(--accent);
 }
 
@@ -4207,7 +4167,7 @@
   cursor: pointer;
   font-size: 11.5px;
   font-weight: 500;
-  transition: background-color 130ms cubic-bezier(0.16, 1, 0.3, 1), border-color 130ms cubic-bezier(0.16, 1, 0.3, 1), color 130ms cubic-bezier(0.16, 1, 0.3, 1), opacity 130ms cubic-bezier(0.16, 1, 0.3, 1), transform 130ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 130ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 130ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .lib-transcript-toggle:hover {
@@ -4350,7 +4310,7 @@
 }
 
 .lib-btn--glow {
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
 }
 
 .lib-btn--glow:active {
@@ -4403,12 +4363,12 @@
   font-weight: 500;
   padding: 3px 8px;
   border-radius: 6px;
-  background: var(--accent-wash);
-  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, opacity 130ms ease, transform 130ms ease, box-shadow 130ms ease;
+  background: rgba(113, 50, 245, 0.08);
+  transition: all 130ms ease;
 }
 
 .lib-detail-source-link:hover {
-  background: var(--accent-soft);
+  background: rgba(113, 50, 245, 0.16);
   transform: translateX(1px);
 }
 
@@ -4718,7 +4678,7 @@
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-page-back-btn:hover {
@@ -4789,7 +4749,7 @@
   border: 1px solid transparent;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   padding: 0;
 }
 
@@ -4815,7 +4775,7 @@
   color: var(--text-dim);
   cursor: pointer;
   text-decoration: none;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   padding: 0;
 }
 
@@ -4856,7 +4816,7 @@
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms cubic-bezier(0.16, 1, 0.3, 1), border-color 130ms cubic-bezier(0.16, 1, 0.3, 1), color 130ms cubic-bezier(0.16, 1, 0.3, 1), opacity 130ms cubic-bezier(0.16, 1, 0.3, 1), transform 130ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 130ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 130ms cubic-bezier(0.16, 1, 0.3, 1);
   user-select: none;
 }
 
@@ -4868,7 +4828,7 @@
 }
 
 .lib-header-theater-btn--active {
-  background: var(--accent-wash, var(--accent-soft));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.1));
   border-color: var(--accent, #7132f5);
   color: var(--accent, #7132f5);
   font-weight: 600;
@@ -4915,7 +4875,7 @@
 
 .lib-page-splitter:hover,
 .lib-page-splitter--dragging {
-  background: var(--accent-wash, var(--accent-wash));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.08));
 }
 
 .lib-page-splitter-handle {
@@ -4923,7 +4883,7 @@
   height: 40px;
   border-radius: 9999px;
   background: var(--hairline-strong, var(--border));
-  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), opacity 140ms var(--ease-out), transform 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+  transition: all 140ms var(--ease-out);
 }
 
 .lib-page-splitter:hover .lib-page-splitter-handle,
@@ -4931,7 +4891,7 @@
   height: 64px;
   width: 4px;
   background: var(--accent, #7132f5);
-  box-shadow: 0 0 10px var(--accent-line);
+  box-shadow: 0 0 10px rgba(113, 50, 245, 0.4);
 }
 
 /* Theater Mode Hero Strip below video */
@@ -5138,19 +5098,17 @@
   height: 100%;
   display: flex;
   align-items: flex-end;
-  gap: 10px;
-  padding: 28px 24px;
-  background: linear-gradient(145deg, var(--surface, #171718) 0%, var(--surface-2, #1D1D1F) 62%, var(--accent-wash, rgba(59, 130, 246, 0.14)) 100%);
-  color: var(--text-dim, #9A9AA0);
+  padding: 32px 28px;
+  background: linear-gradient(145deg, #120b22 0%, #29124d 50%, #5725c4 100%);
   box-sizing: border-box;
 }
 
 .lib-player-graphic-title {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 600;
-  color: var(--text, #F2F2F3);
+  color: #ffffff;
   letter-spacing: -0.02em;
-  text-transform: capitalize;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
 }
 
 .lib-player-hero-play {
@@ -5180,7 +5138,7 @@
   align-items: center;
   justify-content: center;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.35);
-  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), color 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .lib-player-hero-play:hover .lib-player-hero-circle {
@@ -5308,7 +5266,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   padding: 0;
 }
 
@@ -5323,7 +5281,7 @@
 
 .lib-player-btn--active {
   color: #c4b5fd !important;
-  background: var(--accent-line) !important;
+  background: rgba(113, 50, 245, 0.35) !important;
 }
 
 .lib-player-cc-badge {
@@ -5454,7 +5412,7 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-player-switch-bar-btn:hover {
@@ -5576,7 +5534,7 @@
   font-weight: 500;
   cursor: pointer;
   text-decoration: none;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
@@ -5796,7 +5754,7 @@
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   text-decoration: none !important;
   user-select: none;
   border: 1px solid transparent;
@@ -5976,7 +5934,7 @@
   font-weight: 500;
   cursor: pointer;
   text-decoration: none;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-creator-open-btn:hover {
@@ -6055,7 +6013,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-studio-tab-btn:hover {
@@ -6157,12 +6115,12 @@
   border-radius: var(--radius-md, 12px);
   padding: 0 10px 0 28px;
   height: 28px;
-  transition: background-color 130ms var(--ease-out), border-color 130ms var(--ease-out), color 130ms var(--ease-out), opacity 130ms var(--ease-out), transform 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
+  transition: all 130ms var(--ease-out);
 }
 
 .lib-transcript-search-wrap:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--focus-ring, var(--accent-soft));
+  box-shadow: 0 0 0 2px var(--focus-ring, rgba(113, 50, 245, 0.2));
 }
 
 .lib-transcript-search-icon {
@@ -6349,7 +6307,7 @@
   color: var(--text-faint);
   font-size: 11px;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-page-clear-rating-btn:hover {
@@ -6516,7 +6474,7 @@
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
@@ -6567,7 +6525,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
   padding: 0;
 }
@@ -6621,7 +6579,7 @@
   background: transparent;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-media-segment-btn:hover {
@@ -6669,7 +6627,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   padding: 0;
 }
 
@@ -6714,7 +6672,7 @@
   font-family: var(--font-mono);
   font-size: 11px;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-model-select-btn:hover {
@@ -6765,7 +6723,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   padding: 0;
 }
@@ -6860,7 +6818,7 @@
   border: none;
   padding: 0;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-page-carousel-dot:hover {
@@ -6903,7 +6861,7 @@
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-editorial-back-btn:hover {
@@ -6940,7 +6898,7 @@
   border: none;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   padding: 0;
 }
 
@@ -6967,7 +6925,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-editorial-remind-btn:hover {
@@ -6976,7 +6934,7 @@
 }
 
 .lib-editorial-remind-btn--saved {
-  background: var(--accent-wash, var(--accent-soft));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.1));
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -6992,7 +6950,7 @@
   border: 1px solid var(--hairline);
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   padding: 0;
 }
 
@@ -7245,7 +7203,7 @@
   border: none;
   padding: 0;
   cursor: pointer;
-  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, opacity 130ms ease, transform 130ms ease, box-shadow 130ms ease;
+  transition: all 130ms ease;
 }
 
 .lib-framed-dot--active {
@@ -7313,7 +7271,7 @@
   font-size: 12px;
   font-weight: 500;
   text-decoration: none;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-framed-open-pill:hover {
@@ -7448,7 +7406,7 @@
   gap: 8px;
   text-decoration: none;
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-editorial-cta-btn--primary {
@@ -7600,7 +7558,7 @@
   border: 1px solid var(--hairline);
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   padding: 0;
 }
 
@@ -7710,7 +7668,7 @@
   font-weight: 500;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-drawer-tab:hover {
@@ -7862,7 +7820,7 @@
 
 .lib-command-deck .lib-command-bar:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), 0 2px 10px var(--accent-wash);
+  box-shadow: 0 0 0 1px var(--accent), 0 2px 10px rgba(113, 50, 245, 0.08);
 }
 
 .lib-command-deck .lib-capture-row {
@@ -7900,7 +7858,7 @@
   font-weight: 500;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
 }
 
 .lib-deck-actions .lib-filter-menu-btn:hover {
@@ -7910,7 +7868,7 @@
 }
 
 .lib-deck-actions .lib-filter-menu-btn--active {
-  background: var(--accent-wash, var(--accent-soft));
+  background: var(--accent-wash, rgba(113, 50, 245, 0.1));
   color: var(--accent);
   border-color: var(--accent);
 }
@@ -8042,7 +8000,7 @@
   font-weight: 500;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background-color 130ms var(--lib-ease-out), border-color 130ms var(--lib-ease-out), color 130ms var(--lib-ease-out), opacity 130ms var(--lib-ease-out), transform 130ms var(--lib-ease-out), box-shadow 130ms var(--lib-ease-out);
+  transition: all 130ms var(--lib-ease-out);
   user-select: none;
   flex-shrink: 0;
 }
@@ -9021,7 +8979,7 @@
   color: var(--text-dim);
   font: var(--font-weight-medium) 12.5px/1 var(--font-sans);
   cursor: pointer;
-  transition: background-color var(--press) var(--ease-out), border-color var(--press) var(--ease-out), color var(--press) var(--ease-out), opacity var(--press) var(--ease-out), transform var(--press) var(--ease-out), box-shadow var(--press) var(--ease-out);
+  transition: all var(--press) var(--ease-out);
 }
 
 .lib-subnav-btn:hover {
@@ -9072,7 +9030,7 @@
   color: var(--text-dim);
   font: var(--font-weight-medium) 12.5px/1 var(--font-sans);
   cursor: pointer;
-  transition: background-color var(--press) var(--ease-out), border-color var(--press) var(--ease-out), color var(--press) var(--ease-out), opacity var(--press) var(--ease-out), transform var(--press) var(--ease-out), box-shadow var(--press) var(--ease-out);
+  transition: all var(--press) var(--ease-out);
 }
 
 .lib-sort-select-wrap:hover {
@@ -9195,7 +9153,7 @@
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.16s cubic-bezier(0.16, 1, 0.3, 1), color 0.16s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s cubic-bezier(0.16, 1, 0.3, 1), transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
   white-space: nowrap;
 }
 
@@ -9222,7 +9180,7 @@
   font-weight: 600;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, opacity 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  transition: all 0.16s ease;
 }
 
 .lib-progress-badge--completed {
@@ -9261,7 +9219,7 @@
   background: rgba(59, 130, 246, 0.07);
   border: 1px solid rgba(59, 130, 246, 0.2);
   cursor: pointer;
-  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, opacity 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+  transition: all 0.18s ease;
   box-sizing: border-box;
 }
 
@@ -9324,7 +9282,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, opacity 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  transition: all 0.16s ease;
 }
 
 .lib-reminder-add-btn:hover {
@@ -9734,7 +9692,7 @@
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+  transition: all 0.15s ease;
 }
 
 .lib-shelf-tab:hover {
@@ -9798,7 +9756,7 @@
 .lib-card-status-pill--clickable {
   cursor: pointer;
   user-select: none;
-  transition: background-color 120ms var(--lib-ease-out), border-color 120ms var(--lib-ease-out), color 120ms var(--lib-ease-out), opacity 120ms var(--lib-ease-out), transform 120ms var(--lib-ease-out), box-shadow 120ms var(--lib-ease-out);
+  transition: all 120ms var(--lib-ease-out);
 }
 
 .lib-card-status-pill--clickable:hover {
@@ -9882,7 +9840,7 @@
   white-space: nowrap;
   user-select: none;
   flex-shrink: 0;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
 }
 
 .lib-list-pill:hover {
@@ -10029,7 +9987,7 @@
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
 }
 
 .lib-list-action-btn:hover:not(:disabled) {
@@ -10112,7 +10070,7 @@
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-selected-list-clear-btn:hover {
@@ -10168,7 +10126,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-list-link-pill:hover {
@@ -10387,7 +10345,7 @@
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   color: var(--text-dim, #a1a1aa);
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
   user-select: none;
 }
 
@@ -10415,10 +10373,8 @@
 }
 
 .lib-format-track {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  max-width: 100%;
   padding: 3px;
   background: var(--surface-2, rgba(255, 255, 255, 0.03));
   border: 1px solid var(--border, rgba(255, 255, 255, 0.07));
@@ -10439,7 +10395,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   user-select: none;
 }
 
@@ -10537,7 +10493,7 @@
 }
 
 .lib-search-wrap--capturing .lib-search-input {
-  border-color: var(--accent-line);
+  border-color: rgba(147, 51, 234, 0.6);
   padding-right: 70px;
 }
 
@@ -10578,7 +10534,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
   user-select: none;
 }
 
@@ -10622,7 +10578,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
   user-select: none;
 }
 
@@ -10673,7 +10629,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition: all 140ms ease;
   user-select: none;
 }
 
@@ -11005,7 +10961,7 @@
   font-size: 12px;
   padding: 3px 8px;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-selected-list-clear-btn:hover {
@@ -11091,7 +11047,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-modal-close-btn:hover {
@@ -11191,7 +11147,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-list-type-pill:hover {
@@ -11226,7 +11182,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
   border: 1px solid transparent;
   user-select: none;
 }
@@ -11379,7 +11335,7 @@
   border-radius: 8px;
   background: var(--surface-2, rgba(255, 255, 255, 0.03));
   border: 1px solid var(--hairline, rgba(255, 255, 255, 0.06));
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-manage-row:hover {
@@ -11473,7 +11429,7 @@
   background: transparent;
   color: var(--text-dim, #71717a);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  transition: all 120ms ease;
 }
 
 .lib-manage-icon-btn:hover {
@@ -11539,7 +11495,6 @@
 
 .lib-grid-card {
   transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1);
-  will-change: transform;
 }
 .lib-grid-card:active {
   transform: scale(0.96);
@@ -11547,197 +11502,208 @@
 
 .lib-list-row-card {
   transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1);
-  will-change: transform;
 }
 .lib-list-row-card:active {
   transform: scale(0.975);
 }
 
-/* ==========================================================================
-   Existing Design Token Alignment (pc-shared palette, surfaces, focus, motion)
-   ========================================================================== */
+.lib-header-count {
+  font-size: 12px;
+  font-family: var(--font-mono, monospace);
+  color: var(--text-faint);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
 
-.lib-view,
-.lib-modal-backdrop {
-  --canvas: #111112;
-  --raised: #171718;
-  --surface: #171718;
-  --surface-raised: #171718;
-  --surface-overlay: #1D1D1F;
-  --surface-2: #1D1D1F;
-  --surface-3: #262628;
-  --surface-hover: #262628;
-  --inset: #1D1D1F;
-  --hairline: #262628;
-  --hairline-strong: #323236;
-  --border: #262628;
-  --text: #F2F2F3;
-  --text-dim: #9A9AA0;
-  --text-faint: #6C6C72;
-  --text-muted: #9A9AA0;
-  --accent: #3B82F6;
-  --accent-hover: #2563EB;
-  --accent-ink: #7AA9FA;
-  --accent-soft: rgba(59, 130, 246, 0.16);
-  --accent-wash: rgba(59, 130, 246, 0.12);
-  --accent-line: rgba(59, 130, 246, 0.4);
-  --focus-ring: rgba(59, 130, 246, 0.45);
-  --lib-glass-bg: rgba(32, 32, 35, 0.86);
-  --lib-glass-border: rgba(255, 255, 255, 0.07);
-  --lib-glass-top: rgba(255, 255, 255, 0.06);
-  --lib-glass-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-  --radius-cards: 10px;
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+.lib-search-wrap--header {
+  width: 260px;
+  min-width: 200px;
+  height: 34px;
+}
 
-  background: var(--canvas);
+.lib-primary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: nowrap;
+  padding: 0;
+}
+
+.lib-primary-row .lib-format-track {
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+  min-width: 0;
+}
+.lib-primary-row .lib-format-track::-webkit-scrollbar {
+  display: none;
+}
+
+.lib-primary-row .lib-tools-group {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+@media (max-width: 960px) {
+  .lib-primary-row {
+    flex-wrap: wrap;
+  }
+  .lib-primary-row .lib-tools-group {
+    flex-wrap: wrap;
+  }
+}
+
+/* Primary Add CTA */
+.lib-add-btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent, #ffffff);
+}
+.lib-add-btn--primary:hover {
+  background: var(--accent-hover, var(--accent));
+  border-color: var(--accent-hover, var(--accent));
+}
+
+/* Scope & Collections Underline Tab Bar (replaces removed sidebar) */
+.lib-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border-bottom: 1px solid var(--hairline);
+  min-width: 0;
+}
+
+.lib-scope-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.lib-scope-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--hairline);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+.lib-collections-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  flex: 1;
+}
+.lib-collections-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.lib-scope-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+  flex-shrink: 0;
+}
+
+.lib-scope-pill:hover {
   color: var(--text);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  overflow-x: clip;
+  background: var(--surface);
 }
 
-:root[data-theme-mode="light"] .lib-view,
-:root[data-theme-mode="light"] .lib-modal-backdrop,
-[data-theme="light"] .lib-view,
-[data-theme="light"] .lib-modal-backdrop {
-  --canvas: #FFFFFF;
-  --raised: #FFFFFF;
-  --surface: #FFFFFF;
-  --surface-raised: #FFFFFF;
-  --surface-overlay: #F4F4F6;
-  --surface-2: #F4F4F6;
-  --surface-3: #E8E8EC;
-  --surface-hover: #E8E8EC;
-  --inset: #F4F4F6;
-  --hairline: #E2E2E7;
-  --hairline-strong: #C8C8D2;
-  --border: #E2E2E7;
-  --text: #151517;
-  --text-dim: #6B6B73;
-  --text-faint: #8E8E96;
-  --text-muted: #6B6B73;
-  --accent: #2563EB;
-  --accent-hover: #1D4ED8;
-  --accent-ink: #1D4ED8;
-  --accent-soft: rgba(37, 99, 235, 0.12);
-  --accent-wash: rgba(37, 99, 235, 0.08);
-  --accent-line: rgba(37, 99, 235, 0.35);
-  --focus-ring: rgba(37, 99, 235, 0.35);
-  --lib-glass-bg: rgba(255, 255, 255, 0.88);
-  --lib-glass-border: rgba(0, 0, 0, 0.08);
-  --lib-glass-top: rgba(255, 255, 255, 0.7);
-  --lib-glass-shadow: 0 18px 48px rgba(0, 0, 0, 0.14);
+.lib-scope-pill.is-active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
 }
 
-.lib-view .lib-two-col-layout {
+.lib-scope-pill--ghost {
+  color: var(--text-faint);
+}
+
+.lib-scope-count {
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  color: var(--text-faint);
+}
+
+.lib-scope-pill.is-active .lib-scope-count {
+  color: var(--text-dim);
+}
+
+/* Topics & Sources Popover */
+.lib-menu-dropdown--topics {
+  width: 310px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lib-topics-section {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
-.lib-view .lib-rail {
-  margin: 20px 0 24px 20px;
-  border-radius: 12px;
-  background: var(--raised);
-  border: 1px solid var(--hairline);
-  box-shadow: none;
+.lib-topics-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
 }
 
-.lib-view .lib-rail-nav-btn {
-  border-radius: 8px;
-  height: 36px;
-  font-size: 13.5px;
-  font-weight: 500;
-}
-
-.lib-view .lib-rail-nav-btn--active {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-
-.lib-view .lib-rail-nav-btn--active .lib-rail-nav-count {
-  color: var(--accent-ink);
-}
-
-.lib-view .lib-view-inner {
-  max-width: 1440px;
-  padding: 20px 32px 56px;
-}
-
-.lib-view .lib-header-title {
-  font-size: 30px;
-  line-height: 36px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-}
-
-.lib-view .lib-command-bar {
-  border-radius: 10px;
-  background: var(--surface-2);
-  border: 1px solid var(--hairline);
-  box-shadow: none;
-}
-
-.lib-view .lib-command-bar:focus-within {
+.lib-topics-search:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
 }
 
-.lib-view .lib-menu-dropdown {
-  background: var(--lib-glass-bg);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid var(--lib-glass-border);
-  box-shadow: inset 0 1px 0 var(--lib-glass-top), var(--lib-glass-shadow);
-  border-radius: 12px;
+.lib-topics-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.lib-view .lib-card {
-  background: var(--raised);
-  border: 1px solid var(--hairline);
-  border-radius: 10px;
-  box-shadow: none;
+.lib-topics-more {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--accent-ink, var(--accent));
+  font-size: 11.5px;
+  cursor: pointer;
 }
 
-.lib-view .lib-card:hover {
-  border-color: var(--hairline-strong);
-  box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.22);
-}
-
-.lib-view .lib-card-media {
-  border-radius: 10px 10px 0 0;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.lib-view .lib-card-tag-badge,
-.lib-view .lib-tag-pill {
-  background: var(--surface-3);
+.lib-tool-btn--ghost {
+  background: transparent;
   border-color: transparent;
-  border-radius: 5px;
-  font-family: var(--font-mono);
+  color: var(--text-dim);
 }
-
-.lib-view .lib-tag-pill--active,
-.lib-view .lib-card-tag-badge:hover {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-}
-
-.lib-view :is(button, a, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lib-view *,
-  .lib-view *::before,
-  .lib-view *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-  .lib-view .lib-card:hover,
-  .lib-view .lib-card:hover .lib-card-media-img {
-    transform: none;
-  }
+.lib-tool-btn--ghost:hover {
+  background: var(--surface-2);
+  color: var(--text);
 }

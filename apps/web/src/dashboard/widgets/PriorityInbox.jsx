@@ -1,8 +1,8 @@
 import { useMemo, useState, useEffect } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
 import { request } from '../api.js'
-import template from '../../../../widgets/need.inbox/template.txt?raw'
-import fixture from '../../../../widgets/need.inbox/data.fixture.json'
+import template from '../../../../../packages/widgets/catalog/need.inbox/template.txt?raw'
+import fixture from '../../../../../packages/widgets/catalog/need.inbox/data.fixture.json'
 import './inbox/inbox.css'
 
 const MEDIUM_STYLES = [

@@ -3,7 +3,7 @@ import { WidgetRenderer } from '@tugan/widgets'
 import { request } from '../api.js'
 import { Button } from '../../components/ui/bento/index.jsx'
 import { Input } from '../../components/ui/input.tsx'
-import template from '../../../../widgets/task.today/template.txt?raw'
+import template from '../../../../../packages/widgets/catalog/task.today/template.txt?raw'
 import './tasks/tasks.css'
 
 const DIRECTIONS = [

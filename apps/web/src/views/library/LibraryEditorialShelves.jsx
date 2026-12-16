@@ -79,8 +79,8 @@ function JumpBackInShelf({ items = [], onSelect }) {
               }}
             >
               <div className="lib-recent-capsule-thumb">
-                {item.thumbnail_path ? (
-                  <img src={item.thumbnail_path} alt="" loading="lazy" />
+                {item.id && (item.thumbnail_path || item.thumbnail_url || item.has_thumbnail) ? (
+                  <img src={api.thumbnailUrl(item.id)} alt="" loading="lazy" />
                 ) : (
                   <div className="lib-recent-capsule-placeholder">
                     <Icon name={item.kind === 'video' ? 'play' : item.kind === 'note' ? 'edit' : 'book'} size={14} />

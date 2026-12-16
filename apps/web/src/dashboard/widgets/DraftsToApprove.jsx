@@ -1,8 +1,8 @@
 import { useMemo, useState, useEffect } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
 import { request } from '../api.js'
-import template from '../../../../widgets/need.drafts/template.txt?raw'
-import fixture from '../../../../widgets/need.drafts/data.fixture.json'
+import template from '../../../../../packages/widgets/catalog/need.drafts/template.txt?raw'
+import fixture from '../../../../../packages/widgets/catalog/need.drafts/data.fixture.json'
 import './drafts/drafts.css'
 
 const COMPOSITIONS = [

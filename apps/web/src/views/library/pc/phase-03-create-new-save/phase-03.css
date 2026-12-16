@@ -1,0 +1,113 @@
+/* Phase 03 — Create a new save (New save, Empty, More ways to add) */
+
+.pc-lib-modal-600 {
+  width: 100%;
+  max-width: 600px;
+  border-radius: 16px;
+  box-sizing: border-box;
+  padding: 26px;
+}
+
+.pc-lib-modal-660 {
+  width: 100%;
+  max-width: 660px;
+  border-radius: 16px;
+  box-sizing: border-box;
+  padding: 26px;
+}
+
+.pc-lib-drop-zone {
+  padding: 22px;
+  border-radius: 10px;
+  background: var(--surf2);
+  border: 1px dashed var(--line);
+  text-align: center;
+}
+
+.pc-lib-detect-card {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--surf2);
+  border: 1px solid var(--line);
+}
+
+.pc-lib-url-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.pc-lib-url-input-wrap:focus-within {
+  border-color: var(--blue);
+}
+
+.pc-lib-url-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.pc-lib-create-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pc-lib-create-grid-5 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 580px) {
+  .pc-lib-create-grid-4,
+  .pc-lib-create-grid-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pc-lib-create-tile {
+  height: 76px;
+  border-radius: 10px;
+  background: var(--surf2);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.pc-lib-create-tile--72 {
+  height: 72px;
+  gap: 7px;
+}
+
+.pc-lib-create-tile:hover {
+  background: var(--surf3);
+  border-color: var(--mute2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-lib-create-tile {
+    transition: none !important;
+  }
+}
+
