@@ -1,7 +1,7 @@
 import { useMemo, useState, useEffect } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
-import template from '../../../../widgets/need.lor-slack/template.txt?raw'
-import fixture from '../../../../widgets/need.lor-slack/data.fixture.json'
+import template from '../../../../../packages/widgets/catalog/need.lor-slack/template.txt?raw'
+import fixture from '../../../../../packages/widgets/catalog/need.lor-slack/data.fixture.json'
 import './slack/slack.css'
 
 const DIRECTIONS = [

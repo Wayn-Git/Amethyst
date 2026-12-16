@@ -4,7 +4,10 @@ copyright: Copyright © 2026 Amethyst Authors
 
 directories:
   output: dist-desktop
-  buildResources: electron/assets
+  buildResources: apps/desktop/assets
+
+electronLanguages:
+  - en-US
 
 files:
   - "apps/desktop/**/*"
@@ -14,7 +17,9 @@ files:
 extraResources:
   - from: "resources/bin"
     to: "bin"
-    filter: ["**/*"]
+    filter:
+      - "amethyst-backend*"
+      - "amethyst-link*"
 
 publish:
   provider: github
@@ -23,7 +28,7 @@ publish:
   releaseType: release
 
 mac:
-  icon: electron/assets/icon.icns
+  icon: apps/desktop/assets/icon.icns
   category: public.app-category.developer-tools
   target:
     - target: dmg
@@ -34,7 +39,7 @@ mac:
   gatekeeperAssess: false
 
 win:
-  icon: electron/assets/icon.ico
+  icon: apps/desktop/assets/icon.ico
   target:
     - target: nsis
       arch: ["x64"]
@@ -45,11 +50,11 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  installerIcon: electron/assets/icon.ico
-  uninstallerIcon: electron/assets/icon.ico
+  installerIcon: apps/desktop/assets/icon.ico
+  uninstallerIcon: apps/desktop/assets/icon.ico
 
 linux:
-  icon: electron/assets/icon.png
+  icon: apps/desktop/assets/icon.png
   category: Utility
   maintainer: "Amethyst Authors <dev@amethyst.ai>"
   target:
