@@ -232,6 +232,16 @@ def is_wayland_portal_available() -> bool:
 
 
 def _get_saved_restore_token() -> str:
+    home = os.environ.get("AMETHYST_HOME") or os.path.expanduser("~/.amethyst")
+    for fname in ("screencast_token_0", "screencast_token"):
+        fpath = os.path.join(home, fname)
+        if os.path.isfile(fpath):
+            try:
+                tok = open(fpath, "r", encoding="utf-8").read().strip()
+                if tok:
+                    return tok
+            except Exception:
+                pass
     try:
         from backend.db.connection import get_connection
         row = get_connection().execute(

@@ -50,35 +50,77 @@ export function formatTimer(totalSeconds) {
 }
 
 export const INITIAL_SHARED_FOLDERS = [
-  { id: 'sf-docs', name: 'Phone exports', path: '/Documents/Amethyst', visibleOnPc: true },
-  { id: 'sf-photos', name: 'Phone photos', path: '/DCIM/Camera', visibleOnPc: true },
+  { id: 'sf-shared', name: 'Synced folder', path: '/Amethyst Synced', phonePath: 'Downloads/Amethyst', visibleOnPc: true },
+]
+
+export const INITIAL_PINNED_FOLDERS = [
+  { id: 'shared', name: 'Synced folder', path: '/Amethyst Synced', overlayType: 'shared' },
+]
+
+export function togglePinnedFolder(pinnedFolders, folder) {
+  const list = Array.isArray(pinnedFolders) ? pinnedFolders : []
+  const cleanPath = String(folder?.path || '').trim() || '/'
+  const isShared = folder?.id === 'shared' || folder?.overlayType === 'shared' || cleanPath === '/Downloads/Amethyst Transfers'
+  const matchIdx = list.findIndex((item) =>
+    isShared ? item.id === 'shared' || item.overlayType === 'shared' : item.path === cleanPath
+  )
+  if (matchIdx >= 0) {
+    return list.filter((_, idx) => idx !== matchIdx)
+  }
+  const nextEntry = {
+    id: isShared ? 'shared' : `pin-${cleanPath.replace(/[^a-zA-Z0-9]+/g, '-') || 'home'}`,
+    name: isShared ? 'Shared folder' : (folder?.name || cleanPath.split('/').filter(Boolean).pop() || 'Home'),
+    path: cleanPath,
+    overlayType: isShared ? 'shared' : 'files-pc',
+  }
+  return isShared ? [nextEntry, ...list] : [...list, nextEntry]
+}
+
+export const PC_QUICK_LOCATIONS = [
+  { id: 'home', name: 'Home', path: '/' },
+  { id: 'downloads', name: 'Downloads', path: '/Downloads' },
+  { id: 'documents', name: 'Documents', path: '/Documents' },
+  { id: 'desktop', name: 'Desktop', path: '/Desktop' },
+  { id: 'pictures', name: 'Pictures', path: '/Pictures' },
+  { id: 'videos', name: 'Videos', path: '/Videos' },
+  { id: 'music', name: 'Music', path: '/Music' },
+  { id: 'shared', name: 'Synced folder', path: '/Amethyst Synced' },
 ]
 
 export const PC_DIRECTORY_TREE = {
   '/': [
-    { id: 'pc-doc', path: '/Documents', name: 'Documents', type: 'folder', meta: 'Home folder', bytes: 0, modifiedAt: 1765460000000, selectable: false },
-    { id: 'pc-dl', path: '/Downloads', name: 'Downloads', type: 'folder', meta: '12 items', bytes: 0, modifiedAt: 1765450000000, selectable: false },
-    { id: 'pc-proj', path: '/Projects', name: 'Projects', type: 'folder', meta: '3 items', bytes: 0, modifiedAt: 1765440000000, selectable: false },
-    { id: 'pc-readme', path: '/readme.md', name: 'readme.md', type: 'file', kind: 'doc', meta: '4 KB, today', bytes: 4096, modifiedAt: 1765462000000, selectable: true },
+    { id: 'pc-dl', path: '/Downloads', name: 'Downloads', type: 'folder', meta: 'Folder', bytes: 0, modifiedAt: 1765450000000, selectable: false },
+    { id: 'pc-doc', path: '/Documents', name: 'Documents', type: 'folder', meta: 'Folder', bytes: 0, modifiedAt: 1765460000000, selectable: false },
+    { id: 'pc-desk', path: '/Desktop', name: 'Desktop', type: 'folder', meta: 'Folder', bytes: 0, modifiedAt: 1765455000000, selectable: false },
+    { id: 'pc-pic', path: '/Pictures', name: 'Pictures', type: 'folder', meta: 'Folder', bytes: 0, modifiedAt: 1765452000000, selectable: false },
+    { id: 'pc-vid', path: '/Videos', name: 'Videos', type: 'folder', meta: 'Folder', bytes: 0, modifiedAt: 1765448000000, selectable: false },
+    { id: 'pc-mus', path: '/Music', name: 'Music', type: 'folder', meta: 'Folder', bytes: 0, modifiedAt: 1765446000000, selectable: false },
+    { id: 'pc-proj', path: '/Projects', name: 'Projects', type: 'folder', meta: 'Folder', bytes: 0, modifiedAt: 1765440000000, selectable: false },
+    { id: 'pc-readme', path: '/readme.md', name: 'readme.md', type: 'file', kind: 'doc', ext: 'md', meta: '4 KB, today', bytes: 4096, modifiedAt: 1765462000000, selectable: true },
   ],
   '/Documents': [
-    { id: 'pc-d-docs', path: '/Documents', name: 'Documents', type: 'folder', meta: 'Home folder', bytes: 0, modifiedAt: 1765460000000, selectable: false, targetPath: '/Documents/Archive' },
-    { id: 'pc-d-dl', path: '/Downloads', name: 'Downloads', type: 'folder', meta: '12 items', bytes: 0, modifiedAt: 1765450000000, selectable: false, targetPath: '/Downloads' },
-    { id: 'pc-d-proj', path: '/Projects', name: 'Projects', type: 'folder', meta: '3 items', bytes: 0, modifiedAt: 1765440000000, selectable: false, targetPath: '/Projects' },
-    { id: 'pc-brief', path: '/Documents/project-brief.pdf', name: 'project-brief.pdf', type: 'file', kind: 'doc', meta: '2.4 MB, today', bytes: 2400 * 1024, modifiedAt: 1765465000000, selectable: true },
-    { id: 'pc-notes', path: '/Documents/notes.txt', name: 'notes.txt', type: 'file', kind: 'doc', meta: '8 KB, yesterday', bytes: 8192, modifiedAt: 1765380000000, selectable: true },
-    { id: 'pc-shot', path: '/Documents/screenshot.png', name: 'screenshot.png', type: 'file', kind: 'image', meta: '1.1 MB, yesterday', bytes: 1100 * 1024, modifiedAt: 1765375000000, selectable: true },
+    { id: 'pc-brief', path: '/Documents/project-brief.pdf', name: 'project-brief.pdf', type: 'file', kind: 'doc', ext: 'pdf', meta: '2.4 MB, today', bytes: 2400 * 1024, modifiedAt: 1765465000000, selectable: true },
+    { id: 'pc-notes', path: '/Documents/notes.txt', name: 'notes.txt', type: 'file', kind: 'doc', ext: 'txt', meta: '8 KB, yesterday', bytes: 8192, modifiedAt: 1765380000000, selectable: true },
+    { id: 'pc-shot', path: '/Documents/screenshot.png', name: 'screenshot.png', type: 'file', kind: 'image', ext: 'png', meta: '1.1 MB, yesterday', bytes: 1100 * 1024, modifiedAt: 1765375000000, selectable: true },
   ],
+  '/Desktop': [
+    { id: 'pc-dk-1', path: '/Desktop/script.py', name: 'script.py', type: 'file', kind: 'code', ext: 'py', meta: '2 KB, today', bytes: 2048, modifiedAt: 1765463000000, selectable: true },
+  ],
+  '/Pictures': [
+    { id: 'pc-pic-1', path: '/Pictures/cover.png', name: 'cover.png', type: 'file', kind: 'image', ext: 'png', meta: '1.8 MB, yesterday', bytes: 1800 * 1024, modifiedAt: 1765395000000, selectable: true },
+  ],
+  '/Videos': [],
+  '/Music': [],
   '/Documents/Archive': [],
   '/Downloads': [
-    { id: 'pc-dl-1', path: '/Downloads/amethyst-setup.exe', name: 'amethyst-setup.exe', type: 'file', kind: 'file', meta: '42.1 MB, today', bytes: 42100000, modifiedAt: 1765461000000, selectable: true },
-    { id: 'pc-dl-2', path: '/Downloads/invoice-dec.pdf', name: 'invoice-dec.pdf', type: 'file', kind: 'doc', meta: '640 KB, yesterday', bytes: 640 * 1024, modifiedAt: 1765390000000, selectable: true },
-    { id: 'pc-dl-3', path: '/Downloads/cover-draft.png', name: 'cover-draft.png', type: 'file', kind: 'image', meta: '3.2 MB, Mon', bytes: 3200 * 1024, modifiedAt: 1765290000000, selectable: true },
+    { id: 'pc-dl-1', path: '/Downloads/amethyst-setup.exe', name: 'amethyst-setup.exe', type: 'file', kind: 'app', ext: 'exe', meta: '42.1 MB, today', bytes: 42100000, modifiedAt: 1765461000000, selectable: true },
+    { id: 'pc-dl-2', path: '/Downloads/invoice-dec.pdf', name: 'invoice-dec.pdf', type: 'file', kind: 'doc', ext: 'pdf', meta: '640 KB, yesterday', bytes: 640 * 1024, modifiedAt: 1765390000000, selectable: true },
+    { id: 'pc-dl-3', path: '/Downloads/cover-draft.png', name: 'cover-draft.png', type: 'file', kind: 'image', ext: 'png', meta: '3.2 MB, Mon', bytes: 3200 * 1024, modifiedAt: 1765290000000, selectable: true },
   ],
   '/Projects': [
-    { id: 'pc-pr-1', path: '/Projects/roadmap-q1.md', name: 'roadmap-q1.md', type: 'file', kind: 'doc', meta: '18 KB, today', bytes: 18432, modifiedAt: 1765458000000, selectable: true },
-    { id: 'pc-pr-2', path: '/Projects/wireframe.fig', name: 'wireframe.fig', type: 'file', kind: 'unsupported', meta: '14.6 MB, yesterday', bytes: 14600000, modifiedAt: 1765385000000, selectable: true },
-    { id: 'pc-pr-3', path: '/Projects/demo-clip.mp4', name: 'demo-clip.mp4', type: 'file', kind: 'video', meta: '22.4 MB, Tue', bytes: 22400000, modifiedAt: 1765300000000, selectable: true },
+    { id: 'pc-pr-1', path: '/Projects/roadmap-q1.md', name: 'roadmap-q1.md', type: 'file', kind: 'doc', ext: 'md', meta: '18 KB, today', bytes: 18432, modifiedAt: 1765458000000, selectable: true },
+    { id: 'pc-pr-2', path: '/Projects/wireframe.fig', name: 'wireframe.fig', type: 'file', kind: 'file', ext: 'fig', meta: '14.6 MB, yesterday', bytes: 14600000, modifiedAt: 1765385000000, selectable: true },
+    { id: 'pc-pr-3', path: '/Projects/demo-clip.mp4', name: 'demo-clip.mp4', type: 'file', kind: 'video', ext: 'mp4', meta: '22.4 MB, Tue', bytes: 22400000, modifiedAt: 1765300000000, selectable: true },
   ],
 }
 
@@ -443,6 +485,8 @@ export function getInitialPhase3State(pcName = 'cavelinux') {
       lastAttemptLabel: '',
     },
     sharedFolders: INITIAL_SHARED_FOLDERS,
+    pinnedFolders: INITIAL_PINNED_FOLDERS,
+    sharedNotes: [],
     pcBrowserSort: 'name', // 'name' | 'date' | 'size'
     nearby: {
       discoveryEnabled: true,
@@ -512,6 +556,8 @@ export function loadPhase3State(pcName = 'cavelinux') {
         devices: Array.isArray(parsed?.nearby?.devices) ? parsed.nearby.devices : seed.nearby.devices,
       },
       sharedFolders: Array.isArray(parsed?.sharedFolders) ? parsed.sharedFolders : seed.sharedFolders,
+      pinnedFolders: Array.isArray(parsed?.pinnedFolders) ? parsed.pinnedFolders : seed.pinnedFolders,
+      sharedNotes: Array.isArray(parsed?.sharedNotes) ? parsed.sharedNotes : [],
       clips: Array.isArray(parsed?.clips) ? parsed.clips : seed.clips,
       photos: Array.isArray(parsed?.photos) ? parsed.photos : seed.photos,
       notifications: Array.isArray(parsed?.notifications) ? parsed.notifications : seed.notifications,
@@ -563,7 +609,9 @@ export function getEmptyPhase3State(pcName = 'Desktop PC') {
       permissionState: 'allowed',
       devices: [],
     },
-    sharedFolders: [],
+    sharedFolders: INITIAL_SHARED_FOLDERS,
+    pinnedFolders: INITIAL_PINNED_FOLDERS,
+    sharedNotes: [],
     pcBrowserSort: 'name',
     clips: [],
     clipsLocked: false,
@@ -606,7 +654,9 @@ export function loadLivePhase3State(pcName = 'Desktop PC') {
         ...(parsed?.nearby || {}),
         devices: Array.isArray(parsed?.nearby?.devices) ? parsed.nearby.devices : [],
       },
-      sharedFolders: Array.isArray(parsed?.sharedFolders) ? parsed.sharedFolders : [],
+      sharedFolders: Array.isArray(parsed?.sharedFolders) ? parsed.sharedFolders : empty.sharedFolders,
+      pinnedFolders: Array.isArray(parsed?.pinnedFolders) ? parsed.pinnedFolders : empty.pinnedFolders,
+      sharedNotes: Array.isArray(parsed?.sharedNotes) ? parsed.sharedNotes : [],
       clips: Array.isArray(parsed?.clips) ? parsed.clips : [],
       photos: Array.isArray(parsed?.photos) ? parsed.photos : [],
       notifications: Array.isArray(parsed?.notifications) ? parsed.notifications : [],

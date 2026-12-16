@@ -11,13 +11,45 @@ from typing import AsyncGenerator
 log = logging.getLogger(__name__)
 
 
+def _save_screenshot_file(jpeg_bytes: bytes) -> None:
+    try:
+        from datetime import datetime
+        out_dir = os.path.expanduser("~/Pictures/Amethyst")
+        os.makedirs(out_dir, exist_ok=True)
+        fname = datetime.now().strftime("screenshot-%Y%m%d-%H%M%S.jpg")
+        with open(os.path.join(out_dir, fname), "wb") as f:
+            f.write(jpeg_bytes)
+    except Exception:
+        pass
+
+
 def capture_screenshot(quality: int = 4, video_size: str = "1280x720") -> bytes | None:
     """Capture a single PC screenshot and return JPEG bytes."""
     from backend.remote.wayland_portal import capture_wayland_screenshot, is_wayland_portal_available
 
+    # Fast path: decode the latest H.264 keyframe if PcScreenBroadcaster is already active.
+    kf = pc_screen_broadcaster._latest_keyframe
+    if kf and len(kf) > 6:
+        try:
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "h264", "-i", "pipe:0",
+                    "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", "-q:v", str(quality), "pipe:1",
+                ],
+                input=kf[6:],
+                capture_output=True,
+                timeout=3,
+            )
+            if res.returncode == 0 and res.stdout:
+                _save_screenshot_file(res.stdout)
+                return res.stdout
+        except Exception:
+            pass
+
     if is_wayland_portal_available():
         frame = capture_wayland_screenshot(video_size=video_size)
         if frame:
+            _save_screenshot_file(frame)
             return frame
 
     display = os.environ.get("DISPLAY", ":0")
@@ -36,6 +68,7 @@ def capture_screenshot(quality: int = 4, video_size: str = "1280x720") -> bytes 
     try:
         res = subprocess.run(cmd, capture_output=True, timeout=5)
         if res.returncode == 0 and res.stdout:
+            _save_screenshot_file(res.stdout)
             return res.stdout
     except Exception as e:
         log.error("Screenshot capture failed: %s", e)

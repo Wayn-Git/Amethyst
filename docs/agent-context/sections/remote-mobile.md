@@ -87,7 +87,7 @@ call and re-reads it so an open socket does not retain a revoked permission:
 | Clipboard | `GET/POST /clipboard` |
 | Screen | `GET /screenshot`, `GET /screen/stream` |
 | Camera | `GET /camera/*` |
-| Files | `GET/POST/DELETE /files*`, `GET /fs/list`, `GET /fs/download` |
+| Files | `GET/POST/DELETE /files*`, `GET/POST/PATCH/DELETE /shared*`, `GET /fs/{list,download,thumbnail,preview,icon}` |
 | Drafts | `POST /actions/{draft_id}/decision` |
 | Terminal | `WS /ws` (`/api/terminal/ws`) |
 | Phone bridge WS | `WS /api/phone/ws` |
@@ -228,8 +228,8 @@ The phone holds a replica and exchanges sealed ops through either direct LAN or 
 [systems/sync.md](../systems/sync.md) for the op format, HLC merge and
 allowlists. The short version:
 
-- Pairing establishes the group key and records direct LAN and relay endpoints.
-- `TransportManager` continuously tracks network health and routes requests to the fastest available path (`direct` -> `relayed` -> `offline`).
+- Pairing establishes the group key and records direct LAN, Tailscale fallback (`get_candidate_ipv4_addresses()`), and `amethyst-link` `endpoint_id` metadata (`amethyst/0` ALPN, isolated from NectarLink).
+- `TransportManager` continuously tracks network health and routes requests to the fastest available path (`direct` -> `relayed` via local `AmethystLinkPlugin` `iroh` QUIC tunnel -> `standalone` -> `offline`).
 - Every synced write goes to an outbox and is sealed.
 - Cloudflare quotas are safeguarded: polling stops completely when the screen is locked/backgrounded (`visibilityState === 'hidden'`).
 - Ops are acknowledged on the next poll.

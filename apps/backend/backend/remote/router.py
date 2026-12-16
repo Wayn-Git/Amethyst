@@ -35,12 +35,22 @@ from backend.remote.camera import (
 )
 from backend.remote.clipboard import get_clipboard, set_clipboard
 from backend.remote.files import (
+    add_shared_note,
+    delete_shared_note,
+    delete_synced_file,
     delete_transfer_file,
+    get_file_icon_path,
+    get_file_thumbnail,
     get_pc_file_path,
+    get_shared_folder_snapshot,
+    get_synced_file_path,
     get_transfer_path,
     list_pc_directory,
     list_transfer_files,
+    read_file_preview,
+    save_synced_file,
     save_transfer_file,
+    update_shared_note,
 )
 from backend.remote.host_hub import host_hub
 from backend.remote.input import (
@@ -126,11 +136,30 @@ def remote_credentials_bundle(request: Request) -> dict[str, Any]:
     if getattr(device, "revoked_at", None):
         raise HTTPException(403, "Device has been revoked")
 
-    from backend.pairing.network import get_lan_ipv4_addresses
+    from backend.pairing.network import get_candidate_ipv4_addresses
     from backend.pairing.service import build_credentials_bundle
 
-    hosts = get_lan_ipv4_addresses()
+    hosts = get_candidate_ipv4_addresses()
     return build_credentials_bundle(device_id=device.id, hosts=hosts)
+
+
+class LinkRegisterBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endpoint_id: str = Field(min_length=16, max_length=128)
+
+
+@router.post("/link/register")
+def remote_link_register(request: Request, body: LinkRegisterBody) -> dict[str, Any]:
+    """Authorize an already-paired device's `amethyst-link` EndpointId for off-LAN QUIC."""
+    device = request.scope.get("device")
+    if not device or getattr(device, "revoked_at", None):
+        raise HTTPException(403, "Device authentication required")
+    from backend.link.service import link_service
+
+    ok = link_service.authorize_device(device.id, body.endpoint_id)
+    if not ok:
+        raise HTTPException(400, "Invalid endpoint_id")
+    return {"ok": True, **link_service.bundle_metadata()}
 
 
 @router.post("/revoke")
@@ -247,6 +276,11 @@ class LaunchAppRequest(BaseModel):
 @router.post("/applications/launch")
 def remote_launch_application(req: LaunchAppRequest, request: Request) -> dict[str, Any]:
     return actions.prepare(request, "launch", {"target": req.target}, "terminal")
+
+
+@router.post("/applications/focus")
+def remote_focus_application(req: LaunchAppRequest) -> dict[str, Any]:
+    return focus_or_launch_app(req.target)
 
 
 class RunCommandRequest(BaseModel):
@@ -700,23 +734,157 @@ async def remote_files_upload(file: UploadFile = File(...)) -> dict[str, Any]:
     saved = await asyncio.to_thread(save_transfer_file, file.filename or "upload.bin", content)
     sync_hub.publish("file_received", saved)
     await broadcast_remote_event("files_changed", {"file": saved})
+    await broadcast_remote_event("shared_changed", {"file": saved})
     return saved
 
 
 @router.get("/files/download/{filename}")
-def remote_files_download(filename: str) -> FileResponse:
+def remote_files_download(filename: str, inline: bool = Query(default=False)) -> FileResponse:
     path = get_transfer_path(filename)
     if not path or not path.is_file():
         raise HTTPException(404, "File not found")
-    return FileResponse(path, filename=path.name)
+    return FileResponse(path, filename=path.name, content_disposition_type="inline" if inline else "attachment")
+
+
+@router.get("/files/thumbnail/{filename}")
+async def remote_files_thumbnail(filename: str, size: int = Query(default=192, ge=64, le=512)) -> Response:
+    path = get_transfer_path(filename)
+    if not path or not path.is_file():
+        raise HTTPException(404, "File not found")
+    rendered = await asyncio.to_thread(get_file_thumbnail, path, size)
+    if not rendered:
+        raise HTTPException(404, "Thumbnail unavailable")
+    body, media_type = rendered
+    return Response(content=body, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.get("/files/preview/{filename}")
+async def remote_files_preview(filename: str) -> dict[str, Any]:
+    path = get_transfer_path(filename)
+    if not path or not path.is_file():
+        raise HTTPException(404, "File not found")
+    return await asyncio.to_thread(read_file_preview, path)
 
 
 @router.delete("/files/{filename}")
-def remote_files_delete(filename: str) -> dict[str, Any]:
+async def remote_files_delete(filename: str) -> dict[str, Any]:
     ok = delete_transfer_file(filename)
     if not ok:
         raise HTTPException(404, "File not found")
+    await broadcast_remote_event("files_changed", {"deleted": filename})
+    await broadcast_remote_event("shared_changed", {"deleted_file": filename})
     return {"ok": True, "deleted": filename}
+
+
+class SharedNoteCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(..., min_length=1, max_length=32768)
+    title: str = Field(default="", max_length=200)
+    kind: str = Field(default="auto")
+    pinned: bool = Field(default=False)
+    source: str = Field(default="phone")
+
+
+class SharedNotePatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pinned: bool | None = None
+    title: str | None = Field(default=None, max_length=200)
+    text: str | None = Field(default=None, max_length=32768)
+
+
+@router.get("/shared")
+async def remote_shared_snapshot() -> dict[str, Any]:
+    return await asyncio.to_thread(get_shared_folder_snapshot)
+
+
+@router.post("/shared/upload")
+async def remote_shared_upload(file: UploadFile = File(...)) -> dict[str, Any]:
+    content = await file.read()
+    saved = await asyncio.to_thread(save_synced_file, file.filename or "synced.bin", content)
+    await broadcast_remote_event("shared_changed", {"file": saved})
+    return saved
+
+
+@router.get("/shared/download/{filename}")
+def remote_shared_download(filename: str, inline: bool = Query(default=False)) -> FileResponse:
+    path = get_synced_file_path(filename)
+    if not path or not path.is_file():
+        raise HTTPException(404, "File not found")
+    return FileResponse(path, filename=path.name, content_disposition_type="inline" if inline else "attachment")
+
+
+@router.get("/shared/thumbnail/{filename}")
+async def remote_shared_thumbnail(filename: str, size: int = Query(default=192, ge=64, le=512)) -> Response:
+    path = get_synced_file_path(filename)
+    if not path or not path.is_file():
+        raise HTTPException(404, "File not found")
+    rendered = await asyncio.to_thread(get_file_thumbnail, path, size)
+    if not rendered:
+        raise HTTPException(404, "Thumbnail unavailable")
+    body, media_type = rendered
+    return Response(content=body, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.get("/shared/preview/{filename}")
+async def remote_shared_preview(filename: str) -> dict[str, Any]:
+    path = get_synced_file_path(filename)
+    if not path or not path.is_file():
+        raise HTTPException(404, "File not found")
+    return await asyncio.to_thread(read_file_preview, path)
+
+
+@router.delete("/shared/files/{filename}")
+async def remote_shared_delete_file(filename: str) -> dict[str, Any]:
+    ok = delete_synced_file(filename)
+    if not ok:
+        raise HTTPException(404, "File not found")
+    await broadcast_remote_event("shared_changed", {"deleted_file": filename})
+    return {"ok": True, "deleted": filename}
+
+
+@router.post("/shared/notes")
+async def remote_shared_add_note(req: SharedNoteCreateRequest) -> dict[str, Any]:
+    try:
+        note = await asyncio.to_thread(
+            add_shared_note,
+            req.text,
+            title=req.title,
+            kind=req.kind,
+            pinned=req.pinned,
+            source=req.source,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    sync_hub.publish("shared_note", note)
+    await broadcast_remote_event("shared_changed", {"note": note})
+    return {"ok": True, "note": note}
+
+
+@router.patch("/shared/notes/{note_id}")
+async def remote_shared_update_note(note_id: str, req: SharedNotePatchRequest) -> dict[str, Any]:
+    try:
+        note = await asyncio.to_thread(
+            update_shared_note,
+            note_id,
+            pinned=req.pinned,
+            title=req.title,
+            text=req.text,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not note:
+        raise HTTPException(404, "Shared note not found")
+    await broadcast_remote_event("shared_changed", {"note": note})
+    return {"ok": True, "note": note}
+
+
+@router.delete("/shared/notes/{note_id}")
+async def remote_shared_delete_note(note_id: str) -> dict[str, Any]:
+    ok = await asyncio.to_thread(delete_shared_note, note_id)
+    if not ok:
+        raise HTTPException(404, "Shared note not found")
+    await broadcast_remote_event("shared_changed", {"deleted_note": note_id})
+    return {"ok": True, "deleted": note_id}
 
 
 @router.get("/fs/list")
@@ -730,11 +898,43 @@ def remote_fs_list(path: str = Query(default="/")) -> dict[str, Any]:
 
 
 @router.get("/fs/download")
-def remote_fs_download(path: str = Query(...)) -> FileResponse:
+def remote_fs_download(path: str = Query(...), inline: bool = Query(default=False)) -> FileResponse:
     resolved = get_pc_file_path(path)
     if not resolved:
         raise HTTPException(404, "File not found")
-    return FileResponse(resolved, filename=resolved.name)
+    return FileResponse(resolved, filename=resolved.name, content_disposition_type="inline" if inline else "attachment")
+
+
+@router.get("/fs/thumbnail")
+async def remote_fs_thumbnail(path: str = Query(...), size: int = Query(default=192, ge=64, le=512)) -> Response:
+    resolved = get_pc_file_path(path)
+    if not resolved:
+        raise HTTPException(404, "File not found")
+    rendered = await asyncio.to_thread(get_file_thumbnail, resolved, size)
+    if not rendered:
+        raise HTTPException(404, "Thumbnail unavailable")
+    body, media_type = rendered
+    return Response(content=body, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.get("/fs/preview")
+async def remote_fs_preview(path: str = Query(...)) -> dict[str, Any]:
+    resolved = get_pc_file_path(path)
+    if not resolved:
+        raise HTTPException(404, "File not found")
+    return await asyncio.to_thread(read_file_preview, resolved)
+
+
+@router.get("/fs/icon")
+async def remote_fs_icon(
+    path: str = Query(default=""),
+    ext: str = Query(default=""),
+    name: str = Query(default=""),
+) -> FileResponse:
+    icon_path = await asyncio.to_thread(get_file_icon_path, path, ext, name)
+    if not icon_path or not os.path.isfile(icon_path):
+        raise HTTPException(404, "Icon not found")
+    return FileResponse(icon_path, headers={"Cache-Control": "private, max-age=600"})
 
 
 # -- WebSocket for Real-Time Multiplexing --

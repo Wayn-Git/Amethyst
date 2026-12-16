@@ -173,12 +173,75 @@ def test_remote_fs_confinement_and_newly_allowed_companion_routes(remote, monkey
     assert remote.get("/api/tasks", headers=headers).status_code == 200
     assert remote.get("/api/library/lists", headers=headers).status_code == 200
 
-    # Remote filesystem browse & download inside home
+    # Remote filesystem browse, quick locations, metadata & download inside home
+    (home / "Downloads").mkdir()
+    (home / "Desktop").mkdir()
+    (home / "Pictures").mkdir()
+    transfer_dir = home / "Downloads" / "Amethyst Transfers"
+    transfer_dir.mkdir(parents=True)
+    synced_dir = home / "Amethyst Synced"
+    synced_dir.mkdir(parents=True)
+    monkeypatch.setattr(remote_files, "TRANSFER_DIR", transfer_dir)
+    monkeypatch.setattr(remote_files, "SYNCED_DIR", synced_dir)
+    py_script = home / "Desktop" / "hello.py"
+    py_script.write_text("print('hi amethyst')\n", encoding="utf-8")
+
+    from PIL import Image
+    img_path = home / "Pictures" / "sample.png"
+    Image.new("RGB", (64, 64), (10, 95, 224)).save(img_path)
+
     listed = remote.get("/api/remote/fs/list?path=/", headers=headers)
     assert listed.status_code == 200
-    names = [e["name"] for e in listed.json()["entries"]]
+    payload = listed.json()
+    names = [e["name"] for e in payload["entries"]]
     assert "Documents" in names
+    assert "Downloads" in names
+    assert "Desktop" in names
+    assert "Pictures" in names
     assert ".secret" not in names
+    loc_names = [loc["name"] for loc in payload.get("locations", [])]
+    assert {"Home", "Documents", "Downloads", "Desktop", "Pictures", "Synced folder", "Transfers"}.issubset(set(loc_names))
+
+    desktop_listed = remote.get("/api/remote/fs/list?path=/Desktop", headers=headers)
+    assert desktop_listed.status_code == 200
+    py_entry = next(e for e in desktop_listed.json()["entries"] if e["name"] == "hello.py")
+    assert py_entry["kind"] == "code"
+    assert py_entry["ext"] == "py"
+
+    py_preview = remote.get("/api/remote/fs/preview?path=/Desktop/hello.py", headers=headers)
+    assert py_preview.status_code == 200
+    assert py_preview.json()["previewType"] == "text"
+    assert "print('hi amethyst')" in py_preview.json()["text"]
+
+    thumb_res = remote.get("/api/remote/fs/thumbnail?path=/Pictures/sample.png&size=96", headers=headers)
+    assert thumb_res.status_code == 200
+    assert thumb_res.headers["content-type"].startswith("image/")
+
+    # Shared folder snapshot + link/note CRUD
+    created_link = remote.post(
+        "/api/remote/shared/notes",
+        json={"text": "https://amethyst.local/guide", "source": "phone"},
+        headers=headers,
+    )
+    assert created_link.status_code == 200
+    note_obj = created_link.json()["note"]
+    assert note_obj["kind"] == "link"
+    assert note_obj["url"] == "https://amethyst.local/guide"
+
+    shared_snap = remote.get("/api/remote/shared", headers=headers)
+    assert shared_snap.status_code == 200
+    assert any(n["id"] == note_obj["id"] for n in shared_snap.json()["notes"])
+
+    patched = remote.patch(
+        f"/api/remote/shared/notes/{note_obj['id']}",
+        json={"pinned": True},
+        headers=headers,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["note"]["pinned"] is True
+
+    deleted = remote.delete(f"/api/remote/shared/notes/{note_obj['id']}", headers=headers)
+    assert deleted.status_code == 200
 
     dl = remote.get("/api/remote/fs/download?path=/Documents/note.txt", headers=headers)
     assert dl.status_code == 200
@@ -187,3 +250,5 @@ def test_remote_fs_confinement_and_newly_allowed_companion_routes(remote, monkey
     # Path traversal & dotfile escape fail closed
     assert remote.get("/api/remote/fs/download?path=/../../etc/passwd", headers=headers).status_code in (400, 404)
     assert remote.get("/api/remote/fs/download?path=/.secret", headers=headers).status_code == 404
+    assert remote.get("/api/remote/fs/thumbnail?path=/.secret", headers=headers).status_code == 404
+    assert remote.get("/api/remote/fs/preview?path=/../../etc/passwd", headers=headers).status_code == 404

@@ -238,3 +238,28 @@ def test_phone_ws_sub20ms_command_dispatch_and_events(local, paired_headers):
         state = local.get(f"/api/phone/state?device_id={dev.id}").json()
         assert state["device"]["battery"] == {"level": 88, "charging": True}
         assert state["device"]["connectivity"] == {"connected": True, "type": "WIFI"}
+
+
+def test_remote_ws_returns_error_without_killing_session(remote):
+    from backend.db.connection import get_connection
+    from backend.sync import devices
+
+    _, tok = devices.register(get_connection(), "Restricted Phone", role="control", permissions={"audio": False})
+    with remote.websocket_connect(f"/api/remote/ws?token={tok}&client=amethyst-link-v2") as ws:
+        snap = ws.receive_json()
+        assert snap["event"] == "snapshot"
+
+        ws.send_json({"type": "set_volume", "volume": 50})
+        err = ws.receive_json()
+        assert err["type"] == "error"
+        assert err["code"] == "forbidden"
+        assert err["permission"] == "audio"
+
+        ws.send_json({"type": "nonexistent_rpc"})
+        err2 = ws.receive_json()
+        assert err2["type"] == "error"
+        assert err2["code"] == "unsupported"
+
+        ws.send_json({"type": "ping", "time": 123})
+        pong = ws.receive_json()
+        assert pong == {"type": "pong", "time": 123}

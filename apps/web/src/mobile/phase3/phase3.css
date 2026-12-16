@@ -602,6 +602,221 @@
   color: #111318;
 }
 
+.m3-preview-sheet {
+  max-height: 88%;
+}
+
+/* Quick Access folder strip & breadcrumbs in PC files */
+.m3-loc-strip {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.m3-loc-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.m3-loc-pill {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: #F1F3F8;
+  color: #3D4450;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: transform 0.12s var(--m2-ease), background-color 0.14s ease, color 0.14s ease;
+}
+
+.m3-loc-pill.is-active {
+  background: #EAF2FF;
+  color: #0A5FE0;
+}
+
+.m3-loc-pill:active {
+  transform: scale(0.95);
+}
+
+.m3-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+  font-size: 12px;
+  color: #5B6270;
+}
+
+.m3-breadcrumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.m3-crumb-btn {
+  flex: none;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #5B6270;
+  background: #F5F7FB;
+}
+
+.m3-crumb-btn.is-current {
+  background: #EAF2FF;
+  color: #0A5FE0;
+}
+
+/* File thumbnails & language/app icon badges */
+.m3-file-thumb {
+  border: 1px solid rgba(17, 19, 24, 0.06);
+  box-sizing: border-box;
+}
+
+.m3-thumb-play {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: rgba(14, 17, 22, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.m3-thumb-status {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  border: 1.5px solid #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Preview viewport inside sheet + fullscreen lightbox */
+.m3-preview-stage {
+  border-radius: 16px;
+  background: #F5F7FB;
+  border: 1px solid #E9EDF4;
+  overflow: hidden;
+  min-height: 132px;
+  max-height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.m3-preview-media-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0B1220;
+}
+
+.m3-preview-img {
+  max-width: 100%;
+  max-height: 310px;
+  object-fit: contain;
+  display: block;
+}
+
+.m3-preview-video {
+  width: 100%;
+  max-height: 310px;
+  background: #0B1220;
+  display: block;
+}
+
+.m3-preview-code {
+  width: 100%;
+  max-height: 300px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.48;
+  color: #111318;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.m3-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: rgba(10, 14, 22, 0.96);
+  display: flex;
+  flex-direction: column;
+  color: #FFFFFF;
+}
+
+.m3-lightbox-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: max(42px, calc(env(safe-area-inset-top, 16px) + 10px)) 16px 12px;
+}
+
+.m3-lightbox-title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m3-lightbox-body {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 16px max(24px, env(safe-area-inset-bottom, 24px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.m3-lightbox-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 12px;
+}
+
+.m3-lightbox-code {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #F3F5F9;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* Skeleton loading rows */
 .m3-skeleton {
   height: 58px;

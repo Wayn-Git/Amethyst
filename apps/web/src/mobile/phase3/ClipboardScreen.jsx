@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Check, Clipboard, Image as ImageIcon, Link2, Lock, Pin, Search, Trash2, X } from 'lucide-react'
+import { Check, Clipboard, Image as ImageIcon, Link2, Lock, Pin, Search, Send, Trash2, X } from 'lucide-react'
+import { copyText } from '../../api.js'
 import AppButton from '../../components/ui/AppButton.jsx'
 import { Input } from '../../components/ui/input.tsx'
 import { Phase3SkyShell } from './Phase3Chrome.jsx'
@@ -12,6 +13,7 @@ export default function ClipboardScreen({
   bankingPause = false,
   onBack,
   onDone,
+  onSendClip,
   onTogglePin,
   onDeleteClip,
   onRequestClearAll,
@@ -19,6 +21,7 @@ export default function ClipboardScreen({
   onToast,
 }) {
   const [query, setQuery] = useState('')
+  const [draftText, setDraftText] = useState('')
   const [debounced, setDebounced] = useState('')
   const [copiedId, setCopiedId] = useState(null)
   const [detailClip, setDetailClip] = useState(null)
@@ -44,17 +47,22 @@ export default function ClipboardScreen({
   const imageClips = sortedClips.filter((c) => c.type === 'image')
   const textClips = sortedClips.filter((c) => c.type !== 'image')
 
-  const handleCopy = (clip) => {
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(clip.fullValue || clip.preview || '').catch(() => {})
-      }
-    } catch {
-      // Ignore clipboard API errors in headless/browser
-    }
+  const handleCopy = async (clip) => {
+    const text = clip.fullValue || clip.preview || ''
+    await copyText(text)
     setCopiedId(clip.id)
     setTimeout(() => setCopiedId((prev) => (prev === clip.id ? null : prev)), 1200)
     onToast(clip.type === 'image' ? 'Image clip copied' : 'Copied to clipboard')
+  }
+
+  const handleSendDraft = async () => {
+    const value = draftText.trim()
+    if (!value) {
+      await onSendClip?.('')
+      return
+    }
+    await onSendClip?.(value)
+    setDraftText('')
   }
 
   return (
@@ -79,6 +87,31 @@ export default function ClipboardScreen({
         </footer>
       }
     >
+      {onSendClip && (
+        <div style={{ display: 'flex', gap: 8, flex: 'none', alignItems: 'center' }}>
+          <Input
+            className="m2-input m3-shell-input"
+            value={draftText}
+            onChange={(e) => setDraftText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleSendDraft()
+            }}
+            placeholder={`Send text to ${pcName} clipboard`}
+            aria-label={`Send text to ${pcName} clipboard`}
+            style={{ flex: 1 }}
+          />
+          <AppButton
+            variant="plain"
+            className="m3-btn m3-btn--blue"
+            style={{ flex: 'none', minHeight: 48, padding: '0 14px' }}
+            onClick={handleSendDraft}
+          >
+            <Send size={15} strokeWidth={2} />
+            <span>{draftText.trim() ? 'Send' : 'Paste'}</span>
+          </AppButton>
+        </div>
+      )}
+
       <div className="m3-search-wrap">
         <Input
           className="m2-input m3-shell-input"

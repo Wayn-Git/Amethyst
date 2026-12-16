@@ -72,6 +72,7 @@ reading the implementation. The deeper architectural record remains in
 | [systems/tool-execution.md](systems/tool-execution.md) | Registry, risk gate, sandbox, audit, result shaping |
 | [systems/storage.md](systems/storage.md) | `~/.amethyst`, SQLite, vault, keychain, config files |
 | [systems/desktop.md](systems/desktop.md) | Electron and Python desktop shells, packaging, updates |
+| [systems/screen-mirroring.md](systems/screen-mirroring.md) | Planned phone screen capture, relay, decode, input (unimplemented) |
 
 ### Components
 
@@ -103,6 +104,8 @@ Find the task, then read the listed documents in order.
 | Change memory extraction | [sections/memory.md](sections/memory.md) → [AGENT-SYSTEM.md](AGENT-SYSTEM.md) |
 | Change pairing, devices or remote control | [systems/sync.md](systems/sync.md) → [systems/auth.md](systems/auth.md) → [sections/remote-mobile.md](sections/remote-mobile.md) |
 | Change the mobile app | [sections/remote-mobile.md](sections/remote-mobile.md) → [FRONTEND.md](FRONTEND.md) |
+| Change phone screen mirroring | [systems/screen-mirroring.md](systems/screen-mirroring.md) → [sections/phone.md](sections/phone.md) → [reference pack](../reference/screen-mirroring/README.md) |
+| Remove or fork the NectarLink protocol surface | [sections/phone.md](sections/phone.md) → [isolation reference pack](../reference/nectarlink-isolation/README.md) |
 | Change settings or preferences | [sections/settings.md](sections/settings.md) → [systems/state.md](systems/state.md) |
 | Change desktop packaging | [systems/desktop.md](systems/desktop.md) → [DEVELOPMENT-GUIDE.md](DEVELOPMENT-GUIDE.md) |
 | Investigate a failed turn | [AGENT-SYSTEM.md](AGENT-SYSTEM.md) → [DATA-FLOW.md](DATA-FLOW.md) → [sections/logs.md](sections/logs.md) |

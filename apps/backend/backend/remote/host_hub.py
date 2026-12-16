@@ -147,7 +147,7 @@ class HostTelemetryHub:
                     state.get("artist"),
                     state.get("art_key"),
                     state.get("position"),
-                    len(state.get("players") or []),
+                    tuple((p.get("player_id"), p.get("status"), p.get("title")) for p in (state.get("players") or [])),
                 )
             )
             if force_broadcast or sig != self._last_media_sig:
@@ -217,11 +217,13 @@ class HostTelemetryHub:
                     if (
                         " on sink " in line
                         or line.endswith(" on sink")
+                        or " on sink-input " in line
+                        or line.endswith(" on sink-input")
                         or " on source " in line
                         or line.endswith(" on source")
                         or " on server " in line
                         or line.endswith(" on server")
-                    ) and "sink-input" not in line and "source-output" not in line:
+                    ) and "source-output" not in line:
                         await asyncio.sleep(_COALESCE_SEC)
                         # Drain buffered lines so rapid key repeats coalesce into one read.
                         while True:
