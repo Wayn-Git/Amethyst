@@ -19,6 +19,10 @@ export default function OnbConnecting({
   const [phase, setPhase] = useState(runPair ? 0 : 0)
   const [pairStatus, setPairStatus] = useState('Connecting')
   const cancelledRef = useRef(false)
+  const onCompleteImportRef = useRef(onCompleteImport)
+  const onPairFailedRef = useRef(onPairFailed)
+  onCompleteImportRef.current = onCompleteImport
+  onPairFailedRef.current = onPairFailed
 
   useEffect(() => {
     cancelledRef.current = false
@@ -28,7 +32,7 @@ export default function OnbConnecting({
       const t1 = setTimeout(() => setPhase(1), 650)
       const t2 = setTimeout(() => {
         setPhase(3)
-        onCompleteImport?.()
+        onCompleteImportRef.current?.()
       }, 1350)
       return () => {
         clearTimeout(t1)
@@ -49,12 +53,12 @@ export default function OnbConnecting({
         if (cancelledRef.current) return
         setPhase(1)
         setPhase(2)
-        await Promise.resolve(onCompleteImport?.(bundle))
+        await Promise.resolve(onCompleteImportRef.current?.(bundle))
         if (cancelledRef.current) return
         setPhase(3)
       } catch (err) {
         if (cancelledRef.current || controller.signal.aborted) return
-        onPairFailed?.(err)
+        onPairFailedRef.current?.(err)
       }
     })()
 
@@ -62,7 +66,7 @@ export default function OnbConnecting({
       cancelledRef.current = true
       controller.abort()
     }
-  }, [onCompleteImport, onPairFailed, runPair])
+  }, [runPair])
 
   const codeConfirmed = runPair ? phase >= 1 : true
   const keysDone = runPair ? phase >= 2 : phase >= 1

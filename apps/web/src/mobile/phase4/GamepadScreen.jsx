@@ -148,7 +148,7 @@ export function GamepadScreen({ pcName, pcConnected, session, onGamepadChange, o
               }`}
             />
             <span>
-              {pcConnected ? `${session?.latencyMs || 24} ms` : 'Disconnected'}
+              {pcConnected ? (typeof session?.latencyMs === 'number' ? `${session.latencyMs} ms` : 'Connected') : 'Disconnected'}
             </span>
           </div>
         </div>

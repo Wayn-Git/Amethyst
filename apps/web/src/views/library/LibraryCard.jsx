@@ -70,13 +70,19 @@ export function getDeduplicatedSummary(item) {
     .replace(/[\s\-_.:;!?]+$/, '')
     .trim()
 
-  // Prefer summary, then notes, then excerpt
-  let candidate = item.summary
+  // Prefer summary, then notes, then excerpt; strip Drive metadata-only headers
+  const stripMetaHeaders = (val) =>
+    String(val || '')
+      .replace(/(?:^|\n)---\s*(?:\r?\n)?id:\s*\d+[\s\S]*?(?:\r?\n---|\s*$)/gi, '')
+      .replace(/\*\*(?:URL|Source|Author|Date|Processed|Tags|Category):\*\*\s*(?:https?:\/\/\S+|[^\n*]+?)(?=\s+\*\*[A-Za-z]+:\*\*|\s*\n|$)/gi, '')
+      .trim()
+
+  let candidate = stripMetaHeaders(item.summary)
   if (!candidate && item.notes) {
-    candidate = item.notes
+    candidate = stripMetaHeaders(item.notes)
   }
   if (!candidate && item.excerpt) {
-    candidate = item.excerpt
+    candidate = stripMetaHeaders(item.excerpt)
   }
   if (!candidate) return null
 
@@ -329,7 +335,7 @@ function LibraryCardComponent({
     isCarousel
   )
 
-  const isNote = item.kind === 'note' || (!hasThumbnail && !item.url)
+  const isNote = item.kind === 'note'
 
   const cardVariant = variant || (
     isFeatured ? 'wide' :
@@ -374,7 +380,7 @@ function LibraryCardComponent({
     for (const t of item.tags) {
       if (!t || typeof t !== 'string') continue
       const clean = t.trim().toLowerCase().replace(/^#+/, '')
-      if (!clean || clean.length < 2) continue
+      if (!clean || clean.length < 2 || clean === '[]' || clean === 'null') continue
       if (clean === appLower || clean === catLower || clean === kindLower || clean === authorLower) continue
       if (clean === 'general' || clean === 'post' || clean === 'other' || clean === 'video' || clean === 'article') continue
       if (!deduped.includes(clean)) {
@@ -931,7 +937,7 @@ function LibraryCardComponent({
               <AsciiSkeleton variant="scan" lines={2} widths={['90%', '65%']} />
             </div>
           </div>
-        ) : (!isNote && deduplicatedSummary) ? (
+        ) : deduplicatedSummary ? (
           <p className={`lib-card-summary ${!item.summary && item.notes ? 'lib-card-summary--notes' : ''}`}>
             {renderFormattedSummary(deduplicatedSummary)}
           </p>

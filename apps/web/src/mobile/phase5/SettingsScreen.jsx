@@ -170,8 +170,7 @@ export default function SettingsScreen({
           <AppButton
             variant="plain"
             className="m5-row-link"
-            aria-label={`Connection, ${pcPaired ? 'Doctor, mobile data, USB' : 'No PC paired'}`}
-            disabled={!pcPaired}
+            aria-label={`Connection, ${pcPaired ? 'Doctor, mobile data, USB' : 'Offline · Doctor, mobile data'}`}
             onClick={() => onOpenRoute('doctor')}
           >
             <span className="m2-row-ic" aria-hidden="true">
@@ -179,7 +178,7 @@ export default function SettingsScreen({
             </span>
             <span className="m2-row-copy">
               <b>Connection</b>
-              <span>{pcPaired ? 'Doctor, mobile data, USB' : 'No PC paired'}</span>
+              <span>{pcPaired ? 'Doctor, mobile data, USB' : 'Offline · Doctor, mobile data'}</span>
             </span>
             <span className="m5-row-trail" aria-hidden="true">Open</span>
           </AppButton>

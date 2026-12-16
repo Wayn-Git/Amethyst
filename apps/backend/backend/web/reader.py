@@ -824,13 +824,10 @@ async def x_oembed(url: str, *, timeout: float = 10.0) -> dict[str, Any] | None:
                     ))[:10]
                     synthetic_entities = None
                     if tco_links:
-                        from backend.library.enrichment.links_resolver import unshorten_url
-
                         async def _resolve_tco(tco: str) -> dict[str, str] | None:
                             try:
-                                expanded = await asyncio.wait_for(
-                                    unshorten_url(tco), timeout=min(timeout, 3.5)
-                                )
+                                resp_head = await client.head(tco, timeout=min(timeout, 3.5))
+                                expanded = str(resp_head.url)
                             except Exception:
                                 return None
                             if expanded and expanded != tco:

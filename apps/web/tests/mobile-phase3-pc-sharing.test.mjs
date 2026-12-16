@@ -22,11 +22,15 @@ const {
   tickTransfer,
   getInitialTransferQueue,
   loadTransferQueue,
+  normalizeTransferJob,
   saveTransferQueue,
 } = await import('../src/mobile/phase3/transferEngine.js')
 
 const {
   CLIPBOARD_UNPINNED_CAP,
+  INITIAL_PINNED_FOLDERS,
+  PC_DIRECTORY_TREE,
+  PC_QUICK_LOCATIONS,
   appendClip,
   createTimelineEvent,
   deduplicateContacts,
@@ -34,6 +38,7 @@ const {
   isEmergencyNumber,
   isValidDialNumber,
   runConnectionAction,
+  togglePinnedFolder,
 } = await import('../src/mobile/phase3/phase3Data.js')
 
 test('transfer queue pauses and resumes from stored token without resetting progress', () => {
@@ -152,5 +157,37 @@ test('dial validation, emergency detection, contact deduplication, and action wr
   })
   assert.equal(offlineRes, 'queued-offline')
   assert.equal(called, 'queued')
+})
+
+test('quick locations expose Home/Downloads/Documents/Desktop/Pictures and normalizeTransferJob preserves preview metadata', () => {
+  const locNames = new Set(PC_QUICK_LOCATIONS.map((l) => l.name))
+  for (const required of ['Home', 'Downloads', 'Documents', 'Desktop', 'Pictures']) {
+    assert.equal(locNames.has(required), true)
+  }
+  const rootNames = new Set(PC_DIRECTORY_TREE['/'].map((e) => e.name))
+  for (const required of ['Downloads', 'Documents', 'Desktop', 'Pictures']) {
+    assert.equal(rootNames.has(required), true)
+  }
+  const job = normalizeTransferJob({
+    id: 'tx-py',
+    fileName: 'probe.py',
+    kind: 'code',
+    thumbUrl: 'http://127.0.0.1:8000/api/remote/files/thumbnail/probe.py',
+    path: '/Desktop/probe.py',
+    remoteName: 'probe.py',
+    size: 4096,
+    status: 'complete',
+  })
+  assert.equal(job.ext, 'py')
+  assert.equal(job.kind, 'code')
+  assert.equal(job.path, '/Desktop/probe.py')
+  assert.equal(job.remoteName, 'probe.py')
+  assert.match(job.thumbUrl, /thumbnail\/probe\.py/)
+
+  assert.equal(INITIAL_PINNED_FOLDERS[0].overlayType, 'shared')
+  const withDesktop = togglePinnedFolder(INITIAL_PINNED_FOLDERS, { name: 'Desktop', path: '/Desktop' })
+  assert.equal(withDesktop.some((p) => p.path === '/Desktop'), true)
+  const withoutDesktop = togglePinnedFolder(withDesktop, { name: 'Desktop', path: '/Desktop' })
+  assert.equal(withoutDesktop.some((p) => p.path === '/Desktop'), false)
 })
 

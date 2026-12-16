@@ -39,7 +39,12 @@ log = logging.getLogger(__name__)
 #: not something to be summarised.
 MIN_ENRICHABLE_CHARS = 15
 MAX_ENRICH_CHARS = 24_000
-ENRICH_TIMEOUT = 12.0
+ENRICH_TIMEOUT = 28.0
+_RETIRED_GOOGLE_MODELS = frozenset({"gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"})
+_FRONTMATTER_LINE = re.compile(
+    r"^(?:id|uuid|kind|category|title|url|author|site|consumed_on|tags|status|rating|source):\s*",
+    re.IGNORECASE,
+)
 #: Nobody is waiting on this, so it walks further than a turn would. The journal's
 #: reasoning, unchanged.
 BACKGROUND_FALLBACK_LINKS = 4
@@ -1068,9 +1073,16 @@ def _extractive_enrichment(
         'enter duration', 'maximum is 5 minutes', 'please wait', 'ready for download',
         'file will be automatically deleted', 'file does not exist',
     )
-    raw_lines = body.splitlines()
+    raw_text_lines = body.splitlines()
     clean_lines = []
-    for line in raw_lines:
+    in_yaml_fence = False
+    for line in raw_text_lines:
+        stripped = line.strip()
+        if stripped == "---":
+            in_yaml_fence = not in_yaml_fence
+            continue
+        if in_yaml_fence or _FRONTMATTER_LINE.match(stripped):
+            continue
         cl = _clean_text_line(line)
         if len(cl) > 15 and not any(n in cl.lower() for n in noise):
             clean_lines.append(cl)
@@ -1201,9 +1213,11 @@ async def enrich_text(
     from backend.provider_catalogue import preset as find_preset
 
     lib_settings = load_library()
-    is_explicit = bool(provider or model)
     target_provider = provider or (lib_settings.enrich_provider if lib_settings else None)
     target_model = model or (lib_settings.enrich_model if lib_settings else None)
+
+    if target_provider == "google" and target_model in _RETIRED_GOOGLE_MODELS:
+        target_model = "gemini-3.5-flash-lite"
 
     if target_provider and not target_model:
         cfgs = load_providers()
@@ -1216,42 +1230,32 @@ async def enrich_text(
                 target_model = pr.default_model
 
     if target_provider and target_model:
-        try:
-            m = resolve(target_provider, target_model)
-            res = await _ask(m.client, messages, target_provider, target_model, source_text=body, known_urls=known_urls)
-            if not res.empty:
-                availability.record_success(target_provider)
-                return res
-            if res.provider and res.note is None:
-                availability.record_success(target_provider)
-                clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
-                return Enrichment(
-                    category=res.category,
-                    summary=clean_fallback,
-                    tags=res.tags,
-                    resources=res.resources,
-                    entity=res.entity,
-                    provider=res.provider,
-                    model=res.model,
-                    note=None if clean_fallback else "the text was too brief to extract further insights from.",
-                )
-            if is_explicit:
-                if res.note:
-                    extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
-                    if extractive and extractive.summary:
-                        return extractive
-                return res
-        except Exception as exc:
-            log.warning("explicit enrichment model %s:%s failed: %s", target_provider, target_model, exc)
-            if is_explicit:
-                extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
-                if extractive and extractive.summary:
-                    return extractive
-                return Enrichment(
-                    note=f"Model {target_provider}:{target_model} failed: {exc}",
-                    provider=target_provider,
-                    model=target_model,
-                )
+        candidates_to_try = [(target_provider, target_model)]
+        if target_provider == "google" and target_model != "gemini-3.5-flash-lite":
+            candidates_to_try.append(("google", "gemini-3.5-flash-lite"))
+
+        for cand_prov, cand_model in candidates_to_try:
+            try:
+                m = resolve(cand_prov, cand_model)
+                res = await _ask(m.client, messages, cand_prov, cand_model, source_text=body, known_urls=known_urls)
+                if not res.empty:
+                    availability.record_success(cand_prov)
+                    return res
+                if res.provider and res.note is None:
+                    availability.record_success(cand_prov)
+                    clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
+                    return Enrichment(
+                        category=res.category,
+                        summary=clean_fallback,
+                        tags=res.tags,
+                        resources=res.resources,
+                        entity=res.entity,
+                        provider=res.provider,
+                        model=res.model,
+                        note=None if clean_fallback else "the text was too brief to extract further insights from.",
+                    )
+            except Exception as exc:
+                log.warning("enrichment candidate %s:%s failed: %s", cand_prov, cand_model, exc)
 
     # Use default chain only when no explicit model was requested
     links = default_chain(tier="default", limit=BACKGROUND_FALLBACK_LINKS)

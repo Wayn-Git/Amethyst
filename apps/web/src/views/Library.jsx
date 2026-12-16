@@ -1,6 +1,6 @@
 import { Button as HouseButton } from '../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import Icon from '../components/Icon.jsx'
 import { useApp } from '../store.jsx'
 import { useViewEntrance } from '../motion.js'
@@ -23,7 +23,7 @@ import CreateListModal from './library/CreateListModal.jsx'
 import ManageListsModal from './library/ManageListsModal.jsx'
 import { CaptureIntegrationsModal } from './library/SharePanels.jsx'
 import { getDomain } from './library/LibraryCard.jsx'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { safeStorage } from '../lib/storage.js'
 import { IS_MAC } from '../keys.js'
 
@@ -31,7 +31,9 @@ export default function Library() {
   const rootRef = useRef(null)
   const searchInputRef = useRef(null)
   const captureInputRef = useRef(null)
+  const prefersReduced = useReducedMotion()
   const { toast } = useApp()
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
 
   // Where the bookmarklet sends a link: /library?url=…. Read on the first
@@ -285,6 +287,32 @@ export default function Library() {
     if (selectedRatings.length) next.set('rating', selectedRatings.join(','))
     setParams(next, { replace: true })
   }, [debouncedQuery, selectedKinds, selectedCategories, selectedTags, selectedRatings, setParams])
+
+  // Deep-link: /library?item=<id> opens that item's detail modal and strips the param.
+  const deepLinkItemParam = params.get('item')
+  useEffect(() => {
+    if (!deepLinkItemParam) return
+    const next = new URLSearchParams(params)
+    next.delete('item')
+    setParams(next, { replace: true })
+
+    const itemId = Number(deepLinkItemParam)
+    if (!Number.isInteger(itemId) || itemId <= 0) return
+
+    const existing = items.find((it) => Number(it.id) === itemId)
+    if (existing) {
+      setActiveModalItem(existing)
+      return
+    }
+    api.libraryItem(itemId)
+      .then((fetched) => {
+        if (fetched) setActiveModalItem(fetched)
+      })
+      .catch((err) => {
+        toast?.(err?.message || 'Could not open library item', 'bad')
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deepLinkItemParam])
 
   // Trigger data load
   useEffect(() => {
@@ -773,7 +801,8 @@ export default function Library() {
     let countRated = 0
     for (const it of items) {
       const r = it.rating || 0
-      if (r === 5) count5++
+      const isFav = r === 5 || Boolean(it.is_favorite || it.favorite)
+      if (isFav) count5++
       if (r >= 4) count4plus++
       if (r > 0) countRated++
     }
@@ -815,12 +844,18 @@ export default function Library() {
     if (quickFilters.hasNotes) {
       result = result.filter((it) => Boolean(it.notes && it.notes.trim()))
     }
-    if (selectedProgress && selectedProgress !== 'all') {
+    if (selectedProgress === 'todo') {
+      result = result.filter((it) => Boolean(it.remind_at) || it.progress === 'todo')
+    } else if (selectedProgress && selectedProgress !== 'all') {
       result = result.filter((it) => (it.progress || 'unstarted') === selectedProgress)
     }
     if (selectedRatings.length) {
       result = result.filter((it) => selectedRatings.some((rating) =>
-        rating === '5' ? it.rating === 5 : rating === '4+' ? (it.rating || 0) >= 4 : (it.rating || 0) > 0
+        rating === '5'
+          ? (it.rating === 5 || Boolean(it.is_favorite || it.favorite))
+          : rating === '4+'
+            ? (it.rating || 0) >= 4
+            : (it.rating || 0) > 0
       ))
     }
     if (order === 'rating') {
@@ -921,29 +956,47 @@ export default function Library() {
 
   return (
     <div className={`view lib-view ${activeModalItem ? 'lib-view--detail-open' : ''}`} ref={rootRef}>
-      <AnimatePresence mode="wait">
+      <AnimatePresence mode="popLayout" initial={false}>
         {activeModalItem ? (
-          <LibraryDetailModal
+          <motion.div
             key="detail-studio"
-            item={activeModalItem}
-            items={displayedItems}
-            onNavigate={(nextItem) => setActiveModalItem(nextItem)}
-            onClose={() => setActiveModalItem(null)}
-            onUpdate={handleItemUpdate}
-            onDelete={handleDelete}
-            toast={toast}
-            onExportPlaylist={(playlistItems) => {
-              setExportItems(playlistItems)
-              setShowExportModal(true)
-            }}
-          />
+            style={{ width: '100%', height: '100%', willChange: 'transform, opacity' }}
+            initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.992 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.99 }}
+            transition={{ duration: prefersReduced ? 0.1 : 0.28, ease: [0.19, 1, 0.22, 1] }}
+          >
+            <LibraryDetailModal
+              item={activeModalItem}
+              items={displayedItems}
+              onNavigate={(nextItem) => setActiveModalItem(nextItem)}
+              onClose={() => setActiveModalItem(null)}
+              onUpdate={handleItemUpdate}
+              onDelete={handleDelete}
+              toast={toast}
+              onExportPlaylist={(playlistItems) => {
+                setExportItems(playlistItems)
+                setShowExportModal(true)
+              }}
+            />
+          </motion.div>
         ) : (
-          <div className="lib-two-col-layout">
+          <motion.div
+            key="library-browser"
+            className="lib-two-col-layout"
+            style={{ willChange: 'transform, opacity' }}
+            initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.99 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.985 }}
+            transition={{ duration: prefersReduced ? 0.1 : 0.24, ease: [0.19, 1, 0.22, 1] }}
+          >
             <LibraryTagRail
               total={total}
               counts={counts}
               categoryCounts={categoryCounts}
               tagCounts={tagCounts}
+              appCounts={appCounts}
+              ratingCounts={ratingCounts}
               lists={lists}
               selectedListId={selectedListId}
               onSelectList={setSelectedListId}
@@ -959,7 +1012,7 @@ export default function Library() {
               onSelectProgress={setSelectedProgress}
               onClearFilters={handleClearFilters}
               onOpenCreateList={() => setShowCreateListModal(true)}
-              onOpenSettings={() => { window.location.hash = '#/settings' }}
+              onOpenSettings={() => navigate('/settings')}
               isOpen={railOpen}
               onClose={() => setRailOpen(false)}
             />
@@ -1258,7 +1311,7 @@ export default function Library() {
               toast={toast}
             />
           </motion.div>
-          </div>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

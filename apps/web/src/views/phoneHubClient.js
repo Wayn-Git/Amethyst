@@ -113,10 +113,10 @@ export function subscribeRemoteDesktopWs({ onSnapshot, onEvent, onLatency } = {}
     ws.onopen = () => {
       retryMs = 600
       send({ type: 'auth_hello', client: 'amethyst-web', protocol: 'amethyst-link/2' })
-      send({ type: 'ping', time: Date.now() })
+      send({ type: 'ping', time: performance.now() })
       pingTimer = window.setInterval(() => {
-        send({ type: 'ping', time: Date.now() })
-      }, 10000)
+        send({ type: 'ping', time: performance.now() })
+      }, 5000)
     }
 
     ws.onmessage = (ev) => {
@@ -124,7 +124,7 @@ export function subscribeRemoteDesktopWs({ onSnapshot, onEvent, onLatency } = {}
       try {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'pong' && typeof msg.time === 'number') {
-          onLatency?.(Math.max(1, Math.round(Date.now() - msg.time)))
+          onLatency?.(Math.max(1, Math.round(performance.now() - msg.time)))
           return
         }
         if (msg.type === 'sync_event') {
@@ -226,7 +226,6 @@ export function subscribePhoneEvents(deviceId, { onSnapshot, onSync } = {}) {
 }
 
 export async function loadPhoneHubBaseSnapshot() {
-  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
   const [
     nlStatusRes,
     devicesRes,
@@ -248,10 +247,6 @@ export async function loadPhoneHubBaseSnapshot() {
     api.remoteFiles(),
     api.phoneFiles(),
   ])
-  const pingMs = Math.max(
-    1,
-    Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)
-  )
 
   const nlAvailable = nlStatusRes.status === 'fulfilled' && nlStatusRes.value?.available === true
   let nlDevices = []
@@ -335,7 +330,6 @@ export async function loadPhoneHubBaseSnapshot() {
   }
 
   return {
-    pingMs,
     nlAvailable,
     nlDevices,
     nlFiles,

@@ -3,15 +3,15 @@ import { safeStorage } from '../../lib/storage.js'
 export const ONBOARDING_STORAGE_KEY = 'amethyst.onboarding.phase1.v1'
 
 export const INITIAL_PERMISSIONS = [
-  { key: 'notifications', label: 'Notifications', reason: 'Mirror and reply from PC', icon: 'bell', state: 'allowed' },
-  { key: 'sms_contacts', label: 'SMS and contacts', reason: 'Messages on PC', icon: 'msg', state: 'allowed' },
+  { key: 'notifications', label: 'Notifications', reason: 'Mirror and reply from PC', icon: 'bell', state: 'unasked', actionLabel: 'Allow', required: true },
+  { key: 'sms_contacts', label: 'SMS and contacts', reason: 'Messages on PC', icon: 'msg', state: 'unasked', actionLabel: 'Allow' },
   { key: 'phone_calls', label: 'Phone and call log', reason: 'Calls on PC', icon: 'call', state: 'unasked', actionLabel: 'Allow' },
-  { key: 'camera', label: 'Camera', reason: 'Scan and webcam', icon: 'cam', state: 'allowed' },
+  { key: 'camera', label: 'Camera', reason: 'Scan and webcam', icon: 'cam', state: 'unasked', actionLabel: 'Allow', required: true },
   { key: 'microphone', label: 'Microphone', reason: 'Recorder and PC mic', icon: 'mic', state: 'unasked', actionLabel: 'Allow' },
-  { key: 'photos_videos', label: 'Photos and videos', reason: 'Browse from PC', icon: 'img', state: 'allowed' },
-  { key: 'files', label: 'Files', reason: 'Phone storage on PC', icon: 'folder', state: 'unasked', actionLabel: 'Allow' },
-  { key: 'nearby_devices', label: 'Nearby devices', reason: 'Pairing and wake', icon: 'bt', state: 'allowed' },
-  { key: 'battery', label: 'Unrestricted battery', reason: 'Stay connected', icon: 'power', state: 'allowed' },
+  { key: 'photos_videos', label: 'Photos and videos', reason: 'Browse from PC', icon: 'img', state: 'unasked', actionLabel: 'Allow', required: true },
+  { key: 'files', label: 'Files', reason: 'Phone storage on PC', icon: 'folder', state: 'unasked', actionLabel: 'Allow', required: true },
+  { key: 'nearby_devices', label: 'Nearby devices', reason: 'Pairing and wake', icon: 'bt', state: 'unasked', actionLabel: 'Allow', required: true },
+  { key: 'battery', label: 'Unrestricted battery', reason: 'Stay connected', icon: 'power', state: 'unasked', actionLabel: 'Allow' },
   { key: 'accessibility', label: 'Accessibility', reason: 'Control from PC', icon: 'pad', state: 'unasked', actionLabel: 'Allow' },
   { key: 'usage_access', label: 'Usage access', reason: 'Banking pause', icon: 'shield', state: 'unasked', actionLabel: 'Allow' },
   { key: 'wireless_debug', label: 'Wireless debugging', reason: 'Elevated features', icon: 'usb', state: 'setup', actionLabel: 'Set up' },

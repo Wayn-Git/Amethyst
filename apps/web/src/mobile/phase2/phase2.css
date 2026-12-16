@@ -28,6 +28,8 @@
   height: 100dvh;
   margin: 0 auto;
   overflow: hidden;
+  overflow-x: hidden;
+  touch-action: pan-y;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -48,10 +50,7 @@
   color: inherit;
 }
 
-.m2-shell h1,
-.m2-shell h2,
-.m2-shell h3,
-.m2-shell p {
+:where(.m2-shell) :is(h1, h2, h3, p) {
   margin: 0;
 }
 
@@ -318,6 +317,17 @@
   display: block;
   margin-bottom: 1px;
   color: var(--m2-ink-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m2-group,
+.m2-glass-card,
+.m2-accordion {
+  max-width: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .m2-row-copy span {

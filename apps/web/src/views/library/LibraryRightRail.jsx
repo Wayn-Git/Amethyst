@@ -238,7 +238,7 @@ export default function LibraryRightRail({
         </div>
 
         <div className="lib-rail-tags-wrap">
-          {tags.map((t) => (
+          {tags.filter((t) => typeof t === 'string' && t.trim() && t.trim() !== '[]').map((t) => (
             <span key={t} className="lib-rail-tag-chip">
               <span className="lib-rail-tag-text">#{t}</span>
               <button
@@ -378,33 +378,18 @@ export default function LibraryRightRail({
         )}
       </div>
 
-      {/* 5. Related Saves: Plain section with dividers, using shared LibraryDetailRow */}
-      {(loadingRelated || relatedItems.length > 0) && (
+      {/* 5. Related Saves: Only rendered when matches exist (avoid perpetual empty skeleton) */}
+      {relatedItems.length > 0 && (
         <>
           <div className="lib-rail-divider" />
           <div className="lib-rail-section">
             <div className="lib-rail-section-header">
               <span className="lib-rail-label">Related Saves</span>
-              {relatedItems.length > 0 && (
-                <span className="lib-rail-count">{relatedItems.length}</span>
-              )}
+              <span className="lib-rail-count">{relatedItems.length}</span>
             </div>
 
             <div className="lib-rail-related-list">
-              {loadingRelated && relatedItems.length === 0 ? (
-                <div className="lib-rail-related-skeleton" aria-label="Loading related saves">
-                  {[1, 2, 3].map((n) => (
-                    <div key={n} className="lib-related-skeleton-row">
-                      <div className="lib-related-skeleton-thumb" />
-                      <div className="lib-related-skeleton-content">
-                        <div className="lib-related-skeleton-line lib-related-skeleton-line--title" />
-                        <div className="lib-related-skeleton-line lib-related-skeleton-line--sub" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                relatedItems.map((rel, i) => {
+              {relatedItems.map((rel, i) => {
                   const thumbUrl = api.thumbnailUrl ? api.thumbnailUrl(rel.id) : null
                   const source = rel.author || rel.site || rel.app || 'Saved item'
                   const isVid = rel.kind === 'video'
@@ -436,7 +421,7 @@ export default function LibraryRightRail({
                     </React.Fragment>
                   )
                 })
-              )}
+              }
             </div>
           </div>
         </>

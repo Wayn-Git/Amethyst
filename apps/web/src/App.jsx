@@ -98,6 +98,10 @@ function useDaemonSummon(onPairingRequest) {
       openChatWithPrompt(promptText)
     }
 
+    if (isNativeMobile() || (typeof document !== 'undefined' && document.documentElement.dataset.native === '1')) {
+      return undefined
+    }
+
     const origin = getApiOrigin() || API_ORIGIN
     const streamUrl = origin ? `${origin}/api/control/stream` : '/api/control/stream'
     let stream = null
@@ -679,21 +683,14 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
             exit="exit"
             style={flowPageStyle}
           >
-            <Pair
+            <MobileOnboarding
               direction={direction}
+              initialStep="pair"
+              onComplete={handlePaired}
               onPaired={handlePaired}
-              onBack={() => {
+              onCancel={() => {
                 setDirection(-1)
-                setFlow('onboarding')
-              }}
-              onSkip={() => {
-                safeStorage.setItem('amethyst.onboarding_seen', '1')
-                setDirection(1)
-                setFlow('sure')
-              }}
-              onEnterCode={() => {
-                setDirection(1)
-                setFlow('code')
+                setFlow('companion')
               }}
             />
           </motion.div>

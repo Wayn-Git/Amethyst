@@ -55,9 +55,11 @@ export function MirrorScreen({
   const statusSub = !pcConnected
     ? 'Reconnect PC to resume mirroring'
     : mirror.live
-      ? `${session?.fps || 60} fps, ${
-          mirror.phoneSound ? 'sound included' : 'muted'
-        }, ${session?.latencyMs || 24} ms`
+      ? [
+          typeof session?.fps === 'number' && session.fps > 0 ? `${session.fps} fps` : null,
+          mirror.phoneSound ? 'sound included' : 'muted',
+          typeof session?.latencyMs === 'number' ? `${session.latencyMs} ms` : null,
+        ].filter(Boolean).join(', ')
       : 'Tap resume to cast your phone screen'
 
   return (

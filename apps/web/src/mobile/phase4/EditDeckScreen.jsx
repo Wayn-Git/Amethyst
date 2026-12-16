@@ -1,17 +1,42 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, ChevronRight, Eye, EyeOff, Plus, RotateCcw } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, Eye, EyeOff, Monitor, Plus, RotateCcw } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
 import { Input } from '../../components/ui/input'
 import { Phase2Switch } from '../phase2/Phase2Primitives'
 import { Phase3Segmented, Phase3SkyShell } from '../phase3/Phase3Chrome'
-import { fetchInstalledPcApps, getRemoteAppIconUrl } from '../liveBridge'
+import { fetchInstalledPcApps, fetchRemoteImageUrl, getCachedRemoteImageUrl, getRemoteAppIconUrl } from '../liveBridge'
 import { EXTRA_DECK_KEYS } from './phase4Data'
 
 function AppIconThumb({ iconUrl }) {
+  const [src, setSrc] = useState(() => (iconUrl ? getCachedRemoteImageUrl(iconUrl) || iconUrl : ''))
   const [failed, setFailed] = useState(false)
-  if (!iconUrl || failed) return null
-  return <img src={iconUrl} alt="" className="m4-app-pick-icon" onError={() => setFailed(true)} />
+  useEffect(() => {
+    let active = true
+    setFailed(false)
+    if (!iconUrl) {
+      setSrc('')
+      return
+    }
+    const cached = getCachedRemoteImageUrl(iconUrl)
+    if (cached) {
+      setSrc(cached)
+      return
+    }
+    setSrc(iconUrl)
+    fetchRemoteImageUrl(iconUrl).then((resolved) => {
+      if (active && resolved) setSrc(resolved)
+    })
+    return () => { active = false }
+  }, [iconUrl])
+  if (src && !failed) {
+    return <img src={src} alt="" className="m4-app-pick-icon" onError={() => setFailed(true)} />
+  }
+  return (
+    <span className="m4-app-pick-icon m4-app-pick-icon--fallback" aria-hidden="true">
+      <Monitor size={15} strokeWidth={2} />
+    </span>
+  )
 }
 
 /**
@@ -188,7 +213,7 @@ export function EditDeckScreen({
                 const isAppTile = tile.cmd === 'app.focus'
                 const assignedApp = isAppTile
                   ? (tile.targetDesktopId
-                      ? { id: tile.targetDesktopId, name: tile.targetName, icon: tile.targetIcon }
+                      ? { id: tile.targetDesktopId, name: tile.targetName, icon: tile.targetIcon || appDefaults?.[tile.appId]?.icon }
                       : appDefaults?.[tile.appId] || null)
                   : null
                 const assignedIconUrl = assignedApp?.icon ? getRemoteAppIconUrl(assignedApp.icon) : ''

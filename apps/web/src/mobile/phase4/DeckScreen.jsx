@@ -43,6 +43,7 @@ import AppButton from '../../components/ui/AppButton'
 import { Input } from '../../components/ui/input'
 import { Phase3Segmented, Phase3SkyShell } from '../phase3/Phase3Chrome'
 import { getRemoteAppIconUrl } from '../liveBridge'
+import { MediaConsoleCard, RemoteThumbImg } from './MediaConsoleCard'
 import { formatDurationClock } from './phase4Data'
 
 const DECK_ICON_MAP = {
@@ -86,14 +87,14 @@ const DECK_ICON_MAP = {
   apps: AppWindow,
 }
 
-function getTileIcon(tile, metrics) {
-  if (tile.id === 'play') return metrics.pcPlaying ? Pause : Play
+function getTileIcon(tile, metrics, effectivePlaying) {
+  if (tile.id === 'play') return effectivePlaying ? Pause : Play
   if (tile.id === 'mic') return metrics.pcMicMuted ? MicOff : Mic
   return DECK_ICON_MAP[tile.icon] || Monitor
 }
 
-function isTileActive(tile, metrics, mirror, session) {
-  if (tile.cmd === 'media.playPause') return Boolean(metrics.pcPlaying)
+function isTileActive(tile, metrics, mirror, session, effectivePlaying) {
+  if (tile.cmd === 'media.playPause') return Boolean(effectivePlaying)
   if (tile.cmd === 'media.mute') return Boolean(metrics.pcMuted)
   if (tile.cmd === 'media.mic') return Boolean(metrics.pcMicMuted)
   if (tile.cmd === 'capture.record') return Boolean(mirror?.recording)
@@ -105,18 +106,13 @@ function isTileActive(tile, metrics, mirror, session) {
 }
 
 function DeckTileVisual({ iconUrl, FallbackIcon }) {
-  const [failed, setFailed] = useState(false)
-  if (iconUrl && !failed) {
-    return (
-      <img
-        src={iconUrl}
-        alt=""
-        className="m4-deck-app-icon"
-        onError={() => setFailed(true)}
-      />
-    )
-  }
-  return <FallbackIcon size={20} strokeWidth={2} />
+  return (
+    <RemoteThumbImg
+      url={iconUrl}
+      className="m4-deck-app-icon"
+      fallback={<FallbackIcon size={24} strokeWidth={2} />}
+    />
+  )
 }
 
 function isTileUnavailable(tile, pcConnected, hasMediaPlayer, streamConnected) {
@@ -139,6 +135,8 @@ export function DeckScreen({
   pcName,
   pcConnected,
   hasMediaPlayer = false,
+  media = null,
+  onPauseAllMedia,
   session,
   metrics,
   mirror,
@@ -153,6 +151,8 @@ export function DeckScreen({
   onBack,
 }) {
   const [draftVolume, setDraftVolume] = useState(null)
+  const [tappedTileId, setTappedTileId] = useState(null)
+  const tapTimerRef = useRef(null)
   const volumeSettleTimerRef = useRef(null)
   const lastVolSentAtRef = useRef(0)
   const pendingVolRef = useRef(null)
@@ -161,6 +161,7 @@ export function DeckScreen({
 
   useEffect(() => {
     return () => {
+      if (tapTimerRef.current) clearTimeout(tapTimerRef.current)
       if (volumeSettleTimerRef.current) clearTimeout(volumeSettleTimerRef.current)
     }
   }, [])
@@ -176,6 +177,8 @@ export function DeckScreen({
   const showGauges = group === 'main' && groupData.showGauges !== false
   const showVolume = group === 'main' && groupData.showVolume !== false
   const streamConnected = Boolean(metrics.streamConnected)
+  const effectivePlaying =
+    typeof media?.playing === 'boolean' ? media.playing : Boolean(metrics.pcPlaying)
 
   const handleVolumeInput = (val) => {
     setDraftVolume(val)
@@ -367,16 +370,60 @@ export function DeckScreen({
       {(groupData.sections || []).map((section) => {
         const visibleTiles = section.tiles.filter((t) => t.visible !== false)
         if (!visibleTiles.length) return null
+        if (section.id === 'media') {
+          return (
+            <div key={section.id}>
+              <MediaConsoleCard
+                headerLabel={section.title}
+                pcName={pcName}
+                pcConnected={pcConnected}
+                media={media}
+                volume={sliderVal}
+                muted={Boolean(metrics.pcMuted)}
+                showVolume={showVolume}
+                onVolumeInput={handleVolumeInput}
+                onVolumeRelease={flushVolumeRelease}
+                onToggleMute={() => onTileCommand({ id: 'mute', cmd: 'media.mute' })}
+                onPlayPause={(pid, isPl) =>
+                  onTileCommand({ id: 'play', cmd: 'media.playPause', playerId: pid, playing: isPl })
+                }
+                onPrev={(pid) => onTileCommand({ id: 'prev', cmd: 'media.prev', playerId: pid })}
+                onNext={(pid) => onTileCommand({ id: 'next', cmd: 'media.next', playerId: pid })}
+                onPauseAll={onPauseAllMedia}
+              />
+              <div className="m4-deck-mic-strip">
+                <div className="m4-deck-mic-info">
+                  <span className={`m4-deck-mic-badge ${metrics.pcMicMuted ? 'm4-deck-mic-badge--muted' : ''}`} aria-hidden="true">
+                    {metrics.pcMicMuted ? <MicOff size={18} strokeWidth={2} /> : <Mic size={18} strokeWidth={2} />}
+                  </span>
+                  <div>
+                    <span className="m4-deck-mic-label">PC Microphone</span>
+                    <span className="m4-deck-mic-sub">{metrics.pcMicMuted ? 'Muted on PC' : 'Live input'}</span>
+                  </div>
+                </div>
+                <AppButton
+                  variant="plain"
+                  disabled={!pcConnected}
+                  className={`m4-deck-mic-pill ${metrics.pcMicMuted ? 'm4-deck-mic-pill--muted' : ''}`}
+                  aria-pressed={Boolean(metrics.pcMicMuted)}
+                  onClick={() => onTileCommand({ id: 'mic', cmd: 'media.mic' })}
+                >
+                  {metrics.pcMicMuted ? 'Unmute' : 'Mute'}
+                </AppButton>
+              </div>
+            </div>
+          )
+        }
         return (
           <div key={section.id}>
-            <div className="m2-section-header">
+            <div className="m2-section-header m4-deck-section-head">
               <span>{section.title}</span>
             </div>
             <div className="m4-deck-grid">
               {visibleTiles.map((tile) => {
-                const Icon = getTileIcon(tile, metrics)
+                const Icon = getTileIcon(tile, metrics, effectivePlaying)
                 const unavailable = isTileUnavailable(tile, pcConnected, hasMediaPlayer, streamConnected)
-                const active = !unavailable && isTileActive(tile, metrics, mirror, session)
+                const active = !unavailable && isTileActive(tile, metrics, mirror, session, effectivePlaying)
                 const matchedApp = tile.appId
                   ? appWindows?.find((w) => w.id === `win-${tile.appId}`)
                   : null
@@ -387,7 +434,7 @@ export function DeckScreen({
                 const resolvedApp =
                   tile.cmd === 'app.focus'
                     ? (tile.targetDesktopId
-                        ? { id: tile.targetDesktopId, name: tile.targetName, icon: tile.targetIcon }
+                        ? { id: tile.targetDesktopId, name: tile.targetName, icon: tile.targetIcon || metrics.appDefaults?.[tile.appId]?.icon }
                         : metrics.appDefaults?.[tile.appId] || null)
                     : null
                 const appIconUrl = resolvedApp?.icon ? getRemoteAppIconUrl(resolvedApp.icon) : ''
@@ -404,13 +451,20 @@ export function DeckScreen({
                     disabled={unavailable}
                     className={`m4-deck-tile ${active ? 'm4-deck-tile--active' : ''} ${
                       !active && isOpen && group === 'apps' && !unavailable ? 'm4-deck-tile--open' : ''
-                    } ${unavailable ? 'm4-skeleton-grey' : ''}`}
+                    } ${tappedTileId === tile.id ? 'm4-deck-tile--tapped' : ''} ${unavailable ? 'm4-skeleton-grey' : ''}`}
                     aria-pressed={active}
-                    onClick={() =>
-                      onTileCommand(
-                        resolvedApp?.id ? { ...tile, targetDesktopId: resolvedApp.id } : tile
-                      )
-                    }
+                    onClick={() => {
+                      setTappedTileId(tile.id)
+                      if (tapTimerRef.current) clearTimeout(tapTimerRef.current)
+                      tapTimerRef.current = setTimeout(() => setTappedTileId(null), 280)
+                      onTileCommand({
+                        ...tile,
+                        ...(resolvedApp?.id ? { targetDesktopId: resolvedApp.id } : {}),
+                        ...(tile.cmd.startsWith('media.')
+                          ? { playerId: activePlayer?.playerId || null, playing: effectivePlaying }
+                          : {}),
+                      })
+                    }}
                   >
                     <DeckTileVisual key={appIconUrl || tile.id} iconUrl={appIconUrl} FallbackIcon={Icon} />
                     <span className="m4-deck-tile-label">{label}</span>
@@ -427,7 +481,7 @@ export function DeckScreen({
         )
       })}
 
-      {showVolume && (
+      {showVolume && !(groupData.sections || []).some((s) => s.id === 'media' && s.tiles?.some((t) => t.visible !== false)) && (
         <div className={`m4-range-card ${pcConnected ? '' : 'm4-skeleton-grey'}`}>
           <div className="m4-range-head">
             <span>Volume</span>

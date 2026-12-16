@@ -2,6 +2,13 @@ import { Capacitor } from '@capacitor/core'
 import { api, appendAuthToken, getApiOrigin, getAuthHeaders, getBase } from '../api.js'
 import { isNativeMobile, saveIdentity, storedIdentity } from '../lib/credentials.js'
 import { isNativePhone, startRelay } from '../lib/phone/native.js'
+import {
+  ensureLinkTunnel,
+  getCachedTunnelUrl,
+  getDeviceLinkEndpointId,
+  getSavedPcEndpointId,
+  setSavedPcEndpointId,
+} from '../lib/phone/link.js'
 import { safeStorage } from '../lib/storage.js'
 import { getTransportManager } from '../lib/sync/transportManager.js'
 import { clearBundle, getBundle, saveBundle } from './bundle.js'
@@ -22,13 +29,45 @@ export function isLiveBackendAvailable() {
   return false
 }
 
-export async function ensureNativePhoneRelayRunning() {
+export async function ensureNativePhoneRelayRunning({ activeHost = '' } = {}) {
   if (!isNativePhone()) return { started: false }
   const id = storedIdentity()
-  const hostUrl = (id?.hostUrl || getApiOrigin() || '').replace(/\/+$/, '')
+  let pcEndpointId = id?.linkEndpointId || getSavedPcEndpointId()
+  if (!pcEndpointId) {
+    await registerDeviceLinkEndpoint().catch(() => {})
+    pcEndpointId = storedIdentity()?.linkEndpointId || getSavedPcEndpointId()
+  } else {
+    registerDeviceLinkEndpoint().catch(() => {})
+  }
+  let tunnelUrl = ''
+  if (pcEndpointId) {
+    const tunnelRes = await ensureLinkTunnel(pcEndpointId).catch(() => null)
+    tunnelUrl = String(tunnelRes?.tunnelUrl || getCachedTunnelUrl() || '').replace(/\/+$/, '')
+  }
+  const hostUrl = (activeHost || id?.hostUrl || getApiOrigin() || tunnelUrl || '').replace(/\/+$/, '')
   const token = id?.token || ''
-  if (!hostUrl || !token) return { started: false }
-  return startRelay({ hostUrl, token }).catch(() => ({ started: false }))
+  if ((!hostUrl && !tunnelUrl) || !token) return { started: false }
+  return startRelay({ activeHost: hostUrl || tunnelUrl, tunnelUrl }).catch(() => ({ started: false }))
+}
+
+let _linkRegisteredForSession = false
+export async function registerDeviceLinkEndpoint() {
+  if (_linkRegisteredForSession) return true
+  const ep = await getDeviceLinkEndpointId()
+  if (!ep) return false
+  const res = await api.post('/remote/link/register', { endpoint_id: ep }).catch(() => null)
+  if (res?.ok) {
+    _linkRegisteredForSession = true
+    if (res.endpoint_id) {
+      setSavedPcEndpointId(res.endpoint_id)
+      const held = storedIdentity()
+      if (held && held.linkEndpointId !== res.endpoint_id) {
+        await saveIdentity({ ...held, linkEndpointId: res.endpoint_id }).catch(() => {})
+      }
+    }
+    return true
+  }
+  return false
 }
 
 export function isPairedWithPc() {
@@ -42,6 +81,19 @@ export function normalizeQrOrUri(raw) {
     const err = new Error('NectarLink links are not supported. Use the Amethyst PC Settings QR code or 6-digit pairing code.')
     err.code = 'UNSUPPORTED_QR'
     throw err
+  }
+  if (text.startsWith('amethyst-link://pair')) {
+    const url = new URL(text)
+    const v = url.searchParams.get('v') || ''
+    const id = url.searchParams.get('id') || ''
+    const secret = url.searchParams.get('s') || ''
+    const name = url.searchParams.get('n') || ''
+    if (v !== '0' || !id || !secret) {
+      const err = new Error('Invalid Amethyst Link pairing code.')
+      err.code = 'BAD_SCAN'
+      throw err
+    }
+    return { kind: 'amethyst-link-uri', raw: text, id, secret, name }
   }
   if (text.startsWith('amethyst://pair')) {
     const url = new URL(text)
@@ -103,6 +155,11 @@ export async function importBundleSecrets(bundle) {
     safeStorage.setItem('amethyst.pc_host', hostUrls[0])
     safeStorage.setItem('amethyst.pc_hosts', JSON.stringify(hostUrls))
   }
+  if (bundle.link?.endpoint_id) {
+    setSavedPcEndpointId(bundle.link.endpoint_id)
+    await ensureLinkTunnel(bundle.link.endpoint_id).catch(() => {})
+  }
+  await registerDeviceLinkEndpoint().catch(() => {})
 }
 
 export async function pairFromQrCode(rawCode, { onStatusChange } = {}) {
@@ -129,7 +186,47 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
     throw new Error('Enter a 6-digit pairing code from your PC.')
   }
   onStatusChange?.('connecting')
-  const claim = await api.claimPairingCode(clean, getDeviceLabel(), customHost || undefined)
+  let resolvedHost = String(customHost || '').trim()
+  if (!resolvedHost) {
+    const id = storedIdentity()
+    let storedHosts = []
+    try {
+      const raw = JSON.parse(safeStorage.getItem('amethyst.pc_hosts') || '[]')
+      if (Array.isArray(raw)) storedHosts = raw
+    } catch {}
+    const candidates = Array.from(
+      new Set(
+        [
+          safeStorage.getItem('amethyst.pc_host'),
+          id?.hostUrl,
+          ...(Array.isArray(id?.hosts) ? id.hosts : []),
+          ...storedHosts,
+        ]
+          .map((u) => String(u || '').trim().replace(/\/+$/, ''))
+          .filter((u) => u && !u.includes('127.0.0.1') && !u.includes('localhost'))
+      )
+    )
+    if (candidates.length > 0) {
+      try {
+        resolvedHost = await Promise.any(
+          candidates.map(async (origin) => {
+            const c = new AbortController()
+            const t = setTimeout(() => c.abort(), 1500)
+            try {
+              const r = await fetch(`${origin}/api/ping`, { signal: c.signal })
+              if (!r.ok) throw new Error(`HTTP ${r.status}`)
+              return origin
+            } finally {
+              clearTimeout(t)
+            }
+          })
+        )
+      } catch {
+        resolvedHost = candidates[0] || ''
+      }
+    }
+  }
+  const claim = await api.claimPairingCode(clean, getDeviceLabel(), resolvedHost || undefined)
   if (claim?.status !== 'waiting_approval' && !claim?.ok) {
     throw new Error(claim?.error || 'Could not claim pairing code.')
   }
@@ -140,7 +237,7 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
     if (signal?.aborted) {
       throw new Error('Pairing cancelled')
     }
-    const status = await api.getPairingCodeStatus(clean, customHost || undefined)
+    const status = await api.getPairingCodeStatus(clean, resolvedHost || undefined)
     if (status?.status === 'approved' && status?.bundle) {
       const bundle = status.bundle
       await saveBundle(bundle)
@@ -789,16 +886,248 @@ export async function runLiveAskTurn({
 // Phase 3 live helpers: PC files, transfers, clipboard, reconnect, timeline
 // ---------------------------------------------------------------------------
 
+export function normalizeRemoteAssetKey(urlOrPath = '') {
+  const raw = String(urlOrPath || '').trim()
+  if (!raw) return ''
+  let pathPart = raw
+  const apiIdx = raw.indexOf('/api/remote/')
+  if (apiIdx >= 0) {
+    pathPart = raw.slice(apiIdx + '/api'.length)
+  } else if (raw.startsWith('/remote/')) {
+    pathPart = raw
+  } else {
+    return raw
+  }
+  const [pathname, queryStr = ''] = pathPart.split('?')
+  if (!queryStr) return pathname
+  const params = new URLSearchParams(queryStr)
+  params.delete('token')
+  const rest = params.toString()
+  return rest ? `${pathname}?${rest}` : pathname
+}
+
+export function resolveRemoteAssetUrl(urlOrPath = '') {
+  const raw = String(urlOrPath || '').trim()
+  if (!raw) return ''
+  if (raw.startsWith('blob:') || raw.startsWith('data:')) return raw
+  const key = normalizeRemoteAssetKey(raw)
+  if (key.startsWith('/remote/')) {
+    if (!isLiveBackendAvailable()) return ''
+    return appendAuthToken(`${getBase()}${key}`)
+  }
+  return raw.includes('/api/') ? appendAuthToken(raw) : raw
+}
+
 export async function fetchPcFiles(relPath = '/') {
   if (!isLiveBackendAvailable()) return null
   return api.get(`/remote/fs/list?path=${encodeURIComponent(relPath || '/')}`)
 }
 
-export async function downloadPcFileToPhone(entry) {
+export function getRemotePcThumbUrl(relPath, size = 192) {
+  if (!relPath) return ''
+  return `/remote/fs/thumbnail?path=${encodeURIComponent(relPath)}&size=${encodeURIComponent(String(size))}`
+}
+
+export function getRemoteTransferThumbUrl(fileName, size = 192) {
+  if (!fileName) return ''
+  return `/remote/files/thumbnail/${encodeURIComponent(fileName)}?size=${encodeURIComponent(String(size))}`
+}
+
+export function getRemoteSyncedThumbUrl(fileName, size = 192) {
+  if (!fileName) return ''
+  return `/remote/shared/thumbnail/${encodeURIComponent(fileName)}?size=${encodeURIComponent(String(size))}`
+}
+
+export function getRemoteFileIconUrl({ path = '', ext = '', name = '' } = {}) {
+  if (!path && !ext && !name) return ''
+  const qs = new URLSearchParams()
+  if (path) qs.set('path', path)
+  if (ext) qs.set('ext', ext)
+  if (name) qs.set('name', name)
+  return `/remote/fs/icon?${qs.toString()}`
+}
+
+export function getRemoteFileDownloadUrl(item, { inline = false } = {}) {
+  if (!isLiveBackendAvailable()) return ''
+  const name = item?.remoteName || item?.fileName || item?.name || ''
+  const baseUrl = item?.path
+    ? `${getBase()}/remote/fs/download?path=${encodeURIComponent(item.path)}${inline ? '&inline=true' : ''}`
+    : item?.isSynced
+      ? `${getBase()}/remote/shared/download/${encodeURIComponent(name)}${inline ? '?inline=true' : ''}`
+      : `${getBase()}/remote/files/download/${encodeURIComponent(name)}${inline ? '?inline=true' : ''}`
+  return appendAuthToken(baseUrl)
+}
+
+export async function fetchRemoteFilePreview(item) {
+  if (!isLiveBackendAvailable()) return null
+  const name = item?.remoteName || item?.fileName || item?.name || ''
+  if (item?.path) {
+    return api.get(`/remote/fs/preview?path=${encodeURIComponent(item.path)}`)
+  }
+  if (name) {
+    return api.get(
+      item?.isSynced
+        ? `/remote/shared/preview/${encodeURIComponent(name)}`
+        : `/remote/files/preview/${encodeURIComponent(name)}`
+    )
+  }
+  return null
+}
+
+export async function uploadSyncedFileToPc(file) {
   if (!isLiveBackendAvailable()) throw new Error('PC is offline')
-  const url = entry?.path
-    ? appendAuthToken(`${getBase()}/remote/fs/download?path=${encodeURIComponent(entry.path)}`)
-    : appendAuthToken(`${getBase()}/remote/files/download/${encodeURIComponent(entry?.name || '')}`)
+  const formData = new FormData()
+  formData.append('file', file)
+  const res = await fetch(`${getBase()}/remote/shared/upload`, {
+    method: 'POST',
+    headers: { ...getAuthHeaders() },
+    body: formData,
+  })
+  if (!res.ok) {
+    let detail = res.statusText
+    try { detail = (await res.json()).detail || detail } catch {}
+    throw new Error(detail || 'Upload failed')
+  }
+  return res.json()
+}
+
+export async function deleteSyncedFile(fileName) {
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  return api.delete(`/remote/shared/files/${encodeURIComponent(fileName)}`)
+}
+
+export async function fetchSharedFolder() {
+  if (!isLiveBackendAvailable()) return null
+  return api.get('/remote/shared')
+}
+
+export async function saveSharedNote({ text, title = '', kind = 'auto', pinned = false, source = 'phone' }) {
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  return api.post('/remote/shared/notes', { text, title, kind, pinned, source })
+}
+
+export async function updateSharedNote(noteId, patch = {}) {
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  return api.patch(`/remote/shared/notes/${encodeURIComponent(noteId)}`, patch)
+}
+
+export async function deleteSharedNote(noteId) {
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  return api.delete(`/remote/shared/notes/${encodeURIComponent(noteId)}`)
+}
+
+export async function deleteRemoteTransferFile(fileName) {
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  return api.remoteDeleteFile(fileName)
+}
+
+export async function listLocalPhoneSharedFiles(limit = 60) {
+  try {
+    const res = await executeNativePhoneOp('files.listLocal', { limit })
+    return Array.isArray(res?.items) ? res.items : []
+  } catch {
+    return []
+  }
+}
+
+export async function openLocalPhoneFile({ uri = '', name = '', mime = '' } = {}) {
+  const res = await executeNativePhoneOp('files.openLocal', { uri, name, mime })
+  if (!res?.ok) throw new Error('Could not open file on phone')
+  return res
+}
+
+export async function openPhoneSharedFolder() {
+  return executeNativePhoneOp('files.openSharedFolder', {})
+}
+
+export async function fetchRemoteMediaBlobUrl(item, { inline = true } = {}) {
+  const url = getRemoteFileDownloadUrl(item, { inline })
+  if (!url) return ''
+  const key = normalizeRemoteAssetKey(url)
+  const cached = _remoteImgCache.get(key)
+  if (cached) return cached
+  try {
+    const res = await fetch(url, { headers: { ...getAuthHeaders() } })
+    if (!res.ok) return ''
+    const blob = await res.blob()
+    if (!blob || blob.size === 0) return ''
+    const objUrl = URL.createObjectURL(blob)
+    _remoteImgCache.set(key, objUrl)
+    return objUrl
+  } catch {
+    return ''
+  }
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onloadend = () => {
+      const result = String(reader.result || '')
+      const comma = result.indexOf(',')
+      resolve(comma >= 0 ? result.slice(comma + 1) : result)
+    }
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+async function saveBlobOnDevice(blob, fileName, explicitMime = '') {
+  const cleanName = String(fileName || 'download').replace(/[/\\]/g, '_')
+  const mime = explicitMime || blob?.type || 'application/octet-stream'
+  if (isNativeMobile()) {
+    const base64 = await blobToBase64(blob)
+    try {
+      const nat = await executeNativePhoneOp('files.saveLocal', { name: cleanName, mime, base64 })
+      if (nat?.ok) {
+        return {
+          savedPath: nat.relativePath || `Downloads/Amethyst/${cleanName}`,
+          uri: nat.uri || '',
+          name: nat.name || cleanName,
+          mime: nat.mime || mime,
+        }
+      }
+    } catch {
+      // Fall through to Capacitor Documents directory
+    }
+    try {
+      const { Filesystem, Directory } = await import('@capacitor/filesystem')
+      const targetPath = `Amethyst/${cleanName}`
+      await Filesystem.writeFile({
+        path: targetPath,
+        data: base64,
+        directory: Directory.Documents,
+        recursive: true,
+      })
+      return { savedPath: `Documents/${targetPath}`, uri: '', name: cleanName, mime }
+    } catch {
+      // Fall through to browser download when Filesystem permission unavailable
+    }
+  }
+  if (typeof document !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
+    const objUrl = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = objUrl
+    a.download = cleanName
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000)
+  }
+  return { savedPath: '', uri: '', name: cleanName, mime }
+}
+
+export async function downloadPcFileToPhone(entry) {
+  if (entry?.rawFile instanceof File || entry?.rawFile instanceof Blob) {
+    const saved = await saveBlobOnDevice(
+      entry.rawFile,
+      entry?.fileName || entry?.name || 'download',
+      entry?.mime || entry.rawFile.type || ''
+    )
+    return { size: entry.rawFile.size, name: entry?.fileName || entry?.name || 'download', ...saved }
+  }
+  if (!isLiveBackendAvailable()) throw new Error('PC is offline')
+  const url = getRemoteFileDownloadUrl(entry)
   const res = await fetch(url, { headers: { ...getAuthHeaders() } })
   if (!res.ok) {
     let detail = res.statusText || 'Download failed'
@@ -806,17 +1135,9 @@ export async function downloadPcFileToPhone(entry) {
     throw new Error(detail)
   }
   const blob = await res.blob()
-  if (typeof document !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
-    const objUrl = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = objUrl
-    a.download = entry?.name || 'download'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    setTimeout(() => URL.revokeObjectURL(objUrl), 5000)
-  }
-  return { size: blob.size, name: entry?.name || 'download' }
+  const fileName = entry?.fileName || entry?.name || 'download'
+  const saved = await saveBlobOnDevice(blob, fileName, entry?.mime || res.headers?.get?.('content-type') || '')
+  return { size: blob.size, name: fileName, ...saved }
 }
 
 export async function uploadFileToPc(fileOrBlob, fileName = 'upload.bin') {
@@ -835,24 +1156,63 @@ export async function fetchRemoteFilesQueue(pcName = 'cavelinux') {
   try {
     const res = await api.remoteFiles()
     const list = Array.isArray(res?.files) ? res.files : []
-    return list.map((f, idx) => ({
-      id: `remote-file-${f.name}-${idx}`,
-      direction: 'pc-to-phone',
-      source: pcName,
-      target: 'Shared',
-      fileName: f.name,
-      kind: /\.(png|jpe?g|webp|gif)$/i.test(f.name) ? 'image' : 'file',
-      size: Number(f.size || 0),
-      transferredBytes: Number(f.size || 0),
-      progress: 100,
-      status: 'complete',
-      verified: true,
-      createdAt: (f.modified ? Number(f.modified) * 1000 : Date.now()) - idx * 1000,
-      updatedAt: f.modified ? Number(f.modified) * 1000 : Date.now(),
-    }))
+    return list
+      .filter((f) => !f.is_dir)
+      .map((f, idx) => {
+        const sizeBytes = Number(f.size_bytes ?? f.size ?? 0)
+        const parsedModified = f.modified
+          ? Number(f.modified) * 1000
+          : f.modified_at
+            ? Date.parse(String(f.modified_at).replace(' ', 'T')) || Date.now()
+            : Date.now()
+        const kind = f.kind || (/\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(f.name) ? 'image' : 'file')
+        const ext = f.ext || (f.name.includes('.') ? f.name.split('.').pop().toLowerCase() : '')
+        return {
+          id: `remote-file-${f.name}`,
+          direction: 'pc-to-phone',
+          source: pcName,
+          target: 'Amethyst Transfers',
+          fileName: f.name,
+          remoteName: f.name,
+          ext,
+          mime: f.mime || 'application/octet-stream',
+          kind,
+          thumbUrl: kind === 'image' || kind === 'video' ? getRemoteTransferThumbUrl(f.name) : '',
+          size: sizeBytes,
+          transferredBytes: sizeBytes,
+          progress: 100,
+          status: 'complete',
+          verified: true,
+          createdAt: (Number.isFinite(parsedModified) ? parsedModified : Date.now()) - idx,
+          updatedAt: Number.isFinite(parsedModified) ? parsedModified : Date.now(),
+        }
+      })
   } catch {
     return null
   }
+}
+
+export async function readPhoneClipboardText() {
+  try {
+    const nat = await executeNativePhoneOp('clipboard.get')
+    const nativeText = String(nat?.text || '').trim()
+    if (nativeText) return nativeText
+  } catch {}
+  if (isNativeMobile()) {
+    try {
+      const { Clipboard } = await import('@capacitor/clipboard')
+      const cap = await Clipboard.read()
+      const capText = String(cap?.value || '').trim()
+      if (capText) return capText
+    } catch {}
+  }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      const webText = String((await navigator.clipboard.readText()) || '').trim()
+      if (webText) return webText
+    }
+  } catch {}
+  return ''
 }
 
 export async function probePcReconnect() {
@@ -908,25 +1268,20 @@ export async function fetchLiveClips() {
       // Ignore if PC clipboard unavailable (e.g. headless)
     }
   }
-  try {
-    const nat = await executeNativePhoneOp('clipboard.get')
-    const nativeText = String(nat?.text || '').trim()
-    if (nativeText) {
-      collected.push({
-        id: `clip-phone-${nativeText.slice(0, 16)}`,
-        type: 'text',
-        preview: nativeText.slice(0, 120),
-        fullValue: nativeText,
-        sourceDevice: 'phone',
-        direction: 'phone-to-pc',
-        timeLabel: 'On phone, now',
-        pinned: false,
-        sensitive: false,
-        createdAt: Date.now() - 1,
-      })
-    }
-  } catch {
-    // Ignore on non-native web
+  const nativeText = await readPhoneClipboardText().catch(() => '')
+  if (nativeText) {
+    collected.push({
+      id: `clip-phone-${nativeText.slice(0, 16)}`,
+      type: 'text',
+      preview: nativeText.slice(0, 120),
+      fullValue: nativeText,
+      sourceDevice: 'phone',
+      direction: 'phone-to-pc',
+      timeLabel: 'On phone, now',
+      pinned: false,
+      sensitive: false,
+      createdAt: Date.now() - 1,
+    })
   }
   return collected
 }
@@ -1103,14 +1458,18 @@ function ensureRemoteSocket() {
             try {
               const tm = getTransportManager?.()
               if (tm) {
-                await tm.probe()
-                const winningHost = tm.getState()?.hostUrl
-                if (winningHost) safeStorage.setItem('amethyst.pc_host', winningHost)
+                const cur = tm.getState()
+                const fresh = (cur?.path === 'direct' || cur?.path === 'relayed') && (Date.now() - (cur?.lastProbe || 0) < 3000)
+                if (!fresh) {
+                  await tm.probe()
+                }
+                const st = tm.getState()
+                if (st?.path === 'direct' && st?.hostUrl) safeStorage.setItem('amethyst.pc_host', st.hostUrl)
               }
             } catch {}
             ensureRemoteSocket()
           }
-        }, 800)
+        }, 300)
       }
     }
     ws.onclose = scheduleReconnect
@@ -1153,8 +1512,14 @@ export function sendRemoteWsBinary(bytes) {
   return false
 }
 
-export function reconnectRemoteSocket() {
-  if (_remoteWs && _remoteWs.readyState === WebSocket.OPEN) {
+export function reconnectRemoteSocket({ force = false } = {}) {
+  const targetWsOrigin = (getApiOrigin() || '').replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
+  const wrongOrigin = Boolean(_remoteWs && targetWsOrigin && !_remoteWs.url?.startsWith(targetWsOrigin))
+  if (_remoteWs && (force || wrongOrigin || _remoteWs.readyState === WebSocket.CONNECTING)) {
+    const stale = _remoteWs
+    _remoteWs = null
+    try { stale.close() } catch {}
+  } else if (_remoteWs && _remoteWs.readyState === WebSocket.OPEN) {
     sendWsPing(_remoteWs)
     return _remoteWs
   }
@@ -1197,6 +1562,9 @@ export async function sendRemoteWsOrRest(payload) {
         ...(typeof payload.wifi === 'boolean' ? { wifi: payload.wifi } : {}),
         ...(typeof payload.bluetooth === 'boolean' ? { bluetooth: payload.bluetooth } : {}),
       })
+    }
+    if (t === 'app_focus') {
+      return await api.post('/remote/applications/focus', { target: payload.target })
     }
     if (t === 'mouse_move') {
       return await api.remoteMouse({
@@ -1690,22 +2058,57 @@ export async function fetchLivePhotos(limit = 24) {
 
 const _remoteImgCache = new Map()
 const _remoteImgInflight = new Map()
+const _remoteImgQueue = []
+let _remoteImgActive = 0
+const _REMOTE_IMG_MAX_CONCURRENT = 4
+
+function _runNextRemoteImgTask() {
+  while (_remoteImgActive < _REMOTE_IMG_MAX_CONCURRENT && _remoteImgQueue.length > 0) {
+    const next = _remoteImgQueue.shift()
+    if (next) next()
+  }
+}
+
+function _enqueueRemoteImgFetch(fn) {
+  return new Promise((resolve) => {
+    const run = () => {
+      _remoteImgActive += 1
+      Promise.resolve()
+        .then(fn)
+        .then(resolve)
+        .catch(() => resolve(''))
+        .finally(() => {
+          _remoteImgActive = Math.max(0, _remoteImgActive - 1)
+          _runNextRemoteImgTask()
+        })
+    }
+    if (_remoteImgActive < _REMOTE_IMG_MAX_CONCURRENT) {
+      run()
+    } else {
+      _remoteImgQueue.push(run)
+    }
+  })
+}
 
 export function getCachedRemoteImageUrl(url) {
   if (!url) return ''
-  return _remoteImgCache.get(url) || ''
+  const key = normalizeRemoteAssetKey(url)
+  return _remoteImgCache.get(key) || _remoteImgCache.get(url) || ''
 }
 
 export async function fetchRemoteImageUrl(url) {
   if (!url) return ''
-  const cached = _remoteImgCache.get(url)
+  const key = normalizeRemoteAssetKey(url)
+  const cached = _remoteImgCache.get(key) || _remoteImgCache.get(url)
   if (cached) return cached
-  if (!isNativeMobile()) return url
-  if (_remoteImgInflight.has(url)) return _remoteImgInflight.get(url)
-  const task = (async () => {
+  const resolvedUrl = resolveRemoteAssetUrl(url)
+  if (!resolvedUrl) return ''
+  if (!isNativeMobile() && !resolvedUrl.includes('/api/')) return resolvedUrl
+  if (_remoteImgInflight.has(key)) return _remoteImgInflight.get(key)
+  const task = _enqueueRemoteImgFetch(async () => {
     try {
-      const isLocalApi = url.includes('/api/')
-      const res = await fetch(url, isLocalApi ? { headers: getAuthHeaders() } : {})
+      const isLocalApi = resolvedUrl.includes('/api/')
+      const res = await fetch(resolvedUrl, isLocalApi ? { headers: { ...getAuthHeaders() } } : {})
       if (!res.ok) return ''
       const contentType = (res.headers?.get?.('content-type') || '').split(';')[0].trim()
       const buf = await res.arrayBuffer()
@@ -1713,19 +2116,29 @@ export async function fetchRemoteImageUrl(url) {
       let mime = contentType
       if (!mime || mime === 'application/octet-stream') {
         const head = new TextDecoder('utf-8', { fatal: false }).decode(buf.slice(0, 128)).trimStart()
-        mime = head.startsWith('<svg') || head.startsWith('<?xml') ? 'image/svg+xml' : 'image/png'
+        mime = head.startsWith('<svg') || head.startsWith('<?xml') ? 'image/svg+xml' : 'image/jpeg'
       }
       const blob = new Blob([buf], { type: mime })
       const objUrl = URL.createObjectURL(blob)
-      _remoteImgCache.set(url, objUrl)
+      if (_remoteImgCache.size >= 300) {
+        const firstKey = _remoteImgCache.keys().next().value
+        if (firstKey) {
+          const old = _remoteImgCache.get(firstKey)
+          if (typeof old === 'string' && old.startsWith('blob:')) {
+            try { URL.revokeObjectURL(old) } catch {}
+          }
+          _remoteImgCache.delete(firstKey)
+        }
+      }
+      _remoteImgCache.set(key, objUrl)
       return objUrl
     } catch {
       return ''
     } finally {
-      _remoteImgInflight.delete(url)
+      _remoteImgInflight.delete(key)
     }
-  })()
-  _remoteImgInflight.set(url, task)
+  })
+  _remoteImgInflight.set(key, task)
   return task
 }
 

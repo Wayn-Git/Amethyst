@@ -167,7 +167,7 @@ export function PresentScreen({
       screenName="present"
       gradient="files"
       title="Present"
-      subtitle={`${pcConnected ? `${pcName} · ${session?.latencyMs ?? 1} ms` : `${pcName} offline`}`}
+      subtitle={`${pcConnected ? `${pcName} · ${typeof session?.latencyMs === 'number' ? `${session.latencyMs} ms` : 'Connected'}` : `${pcName} offline`}`}
       onBack={onBack}
       rightAction={
         <AppButton

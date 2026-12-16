@@ -185,8 +185,8 @@ export function createDefaultPhase4State() {
   return {
     session: {
       transport: 'LAN',
-      latencyMs: 24,
-      fps: 60,
+      latencyMs: null,
+      fps: null,
       bitrate: '18 Mbps',
       packetLoss: 0.1,
       quality: 'Auto',
@@ -204,9 +204,17 @@ export function createDefaultPhase4State() {
     camera: {
       active: false,
       facing: 'back',
-      zoom: '1x',
+      resolution: 1080,
+      fps: 30,
+      quality: 'auto',
+      mirrorFront: true,
+      zoom: 1,
+      minZoom: 1,
+      maxZoom: 4,
       torch: false,
       torchSupported: true,
+      supports4k: false,
+      maxFps: 30,
     },
     scanner: {
       pages: [

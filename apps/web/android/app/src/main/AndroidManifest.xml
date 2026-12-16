@@ -30,6 +30,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="amethyst" android:host="pair" />
+                <data android:scheme="amethyst-link" android:host="pair" />
             </intent-filter>
 
             <!-- Android Share Target for images, photos, screenshots -->

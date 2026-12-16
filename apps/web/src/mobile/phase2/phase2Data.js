@@ -7,8 +7,8 @@ export const DEFAULT_PC = {
   id: 'pc-cavelinux',
   name: 'cavelinux',
   kindLabel: 'Desktop PC',
-  connected: true,
-  latencyMs: 12,
+  connected: false,
+  latencyMs: null,
   battery: 73,
   sharingScreen: false,
   wifi: false,
@@ -260,8 +260,8 @@ export const INITIAL_CHATS = [
 ]
 
 export const ASK_MODELS = [
-  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', subtitle: 'Fast default on phone', provider: 'Google', requiresGemini: true },
-  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', subtitle: 'Deep reasoning and research', provider: 'Google', requiresGemini: true },
+  { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite', subtitle: 'Fast default on phone', provider: 'Google', requiresGemini: true },
+  { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', subtitle: 'Deep reasoning and research', provider: 'Google', requiresGemini: true },
   { id: 'claude-sonnet', name: 'Claude Sonnet', subtitle: 'Writing and code review', provider: 'Anthropic', requiresGemini: false },
   { id: 'gpt-4o', name: 'GPT-4o', subtitle: 'Multimodal assistant', provider: 'OpenAI', requiresGemini: false },
   { id: 'local-ollama', name: 'Local on cavelinux', subtitle: 'Private when PC is online', provider: 'Local', requiresGemini: false },
@@ -324,7 +324,7 @@ export function getInitialPhase2State() {
     pc: {
       ...DEFAULT_PC,
       name: onboarding.pcName && onboarding.pcName !== 'Desktop PC' ? onboarding.pcName : 'cavelinux',
-      connected: !noPcFromOnboarding,
+      connected: false,
     },
     savedCountTotal: 384,
     syncedLabel: 'Synced 11h ago',
@@ -333,7 +333,7 @@ export function getInitialPhase2State() {
     libraryItems: INITIAL_LIBRARY_ITEMS,
     tasks: INITIAL_TASKS,
     chats: INITIAL_CHATS,
-    selectedModelId: 'gemini-2.5-flash',
+    selectedModelId: 'gemini-3.5-flash-lite',
     recentSearches: ['Hades II', 'invoice', 'clipboard'],
     collapsedGroups: {
       screen: false,
@@ -416,7 +416,7 @@ export function getEmptyPhase2State() {
     libraryItems: [],
     tasks: [],
     chats: [],
-    selectedModelId: 'gemini-2.5-flash',
+    selectedModelId: 'gemini-3.5-flash-lite',
     recentSearches: [],
     collapsedGroups: {
       screen: false,

@@ -243,27 +243,23 @@ export default function DoctorScreen({
 
   const handleConfirmRelay = () => {
     if (relayConnecting) return
-    setRelayConnecting(true)
-    setTimeout(() => {
-      if (!mountedRef.current) return
-      setRelayConnecting(false)
-      if (!networkOnline) {
-        onUpdateDoctor({ relayEnabled: false })
-        setRelaySheetOpen(false)
-        onToast({
-          message: 'Mobile data relay unavailable',
-          detail: 'Offline — switched back off',
-          tone: 'error',
-        })
-        runChecks({ ...doctorState, relayEnabled: false })
-        return
-      }
-      const nextDoc = { ...doctorState, relayEnabled: true }
-      onUpdateDoctor(nextDoc)
+    if (!networkOnline) {
+      onUpdateDoctor({ relayEnabled: false })
       setRelaySheetOpen(false)
-      onToast({ message: 'Mobile data relay enabled', tone: 'success' })
-      runChecks(nextDoc)
-    }, 320)
+      onToast({
+        message: 'Mobile data relay unavailable',
+        detail: 'Offline — switched back off',
+        tone: 'error',
+      })
+      runChecks({ ...doctorState, relayEnabled: false })
+      return
+    }
+    const nextDoc = { ...doctorState, relayEnabled: true }
+    onUpdateDoctor(nextDoc)
+    setRelaySheetOpen(false)
+    onToast({ message: 'Mobile data relay enabled', tone: 'success' })
+    onReconnect?.()
+    runChecks(nextDoc)
   }
 
   const renderTrailingStatus = (check) => {
