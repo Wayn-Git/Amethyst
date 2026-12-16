@@ -38,7 +38,8 @@ error() {
 
 # Change to repository root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-cd "$SCRIPT_DIR"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+cd "$ROOT_DIR"
 
 # Prefer user secrets file on Linux so desktop keyrings (GNOME/SecretService) don't prompt for passwords
 if [ -z "$AMETHYST_SECRETS_FILE" ] && [ -f "$HOME/.amethyst/secrets.json" ]; then
@@ -167,7 +168,7 @@ if [ ! -d ".venv" ]; then
     success "Created virtual environment in .venv"
 fi
 
-VIRTUAL_ENV="$SCRIPT_DIR/.venv"
+VIRTUAL_ENV="$ROOT_DIR/.venv"
 export VIRTUAL_ENV
 PATH="$VIRTUAL_ENV/bin:$PATH"
 export PATH
@@ -242,13 +243,13 @@ fi
 # is nothing to serve -- so there is one place that decides whether a build is
 # needed rather than two that can disagree.
 if [ "$MODE" == "build" ]; then
-    if [ ! -d "frontend/node_modules" ]; then
+    if [ ! -d "apps/web/node_modules" ]; then
         info "Installing frontend dependencies (npm install)..."
         (cd frontend && npm install)
     fi
     info "Building frontend web app (npm run build)..."
     (cd frontend && npm run build)
-    success "Frontend built successfully in frontend/dist."
+    success "Frontend built successfully in apps/web/dist."
     exit 0
 fi
 
