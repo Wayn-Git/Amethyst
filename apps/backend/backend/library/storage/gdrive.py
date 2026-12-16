@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from typing import BinaryIO
+import inspect
+from typing import Any, BinaryIO
 
 from backend.library.storage.base import (
     StorageCapabilities,
@@ -101,21 +102,25 @@ class GoogleDriveProvider(StorageProvider):
         mime_type: str = "application/octet-stream",
         parent_folder_id: str | None = None,
         expected_checksum: str | None = None,
+        source_url: str | None = None,
     ) -> StorageObject:
         content = data.read() if hasattr(data, "read") else data
         if isinstance(content, str):
             content = content.encode("utf-8")
 
         resolved_parent = await self._resolve_parent_id(parent_folder_id)
-        res = await self.bridge.upload_file(
-            name=name,
-            content=content,
-            mime_type=mime_type,
-            parent_id=resolved_parent,
-        )
+        upload_kwargs: dict[str, Any] = {
+            "name": name,
+            "content": content,
+            "mime_type": mime_type,
+            "parent_id": resolved_parent,
+        }
+        if source_url and "source_url" in inspect.signature(self.bridge.upload_file).parameters:
+            upload_kwargs["source_url"] = source_url
+        res = await self.bridge.upload_file(**upload_kwargs)
         obj = self._normalize_object(res, parent_folder_id=resolved_parent)
 
-        if expected_checksum:
+        if expected_checksum and not source_url:
             actual = _compute_sha256(content)
             if actual != expected_checksum:
                 await self.delete(obj.external_id)

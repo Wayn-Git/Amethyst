@@ -9,7 +9,6 @@ import { formatDuration, getDomain, getFaviconUrl, KIND_ICON } from './LibraryCa
 import { formatDisplayDate, formatFullDateTime, formatRelativeDate } from './dateUtils.js'
 import { CloseButton } from '../../components/base/buttons/close-button'
 import { isTyping } from '../../keys.js'
-import { runViewTransition } from '../../lib/viewTransitions.js'
 
 import LibrarySummaryCard from './LibrarySummaryCard.jsx'
 import LibraryDetectedSection from './LibraryDetectedSection.jsx'
@@ -24,6 +23,10 @@ import './library-detail.css'
 export function formatModelDisplayName(modelStr) {
   if (!modelStr) return 'AI Synthesis'
   const clean = String(modelStr).trim()
+  if (clean.includes('gemini-3.5-flash-lite')) return 'Gemini 3.5 Flash Lite'
+  if (clean.includes('gemini-3.5')) return 'Gemini 3.5 Flash'
+  if (clean.includes('gemini-3-flash')) return 'Gemini 3 Flash'
+  if (clean.includes('gemini-3.8-flash')) return 'Gemini 3.8 Flash'
   if (clean.includes('north-mini-code')) return 'Cohere North Mini (Free)'
   if (clean.includes('openrouter/free')) return 'OpenRouter Free'
   if (clean.includes('gemini-2.5-pro')) return 'Gemini 2.5 Pro'
@@ -189,44 +192,15 @@ export function cleanTitleText(rawTitle) {
   return t || 'Untitled Resource'
 }
 
-export function parseTagList(rawTags) {
-  if (!rawTags) return []
-  let arr = rawTags
-  if (typeof arr === 'string') {
-    const trimmed = arr.trim()
-    if (!trimmed || trimmed === '[]') return []
-    if (trimmed.startsWith('[')) {
-      try {
-        arr = JSON.parse(trimmed)
-      } catch {
-        arr = trimmed.split(',')
-      }
-    } else {
-      arr = trimmed.split(',')
-    }
-  }
-  if (!Array.isArray(arr)) return []
-  return arr
-    .map((t) => String(t ?? '').replace(/^#+/, '').trim())
-    .filter((t) => t && t !== '[]' && t !== 'null' && t !== 'undefined')
-}
-
 export function cleanCaptionText(rawText) {
   if (!rawText) return ''
   let text = String(rawText)
-  // Strip legacy YAML metadata frontmatter blocks written into saved markdown files
-  text = text.replace(/(?:^|\n)---\s*(?:\r?\n)?id:\s*\d+[\s\S]*?(?:\r?\n---|\s*$)/gi, '')
-  text = text.replace(/\b(?:id|uuid|kind|category|title|url|author|site|consumed_on|tags):\s*(?:"[^"]*"|\[[^\]]*\]|\S+)/gi, (match) => {
-    const hasMetaContext = /\buuid:\s*"/.test(text) || /\bconsumed_on:\s*"/.test(text)
-    return hasMetaContext ? '' : match
-  })
   text = text.replace(/!?\[!?\[[^\]]*\]\([^)]+\)\]\([^)]+\)/g, '')
   text = text.replace(/!\[[^\]]*\]\([^)]+\)/g, '')
   text = text.replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+(?:cdn|fbcdn|instagram|scontent)[^\s)]*\)/gi, '')
   text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
   text = text.replace(/!?\[(?:Image|Photo|Video)\s*\d*:[^\]]*\]/gi, '')
   text = text.replace(/https?:\/\/[^\s)]+(?:cdn|scontent|fbcdn)[^\s)]*/gi, '')
-  text = text.replace(/^---\s*$/gm, '')
   return text.replace(/\n{3,}/g, '\n\n').trim()
 }
 
@@ -404,7 +378,7 @@ export default function LibraryDetailModal({
 
   // Configured enrichment models
   const [configuredProvider, setConfiguredProvider] = useState('google')
-  const [configuredModel, setConfiguredModel] = useState('gemini-3.5-flash-lite')
+  const [configuredModel, setConfiguredModel] = useState('gemini-3.5-flash')
   const [availableModels, setAvailableModels] = useState([])
 
   // Internal export playlist modal
@@ -426,7 +400,7 @@ export default function LibraryDetailModal({
     setDetailItem(initialItem)
     if (initialItem) {
       setNotes(initialItem.notes || '')
-      setTags(parseTagList(initialItem.tags))
+      setTags(initialItem.tags || [])
       setRating(initialItem.rating || null)
       setTitleDraft(initialItem.title || '')
       setIsEditingTitle(false)
@@ -459,7 +433,7 @@ export default function LibraryDetailModal({
             if (isCurrent && fresh && fresh.id === initialItem.id) {
               setDetailItem(fresh)
               if (fresh.notes !== undefined) setNotes(fresh.notes || '')
-              if (fresh.tags !== undefined) setTags(parseTagList(fresh.tags))
+              if (fresh.tags) setTags(fresh.tags)
               if (fresh.rating !== undefined) setRating(fresh.rating)
               onUpdate?.(fresh)
             }
@@ -500,7 +474,7 @@ export default function LibraryDetailModal({
       nvidia: ['meta/llama-3.1-70b-instruct', 'deepseek-ai/deepseek-v4.1-flash'],
       mistral: ['mistral-large-latest', 'codestral-latest'],
       groq: ['llama-3.3-70b-versatile', 'mixtral-8x7b-32768'],
-      google: ['gemini-2.5-flash', 'gemini-2.0-flash'],
+      google: ['gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash'],
     }
 
     api.health?.()
@@ -518,7 +492,7 @@ export default function LibraryDetailModal({
           }
 
           for (const p of h.providers) {
-            const defModel = h.provider_defaults?.[p] || (p === 'google' ? 'gemini-2.5-flash' : p === 'groq' ? 'llama-3.3-70b-versatile' : null)
+            const defModel = h.provider_defaults?.[p] || (p === 'google' ? 'gemini-3.5-flash' : p === 'groq' ? 'llama-3.3-70b-versatile' : null)
             if (defModel) addEntry(p, defModel)
             if (PRESET_LIBRARY_MODELS[p]) {
               for (const pm of PRESET_LIBRARY_MODELS[p]) {
@@ -646,13 +620,13 @@ export default function LibraryDetailModal({
 
   const handlePrev = useCallback(() => {
     if (hasPrev && onNavigate) {
-      runViewTransition(() => onNavigate(items[currentIndex - 1]), { kind: 'pager', direction: -1 })
+      onNavigate(items[currentIndex - 1])
     }
   }, [hasPrev, onNavigate, items, currentIndex])
 
   const handleNext = useCallback(() => {
     if (hasNext && onNavigate) {
-      runViewTransition(() => onNavigate(items[currentIndex + 1]), { kind: 'pager', direction: 1 })
+      onNavigate(items[currentIndex + 1])
     }
   }, [hasNext, onNavigate, items, currentIndex])
 
@@ -1236,12 +1210,8 @@ export default function LibraryDetailModal({
                     items={items}
                     currentIndex={currentIndex}
                     onNavigate={(targetItem) => {
-                      const nextIdx = items.findIndex((it) => it.id === targetItem?.id)
-                      const dir = nextIdx !== -1 && currentIndex !== -1 && nextIdx < currentIndex ? -1 : 1
-                      runViewTransition(() => {
-                        onNavigate?.(targetItem)
-                        setShowQueuePopover(false)
-                      }, { kind: 'pager', direction: dir })
+                      onNavigate?.(targetItem)
+                      setShowQueuePopover(false)
                     }}
                     onClose={() => setShowQueuePopover(false)}
                   />
@@ -2086,9 +2056,10 @@ export default function LibraryDetailModal({
                       {/* Summary Card */}
                       <LibrarySummaryCard
                         summaryText={summaryText}
+                        takeaways={item.takeaways || item.extra_data?.overview_block?.takeaways || []}
                         isEnriching={isEnriching}
                         enrichError={enrichError}
-                        enrichmentModel={item.enrichment_model}
+                        enrichmentModel={item.enrichment_model || item.summary_model}
                         enrichedAt={item.enriched_at || item.updated_at}
                         configuredModel={configuredModel}
                         configuredProvider={configuredProvider}
@@ -2304,22 +2275,8 @@ export default function LibraryDetailModal({
       {/* Lightbox Modal */}
       <AnimatePresence>
         {showLightbox && (
-          <motion.div
-            className="lib-lightbox-overlay"
-            onClick={() => setShowLightbox(false)}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-          >
-            <motion.div
-              className="lib-lightbox-content"
-              onClick={(e) => e.stopPropagation()}
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.97 }}
-              transition={{ duration: 0.22, ease: [0.19, 1, 0.22, 1] }}
-            >
+          <div className="lib-lightbox-overlay" onClick={() => setShowLightbox(false)}>
+            <div className="lib-lightbox-content" onClick={(e) => e.stopPropagation()}>
               <img
                 src={slideItems[currentSlideIndex]?.url || api.thumbnailUrl(item.id)}
                 alt={item.title}
@@ -2333,8 +2290,8 @@ export default function LibraryDetailModal({
               >
                 <Icon name="x" size={18} />
               </button>
-            </motion.div>
-          </motion.div>
+            </div>
+          </div>
         )}
       </AnimatePresence>
 

@@ -193,7 +193,7 @@ function LibraryRowComponent({
 
       {/* Tags */}
       {item.tags?.length > 0 && (
-        <div className="lib-row-tags">
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
           {item.tags.slice(0, 2).map((tag) => (
             <span
               key={tag}

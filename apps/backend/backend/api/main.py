@@ -8954,6 +8954,7 @@ class LibraryBody(BaseModel):
     category: str | None = None
     author: str | None = None
     notes: str | None = None
+    caption: str | None = None
     text: str | None = None
     consumed_on: str | None = None
     rating: int | None = None
@@ -9369,6 +9370,7 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                 category=body.category,
                 consumed_on=body.consumed_on,
                 notes=body.notes,
+                caption=body.caption,
                 title=body.title,
             )
         elif body.media_path and Path(body.media_path).is_file():
@@ -9728,7 +9730,8 @@ def update_library_item(item_id: int, body: LibraryPatch) -> dict[str, Any]:
     from backend.library.store import KINDS, LibraryStore
 
     store = LibraryStore()
-    if store.get(item_id) is None:
+    row = store.get(item_id)
+    if row is None:
         raise HTTPException(404, f"no library item {item_id}")
     fields = body.model_dump(exclude_unset=True)
     if "kind" in fields and fields["kind"] not in KINDS:
@@ -9741,8 +9744,26 @@ def update_library_item(item_id: int, body: LibraryPatch) -> dict[str, Any]:
             fields["is_favorite"] = 1 if fav_val else 0
         elif "is_favorite" in fields:
             fields["is_favorite"] = 1 if fields["is_favorite"] else 0
+    extra_data_dict = {}
+    if row["extra_data"]:
+        try:
+            parsed_extra = json.loads(row["extra_data"])
+            if isinstance(parsed_extra, dict):
+                extra_data_dict = parsed_extra
+        except Exception:
+            pass
+    explicit_title_edited = isinstance(body.extra_data, dict) and "title_edited" in body.extra_data
     if "extra_data" in fields and isinstance(fields["extra_data"], dict):
-        fields["extra_data"] = json.dumps(fields["extra_data"])
+        extra_data_dict.update(fields.pop("extra_data"))
+    if (
+        "title" in fields
+        and isinstance(fields["title"], str)
+        and fields["title"].strip()
+        and not explicit_title_edited
+    ):
+        extra_data_dict["title_edited"] = True
+    if extra_data_dict:
+        fields["extra_data"] = json.dumps(extra_data_dict)
     for column in ("tags", "resources", "checklist"):
         if column in fields:
             fields[column] = json.dumps(fields[column])

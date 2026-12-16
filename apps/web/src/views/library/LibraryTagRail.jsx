@@ -200,23 +200,21 @@ export default function LibraryTagRail({
           {allTagEntries.length > 6 && (
             <div className="lib-rail-tag-search">
               <Icon name="search" size={12} />
-              <input
+              <HouseInput
                 type="text"
-                className="lib-rail-tag-input"
                 placeholder="Filter topics..."
                 value={tagQuery}
                 onChange={(e) => setTagQuery(e.target.value)}
                 aria-label="Filter topics"
               />
               {tagQuery && (
-                <button
+                <HouseButton
                   type="button"
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: 'var(--text-faint)' }}
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
                   onClick={() => setTagQuery('')}
-                  aria-label="Clear topic filter"
                 >
                   <Icon name="x" size={10} />
-                </button>
+                </HouseButton>
               )}
             </div>
           )}

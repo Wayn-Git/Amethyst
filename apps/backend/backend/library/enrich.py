@@ -22,11 +22,14 @@ reel whose transcript never says the phrase.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+from typing import Any
 from urllib.parse import urlparse
 
 from backend.runtime import availability
@@ -39,20 +42,17 @@ log = logging.getLogger(__name__)
 #: not something to be summarised.
 MIN_ENRICHABLE_CHARS = 15
 MAX_ENRICH_CHARS = 24_000
-ENRICH_TIMEOUT = 28.0
-_RETIRED_GOOGLE_MODELS = frozenset({"gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"})
-_FRONTMATTER_LINE = re.compile(
-    r"^(?:id|uuid|kind|category|title|url|author|site|consumed_on|tags|status|rating|source):\s*",
-    re.IGNORECASE,
-)
+ENRICH_TIMEOUT = 75.0
 #: Nobody is waiting on this, so it walks further than a turn would. The journal's
 #: reasoning, unchanged.
 BACKGROUND_FALLBACK_LINKS = 4
 
 MAX_TAGS = 3
-MAX_RESOURCES = 12
+MAX_RESOURCES = 50
+_GOOGLE_ENRICH_FALLBACKS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+_GOOGLE_QUOTA_COOLDOWN: dict[str, float] = {}
 
-CATEGORIES = ("movie", "travel", "food", "tool", "book", "music", "general")
+CATEGORIES = ("movie", "game", "travel", "food", "tool", "book", "music", "general")
 
 CANONICAL_TOPICS = (
     "ai",
@@ -292,6 +292,7 @@ Reply with JSON and nothing else:
  "tags": ["..."],
  "entity": {
    "title": "Exact Title of Film, Tool, Book, Place, or Article",
+   "type": "movie|show|book|game|place|product|tool|app|website|article|other",
    "subtitle": "Creator/Director · Category (e.g. 'Jake Lewis · Horror Comedy' or 'Vercel · Frontend Framework')",
    "rating": "e.g. '10.0/10 TMDB', '4.8/5 Goodreads', '4.9★ Google', or null",
    "synopsis": "1-2 sentence compelling summary of the core work itself.",
@@ -311,6 +312,7 @@ Reply with JSON and nothing else:
  "resources": [{"type": "...", "name": "...", "detail": "...", "url": "..."}]}
 
 Rules:
+- Language: ALWAYS write "summary", "tags", "entity", and "resources" in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
 - Core Subject vs Secondary References:
   * CRITICAL: Distinguish the CORE SUBJECT (e.g. the movie, short film, tech tool, book, destination) from illustrative jokes, background memes, or passing quotes.
   * For example, if a video is about the film "Remain Calm" (a horror-comedy short starring Pauly Shore and directed by Jake Lewis), the entity title is "Remain Calm", the creator is "Jake Lewis", cast is "Pauly Shore, ...". DO NOT set the entity or primary subject to secondary comedy references (e.g. Will Ferrell, Step Brothers).
@@ -331,29 +333,31 @@ Rules:
     - For movie/series: Genre, Rating, Cast, Creator/Director, Runtime, Released.
     - For tool/software: Category, Creator/Team, Platforms, License/Pricing, Released.
     - For book/reading: Author, Genre, Publisher, Pages/Length, Published.
-    - For food/travel: Location, Cuisine/Category, Best For, Hours/Season.
+    - For recipe/cooking: Cuisine, Category (e.g. Quick Recipe, Pasta, Dessert), Prep Time, Servings, Difficulty. NEVER include Location or Hours/Season for recipes.
+    - For travel/restaurant/place: Location, Cuisine/Category, Best For, Hours/Season.
     - For general/article: Author, Publication, Topic, Read Time.
-- summary: Exhaustive, high-density, descriptive synthesis capturing EVERYTHING significant mentioned in the content.
-  * Structure:
-    1. Executive Overview: 1-2 punchy, authoritative sentences establishing the central thesis, core subject, and context.
-    2. Comprehensive Analysis: Exhaustive breakdown of EVERY single technique, concept, tool, argument, step, or rule mentioned. If the video covers multiple items or steps, enumerate every single one as bold bullet points with thorough, concrete explanations. Do NOT summarize generally or skip items; capture everything taught or discussed.
-    3. Practical Takeaways & Recommendations: Concrete instructions, commands, decisions, or workflows specified in the content.
+- summary: Thorough, high-signal, easy-to-process synthesis scaled to the actual substance of the source content so the user gets full understanding without leaving the app (never pad ultra-short quotes into bloat, and never truncate or rush rich material).
+  * Length scaling:
+    - Short posts, announcements, or single-tool highlights: 1 clear, informative paragraph (3-5 sentences) explaining what it is, how it works or why it matters, and all concrete specs/prices/codes/platforms/links.
+    - Rich tutorials, multi-item videos, deep threads, or long articles: 2-3 cohesive paragraphs covering the thesis, mechanics, and practical takeaways cleanly (while enumerated steps/items/tools belong exhaustively in structured fields/resources).
   * Tone & Quality:
-    - Write with deep technical precision and substance. Retain exact model names, versions, library names, code snippets, numbers, and dates.
-    - NEVER use meta-commentary: DO NOT write "This video describes...", "In this reel...", "The speaker shares...", "The creator explains...", or "This post is about...". State the facts, insights, and concepts directly as established knowledge.
+    - Use `<today>` and `<web_research>` (when provided) to ground facts in current reality (e.g., whether an announced game/mod/movie has already released, exact creator identity, real platform URLs, or updated versions) without hallucinating unverified claims.
+    - Explain *what it is*, *how and why it works*, and *what makes it worth knowing* — demonstrate deep, accurate understanding rather than shallow bullet restatement. Retain exact model names, prices, promo codes, library/mod names, versions, platforms, release dates, URLs, and creator handles.
+    - NEVER pad with repetitive filler or meta-commentary ("This video describes...", "In this reel...", "The speaker shares...", "This post is about..."). State facts and insights directly.
+    - NEVER invent missing details, search links, or synthetic URLs when content is sparse or auth-walled.
 - tags: two to three lowercase canonical topic words (e.g. ai, algorithms, programming, tools, design, cinema, streaming, data-science, reading). For movies/series/actors/films, always use "cinema" or "streaming" as primary tag.
-- resources: extract concrete named things the text names that the user could go and find, use, read, visit, or watch:
-  - repo / codebase: open-source software, library, GitHub repository. Set type: "repo", name: "owner/repo" or project name, and url: "https://github.com/owner/repo" or the repo name. NEVER invent a synthetic ".com" domain for open-source repositories or code libraries.
+- resources: extract EVERY concrete named thing the text names that the user could go and find, use, read, visit, or watch (never stop after the first 1 or 2 when a carousel, thread, or list names multiple tools/mods/items — extract all up to 50):
+  - repo / codebase: open-source software, library, GitHub repository. Set type: "repo", name: "owner/repo" or project name, and url: "https://github.com/owner/repo" or verified repo URL. NEVER invent a synthetic ".com" domain for open-source repositories or code libraries.
   - book: title, author, key context.
-  - tool/product: app/software/hardware name, what it does.
-  - movie/show: title, genre/platform, key context.
+  - tool/product: app/software/hardware/library/mod/plugin name, what it does.
+  - movie/show/game: title, genre/platform, key context.
   - food/restaurant/cafe/recipe: dish name, restaurant/cafe, cuisine.
   - travel/destination: city/country, spot name.
-  - link/person/place/other: exact named entity, handles, or external services.
-  `type` must be one of movie|show|travel|destination|food|restaurant|cafe|\
+  - link/person/place/other: exact named entity, handles, creators, or external services.
+  `type` must be one of movie|show|game|travel|destination|food|restaurant|cafe|\
 recipe|tool|repo|code|product|book|place|person|link|other.
-  `detail` is key information in ten words or fewer.
-  `url`: You MUST use an exact URL from <known_links> if one matches this resource. If it is a famous tool, platform, or GitHub repository, provide its exact official URL. NEVER invent random, fake, or broken URLs. If no verified link exists, leave `url` null.
+  `detail` is helpful, concrete context (up to 25 words) explaining what the item is or does.
+  `url`: You MUST use an exact URL from `<known_links>` or `<web_research>` when one matches this resource. NEVER invent random, fake, `google.com/search`, or broken URLs. If no verified link exists in `<known_links>` or `<web_research>`, leave `url` null so the resolver searches it.
 - An empty list is the right answer when the text names nothing. Do not invent entities.
 - If the text is too thin to say anything true about, reply \
 {"category": "general", "summary": null, "tags": [], "entity": null, "resources": []}."""
@@ -441,8 +445,17 @@ def _clean_tag(value: object) -> str | None:
     return tag or None
 
 
+_NON_DOMAIN_EXTENSIONS = frozenset({
+    "jpg", "jpeg", "png", "webp", "gif", "svg",
+    "mp4", "mov", "webm", "mp3", "m4a",
+    "json", "js", "ts", "jsx", "tsx", "py", "rb", "go", "rs",
+    "css", "scss", "html", "xml", "yaml", "yml", "toml",
+    "md", "txt", "csv", "pdf", "zip", "tar", "gz",
+    "exe", "apk", "dmg", "log", "env", "lock",
+})
+
 URL_PATTERN = re.compile(
-    r'(?i)\b(?:https?://[^\s<>"\'\)\]]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|app|co|dev|me|tt|tv|so|xyz|tech|info|biz|site|online|cloud|design|store|link|gl|it|to|is|gg|ly|fm)(?:/[^\s<>"\'\)\]]*)?)'
+    r'(?i)(?:\bhttps?://[^\s<>"\'\)\]`]+|(?<![@\w.])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,12}\b(?!@)(?:/[^\s<>"\'\)\]`]*)?)'
 )
 
 
@@ -515,9 +528,16 @@ def infer_kind(url: str | None = None, title: str = "", text: str = "") -> str:
                 return kind
 
     haystack_title = f" {title.lower()} "
-    if any(w in haystack_title for w in (" recipe ", " how to cook ", " how to make ", " ingredients:")):
+    RECIPE_TITLE_WORDS = (
+        " recipe ", " recipes ", " how to cook ", " how to make ", " ingredients:", " ingredients ",
+        " pasta ", " spaghetti ", " rigatoni ", " carbonara ", " fettuccine ", " salad ",
+        " curry ", " roast ", " soup ", " cookies ", " baking ", " bake ", " creamy ",
+        " dinner idea", " lunch idea", " breakfast idea", " stir fry ", " casserole ",
+        " cheesecake ", " skillet ", " prep time ", " cook time ", " meal prep "
+    )
+    if any(w in haystack_title for w in RECIPE_TITLE_WORDS):
         return "recipe"
-    if any(w in haystack_title for w in (" movie ", " film ", " review —")):
+    if any(w in haystack_title for w in (" movie ", " film ", " review —", " trailer ")):
         return "movie"
     if any(w in haystack_title for w in (" game ", " gameplay ", " review —")):
         return "game"
@@ -526,9 +546,10 @@ def infer_kind(url: str | None = None, title: str = "", text: str = "") -> str:
     if body:
         ingredient_lines = sum(
             1 for line in body.splitlines()
-            if line.strip().startswith(("-", "•")) and any(u in line for u in ("tbsp", "tsp", "cup", "g ", "kg ", "oz", "ml", "cloves"))
+            if any(u in line for u in ("tbsp", "tsp", "tablespoon", "teaspoon", "cup", "cups", "g ", "kg ", "oz", "ml", "cloves", "pinch"))
         )
-        if ingredient_lines >= 3 or "step 1" in body and "ingredients" in body:
+        has_recipe_terms = any(term in body for term in ("ingredients", "ingredient", "instructions", "prep time", "cook time", "preheat", "servings", "serves"))
+        if ingredient_lines >= 2 or (has_recipe_terms and ingredient_lines >= 1) or ("step 1" in body and "ingredients" in body):
             return "recipe"
         if "season " in body and "episode" in body and ("netflix" in body or "streaming" in body or "watch" in body):
             return "movie"
@@ -560,7 +581,7 @@ def normalize_url(raw: str) -> str:
         return ""
     url = raw.strip()
     url = re.sub(r'^[<(\["\']+', "", url)
-    url = re.sub(r'[>)"\'\].,;:!?]+$', "", url)
+    url = re.sub(r'[>)"\'\].,;:!?`]+$', "", url)
     if not url:
         return ""
     if " " in url:
@@ -568,11 +589,12 @@ def normalize_url(raw: str) -> str:
         match = URL_PATTERN.search(url)
         if match:
             url = match.group(0)
-            url = re.sub(r'^[<(\["\']+', "", url)
-            url = re.sub(r'[>)"\'\].,;:!?]+$', "", url)
+            url = re.sub(r'^[<(\["\'`]+', "", url)
+            url = re.sub(r'[>)"\'\].,;:!?`]+$', "", url)
         else:
             return ""
-    if not re.match(r"^https?://", url, re.I):
+    had_scheme = bool(re.match(r"^https?://", url, re.I))
+    if not had_scheme:
         url = f"https://{url}"
     try:
         parsed = urlparse(url)
@@ -580,25 +602,43 @@ def normalize_url(raw: str) -> str:
             host = parsed.netloc.split(":")[0].lower()
             parts = host.split(".")
             if len(parts) >= 2 and len(parts[-1]) >= 2 and not parts[-1].isdigit():
-                if any(sh in host for sh in ("instagram.com", "instagr.am", "threads.net", "threads.com", "tiktok.com", "x.com", "twitter.com")):
-                    from urllib.parse import parse_qsl, urlencode, urlunparse
-                    tracking_params = {
-                        "igsh", "xtok", "mdxt", "cplk", "vrfl", "dlrf", "psln",
-                        "fbclid", "gclid", "dpr", "ref", "ref_src", "source", "obrf",
-                        "t", "s", "si", "feature", "context", "mibextid", "sender_device"
-                    }
-                    clean_query = [
-                        (k, v)
-                        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-                        if not k.startswith("utm_") and k.lower() not in tracking_params
-                    ]
-                    path = parsed.path
-                    if "instagram.com" in host or "instagr.am" in host:
-                        path = re.sub(r"^/share/p/", "/p/", path)
-                        path = re.sub(r"^/share/reel/", "/reel/", path)
-                    cleaned = parsed._replace(path=path, query=urlencode(clean_query) if clean_query else "")
-                    return urlunparse(cleaned)
-                return url
+                if not had_scheme and (
+                    parts[-1] in _NON_DOMAIN_EXTENSIONS
+                    or any(p.isdigit() for p in parts)
+                ):
+                    return ""
+                from urllib.parse import parse_qsl, urlencode, urlunparse
+                tracking_params = {
+                    "igsh", "img_index", "xtok", "mdxt", "cplk", "vrfl", "dlrf", "psln",
+                    "jplx", "stkn", "knvt", "lqvp", "gwpx", "fbclid", "gclid", "dpr",
+                    "ref", "ref_src", "ref_url", "source", "obrf", "t", "s", "si",
+                    "feature", "context", "mibextid", "sender_device", "rdid", "share_id",
+                    "trk", "trkid", "lipi", "lici", "midtoken", "midsig", "otptoken", "a",
+                }
+                clean_query = [
+                    (k, v)
+                    for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                    if not k.lower().startswith("utm_") and k.lower() not in tracking_params
+                ]
+                netloc = parsed.netloc
+                path = parsed.path
+                if host in ("twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com"):
+                    netloc = "x.com"
+                elif host in ("instagram.com", "www.instagram.com", "instagr.am"):
+                    netloc = "www.instagram.com"
+                    path = re.sub(r"^/share/p/", "/p/", path)
+                    path = re.sub(r"^/share/reel/", "/reel/", path)
+                    if re.match(r"^/(?:p|reel|reels|tv)/", path):
+                        clean_query = []
+                elif "linkedin.com" in host and "/in/" in path:
+                    path = path.rstrip("/")
+                cleaned = parsed._replace(
+                    netloc=netloc,
+                    path=path,
+                    fragment="" if "x.com" in netloc or "instagram.com" in netloc or "reddit.com" in host or "linkedin.com" in host else parsed.fragment,
+                    query=urlencode(clean_query) if clean_query else "",
+                )
+                return urlunparse(cleaned)
     except Exception:
         pass
     return ""
@@ -705,6 +745,32 @@ KNOWN_TOOL_URLS = {
     "tremor": "https://tremor.so",
     "animata": "https://animata.design",
     "originui": "https://originui.com",
+    "gsap": "https://gsap.com",
+    "framer motion": "https://motion.dev",
+    "motion": "https://motion.dev",
+    "motion.dev": "https://motion.dev",
+    "lottie": "https://lottiefiles.com",
+    "lottiefiles": "https://lottiefiles.com",
+    "animejs": "https://animejs.com",
+    "anime.js": "https://animejs.com",
+    "lenis": "https://lenis.darkroom.engineering",
+    "rive": "https://rive.app",
+    "threejs": "https://threejs.org",
+    "three.js": "https://threejs.org",
+    "theatre.js": "https://www.theatrejs.com",
+    "react spring": "https://www.react-spring.dev",
+    "react-spring": "https://www.react-spring.dev",
+    "autoanimate": "https://auto-animate.formkit.com",
+    "auto-animate": "https://auto-animate.formkit.com",
+    "barba.js": "https://barba.js.org",
+    "embla": "https://www.embla-carousel.com",
+    "spaceui": "https://spaceui.one",
+    "spaceui.one": "https://spaceui.one",
+    "userinterface.wiki": "https://userinterface.wiki",
+    "sapientaste": "https://sapientaste.com",
+    "sapientaste.com": "https://sapientaste.com",
+    "stillform": "https://stillform.com",
+    "stillform.com": "https://stillform.com",
     "fastapi": "https://github.com/fastapi/fastapi",
     "vllm": "https://github.com/vllm-project/vllm",
     "uv": "https://github.com/astral-sh/uv",
@@ -849,6 +915,244 @@ def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict |
     }
 
 
+_TRACKING_QUERY_PARAMS = frozenset({
+    "fbclid", "gclid", "dclid", "msclkid", "yclid", "mc_cid", "mc_eid",
+    "igsh", "igshid", "ig_rid", "rpxt", "ref", "ref_", "ref_src", "ref_url",
+    "referrer", "source", "src", "tag", "linkcode", "linkid", "camp",
+    "creative", "creativeasin", "ascsubtag", "si", "s", "t", "feature",
+    "context", "mibextid", "sender_device", "share_id", "xtok", "mdxt",
+    "cplk", "vrfl", "dlrf", "psln", "obrf", "dpr", "spm", "aff_id",
+    "affiliate_id", "tracking_id",
+})
+
+_STORE_HOST_HINTS = (
+    "amazon.", "amzn.", "bestbuy.", "walmart.", "target.", "ebay.",
+    "bhphotovideo.", "newegg.", "costco.", "homedepot.", "lowes.",
+    "etsy.", "aliexpress.", "flipkart.", "myntra.", "apple.com",
+)
+
+_STORE_PAREN_RE = re.compile(
+    r"\s*[\(\[](?:amazon(?:\.[a-z.]+)?|best\s*buy(?:\.[a-z.]+)?|walmart(?:\.[a-z.]+)?|"
+    r"target(?:\.[a-z.]+)?|ebay(?:\.[a-z.]+)?|apple(?:\.[a-z.]+)?|b&h(?:\s*photo)?|"
+    r"bhphotovideo|newegg|costco|etsy|aliexpress|flipkart|steam|store|shop|"
+    r"official(?:\s*(?:store|site))?|website)[\)\]]\s*$",
+    re.I,
+)
+_STORE_SEP_RE = re.compile(
+    r"\s*(?:[-–|·]|on|at)\s+(?:amazon(?:\.[a-z.]+)?|best\s*buy(?:\.[a-z.]+)?|bestbuy(?:\.[a-z.]+)?|"
+    r"walmart(?:\.[a-z.]+)?|target(?:\.[a-z.]+)?|ebay(?:\.[a-z.]+)?|apple(?:\.[a-z.]+)?|"
+    r"b&h(?:\s*photo)?|bhphotovideo|newegg|costco|etsy|aliexpress|flipkart|steam|"
+    r"official\s*(?:store|site))\s*$",
+    re.I,
+)
+_LEADING_BUY_RE = re.compile(r"^(?:buy|shop|order|get)\s+", re.I)
+
+
+def canonical_url_key(url: str) -> str:
+    """Return a canonical host+path+identity-query key ignoring www., trailing slash, and tracking params."""
+    if not url or not isinstance(url, str):
+        return ""
+    trimmed = url.strip()
+    if not trimmed.lower().startswith(("http://", "https://")):
+        return ""
+    try:
+        from urllib.parse import parse_qsl, urlencode
+
+        parsed = urlparse(trimmed)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if not host:
+            return ""
+        clean_path = parsed.path.rstrip("/")
+        kept = [
+            (k, v)
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_PARAMS
+        ]
+        kept.sort(key=lambda kv: (kv[0].lower(), kv[1]))
+        query = urlencode(kept) if kept else ""
+        return f"{host}{clean_path}?{query}" if query else f"{host}{clean_path}"
+    except Exception:
+        return ""
+
+
+def normalize_entity_key(name: str) -> str:
+    """Normalize an entity/product title by stripping store tags, buy/shop prefixes, and punctuation."""
+    if not name or not isinstance(name, str):
+        return ""
+    clean = _LEADING_BUY_RE.sub("", name.strip().lower())
+    while True:
+        nxt = _STORE_SEP_RE.sub("", _STORE_PAREN_RE.sub("", clean)).strip()
+        if nxt == clean:
+            break
+        clean = nxt
+    clean = re.sub(r"[^a-z0-9]+", " ", clean)
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+_AUTHWALL_URL_MARKERS = (
+    "seo-authwall",
+    "brand.linkedin.com",
+    "about.linkedin.com",
+    "linkedin.com/legal/",
+    "linkedin.com/cookie",
+    "linkedin.com/checkpoint/",
+    "linkedin.com/?trk=",
+)
+
+_AUTHWALL_ENTITY_TITLE_RE = re.compile(
+    r"^(?:linkedin\s+sign\s*(?:up|in)|sign\s*(?:up|in)|log\s*in|agree\s*&\s*join|security\s+verification|create\s+an?\s+account)$",
+    re.IGNORECASE,
+)
+
+_AUTHWALL_ENTITY_SYNOPSIS_RE = re.compile(
+    r"(?:official\s+registration\s+and\s+authentication\s+portal|linkedin\s+authentication\s+page\s+offering\s+sign[-‑ ]?up|agree\s*&\s*join\s+linkedin)",
+    re.IGNORECASE,
+)
+
+
+def is_authwall_boilerplate_url(url: str) -> bool:
+    """Return True for login/footer boilerplate URLs emitted by social auth walls."""
+    if not url or not isinstance(url, str):
+        return False
+    low = url.strip().lower()
+    return any(marker in low for marker in _AUTHWALL_URL_MARKERS)
+
+
+_RESOURCE_TYPE_ALIASES = {
+    "hardware": "product",
+    "gear": "product",
+    "gadget": "product",
+}
+
+
+def dedupe_resources(resources: list[dict] | tuple[dict, ...]) -> list[dict]:
+    """Deduplicate resources by canonical URL and canonical (type, normalized_name)."""
+    if not resources:
+        return []
+    deduped: list[dict] = []
+    seen_urls: dict[str, int] = {}
+    seen_names: dict[tuple[str, str], int] = {}
+
+    for raw in resources:
+        if not isinstance(raw, dict):
+            continue
+        item = dict(raw)
+        r_type = str(item.get("type") or "other").strip().lower()
+        canonical_type = _RESOURCE_TYPE_ALIASES.get(r_type, r_type)
+        r_name = str(item.get("name") or item.get("title") or "").strip()
+        r_url = str(item.get("url") or "").strip()
+        if is_authwall_boilerplate_url(r_url):
+            continue
+
+        url_key = canonical_url_key(r_url) if r_url else ""
+        if url_key and url_key in seen_urls:
+            existing = deduped[seen_urls[url_key]]
+            if existing.get("type") in ("link", "site", "other") and r_type not in ("link", "site", "other"):
+                existing["type"] = r_type
+                if r_name:
+                    existing["name"] = r_name
+                upgraded_name = r_name or str(existing.get("name") or existing.get("title") or "").strip()
+                upgraded_norm = normalize_entity_key(upgraded_name)
+                if upgraded_norm and canonical_type not in ("slide", "image"):
+                    upgraded_key = (canonical_type, upgraded_norm)
+                    seen_names.setdefault(upgraded_key, seen_urls[url_key])
+            if not existing.get("detail") and item.get("detail"):
+                existing["detail"] = item["detail"]
+            continue
+
+        norm_name = normalize_entity_key(r_name)
+        name_key = (canonical_type, norm_name) if (norm_name and canonical_type not in ("slide", "image")) else None
+        if name_key and name_key in seen_names:
+            existing = deduped[seen_names[name_key]]
+            if not existing.get("url") and r_url:
+                existing["url"] = r_url
+                if url_key:
+                    seen_urls[url_key] = seen_names[name_key]
+            if not existing.get("detail") and item.get("detail"):
+                existing["detail"] = item["detail"]
+            continue
+
+        idx = len(deduped)
+        deduped.append(item)
+        if url_key:
+            seen_urls[url_key] = idx
+        if name_key:
+            seen_names[name_key] = idx
+
+    return deduped
+
+
+def consolidate_single_product_links(
+    entity: dict | None,
+    resources: list[dict] | tuple[dict, ...],
+    category: str = "",
+) -> tuple[dict | None, list[dict]]:
+    """Collapse matching store/product URLs into entity['actions'] and dedupe resources."""
+    res_list = [dict(r) for r in (resources or []) if isinstance(r, dict)]
+    if not isinstance(entity, dict) or not entity.get("title"):
+        return entity, dedupe_resources(res_list)
+
+    ent = dict(entity)
+    ent_key = normalize_entity_key(str(ent.get("title") or ""))
+    product_types = {"product", "hardware", "gear", "gadget"}
+    distinct_product_keys = {
+        normalize_entity_key(str(r.get("name") or r.get("title") or ""))
+        for r in res_list
+        if str(r.get("type") or "").strip().lower() in product_types
+    } - {""}
+
+    is_single_product = bool(ent_key) and len(distinct_product_keys - {ent_key}) == 0
+    has_product_signal = (
+        str(category or "").strip().lower() in ("product", "tool", "hardware")
+        or bool(distinct_product_keys)
+        or any(
+            str(k).strip().lower() in ("price", "brand", "merchant", "sku", "asin")
+            for k in (ent.get("attributes") or {})
+        )
+    )
+
+    actions: list[dict] = []
+    seen_action_urls: set[str] = set()
+
+    def _add_action(label: str, url: str, kind: str = "store") -> None:
+        if not url or not url.startswith(("http://", "https://")):
+            return
+        if "/search?" in url or "google.com/search" in url or "search_query=" in url:
+            return
+        uk = canonical_url_key(url)
+        if not uk or uk in seen_action_urls or len(actions) >= 6:
+            return
+        seen_action_urls.add(uk)
+        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        actions.append({"label": (label or host or "Store")[:50], "url": url, "kind": kind or "store"})
+
+    for act in ent.get("actions") or []:
+        if isinstance(act, dict):
+            _add_action(str(act.get("label") or "").strip(), str(act.get("url") or "").strip(), str(act.get("kind") or "store"))
+
+    if is_single_product and has_product_signal:
+        for r in res_list:
+            r_type = str(r.get("type") or "").strip().lower()
+            r_url = str(r.get("url") or "").strip()
+            r_name = str(r.get("name") or r.get("title") or "").strip()
+            r_key = normalize_entity_key(r_name)
+            host = (urlparse(r_url).hostname or "").lower().removeprefix("www.") if r_url else ""
+
+            matches_product = r_type in product_types and (r_key == ent_key or (ent_key and ent_key in r_key))
+            is_store_link = r_type in ("link", "site", "store", "other") and any(h in host for h in _STORE_HOST_HINTS)
+
+            if (matches_product or is_store_link) and r_url.startswith(("http://", "https://")):
+                lbl = host or r_name
+                if r.get("detail") and len(str(r["detail"])) <= 32:
+                    lbl = str(r["detail"]).strip()
+                elif "(" in r_name and r_name.endswith(")"):
+                    lbl = r_name.rsplit("(", 1)[-1].rstrip(")").strip() or host
+                _add_action(lbl, r_url, "store")
+
+    ent["actions"] = actions
+    return ent, dedupe_resources(res_list)
+
+
 def _clean_entity(raw: object, category: str = "general", text_urls: list[str] | None = None) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -858,8 +1162,11 @@ def _clean_entity(raw: object, category: str = "general", text_urls: list[str] |
     subtitle = str(raw.get("subtitle") or "").strip()[:160] or None
     rating = str(raw.get("rating") or "").strip()[:60] or None
     synopsis = str(raw.get("synopsis") or "").strip()[:600] or None
+    if _AUTHWALL_ENTITY_TITLE_RE.match(title) or (synopsis and _AUTHWALL_ENTITY_SYNOPSIS_RE.search(synopsis)):
+        return None
 
     actions = []
+    seen_action_urls: set[str] = set()
     for a in raw.get("actions") or []:
         if not isinstance(a, dict):
             continue
@@ -874,8 +1181,11 @@ def _clean_entity(raw: object, category: str = "general", text_urls: list[str] |
                         url = tool_url
                         break
             if url and not ("/search?" in url or "google.com/search" in url or "search_query=" in url):
-                actions.append({"label": label, "url": url, "kind": kind})
-            if len(actions) >= 2:
+                uk = canonical_url_key(url)
+                if uk and uk not in seen_action_urls:
+                    seen_action_urls.add(uk)
+                    actions.append({"label": label, "url": url, "kind": kind})
+            if len(actions) >= 6:
                 break
 
     attributes = {}
@@ -891,8 +1201,11 @@ def _clean_entity(raw: object, category: str = "general", text_urls: list[str] |
             if len(attributes) >= 12:
                 break
 
+    raw_type = str(raw.get("type") or raw.get("category") or category or "general").strip().lower()[:40]
     return {
         "title": title,
+        "type": raw_type,
+        "category": raw_type,
         "subtitle": subtitle,
         "rating": rating,
         "synopsis": synopsis,
@@ -941,7 +1254,7 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
         if cleaned:
             resources.append(cleaned)
             if cleaned["url"]:
-                seen_urls.add(cleaned["url"].lower())
+                seen_urls.add(canonical_url_key(cleaned["url"]) or cleaned["url"].lower())
 
     # Any URL visibly present in the source content that was not already captured
     # should be added as an extracted link resource (excluding CDN assets and media streams).
@@ -951,7 +1264,8 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
     )
 
     for u in text_urls:
-        if not u or u.lower() in seen_urls:
+        u_key = canonical_url_key(u) or (u.lower() if u else "")
+        if not u or u_key in seen_urls:
             continue
 
         # If it's a direct video link and we don't have a video resource yet, register it as direct video
@@ -965,11 +1279,11 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
                     "url": u,
                 })
                 has_video_resource = True
-                seen_urls.add(u_lower)
+                seen_urls.add(u_key)
             continue
 
-        # Skip all internal CDN domains and image/audio assets
-        if is_internal_or_cdn_url(u):
+        # Skip internal CDN domains, auth-wall boilerplate links, and image/audio assets
+        if is_internal_or_cdn_url(u) or is_authwall_boilerplate_url(u):
             continue
 
         if len(resources) < MAX_RESOURCES:
@@ -981,7 +1295,7 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
                 "detail": "Link from content",
                 "url": u,
             })
-            seen_urls.add(u_lower)
+            seen_urls.add(u_key)
 
     raw_cat = str(data.get("category") or "").strip().lower()
     category = raw_cat if raw_cat in CATEGORIES and raw_cat != "general" else infer_category(resources, tags)
@@ -994,6 +1308,9 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
 
     raw_entity = data.get("entity")
     cleaned_entity = _clean_entity(raw_entity, category=category, text_urls=text_urls)
+    cleaned_entity, resources = consolidate_single_product_links(
+        cleaned_entity, resources, category=category
+    )
 
     return Enrichment(
         category=category,
@@ -1073,16 +1390,9 @@ def _extractive_enrichment(
         'enter duration', 'maximum is 5 minutes', 'please wait', 'ready for download',
         'file will be automatically deleted', 'file does not exist',
     )
-    raw_text_lines = body.splitlines()
+    raw_lines = body.splitlines()
     clean_lines = []
-    in_yaml_fence = False
-    for line in raw_text_lines:
-        stripped = line.strip()
-        if stripped == "---":
-            in_yaml_fence = not in_yaml_fence
-            continue
-        if in_yaml_fence or _FRONTMATTER_LINE.match(stripped):
-            continue
+    for line in raw_lines:
         cl = _clean_text_line(line)
         if len(cl) > 15 and not any(n in cl.lower() for n in noise):
             clean_lines.append(cl)
@@ -1114,14 +1424,18 @@ def _extractive_enrichment(
             if s not in takeaways and len(s) > 15:
                 takeaways.append(s)
 
-    if not takeaways and overview:
-        takeaways = [overview]
+    # Filter takeaways: never duplicate the overview sentence
+    norm_overview = overview.strip().lower()
+    valid_takeaways = [
+        t for t in takeaways
+        if t.strip() and t.strip().lower() != norm_overview
+    ]
 
     summary_parts = []
     if overview:
-        summary_parts.append(f'Executive Overview: {overview}')
-    if takeaways:
-        summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in takeaways[:4]))
+        summary_parts.append(overview)
+    if valid_takeaways:
+        summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in valid_takeaways[:4]))
 
     full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text[:300])
 
@@ -1140,17 +1454,32 @@ def _extractive_enrichment(
     for u in re.findall(r'https?://[^\s()<>\"\']+', body):
         if u not in urls:
             urls.append(u)
+
+    from backend.library.enrichment.links_resolver import (
+        INTERNAL_MEDIA_DOMAINS,
+        PLATFORM_HOSTS,
+        SHORTENER_DOMAINS,
+    )
+
     for u in urls[:6]:
         try:
             parsed = urlparse(u)
-            dom = parsed.netloc.replace('www.', '')
-            if dom:
-                res_list.append({
-                    'type': 'link',
-                    'name': dom,
-                    'url': u,
-                    'detail': f'Link from {dom}',
-                })
+            dom = parsed.netloc.replace('www.', '').lower()
+            if not dom:
+                continue
+            if any(dom.endswith(d) or dom == d for d in INTERNAL_MEDIA_DOMAINS):
+                continue
+            if any(dom.endswith(d) or dom == d for d in SHORTENER_DOMAINS):
+                continue
+            if dom in PLATFORM_HOSTS:
+                if not parsed.path or parsed.path in ("/", "") or "/status/" in parsed.path or "/p/" in parsed.path or "/reel/" in parsed.path:
+                    continue
+            res_list.append({
+                'type': 'link',
+                'name': dom,
+                'url': u,
+                'detail': f'Link from {dom}',
+            })
         except Exception:
             pass
 
@@ -1175,6 +1504,7 @@ async def enrich_text(
     provider: str | None = None,
     model: str | None = None,
     known_urls: list[str] | None = None,
+    web_research: str = "",
 ) -> Enrichment:
     """Summary, tags and resources for some text -- or a stated reason there are none."""
     if kind == "note" or text_source in ("note", "notes", "manual"):
@@ -1190,15 +1520,27 @@ async def enrich_text(
     if len(text.strip()) > MAX_ENRICH_CHARS:
         body += "\n…(cut off)"
 
+    research_text = (web_research or "").strip()[:6000]
+    grounding_text = f"{body}\n{research_text}".strip() if research_text else body
+
+    merged_known: list[str] = []
+    seen_known: set[str] = set()
+    for u in list(known_urls or []) + extract_urls(research_text):
+        clean_u = (u or "").strip()
+        if clean_u and clean_u.startswith("http") and clean_u not in seen_known:
+            seen_known.add(clean_u)
+            merged_known.append(clean_u)
+
     user_parts = [
         f"<title>{title}</title>",
         f"<kind>{kind}</kind>",
         f"<source>{text_source}</source>",
+        f"<today>{date.today().isoformat()}</today>",
     ]
-    if known_urls:
-        clean_known = [u for u in known_urls if u and u.startswith("http")][:10]
-        if clean_known:
-            user_parts.append("<known_links>\n" + "\n".join(f"- {u}" for u in clean_known) + "\n</known_links>")
+    if merged_known:
+        user_parts.append("<known_links>\n" + "\n".join(f"- {u}" for u in merged_known[:20]) + "\n</known_links>")
+    if research_text:
+        user_parts.append(f"<web_research>\n{research_text}\n</web_research>")
     user_parts.append(f"<text>\n{body}\n</text>")
 
     messages = [
@@ -1207,17 +1549,30 @@ async def enrich_text(
     ]
 
     if client is not None:
-        return await _ask(client, messages, None, None, source_text=body, known_urls=known_urls)
+        return await _ask(client, messages, None, None, source_text=grounding_text, known_urls=merged_known)
 
     from backend.config import load_library, load_providers
     from backend.provider_catalogue import preset as find_preset
 
     lib_settings = load_library()
-    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None)
-    target_model = model or (lib_settings.enrich_model if lib_settings else None)
+    is_explicit = bool(provider or model)
+    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
+    target_model = model or (lib_settings.enrich_model if lib_settings else None) or "gemini-3.5-flash"
 
-    if target_provider == "google" and target_model in _RETIRED_GOOGLE_MODELS:
-        target_model = "gemini-3.5-flash-lite"
+    if target_provider in ("google", "gemini"):
+        from backend import secrets
+        gem_key = secrets.get_secret("amethyst/google") or os.environ.get("GEMINI_API_KEY", "").strip()
+        if not gem_key:
+            extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
+            return Enrichment(
+                category=extractive.category if extractive else "general",
+                summary=None,
+                tags=extractive.tags if extractive else [],
+                resources=extractive.resources if extractive else [],
+                provider="google",
+                model=target_model,
+                note="No model configured for Library. Please configure your Gemini API Key in Settings.",
+            )
 
     if target_provider and not target_model:
         cfgs = load_providers()
@@ -1230,19 +1585,61 @@ async def enrich_text(
                 target_model = pr.default_model
 
     if target_provider and target_model:
-        candidates_to_try = [(target_provider, target_model)]
-        if target_provider == "google" and target_model != "gemini-3.5-flash-lite":
-            candidates_to_try.append(("google", "gemini-3.5-flash-lite"))
+        import time as _time
+        from backend.library.enrichment.quota import (
+            is_model_quota_exhausted,
+            is_quota_error,
+            pause_sweep,
+            record_model_success,
+            record_quota_exhausted,
+        )
+        now_m = _time.monotonic()
+        candidate_models = [target_model]
+        if target_provider in ("google", "gemini") and (
+            not is_explicit or target_model in _GOOGLE_ENRICH_FALLBACKS or target_model == "gemini-3.5-flash-lite"
+        ):
+            for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
+                if fb_mod not in candidate_models:
+                    candidate_models.append(fb_mod)
+            active_cands = [
+                cm
+                for cm in candidate_models
+                if _GOOGLE_QUOTA_COOLDOWN.get(cm, 0.0) <= now_m and not is_model_quota_exhausted(cm)
+            ]
+            candidate_models = active_cands
 
-        for cand_prov, cand_model in candidates_to_try:
+        last_err_res: Enrichment | None = None
+        last_exc: Exception | None = None
+        saw_quota = False
+        last_quota_msg: Any = None
+        last_quota_mod: str | None = None
+
+        if not candidate_models:
+            pause_sweep("All configured Gemini models are currently quota-exhausted", model=target_model, provider=target_provider)
+            return Enrichment(
+                note="Gemini API quota exceeded (429 RESOURCE_EXHAUSTED). Auto-enrichment paused.",
+                provider=target_provider,
+                model=target_model,
+            )
+
+        for cand_model in candidate_models:
             try:
-                m = resolve(cand_prov, cand_model)
-                res = await _ask(m.client, messages, cand_prov, cand_model, source_text=body, known_urls=known_urls)
+                m = resolve(target_provider, cand_model)
+                res = await _ask(
+                    m.client,
+                    messages,
+                    target_provider,
+                    cand_model,
+                    source_text=grounding_text,
+                    known_urls=merged_known,
+                )
                 if not res.empty:
-                    availability.record_success(cand_prov)
+                    availability.record_success(target_provider)
+                    record_model_success(cand_model)
                     return res
                 if res.provider and res.note is None:
-                    availability.record_success(cand_prov)
+                    availability.record_success(target_provider)
+                    record_model_success(cand_model)
                     clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
                     return Enrichment(
                         category=res.category,
@@ -1254,15 +1651,50 @@ async def enrich_text(
                         model=res.model,
                         note=None if clean_fallback else "the text was too brief to extract further insights from.",
                     )
+                if res.note and is_quota_error(res.note):
+                    _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
+                    record_quota_exhausted(model=cand_model, message=res.note, provider=target_provider)
+                    saw_quota = True
+                    last_quota_msg = res.note
+                    last_quota_mod = cand_model
+                last_err_res = res
             except Exception as exc:
-                log.warning("enrichment candidate %s:%s failed: %s", cand_prov, cand_model, exc)
+                last_exc = exc
+                if is_quota_error(exc):
+                    _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
+                    record_quota_exhausted(model=cand_model, message=exc, provider=target_provider)
+                    saw_quota = True
+                    last_quota_msg = exc
+                    last_quota_mod = cand_model
+                log.warning("enrichment model %s:%s failed: %s", target_provider, cand_model, exc)
+
+        if saw_quota:
+            pause_sweep(last_quota_msg or "Quota exceeded", model=last_quota_mod or target_model, provider=target_provider)
+
+        if is_explicit:
+            if last_exc is not None and last_err_res is None:
+                return Enrichment(
+                    note=f"Model {target_provider}:{target_model} failed: {last_exc}",
+                    provider=target_provider,
+                    model=target_model,
+                )
+            extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
+            if extractive and extractive.summary:
+                return extractive
+            if last_err_res is not None:
+                return last_err_res
+            return Enrichment(
+                note=f"Model {target_provider}:{target_model} failed",
+                provider=target_provider,
+                model=target_model,
+            )
 
     # Use default chain only when no explicit model was requested
     links = default_chain(tier="default", limit=BACKGROUND_FALLBACK_LINKS)
     if not links:
         links = default_chain(tier="fast", limit=BACKGROUND_FALLBACK_LINKS)
     if not links:
-        extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
+        extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
         if extractive and extractive.summary:
             return extractive
         return Enrichment(
@@ -1277,7 +1709,7 @@ async def enrich_text(
         except Exception as exc:
             last = Enrichment(note=f"{link.provider} could not be resolved: {exc}")
             continue
-        result = await _ask(m_resolved.client, messages, link.provider, link.model, source_text=body, known_urls=known_urls)
+        result = await _ask(m_resolved.client, messages, link.provider, link.model, source_text=grounding_text, known_urls=merged_known)
         if not result.empty:
             availability.record_success(link.provider)
             return result
@@ -1356,9 +1788,11 @@ async def _resolve_working_resource_url(res: dict, client: Any) -> dict:
             if handle_match:
                 handle = handle_match.group(1).rstrip(".")
                 item["url"] = f"https://www.instagram.com/{handle}/"
-            else:
+            elif kind in ("actor", "director", "cast") or re.search(r"\b(?:actor|actress|director|film|cinema|movie)\b", str(item.get("detail") or ""), re.I):
                 q = urllib.parse.quote_plus(name.strip())
                 item["url"] = f"https://www.imdb.com/find/?q={q}&s=nm"
+            else:
+                item["url"] = None
         return item
 
     if kind in ("movie", "show", "film", "series", "tv", "cinema"):
@@ -1373,6 +1807,7 @@ async def _resolve_working_resource_url(res: dict, client: Any) -> dict:
             item["url"] = f"https://www.goodreads.com/search?q={q}"
         return item
 
+    # Remove duplicate web searches inside _ask so links_resolver owns single rate-limited search pass
     # Try common domain candidate patterns for tools/products
     if kind in ("tool", "product", "app", "software", "streaming"):
         slug = re.sub(r"\s+", "-", name.strip().lower())
@@ -1414,7 +1849,7 @@ async def resolve_and_verify_resource_urls(resources: tuple[dict, ...] | list[di
         import httpx
         async with httpx.AsyncClient() as client:
             tasks = [_resolve_working_resource_url(r, client) for r in resources]
-            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=3.0)
+            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=12.0)
             return tuple(
                 r if isinstance(r, dict) else orig
                 for r, orig in zip(results, resources)
@@ -1433,8 +1868,16 @@ async def _ask(
     known_urls: list[str] | None = None,
 ) -> Enrichment:
     try:
+        call_kwargs: dict[str, Any] = {"tools": None}
+        try:
+            sig = inspect.signature(client.complete)
+            if "params" in sig.parameters:
+                from backend.runtime.types import ModelParameters
+                call_kwargs["params"] = ModelParameters(temperature=0.1, max_tokens=4096)
+        except Exception:
+            pass
         response = await asyncio.wait_for(
-            client.complete(messages, tools=None), timeout=ENRICH_TIMEOUT
+            client.complete(messages, **call_kwargs), timeout=ENRICH_TIMEOUT
         )
     except TimeoutError:
         late = f"{provider or 'the model'} did not answer within {ENRICH_TIMEOUT:.0f}s"
@@ -1538,6 +1981,9 @@ BODY_HEADINGS = (
 _HEADING = re.compile(rf"^## ({'|'.join(BODY_HEADINGS)})\s*$", re.MULTILINE)
 
 
+_TAIL_SECTION = re.compile(r"\n(?:---|##\s*(?:Details|Location Details)\s*|Tags:\s*[^\n]+)$|\n(?:---|##\s*(?:Details|Location Details)\s*)\n", re.MULTILINE)
+
+
 def body_of(markdown: str) -> tuple[str, str]:
     """The source text out of an item's file, and which heading it sat under.
 
@@ -1548,10 +1994,11 @@ def body_of(markdown: str) -> tuple[str, str]:
     match = _HEADING.search(text)
     if match:
         body = text[match.end() :]
-        # Cut at first provenance divider rule so legacy stacked footers are discarded
-        cut = body.find("\n---\n")
-        if cut != -1:
-            body = body[:cut]
+        # Cut at first provenance divider or generated metadata tail so re-enrichment
+        # only reads original source sections rather than appended Details/Overview dumps.
+        tail = _TAIL_SECTION.search(body)
+        if tail:
+            body = body[:tail.start()]
         # Clean any repeated headings from past buggy cycles
         body = re.sub(
             rf"^##\s*(?:{'|'.join(BODY_HEADINGS)})\s*\n*", "", body, flags=re.MULTILINE
@@ -1559,13 +2006,13 @@ def body_of(markdown: str) -> tuple[str, str]:
         return body.strip(), match.group(1)
 
     # Never enriched or non-standard format: the file is a title and then the text.
-    lines = text.splitlines()
+    lines = (text or "").splitlines()
     if lines and lines[0].startswith("# "):
         lines = lines[1:]
     body = "\n".join(lines).strip()
-    cut = body.find("\n---\n")
-    if cut != -1:
-        body = body[:cut]
+    tail = _TAIL_SECTION.search(body)
+    if tail:
+        body = body[:tail.start()]
     body = re.sub(
         rf"^##\s*(?:{'|'.join(BODY_HEADINGS)})\s*\n*", "", body, flags=re.MULTILINE
     )

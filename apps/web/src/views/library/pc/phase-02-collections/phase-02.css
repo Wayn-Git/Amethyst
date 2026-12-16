@@ -1,0 +1,138 @@
+/* Phase 02 — Collections, Collection Detail, Empty Collections, Add to Collection */
+
+.pc-lib-coll-card {
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease;
+}
+
+.pc-lib-coll-card:hover {
+  border-color: var(--mute2);
+}
+
+.pc-lib-coll-mosaic {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.pc-lib-coll-tile {
+  position: relative;
+  width: 100%;
+  height: 64px;
+  border-radius: 5px;
+  color: var(--mute2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.pc-lib-coll-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pc-lib-coll-new {
+  min-height: 150px;
+  height: 100%;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--mute);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.pc-lib-coll-new:hover {
+  border-color: var(--mute2);
+  color: var(--ink);
+  background: var(--surf);
+}
+
+.pc-lib-smart-card {
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease;
+}
+
+.pc-lib-smart-card:hover {
+  border-color: var(--mute2);
+}
+
+.pc-lib-smart-icon {
+  display: flex;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--warnbg);
+  color: var(--warn);
+  align-items: center;
+  justify-content: center;
+}
+
+.pc-lib-modal-480 {
+  width: 100%;
+  max-width: 480px;
+  border-radius: 16px;
+  box-sizing: border-box;
+  padding: 26px;
+}
+
+.pc-lib-coll-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 60px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--surf2);
+  box-shadow: 0 0 0 1px var(--line);
+  border: 0;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--ink);
+}
+
+.pc-lib-coll-row.is-member {
+  box-shadow: 0 0 0 1.5px var(--blue);
+}
+
+.pc-lib-coll-check {
+  display: flex;
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--blue);
+  color: #ffffff;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-lib-coll-card,
+  .pc-lib-smart-card {
+    transition: none !important;
+  }
+}
+

@@ -452,6 +452,7 @@ export default function LibraryCollectionsView({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
+                willChange: 'transform',
                 transform: 'translateZ(0)',
                 minWidth: 0,
                 width: '100%',
