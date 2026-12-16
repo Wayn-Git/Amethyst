@@ -1,5 +1,5 @@
 import React from 'react'
-import * as si from 'simple-icons'
+import { siGooglegemini } from 'simple-icons'
 import AiProviderIcon from '../../components/AiProviderIcon.jsx'
 
 export function GoogleDriveIcon({ size = 24, className = '', style = {} }) {
@@ -42,7 +42,7 @@ export function MicrosoftQuadIcon({ size = 18, className = '', style = {} }) {
 }
 
 export function GeminiSparkIcon({ size = 20, className = '', style = {}, color = '#1D6EF5' }) {
-  const path = si.siGooglegemini?.path
+  const path = siGooglegemini?.path
   if (path) {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill={color} className={className} style={{ flexShrink: 0, ...style }} aria-hidden="true">

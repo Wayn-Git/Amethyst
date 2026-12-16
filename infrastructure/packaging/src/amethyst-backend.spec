@@ -53,7 +53,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        'tkinter', 'matplotlib', 'scipy',
+        'tkinter', 'matplotlib', 'scipy', 'numpy',
         'cv2', 'onnxruntime', 'rapidocr_onnxruntime', 'shapely', 'pyclipper',
         'PyQt5', 'PyQt6', 'PySide2', 'PySide6',
         'pytest', 'IPython', 'jupyter',

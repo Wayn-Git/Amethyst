@@ -11,7 +11,6 @@ electronLanguages:
 
 files:
   - "apps/desktop/**/*"
-  - "apps/web/dist/**/*"
   - "package.json"
 
 extraResources:
