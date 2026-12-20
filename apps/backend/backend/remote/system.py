@@ -14,39 +14,49 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from backend.remote.radios import get_radios_state
+
 # Cache for CPU delta calculations
 _prev_cpu_times: tuple[int, int] | None = None  # (idle, total)
+_last_cpu_percent: float = 0.0
 
 
-def _get_cpu_usage() -> float:
-    global _prev_cpu_times
+def _read_proc_stat_cpu() -> tuple[int, int] | None:
     try:
         with open("/proc/stat", "r") as f:
             line = f.readline()
         fields = [int(x) for x in line.split()[1:]]
         idle = fields[3] + fields[4]  # idle + iowait
         total = sum(fields)
-
-        if _prev_cpu_times is None:
-            _prev_cpu_times = (idle, total)
-            time.sleep(0.05)
-            with open("/proc/stat", "r") as f:
-                line = f.readline()
-            fields = [int(x) for x in line.split()[1:]]
-            idle = fields[3] + fields[4]
-            total = sum(fields)
-
-        prev_idle, prev_total = _prev_cpu_times
-        _prev_cpu_times = (idle, total)
-
-        idle_delta = idle - prev_idle
-        total_delta = total - prev_total
-        if total_delta > 0:
-            usage = 100.0 * (1.0 - (idle_delta / total_delta))
-            return max(0.0, min(100.0, round(usage, 1)))
+        return idle, total
     except Exception:
-        pass
-    return 0.0
+        return None
+
+
+def sample_cpu_usage() -> float:
+    """Non-blocking CPU usage delta against the previous sample."""
+    global _prev_cpu_times, _last_cpu_percent
+    sample = _read_proc_stat_cpu()
+    if sample is None:
+        return _last_cpu_percent
+    idle, total = sample
+    if _prev_cpu_times is None:
+        _prev_cpu_times = (idle, total)
+        return _last_cpu_percent
+
+    prev_idle, prev_total = _prev_cpu_times
+    _prev_cpu_times = (idle, total)
+
+    idle_delta = idle - prev_idle
+    total_delta = total - prev_total
+    if total_delta > 0:
+        usage = 100.0 * (1.0 - (idle_delta / total_delta))
+        _last_cpu_percent = max(0.0, min(100.0, round(usage, 1)))
+    return _last_cpu_percent
+
+
+def _get_cpu_usage() -> float:
+    return sample_cpu_usage()
 
 
 def _get_cpu_info() -> dict[str, Any]:
@@ -60,6 +70,30 @@ def _get_cpu_info() -> dict[str, Any]:
     except Exception:
         pass
     return info
+
+
+def _get_gpu_info() -> dict[str, Any] | None:
+    for path in glob.glob("/sys/class/drm/card*/device/gpu_busy_percent"):
+        try:
+            with open(path, "r") as f:
+                val = float(f.read().strip())
+                return {"percent": max(0.0, min(100.0, round(val, 1)))}
+        except Exception:
+            continue
+    if shutil.which("nvidia-smi"):
+        try:
+            res = subprocess.run(
+                ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                timeout=0.5,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                val = float(res.stdout.strip().splitlines()[0].strip())
+                return {"percent": max(0.0, min(100.0, round(val, 1)))}
+        except Exception:
+            pass
+    return None
 
 
 def _get_memory_info() -> dict[str, Any]:
@@ -175,7 +209,13 @@ def _get_network_info() -> dict[str, Any]:
                 tx = int(stats[8])
                 total_rx += rx
                 total_tx += tx
-                if rx > 0 or tx > 0:
+                oper_path = f"/sys/class/net/{iface}/operstate"
+                try:
+                    with open(oper_path, "r") as opf:
+                        is_up = opf.read().strip().lower() == "up"
+                except OSError:
+                    is_up = False
+                if is_up:
                     active_interfaces.append(iface)
     except Exception:
         pass
@@ -188,16 +228,21 @@ def _get_network_info() -> dict[str, Any]:
 
 def get_system_status() -> dict[str, Any]:
     """Return real-time PC telemetry for the mobile dashboard."""
+    radios = get_radios_state()
     return {
         "cpu": {
             "percent": _get_cpu_usage(),
             **_get_cpu_info(),
         },
         "memory": _get_memory_info(),
+        "gpu": _get_gpu_info(),
         "disk": _get_disk_info(),
         "battery": _get_battery_info(),
         "thermal": _get_thermal_info(),
         "network": _get_network_info(),
+        "radios": radios,
+        "running_apps": get_running_deck_apps(),
+        "app_defaults": get_deck_app_defaults(),
         "host": {
             "hostname": platform.node(),
             "os": platform.system(),
@@ -292,6 +337,7 @@ def find_application_icon_path(name: str) -> str | None:
         "calculator": ["accessories-calculator", "org.gnome.Calculator", "calc"],
         "evince": ["org.gnome.Evince", "document-viewer", "org.gnome.Papers"],
         "papers": ["org.gnome.Papers", "org.gnome.Evince", "document-viewer"],
+        "python": ["python", "python3", "text-x-python"],
     }
     for a in list(aliases):
         if a.lower() in alias_map:
@@ -301,6 +347,9 @@ def find_application_icon_path(name: str) -> str | None:
     search_dirs = [
         str(home / "MacTahoe-icon-theme" / "src" / "apps" / "scalable"),
         str(home / "MacTahoe-icon-theme" / "links" / "apps" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "src" / "mimes" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "links" / "mimes" / "scalable"),
+        str(home / "MacTahoe-icon-theme" / "src" / "places" / "scalable"),
         str(home / "MacTahoe-icon-theme" / "bold" / "apps" / "symbolic"),
         str(home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"),
         str(home / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps"),
@@ -341,10 +390,12 @@ def find_application_icon_path(name: str) -> str | None:
 
 
 def list_applications() -> list[dict[str, Any]]:
-    """Scan and list common installed desktop applications."""
+    """Scan and list installed desktop applications."""
     app_dirs = [
         Path("/usr/share/applications"),
         Path(os.path.expanduser("~/.local/share/applications")),
+        Path("/var/lib/flatpak/exports/share/applications"),
+        Path(os.path.expanduser("~/.local/share/flatpak/exports/share/applications")),
     ]
     apps: list[dict[str, Any]] = []
     seen_names = set()
@@ -381,23 +432,206 @@ def list_applications() -> list[dict[str, Any]]:
                 continue
 
     apps.sort(key=lambda a: a["name"].lower())
-    return apps[:60]
+    return apps[:300]
+
+
+_DECK_APP_PROCS: dict[str, tuple[str, ...]] = {
+    "editor": ("code", "cursor", "zed", "antigravity", "gnome-text-editor", "gedit", "kate", "mousepad", "nvim", "vim"),
+    "terminal": ("ptyxis", "kgx", "gnome-terminal", "konsole", "kitty", "alacritty", "wezterm", "xfce4-terminal", "xterm"),
+    "browser": ("zen", "zen-bin", "zen-browser", "firefox", "firefox-bin", "chrome", "chromium", "brave", "vivaldi"),
+    "files": ("nautilus", "dolphin", "nemo", "thunar", "pcmanfm"),
+    "mail": ("thunderbird", "geary", "evolution"),
+    "chat": ("discord", "slack", "telegram-desktop", "element-desktop"),
+    "meet": ("zoom", "teams", "meet"),
+    "notes": ("obsidian", "notes"),
+    "music": ("spotify", "rhythmbox", "elisa", "decibels", "audacious", "clementine"),
+    "photos": ("loupe", "eog", "gwenview", "shotwell"),
+    "video": ("showtime", "totem", "vlc", "mpv", "celluloid"),
+    "recorder": ("gnome-sound-recorder", "audacity"),
+}
+
+
+_APP_DEFAULTS_CACHE: dict[str, dict[str, str]] | None = None
+
+
+def get_deck_app_defaults() -> dict[str, dict[str, str]]:
+    """Resolve each logical Deck app slot to its installed OS/default desktop app (cached)."""
+    global _APP_DEFAULTS_CACHE
+    if _APP_DEFAULTS_CACHE is not None:
+        return _APP_DEFAULTS_CACHE
+    apps = list_applications()
+    by_id = {a["id"]: a for a in apps if a.get("id")}
+    defaults: dict[str, dict[str, str]] = {}
+    for app_id in _DECK_APP_PROCS:
+        resolved = _resolve_logical_app_target(app_id)
+        if not resolved:
+            continue
+        matched: dict[str, Any] | None = None
+        if resolved[0] == "gtk-launch" and len(resolved) > 1:
+            matched = by_id.get(resolved[1])
+        else:
+            cmd_base = os.path.basename(resolved[0]).lower()
+            for a in apps:
+                exec_tok = os.path.basename((a.get("exec") or "").split()[0]).lower() if a.get("exec") else ""
+                desk_stem = (a.get("id") or "").removesuffix(".desktop").lower()
+                if cmd_base and (exec_tok == cmd_base or desk_stem == cmd_base or desk_stem.endswith(f".{cmd_base}")):
+                    matched = a
+                    break
+        if matched:
+            defaults[app_id] = {
+                "id": matched["id"],
+                "name": matched["name"],
+                "icon": matched.get("icon") or "",
+            }
+    _APP_DEFAULTS_CACHE = defaults
+    return defaults
+
+
+def get_running_deck_apps() -> dict[str, bool]:
+    """Return running state for logical Deck app IDs via /proc/*/comm (<2ms)."""
+    comms: set[str] = set()
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(f"{entry.path}/comm", "r") as f:
+                    comms.add(f.read().strip().lower())
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return {
+        app_id: any(proc in comms for proc in procs)
+        for app_id, procs in _DECK_APP_PROCS.items()
+    }
+
+
+def _xdg_default_desktop(mime: str) -> str | None:
+    if not shutil.which("xdg-mime"):
+        return None
+    try:
+        res = subprocess.run(
+            ["xdg-mime", "query", "default", mime],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+        )
+        desk = res.stdout.strip()
+        return desk if res.returncode == 0 and desk.endswith(".desktop") else None
+    except Exception:
+        return None
+
+
+def _resolve_logical_app_target(target: str) -> list[str] | None:
+    """Resolve Deck logical aliases ('browser', 'terminal', etc.) to OS defaults or real Linux commands."""
+    key = target.strip().lower()
+    if key == "browser":
+        try:
+            desktop = subprocess.run(
+                ["xdg-settings", "get", "default-web-browser"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            ).stdout.strip()
+            if desktop and shutil.which("gtk-launch"):
+                return ["gtk-launch", desktop]
+        except Exception:
+            pass
+        for cand in ("zen-browser", "zen", "google-chrome", "chromium", "firefox", "brave", "vivaldi", "xdg-open"):
+            if shutil.which(cand):
+                return [cand, "about:blank"] if cand != "xdg-open" else ["xdg-open", "https://"]
+    mime_map = {
+        "files": "inode/directory",
+        "mail": "x-scheme-handler/mailto",
+        "photos": "image/png",
+        "video": "video/mp4",
+    }
+    if key in mime_map and shutil.which("gtk-launch"):
+        desktop = _xdg_default_desktop(mime_map[key])
+        if desktop:
+            return ["gtk-launch", desktop]
+    candidates_map: dict[str, tuple[str, ...]] = {
+        "terminal": ("xdg-terminal-exec", "ptyxis", "kgx", "gnome-terminal", "konsole", "kitty", "alacritty", "wezterm", "xfce4-terminal", "xterm"),
+        "files": ("nautilus", "dolphin", "nemo", "thunar", "pcmanfm", "xdg-open"),
+        "editor": ("code", "cursor", "zed", "antigravity", "gnome-text-editor", "gedit", "kate", "mousepad"),
+        "notes": ("obsidian", "gnome-text-editor", "gedit", "kate"),
+        "mail": ("thunderbird", "geary", "evolution"),
+        "chat": ("discord", "slack", "telegram-desktop", "element-desktop"),
+        "music": ("spotify", "rhythmbox", "elisa", "vlc"),
+        "photos": ("loupe", "eog", "gwenview", "shotwell"),
+        "video": ("showtime", "totem", "vlc", "mpv", "celluloid"),
+        "recorder": ("gnome-sound-recorder", "audacity"),
+    }
+    if key in candidates_map:
+        for cand in candidates_map[key]:
+            if shutil.which(cand):
+                return [cand]
+        for app in list_applications():
+            name_low = app.get("name", "").lower()
+            if key in name_low and app.get("id"):
+                return ["gtk-launch", app["id"]]
+    if key in {"editor", "music"} and shutil.which("gtk-launch"):
+        fallback_mime = "text/plain" if key == "editor" else "audio/mpeg"
+        desktop = _xdg_default_desktop(fallback_mime)
+        if desktop:
+            return ["gtk-launch", desktop]
+    return None
+
+
+def focus_or_launch_app(target: str) -> dict[str, Any]:
+    """Focus an already-open window matching `target` when possible, otherwise launch its OS default."""
+    clean = target.strip()
+    if not clean:
+        return {"ok": False, "error": "Missing target"}
+    key = clean.lower()
+    terms = _DECK_APP_PROCS.get(key, (key,))
+    if shutil.which("wmctrl"):
+        for term in terms:
+            try:
+                res = subprocess.run(["wmctrl", "-a", term], capture_output=True, timeout=0.6)
+                if res.returncode == 0:
+                    return {"ok": True, "focused": True, "target": clean}
+            except Exception:
+                pass
+    if shutil.which("kdotool"):
+        for term in terms:
+            try:
+                out = subprocess.run(["kdotool", "search", "--name", term], capture_output=True, text=True, timeout=0.6).stdout.strip()
+                if out:
+                    wid = out.splitlines()[0]
+                    subprocess.run(["kdotool", "windowactivate", wid], capture_output=True, timeout=0.6)
+                    return {"ok": True, "focused": True, "target": clean}
+            except Exception:
+                pass
+    return launch_application(clean)
 
 
 def launch_application(target: str) -> dict[str, Any]:
     """Launch an application on the PC."""
     try:
-        if target.endswith(".desktop"):
-            # Try gtk-launch then gio launch
+        clean = target.strip()
+        if clean.endswith(".desktop"):
             if shutil.which("gtk-launch"):
-                subprocess.Popen(["gtk-launch", target], start_new_session=True)
-                return {"ok": True, "target": target}
-            elif shutil.which("gio"):
-                subprocess.Popen(["gio", "launch", target], start_new_session=True)
-                return {"ok": True, "target": target}
-        # Fallback to shell execution for commands
-        subprocess.Popen(target, shell=True, start_new_session=True)
-        return {"ok": True, "target": target}
+                subprocess.Popen(["gtk-launch", clean], start_new_session=True)
+                return {"ok": True, "target": clean}
+            if shutil.which("gio"):
+                subprocess.Popen(["gio", "launch", clean], start_new_session=True)
+                return {"ok": True, "target": clean}
+        resolved = _resolve_logical_app_target(clean)
+        if resolved:
+            subprocess.Popen(resolved, start_new_session=True)
+            return {"ok": True, "target": clean, "resolved": resolved[0]}
+        # Match installed .desktop name before shell fallback
+        for app in list_applications():
+            if clean.lower() == app.get("name", "").lower() and app.get("id") and shutil.which("gtk-launch"):
+                subprocess.Popen(["gtk-launch", app["id"]], start_new_session=True)
+                return {"ok": True, "target": clean, "resolved": app["id"]}
+        exe = clean.split()[0] if clean else ""
+        if exe and not shutil.which(exe) and not os.path.exists(exe):
+            return {"ok": False, "error": f"Application '{clean}' not found on this PC"}
+        subprocess.Popen(clean, shell=True, start_new_session=True)
+        return {"ok": True, "target": clean}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 

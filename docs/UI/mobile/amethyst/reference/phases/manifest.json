@@ -1,0 +1,470 @@
+{
+ "project": "Amethyst / Nova",
+ "sourceRoot": ".",
+ "referencePolicy": "Every exported .dc.html file now lives in its phase folder. Shared demo runtime and motion assets live in phases/00-foundation. All local links were rebased to relative phase paths. canvas.json and README.md stay at the project root as the canvas index and project entry point.",
+ "totalExportedScreens": 56,
+ "totalMissingScreens": 4,
+ "phases": [
+  {
+   "id": "00",
+   "name": "Foundation",
+   "directory": "phases/00-foundation",
+   "screens": []
+  },
+  {
+   "id": "01",
+   "name": "Start and setup",
+   "directory": "phases/01-start-and-setup",
+   "screens": [
+    {
+     "screen": "Splash",
+     "file": "phases/01-start-and-setup/SkySplash.dc.html",
+     "route": "/",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Welcome",
+     "file": "phases/01-start-and-setup/SkyOnboarding.dc.html",
+     "route": "/onboarding",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Pair",
+     "file": "phases/01-start-and-setup/Pair.dc.html",
+     "route": "/pair",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Code",
+     "file": "phases/01-start-and-setup/Code.dc.html",
+     "route": "/pair/code",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Connecting",
+     "file": "phases/01-start-and-setup/Connecting.dc.html",
+     "route": "/pair/connecting",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Pair failed",
+     "file": "phases/01-start-and-setup/PairFail.dc.html",
+     "route": "/pair/error",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Setup",
+     "file": "phases/01-start-and-setup/Setup.dc.html",
+     "route": "/setup",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Gemini key",
+     "file": "phases/01-start-and-setup/Gemini.dc.html",
+     "route": "/setup/gemini",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Google Drive",
+     "file": "phases/01-start-and-setup/Drive.dc.html",
+     "route": "/setup/drive",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Microsoft To Do",
+     "file": "phases/01-start-and-setup/Todo.dc.html",
+     "route": "/setup/todo",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Chat models",
+     "file": "phases/01-start-and-setup/Models.dc.html",
+     "route": "/setup/models",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Done",
+     "file": "phases/01-start-and-setup/Done.dc.html",
+     "route": "/setup/done",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Permissions",
+     "file": "phases/01-start-and-setup/Permissions.dc.html",
+     "route": "/permissions",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Help",
+     "file": "phases/01-start-and-setup/Help.dc.html",
+     "route": "/help",
+     "viewport": "390x844",
+     "source": "export"
+    }
+   ]
+  },
+  {
+   "id": "02",
+   "name": "Four tabs",
+   "directory": "phases/02-four-tabs",
+   "screens": [
+    {
+     "screen": "Home",
+     "file": "phases/02-four-tabs/Main.dc.html",
+     "route": "/home",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Home, no PC",
+     "file": "phases/02-four-tabs/MainNoPC.dc.html",
+     "route": "/home/no-pc",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Library",
+     "file": "phases/02-four-tabs/Library.dc.html",
+     "route": "/library",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Ask",
+     "file": "phases/02-four-tabs/Ask.dc.html",
+     "route": "/ask",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Tasks",
+     "file": "phases/02-four-tabs/Tasks.dc.html",
+     "route": "/tasks",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Search",
+     "file": "phases/02-four-tabs/Search.dc.html",
+     "route": "/library/search",
+     "viewport": "390x844",
+     "source": "missing"
+    },
+    {
+     "screen": "Item",
+     "file": "phases/02-four-tabs/Item.dc.html",
+     "route": "/library/item/:id",
+     "viewport": "390x844",
+     "source": "missing"
+    },
+    {
+     "screen": "New collection",
+     "file": "phases/02-four-tabs/NewCollection.dc.html",
+     "route": "/library/collection/new",
+     "viewport": "390x844",
+     "source": "missing"
+    },
+    {
+     "screen": "Add task",
+     "file": "phases/02-four-tabs/AddTask.dc.html",
+     "route": "/tasks/new",
+     "viewport": "390x844",
+     "source": "missing"
+    },
+    {
+     "screen": "Confirm",
+     "file": "phases/02-four-tabs/Confirm.dc.html",
+     "route": "/confirm/:action",
+     "viewport": "390x844",
+     "source": "export"
+    }
+   ]
+  },
+  {
+   "id": "03",
+   "name": "PC and sharing",
+   "directory": "phases/03-pc-and-sharing",
+   "screens": [
+    {
+     "screen": "Disconnected",
+     "file": "phases/03-pc-and-sharing/Disconnected.dc.html",
+     "route": "/pc/disconnected",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Clipboard",
+     "file": "phases/03-pc-and-sharing/Clipboard.dc.html",
+     "route": "/pc/clipboard",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Timeline",
+     "file": "phases/03-pc-and-sharing/Timeline.dc.html",
+     "route": "/timeline",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Files",
+     "file": "phases/03-pc-and-sharing/Files.dc.html",
+     "route": "/pc/files",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "PC files",
+     "file": "phases/03-pc-and-sharing/FilesPC.dc.html",
+     "route": "/pc/files/pc",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Photos",
+     "file": "phases/03-pc-and-sharing/Photos.dc.html",
+     "route": "/pc/photos",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Nearby",
+     "file": "phases/03-pc-and-sharing/Nearby.dc.html",
+     "route": "/pc/nearby",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Alerts",
+     "file": "phases/03-pc-and-sharing/Alerts.dc.html",
+     "route": "/notifications",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Messages",
+     "file": "phases/03-pc-and-sharing/Messages.dc.html",
+     "route": "/messages",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Chat",
+     "file": "phases/03-pc-and-sharing/Chat.dc.html",
+     "route": "/messages/:id",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Calls",
+     "file": "phases/03-pc-and-sharing/Calls.dc.html",
+     "route": "/calls",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Recorder",
+     "file": "phases/03-pc-and-sharing/Recorder.dc.html",
+     "route": "/recorder",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Guide",
+     "file": "phases/03-pc-and-sharing/Guide.dc.html",
+     "route": "/guide",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Contacts",
+     "file": "phases/03-pc-and-sharing/Contacts.dc.html",
+     "route": "/contacts",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Dial",
+     "file": "phases/03-pc-and-sharing/Dial.dc.html",
+     "route": "/calls/dial",
+     "viewport": "390x844",
+     "source": "export"
+    }
+   ]
+  },
+  {
+   "id": "04",
+   "name": "Camera, mirroring and control",
+   "directory": "phases/04-camera-mirroring-control",
+   "screens": [
+    {
+     "screen": "Camera",
+     "file": "phases/04-camera-mirroring-control/Camera.dc.html",
+     "route": "/pc/camera",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Scanner",
+     "file": "phases/04-camera-mirroring-control/Scanner.dc.html",
+     "route": "/pc/scanner",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Mirror",
+     "file": "phases/04-camera-mirroring-control/Mirror.dc.html",
+     "route": "/pc/mirror",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Remote",
+     "file": "phases/04-camera-mirroring-control/Remote.dc.html",
+     "route": "/pc/remote",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Air mouse",
+     "file": "phases/04-camera-mirroring-control/AirMouse.dc.html",
+     "route": "/pc/remote/air-mouse",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Present",
+     "file": "phases/04-camera-mirroring-control/Present.dc.html",
+     "route": "/pc/remote/present",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "PC screen",
+     "file": "phases/04-camera-mirroring-control/PCScreen.dc.html",
+     "route": "/pc/screen",
+     "viewport": "844x390",
+     "source": "export"
+    },
+    {
+     "screen": "Deck",
+     "file": "phases/04-camera-mirroring-control/Deck.dc.html",
+     "route": "/pc/deck",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Deck apps",
+     "file": "phases/04-camera-mirroring-control/DeckApps.dc.html",
+     "route": "/pc/deck/apps",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Deck stream",
+     "file": "phases/04-camera-mirroring-control/DeckStream.dc.html",
+     "route": "/pc/deck/stream",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Deck system",
+     "file": "phases/04-camera-mirroring-control/DeckSystem.dc.html",
+     "route": "/pc/deck/system",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Edit deck",
+     "file": "phases/04-camera-mirroring-control/EditDeck.dc.html",
+     "route": "/pc/deck/edit",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Gamepad",
+     "file": "phases/04-camera-mirroring-control/Gamepad.dc.html",
+     "route": "/pc/gamepad",
+     "viewport": "844x390",
+     "source": "export"
+    },
+    {
+     "screen": "Desk",
+     "file": "phases/04-camera-mirroring-control/Desk.dc.html",
+     "route": "/desk",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Banking",
+     "file": "phases/04-camera-mirroring-control/Banking.dc.html",
+     "route": "/settings/banking",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Apps",
+     "file": "phases/04-camera-mirroring-control/Apps.dc.html",
+     "route": "/pc/apps",
+     "viewport": "390x844",
+     "source": "export"
+    }
+   ]
+  },
+  {
+   "id": "05",
+   "name": "Settings, toasts and states",
+   "directory": "phases/05-settings-toasts-states",
+   "screens": [
+    {
+     "screen": "Settings",
+     "file": "phases/05-settings-toasts-states/Settings.dc.html",
+     "route": "/settings",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Connection doctor",
+     "file": "phases/05-settings-toasts-states/Doctor.dc.html",
+     "route": "/settings/doctor",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Notifications",
+     "file": "phases/05-settings-toasts-states/Toasts.dc.html",
+     "route": "/settings/notifications",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "States",
+     "file": "phases/05-settings-toasts-states/States.dc.html",
+     "route": "/help/states",
+     "viewport": "390x844",
+     "source": "export"
+    },
+    {
+     "screen": "Shortcuts",
+     "file": "phases/05-settings-toasts-states/Shortcuts.dc.html",
+     "route": "/settings/shortcuts",
+     "viewport": "390x844",
+     "source": "export"
+    }
+   ]
+  }
+ ]
+}

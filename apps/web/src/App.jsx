@@ -37,9 +37,10 @@ import { isNativeMobile, storedIdentity, saveIdentity, removeIdentity } from './
 import { ToastStack } from './components/arc/toast-stack/toast-stack'
 import { useLiquidGlassManager } from './lib/liquid-glass/index.jsx'
 import MobileOnboarding from './mobile/views/MobileOnboarding.jsx'
+import MobileSplash from './mobile/views/MobileSplash.jsx'
 import MobileEnterCode from './mobile/views/MobileEnterCode.jsx'
 import MobileSkipConfirm from './mobile/views/MobileSkipConfirm.jsx'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 
 /* The workbench.
 
@@ -95,6 +96,10 @@ function useDaemonSummon(onPairingRequest) {
     }
     if (promptText && promptText.trim()) {
       openChatWithPrompt(promptText)
+    }
+
+    if (isNativeMobile() || (typeof document !== 'undefined' && document.documentElement.dataset.native === '1')) {
+      return undefined
     }
 
     const origin = getApiOrigin() || API_ORIGIN
@@ -493,15 +498,69 @@ function wantsDesktop() {
    Not the workbench with things hidden. Every other page in this application
    opens by fetching from a backend the phone may not be able to reach, and the
    ones it can reach are laid out for a screen it does not have. */
+/* The phone keeps one flow visible at a time. Forward moves push in from the
+   right; back moves pull the previous screen back over the current one. */
+const flowSpring = { type: 'spring', stiffness: 340, damping: 36, mass: 0.95 }
+const flowExitSpring = { type: 'spring', stiffness: 320, damping: 40, mass: 0.9 }
+const flowVariants = {
+  enter: (dir) => ({ x: dir > 0 ? '100%' : '-100%', opacity: 1, zIndex: 2 }),
+  center: { x: 0, opacity: 1, zIndex: 2, transition: flowSpring },
+  exit: (dir) => ({ x: dir > 0 ? '-26%' : '26%', opacity: 0.55, zIndex: 1, transition: flowExitSpring }),
+}
+
+const flowPageStyle = {
+  position: 'absolute',
+  inset: 0,
+  width: '100%',
+  height: '100%',
+  overflow: 'hidden',
+  backfaceVisibility: 'hidden',
+}
+
 function PhoneApp({ paired, onPaired, onDesktop }) {
   const [bundle, setBundle] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [booting, setBooting] = useState(true)
+  const [showSplash, setShowSplash] = useState(true)
+  const isDeepLink =
+    typeof window !== 'undefined' &&
+    /^\/(home|today|library|ask|tasks|search|confirm|pc|notifications|messages|calls|contacts|recorder|timeline|guide|desk|settings|help|permissions)(\/|$)/.test(
+      window.location.pathname
+    )
   const [flow, setFlow] = useState(() => {
-    if (paired) return 'companion'
+    if (paired || isDeepLink) return 'companion'
     if (safeStorage.getItem('amethyst.onboarding_seen')) return 'companion'
     return 'onboarding'
   })
   const [direction, setDirection] = useState(1)
+  const reduceMotion = typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+  /* The boot animation is a fixed, short reveal, not a spinner: the flows mount
+     underneath it immediately so their data is already moving when it opens. */
+  useEffect(() => {
+    const reduced = typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const timer = setTimeout(() => setBooting(false), reduced ? 500 : 1500)
+    return () => clearTimeout(timer)
+  }, [])
+
+  useEffect(() => {
+    if (booting) return undefined
+    /* Hand the system-bar icons back just as the bloom reaches the top and
+       bottom edges; holding them white any longer puts white glyphs on the
+       light onboarding surface. */
+    const bars = setTimeout(() => {
+      try { window.AndroidBridge?.onSplashFinished?.() } catch {}
+    }, reduceMotion ? 0 : 480)
+    const drop = setTimeout(() => {
+      setShowSplash(false)
+    }, reduceMotion ? 0 : 720)
+    return () => {
+      clearTimeout(bars)
+      clearTimeout(drop)
+    }
+  }, [booting, reduceMotion])
 
   const checkBundle = useCallback(async () => {
     try {
@@ -533,7 +592,7 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
   useEffect(() => {
     let active = true
 
-    if (paired) {
+    if (paired || isDeepLink) {
       setFlow('companion')
       checkBundle()
       return () => { active = false }
@@ -555,7 +614,7 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
     })
 
     return () => { active = false }
-  }, [checkBundle, paired])
+  }, [checkBundle, paired, isDeepLink])
 
   useEffect(() => {
     initShareTarget()
@@ -585,94 +644,129 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
   }
 
   return (
-    <>
-      <AnimatePresence mode="wait" custom={direction}>
+    <MotionConfig reducedMotion="user">
+    <div className="phone-flow" style={{ position: 'relative', width: '100%', height: '100dvh', overflow: 'hidden', background: '#F3F5F9' }}>
+      <AnimatePresence mode="sync" custom={direction} initial={false}>
         {flow === 'onboarding' && (
-          <MobileOnboarding
+          <motion.div
             key="onboarding"
-            direction={direction}
-            onComplete={handlePaired}
-            onPaired={handlePaired}
-            onGetStarted={() => {
-              setDirection(1)
-              setFlow('pair')
-            }}
-            onHaveCode={() => {
-              setDirection(1)
-              setFlow('code')
-            }}
-          />
+            custom={direction}
+            variants={flowVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            style={flowPageStyle}
+          >
+            <MobileOnboarding
+              direction={direction}
+              onComplete={handlePaired}
+              onPaired={handlePaired}
+              onGetStarted={() => {
+                setDirection(1)
+                setFlow('pair')
+              }}
+              onHaveCode={() => {
+                setDirection(1)
+                setFlow('code')
+              }}
+            />
+          </motion.div>
         )}
 
         {flow === 'pair' && (
-          <Pair
+          <motion.div
             key="pair"
-            direction={direction}
-            onPaired={handlePaired}
-            onBack={() => {
-              setDirection(-1)
-              setFlow('onboarding')
-            }}
-            onSkip={() => {
-              safeStorage.setItem('amethyst.onboarding_seen', '1')
-              setDirection(1)
-              setFlow('sure')
-            }}
-            onEnterCode={() => {
-              setDirection(1)
-              setFlow('code')
-            }}
-          />
+            custom={direction}
+            variants={flowVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            style={flowPageStyle}
+          >
+            <MobileOnboarding
+              direction={direction}
+              initialStep="pair"
+              onComplete={handlePaired}
+              onPaired={handlePaired}
+              onCancel={() => {
+                setDirection(-1)
+                setFlow('companion')
+              }}
+            />
+          </motion.div>
         )}
 
         {flow === 'code' && (
-          <MobileEnterCode
+          <motion.div
             key="code"
-            direction={direction}
-            onPaired={handlePaired}
-            onBack={() => {
-              setDirection(-1)
-              setFlow('pair')
-            }}
-            onSkip={() => {
-              safeStorage.setItem('amethyst.onboarding_seen', '1')
-              setDirection(1)
-              setFlow('sure')
-            }}
-            onScanCode={() => {
-              setDirection(-1)
-              setFlow('pair')
-            }}
-          />
+            custom={direction}
+            variants={flowVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            style={flowPageStyle}
+          >
+            <MobileEnterCode
+              direction={direction}
+              onPaired={handlePaired}
+              onBack={() => {
+                setDirection(-1)
+                setFlow('pair')
+              }}
+              onSkip={() => {
+                safeStorage.setItem('amethyst.onboarding_seen', '1')
+                setDirection(1)
+                setFlow('sure')
+              }}
+              onScanCode={() => {
+                setDirection(-1)
+                setFlow('pair')
+              }}
+            />
+          </motion.div>
         )}
 
         {flow === 'sure' && (
-          <MobileSkipConfirm
+          <motion.div
             key="sure"
-            direction={direction}
-            onConnect={() => {
-              setDirection(-1)
-              setFlow('pair')
-            }}
-            onSkip={() => {
-              safeStorage.setItem('amethyst.onboarding_seen', '1')
-              setDirection(1)
-              setFlow('companion')
-            }}
-          />
+            custom={direction}
+            variants={flowVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            style={flowPageStyle}
+          >
+            <MobileSkipConfirm
+              direction={direction}
+              onConnect={() => {
+                setDirection(-1)
+                setFlow('pair')
+              }}
+              onSkip={() => {
+                safeStorage.setItem('amethyst.onboarding_seen', '1')
+                setDirection(1)
+                setFlow('companion')
+              }}
+            />
+          </motion.div>
         )}
 
         {flow === 'companion' && (
           <motion.div
             key="companion"
-            initial={{ opacity: 0, scale: 0.98 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-            style={{ width: '100%', height: '100%' }}
+            custom={direction}
+            variants={flowVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            style={flowPageStyle}
           >
             <ErrorBoundary>
               <Companion
+                onOpenPairing={(mode) => {
+                  setDirection(1)
+                  setFlow(mode === 'code' ? 'code' : 'pair')
+                }}
                 onUnpair={async () => {
                   await clearBundle()
                   await removeIdentity()
@@ -686,7 +780,18 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
           </motion.div>
         )}
       </AnimatePresence>
-    </>
+
+      <AnimatePresence>
+        {showSplash && (
+          <MobileSplash
+            key="splash"
+            blooming={!booting}
+            onSkip={() => setBooting(false)}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+    </MotionConfig>
   )
 }
 

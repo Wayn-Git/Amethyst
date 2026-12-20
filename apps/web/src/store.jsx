@@ -5,6 +5,7 @@ import { byId, pathFor } from './nav.js'
 import { useCompact, usePhone } from './hooks/useMediaQuery.js'
 
 import { safeStorage } from './lib/storage.js'
+import { runViewTransition } from './lib/viewTransitions.js'
 import { useSync } from './lib/sync/useSync.js'
 import { showBoardUINotification } from './lib/boardui-notifications.js'
 
@@ -851,7 +852,7 @@ export function AppProvider({ children }) {
   const chatRef = useRef({})
 
   const setView = useCallback((next) => {
-    navigate(pathFor(next))
+    runViewTransition(() => navigate(pathFor(next)), { kind: 'route' })
     savePrefs({ view: next })
   }, [navigate])
 
@@ -1428,7 +1429,7 @@ export function AppProvider({ children }) {
 
   const value = useMemo(() => ({
     appMode, setAppMode,
-    view, setView,
+    view, setView, navigate,
     server, retryServer: wakeBackend,
     health, healthError, refreshHealth,
     toast,
@@ -1488,7 +1489,7 @@ export function AppProvider({ children }) {
     registerChat: (actions) => Object.assign(chatRef.current, actions),
   }), [
     appMode, setAppMode,
-    view, setView, server, health, healthError, refreshHealth, toast, overlay,
+    view, setView, navigate, server, health, healthError, refreshHealth, toast, overlay,
     conversations, refreshConvs, updateConversationOptimistic, activeId, setActiveId, caps, refreshCaps,
     setCapEnabled, busyCap, workspace, setWorkspace, sidebar, setSidebar,
     compact, railOpen, toggleRail, closeRail, panel, setPanel, togglePanel,

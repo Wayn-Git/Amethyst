@@ -1271,8 +1271,32 @@ class LibrarySettings:
 
 
 def get_default_library_model() -> tuple[str, str]:
-    """Find the default provider & model for the library section."""
-    return "google", "gemini-3.5-flash"
+    """Find the default high-tier provider & model for the library section."""
+    try:
+        from backend.config import configured_providers
+        cfgs = configured_providers()
+        if "groq" in cfgs:
+            return "groq", "llama-3.3-70b-versatile"
+        if "opencode-zen" in cfgs:
+            return "opencode-zen", "mimo-v2.6-flash-free"
+        if "google" in cfgs:
+            google_cfg = cfgs["google"]
+            cand = getattr(google_cfg, "default_model", None) or "gemini-3.5-flash-lite"
+            if cand in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                cand = "gemini-3.5-flash-lite"
+            return "google", cand
+        if "nvidia" in cfgs:
+            return "nvidia", "nvidia/nemotron-3-super-120b-a12b"
+        from backend.config import load_tiers
+        tiers = load_tiers()
+        if "default" in tiers and tiers["default"].provider != "mistral":
+            return tiers["default"].provider, tiers["default"].model
+        for p, cfg in cfgs.items():
+            if p != "mistral" and cfg.model:
+                return p, cfg.model
+    except Exception:
+        pass
+    return "groq", "llama-3.3-70b-versatile"
 
 
 def load_library() -> LibrarySettings:
@@ -1296,9 +1320,6 @@ def load_library() -> LibrarySettings:
     def_prov, def_model = get_default_library_model()
     provider = str(raw_provider).strip() if (raw_provider and str(raw_provider).strip()) else def_prov
     model = str(raw_model).strip() if (raw_model and str(raw_model).strip()) else def_model
-    if model in ("cohere/north-mini-code:free", "openrouter/free", "gemini-3.5-flash-lite"):
-        provider = def_prov
-        model = def_model
 
     return LibrarySettings(
         auto_enrich=(raw_auto != "0") if raw_auto is not None else True,

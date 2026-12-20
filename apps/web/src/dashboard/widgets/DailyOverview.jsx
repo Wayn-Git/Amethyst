@@ -1,8 +1,8 @@
 import { useMemo, useState, useEffect } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
 import { request } from '../api.js'
-import template from '../../../../widgets/agent.brief/template.txt?raw'
-import fixture from '../../../../widgets/agent.brief/data.fixture.json'
+import template from '../../../../../packages/widgets/catalog/agent.brief/template.txt?raw'
+import fixture from '../../../../../packages/widgets/catalog/agent.brief/data.fixture.json'
 import './brief/brief.css'
 
 const DIRECTIONS = [

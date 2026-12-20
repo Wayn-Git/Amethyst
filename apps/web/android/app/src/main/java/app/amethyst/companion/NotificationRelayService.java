@@ -170,6 +170,7 @@ public class NotificationRelayService extends NotificationListenerService {
             ACTIVE.clear();
         }
         refreshSnapshot();
+        NativePhonePlugin.notifyEventsAvailable();
     }
 
     @Override
@@ -181,7 +182,18 @@ public class NotificationRelayService extends NotificationListenerService {
             ACTIVE.put(sbn.getKey(), record);
             trimActive();
             pushEvent("notification", record);
+            if (NativePhonePlugin.isPlayPhoneSoundOnPc() && !record.optBoolean("ongoing", false)) {
+                JSONObject chime = new JSONObject();
+                try {
+                    chime.put("key", sbn.getKey());
+                    chime.put("app", record.optString("app", ""));
+                } catch (Exception ignored) {
+                    // Ignore chime metadata error.
+                }
+                pushEvent("notification_sound", chime);
+            }
         }
+        NativePhonePlugin.notifyEventsAvailable();
     }
 
     @Override
@@ -198,6 +210,7 @@ public class NotificationRelayService extends NotificationListenerService {
                 // Nothing useful to report.
             }
         }
+        NativePhonePlugin.notifyEventsAvailable();
     }
 
     private void refreshSnapshot() {

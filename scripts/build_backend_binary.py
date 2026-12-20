@@ -9,7 +9,7 @@ import subprocess
 import shutil
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SPEC_PATH = os.path.join(ROOT_DIR, "packaging", "amethyst-backend.spec")
+SPEC_PATH = os.path.join(ROOT_DIR, "infrastructure", "packaging", "src", "amethyst-backend.spec")
 OUTPUT_DIR = os.path.join(ROOT_DIR, "resources", "bin")
 
 def ensure_dependencies():
@@ -37,7 +37,7 @@ def build():
     ]
 
     print(f"[Build] Running PyInstaller: {' '.join(cmd)}")
-    subprocess.check_call(cmd, cwd=os.path.join(ROOT_DIR, "packaging"))
+    subprocess.check_call(cmd, cwd=os.path.join(ROOT_DIR, "infrastructure", "packaging", "src"))
 
     binary_name = "amethyst-backend.exe" if sys.platform == "win32" else "amethyst-backend"
     expected_bin = os.path.join(OUTPUT_DIR, binary_name)

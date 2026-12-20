@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SkySplash Nova mark: white facets on the blue launch screen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="84dp"
+    android:height="96dp"
+    android:viewportWidth="434"
+    android:viewportHeight="494">
+    <group
+        android:translateX="-78"
+        android:translateY="-78">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M295 80L405 183 310 515H283L185 183z" />
+        <path
+            android:fillAlpha="0.78"
+            android:fillColor="#FFFFFF"
+            android:pathData="M100 230l80 18 75 239-97-99-78-20zM490 230l-80 18-73 239 98-99 75-20z" />
+        <path
+            android:fillAlpha="0.55"
+            android:fillColor="#FFFFFF"
+            android:pathData="M82 402h76l125 113h27l125-113h73L295 570z" />
+    </group>
+</vector>

@@ -1,4 +1,5 @@
 import { storedIdentity, isNativeMobile, initializeCredentials } from './lib/credentials.js'
+import { getCachedTunnelUrl } from './lib/phone/link.js'
 import { safeStorage } from './lib/storage.js'
 import { getTransportManager } from './lib/sync/transportManager.js'
 /* Where the API is.
@@ -14,17 +15,22 @@ export const API_ORIGIN = (import.meta.env?.VITE_API_BASE || '').trim().replace(
 export function getApiOrigin() {
   if (API_ORIGIN) return API_ORIGIN
   try {
+    const tmState = getTransportManager?.()?.getState?.()
+    const tmHost = tmState?.hostUrl
+    if (tmHost) {
+      const u = tmHost.replace(/\/+$/, '')
+      if (u && (tmState?.path === 'direct' || tmState?.path === 'relayed') && (tmState?.path === 'relayed' || (!u.includes('localhost') && !u.includes('127.0.0.1')))) {
+        return u
+      }
+    }
+    const tunnelUrl = isNativeMobile() ? getCachedTunnelUrl() : ''
+    if (tunnelUrl && tmState?.path && tmState.path !== 'direct') {
+      return tunnelUrl.replace(/\/+$/, '')
+    }
     const pcHost = safeStorage.getItem('amethyst.pc_host')
     if (pcHost) {
       const u = pcHost.replace(/\/+$/, '')
       if (u === 'http://127.0.0.1:8000' && isNativeMobile()) {
-        return u
-      }
-    }
-    const tmHost = getTransportManager?.()?.getState?.()?.hostUrl
-    if (tmHost) {
-      const u = tmHost.replace(/\/+$/, '')
-      if (u && !u.includes('localhost') && !u.includes('127.0.0.1')) {
         return u
       }
     }
@@ -84,6 +90,13 @@ export function getBase() {
   return origin ? `${origin}/api` : `${API_ORIGIN}/api`
 }
 
+export function getClientHeaders() {
+  return {
+    'X-Amethyst-Client': isNativeMobile() ? 'app.amethyst.companion' : 'amethyst-web',
+    'X-Amethyst-Protocol': 'amethyst-link/2',
+  }
+}
+
 export function getAuthHeaders() {
   try {
     const raw = storedIdentity()
@@ -93,11 +106,12 @@ export function getAuthHeaders() {
         return {
           Authorization: `Bearer ${id.token}`,
           'X-Amethyst-Device-Token': id.token,
+          ...getClientHeaders(),
         }
       }
     }
   } catch {}
-  return {}
+  return getClientHeaders()
 }
 
 export function getAuthToken() {
@@ -126,7 +140,7 @@ export function appendAuthToken(url) {
   // Only append auth tokens to local/internal API endpoints, never to external CDNs (YouTube, Unsplash, Twitter, etc.)
   if (/^https?:\/\//i.test(url)) {
     const origin = getApiOrigin() || API_ORIGIN
-    if (!url.startsWith(origin) && !url.includes('/api/library/')) {
+    if (!url.startsWith(origin) && !url.includes('/api/library/') && !url.includes('/api/remote/')) {
       return url
     }
   }
@@ -185,17 +199,52 @@ export function onServerState(fn) {
 
 export const serverState = () => state
 
+async function _probeMobileFallbackOrigin(currentBase, auth) {
+  if (!isNativeMobile()) return ''
+  const candidates = []
+  const tunnel = getCachedTunnelUrl().replace(/\/+$/, '')
+  if (tunnel && `${tunnel}/api` !== currentBase) candidates.push(tunnel)
+  if (currentBase !== 'http://127.0.0.1:8000/api') candidates.push('http://127.0.0.1:8000')
+  for (const origin of candidates) {
+    const stop = new AbortController()
+    const timer = setTimeout(() => stop.abort(), 800)
+    try {
+      const res = await fetch(`${origin}/api/ping`, {
+        headers: auth,
+        signal: stop.signal,
+        cache: 'no-store',
+      })
+      if (res && res.ok && (res.headers.get('content-type') || '').includes('json')) {
+        if (origin === 'http://127.0.0.1:8000') {
+          safeStorage.setItem('amethyst.pc_host', origin)
+        }
+        return origin
+      }
+    } catch {
+      // Try next fallback candidate.
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return ''
+}
+
 async function ping(timeout) {
   // `/api/ping` on purpose rather than `/api/health`: health surveys every
   // provider, which can itself take seconds and is the wrong thing to make a
   // cold start wait for. Any request wakes the container; the cheapest one
   // should be the one that does it.
   await initializeCredentials()
+  if (isNativeMobile()) {
+    await getTransportManager?.()?.waitForInitialProbe?.(1800)
+  }
+  const base = getBase()
+  const auth = getAuthHeaders()
   const stop = new AbortController()
   const timer = setTimeout(() => stop.abort(), timeout)
   try {
-    const res = await fetch(`${getBase()}/ping`, {
-      headers: getAuthHeaders(),
+    const res = await fetch(`${base}/ping`, {
+      headers: auth,
       signal: stop.signal,
       cache: 'no-store',
     })
@@ -214,22 +263,7 @@ async function ping(timeout) {
     const type = res.headers.get('content-type') || ''
     return type.includes('json')
   } catch {
-    if (isNativeMobile()) {
-      try {
-        const adbStop = new AbortController()
-        const adbTimer = setTimeout(() => adbStop.abort(), 1000)
-        const adbRes = await fetch('http://127.0.0.1:8000/api/ping', {
-          headers: getAuthHeaders(),
-          signal: adbStop.signal,
-          cache: 'no-store',
-        }).finally(() => clearTimeout(adbTimer))
-        if (adbRes && adbRes.ok && (adbRes.headers.get('content-type') || '').includes('json')) {
-          safeStorage.setItem('amethyst.pc_host', 'http://127.0.0.1:8000')
-          return true
-        }
-      } catch {}
-    }
-    return false
+    return Boolean(await _probeMobileFallbackOrigin(base, auth))
   } finally {
     clearTimeout(timer)
   }
@@ -330,6 +364,9 @@ async function reviewedRemoteAction(path, body) {
 async function j(url, opts) {
   let res
   try { await initializeCredentials() } catch {}
+  if (isNativeMobile()) {
+    try { await getTransportManager?.()?.waitForInitialProbe?.(1800) } catch {}
+  }
   let base = getBase()
   const auth = getAuthHeaders()
   const cleanUrl = url.startsWith('/api/') ? url.slice(4) : (url.startsWith('/') ? url : `/${url}`)
@@ -344,7 +381,7 @@ async function j(url, opts) {
   let fallbackTimer = null
   if (!hasCallerSignal && isRemoteMobileHost) {
     fallbackController = new AbortController()
-    fallbackTimer = setTimeout(() => fallbackController.abort(), 5000)
+    fallbackTimer = setTimeout(() => fallbackController.abort(), 2500)
   }
   try {
     res = await fetch(base + cleanUrl, {
@@ -356,26 +393,15 @@ async function j(url, opts) {
     const timedOutOnDeadHost = err.name === 'AbortError' && !hasCallerSignal && isRemoteMobileHost
     if (err.name === 'AbortError' && !timedOutOnDeadHost) throw err
     let recovered = false
-    if (isNativeMobile() && base !== 'http://127.0.0.1:8000/api') {
-      try {
-        const adbStop = new AbortController()
-        const adbTimer = setTimeout(() => adbStop.abort(), 800)
-        const adbRes = await fetch('http://127.0.0.1:8000/api/ping', {
-          headers: auth,
-          signal: adbStop.signal,
-          cache: 'no-store',
-        }).finally(() => clearTimeout(adbTimer))
-        if (adbRes && adbRes.ok && (adbRes.headers.get('content-type') || '').includes('json')) {
-          safeStorage.setItem('amethyst.pc_host', 'http://127.0.0.1:8000')
-          base = 'http://127.0.0.1:8000/api'
-          res = await fetch(base + cleanUrl, {
-            ...opts,
-            signal: hasCallerSignal ? opts.signal : undefined,
-            headers: requestHeaders,
-          })
-          recovered = true
-        }
-      } catch {}
+    const fallbackOrigin = await _probeMobileFallbackOrigin(base, auth)
+    if (fallbackOrigin) {
+      base = `${fallbackOrigin}/api`
+      res = await fetch(base + cleanUrl, {
+        ...opts,
+        signal: hasCallerSignal ? opts.signal : undefined,
+        headers: requestHeaders,
+      })
+      recovered = true
     }
     if (!recovered) {
       // Only wake the backend if ping explicitly confirms it did not answer.
@@ -1171,14 +1197,9 @@ export const api = {
   libraryMergeTags: (sourceTags, targetTag) => j('/library/tags/merge', json('POST', { source_tags: sourceTags, target_tag: targetTag })),
   libraryDeleteTag: (tag) => j(`/library/tags/${encodeURIComponent(tag)}`, json('DELETE')),
   libraryJobStatus: (id) => j(`/library/${id}/job-status`),
-  retryLibraryCapture: (jobId) => j(`/library/captures/${jobId}/retry`, json('POST')),
-  retryLibraryItem: (id) => j(`/library/${id}/retry`, json('POST')),
+  retryLibraryItem: (id) => j(`/library/${id}/enrich`, json('POST', {})),
   restoreLibraryItem: (id) => j(`/library/${id}/restore`, json('POST')),
   libraryItem: (id) => j(`/library/${id}`),
-  searchLibraryLookup: (type, q, limit = 3) =>
-    j(`/library/lookup/search?type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}&limit=${limit}`),
-  lookupLibraryItem: (type, id) =>
-    j(`/library/lookup/${encodeURIComponent(type)}?id=${encodeURIComponent(id)}`),
   addLibraryItem: (body) => j('/library', json('POST', body)),
   createLibraryItem: (body) => j('/library', json('POST', body)),
   updateLibraryItem: (id, patch) => j(`/library/${id}`, json('PATCH', patch)),
@@ -1254,7 +1275,6 @@ export const api = {
   updateLibraryKeys: (body) => j('/library/keys', json('POST', body)),
   deleteLibraryKey: (keyName) => j(`/library/keys/${encodeURIComponent(keyName)}`, json('DELETE')),
   sweepLibrary: (force = true) => j(`/library/sweep?force=${Boolean(force)}`, json('POST')),
-  purgeLibrary: (days = 30) => j('/library/purge', json('POST', { days })),
   purgeLibraryMedia: () => j('/library/purge-media', json('POST', {})),
 
   // Instagram capture. Credentials go one way only — set and delete; the status

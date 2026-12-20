@@ -206,32 +206,38 @@ class JobRunner:
             except Exception:  # one bad tick must not end the lane
                 log.exception("job lane %s failed a tick", self.name)
 
-    async def tick(self, *, limit: int = 1) -> list[str]:
-        """Promote, reclaim, and run what is waiting. Returns the job ids run."""
+    def _prepare_and_claim_sync(self) -> tuple[Job | None, bool, str]:
         store = JobStore()
         for kind in self.kinds:
             store.promote_due(kind=kind)
-            for job in store.reclaim_expired(kind=kind):
-                self._guard_replay(job, store)
+            for reclaimed_job in store.reclaim_expired(kind=kind):
+                self._guard_replay(reclaimed_job, store)
+        job = store.claim(self.kinds)
+        if job is None:
+            return (None, True, "")
+        handler = handler_for(job.kind)
+        if handler is None:
+            store.fail(job, f"nothing knows how to run a '{job.kind}' job", retry=False)
+            return (None, False, "")
+        safe, why = replayable_after_crash(job, store)
+        if not safe and job.attempts > 1:
+            store.block(job, why)
+            return (None, False, why)
+        return (job, True, "")
 
+    async def tick(self, *, limit: int = 1) -> list[str]:
+        """Promote, reclaim, and run what is waiting. Returns the job ids run."""
         ran: list[str] = []
         for _ in range(limit):
-            handler = None
-            job = store.claim(self.kinds)
+            job, empty_or_ok, _ = await asyncio.to_thread(self._prepare_and_claim_sync)
             if job is None:
-                break
+                if empty_or_ok:
+                    break
+                continue
             handler = handler_for(job.kind)
             if handler is None:
-                store.fail(job, f"nothing knows how to run a '{job.kind}' job", retry=False)
                 continue
-            # Asked after the claim, because the claim is what made this attempt
-            # a fact. A job reclaimed from a dead process and then found unsafe
-            # to repeat stops here rather than after the handler has run.
-            safe, why = replayable_after_crash(job, store)
-            if not safe and job.attempts > 1:
-                store.block(job, why)
-                continue
-            await self._execute(job, handler, store)
+            await self._execute(job, handler, JobStore())
             ran.append(job.id)
         return ran
 

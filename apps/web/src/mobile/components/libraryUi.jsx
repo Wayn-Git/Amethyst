@@ -1,5 +1,6 @@
 import { memo, useEffect, useState, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { Play, Utensils, BookOpen, Film, Gamepad2, FileText } from 'lucide-react'
 import { api } from '../../api.js'
 import { LibraryThumbnail } from '../thumbnailLoader.jsx'
 import {
@@ -117,14 +118,19 @@ export function ItemActionBar({
     <div
       style={{
         position: 'fixed',
-        bottom: 'calc(env(safe-area-inset-bottom, 0px) + 20px)',
-        left: 16,
-        right: 16,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        paddingTop: 26,
+        paddingLeft: 16,
+        paddingRight: 16,
+        paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 20px)',
+        background: 'linear-gradient(to top, rgba(242, 242, 247, 0.97) 58%, rgba(242, 242, 247, 0))',
         display: 'flex',
         alignItems: 'center',
         gap: 12,
         zIndex: 130,
-        pointerEvents: 'auto',
+        pointerEvents: 'none',
       }}
     >
       {/* 58pt Glass Circle with star */}
@@ -142,6 +148,7 @@ export function ItemActionBar({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
+          pointerEvents: 'auto',
           color: isFavorite ? '#F5A524' : INK,
           cursor: 'pointer',
           ...GLASS_STYLE,
@@ -183,6 +190,7 @@ export function ItemActionBar({
           fontSize: 17,
           fontWeight: 650,
           cursor: 'pointer',
+          pointerEvents: 'auto',
           ...GLASS_DARK_STYLE,
         }}
       >
@@ -627,8 +635,13 @@ export const ListRowCard = memo(function ListRowCard({
             <path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3" />
           </svg>
         ) : (
-          <span style={{ fontSize: 28, opacity: 0.5, color: '#FFFFFF', pointerEvents: 'none' }}>
-            {kind === 'video' ? '▶' : kind === 'recipe' ? '🍳' : kind === 'book' ? '📖' : kind === 'movie' ? '🎬' : kind === 'game' ? '🎮' : '📄'}
+          <span style={{ opacity: 0.55, color: '#FFFFFF', pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {kind === 'video' ? <Play size={26} strokeWidth={1.9} />
+              : kind === 'recipe' ? <Utensils size={26} strokeWidth={1.9} />
+              : kind === 'book' ? <BookOpen size={26} strokeWidth={1.9} />
+              : kind === 'movie' ? <Film size={26} strokeWidth={1.9} />
+              : kind === 'game' ? <Gamepad2 size={26} strokeWidth={1.9} />
+              : <FileText size={26} strokeWidth={1.9} />}
           </span>
         )}
 
@@ -936,7 +949,6 @@ export function BottomSheet({
               boxSizing: 'border-box',
               paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 20px)',
               overflow: 'hidden',
-              willChange: 'transform',
               transform: 'translateZ(0)',
               touchAction: 'pan-y',
             }}

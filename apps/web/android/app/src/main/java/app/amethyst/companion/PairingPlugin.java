@@ -81,6 +81,7 @@ public class PairingPlugin extends Plugin {
                         connection.setRequestMethod("POST");
                         connection.setRequestProperty("Content-Type", "application/json");
                         connection.setRequestProperty("Accept", "application/json");
+                        connection.setRequestProperty("Connection", "close");
                         connection.setDoOutput(true);
                         connection.setConnectTimeout(connectTimeoutMs);
                         connection.setReadTimeout(readTimeoutMs);
@@ -88,6 +89,7 @@ public class PairingPlugin extends Plugin {
                         // Send payload
                         String payload = "{\"token\":\"" + escapeJson(token) + "\",\"device_label\":\"" + escapeJson(deviceLabel) + "\"}";
                         byte[] postData = payload.getBytes(StandardCharsets.UTF_8);
+                        connection.setFixedLengthStreamingMode(postData.length);
 
                         try (OutputStream os = connection.getOutputStream()) {
                             os.write(postData);

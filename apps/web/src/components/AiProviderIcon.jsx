@@ -1,5 +1,46 @@
 import { useMemo } from 'react'
-import * as si from 'simple-icons'
+import {
+  siAnthropic,
+  siGooglegemini,
+  siGoogle,
+  siMeta,
+  siMistralai,
+  siDeepseek,
+  siMoonshotai,
+  siMinimax,
+  siQwen,
+  siNvidia,
+  siCloudflare,
+  siOllama,
+  siPerplexity,
+  siOpenrouter,
+  siX,
+  siModelscope,
+  siOvh,
+  siHuggingface,
+  siReplicate,
+} from 'simple-icons'
+const si = {
+  siAnthropic,
+  siGooglegemini,
+  siGoogle,
+  siMeta,
+  siMistralai,
+  siDeepseek,
+  siMoonshotai,
+  siMinimax,
+  siQwen,
+  siNvidia,
+  siCloudflare,
+  siOllama,
+  siPerplexity,
+  siOpenrouter,
+  siX,
+  siModelscope,
+  siOvh,
+  siHuggingface,
+  siReplicate,
+}
 
 /* Embedded SVG paths from thesvg.org / simple-icons / brand vectors */
 const OPENAI_PATH =

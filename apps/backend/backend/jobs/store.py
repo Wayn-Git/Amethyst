@@ -217,6 +217,13 @@ class JobStore:
         than implied by a query, and so a person looking at `waiting` sees the
         same set the lane does.
         """
+        check_sql = "SELECT 1 FROM jobs WHERE state = 'waiting' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?"
+        check_params: list[Any] = [iso(now())]
+        if kind:
+            check_sql += " AND kind = ?"
+            check_params.append(kind)
+        if self.conn.execute(check_sql + " LIMIT 1", check_params).fetchone() is None:
+            return 0
         sql = (
             "UPDATE jobs SET state = 'queued', updated_at = ?, blocked_on = NULL"
             " WHERE state = 'waiting' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?"
@@ -240,6 +247,14 @@ class JobStore:
             return None
         placeholders = ", ".join("?" * len(kinds))
         states = ", ".join(f"'{state}'" for state in sorted(RUNNABLE))
+        if (
+            self.conn.execute(
+                f"SELECT 1 FROM jobs WHERE kind IN ({placeholders}) AND state IN ({states}) LIMIT 1",
+                tuple(kinds),
+            ).fetchone()
+            is None
+        ):
+            return None
         deadline = iso(now() + timedelta(seconds=lease_seconds))
         cursor = self.conn.execute(
             "UPDATE jobs SET state = 'running', attempts = attempts + 1,"

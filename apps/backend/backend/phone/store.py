@@ -15,9 +15,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
+
+from backend.config import paths
 
 #: A command older than this is refused rather than executed. One minute is
 #: longer than a poll interval and shorter than the time it takes to stop
@@ -39,9 +43,49 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
 
 
+_bridge_local = threading.local()
+_schema_lock = threading.Lock()
+
+
+def get_phone_connection() -> sqlite3.Connection:
+    """Isolated WAL SQLite connection for transient phone commands/events.
+
+    Keeping phone transport tables separate from amethyst.db prevents background
+    library enrichment or indexing writes from locking real-time phone sync.
+    """
+    target: Path = paths().db.parent / "phone_bridge.db"
+    target_key = str(target)
+    pool: dict[str, sqlite3.Connection] | None = getattr(_bridge_local, "conns", None)
+    if pool is None:
+        pool = {}
+        _bridge_local.conns = pool
+    conn = pool.get(target_key)
+    if conn is None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(target, timeout=15.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        pool[target_key] = conn
+    ensure_schema(conn)
+    return conn
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Create the tables when an older database predates migration 0008."""
-    conn.executescript(
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'phone_events'"
+    ).fetchone()
+    if exists is not None:
+        return
+    with _schema_lock:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'phone_events'"
+        ).fetchone()
+        if exists is not None:
+            return
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS phone_commands (
             id          TEXT PRIMARY KEY,
@@ -116,6 +160,12 @@ def enqueue(
 def claim_next(conn: sqlite3.Connection, device_id: str) -> dict[str, Any] | None:
     """Hand the phone its oldest live command, or expire what it missed."""
     ensure_schema(conn)
+    has_live = conn.execute(
+        "SELECT 1 FROM phone_commands WHERE device_id = ? AND state IN ('pending', 'running') LIMIT 1",
+        (device_id,),
+    ).fetchone()
+    if has_live is None:
+        return None
     now = time.time()
     conn.execute(
         "UPDATE phone_commands SET state = 'expired', updated_at = ? "
@@ -141,6 +191,16 @@ def claim_next(conn: sqlite3.Connection, device_id: str) -> dict[str, Any] | Non
     conn.commit()
     fresh = conn.execute("SELECT * FROM phone_commands WHERE id = ?", (row["id"],)).fetchone()
     return _row_to_command(fresh)
+
+
+def mark_running(conn: sqlite3.Connection, command_id: str) -> None:
+    """Mark a WS-pushed pending command as running so HTTP pollers do not double-claim it."""
+    ensure_schema(conn)
+    conn.execute(
+        "UPDATE phone_commands SET state = 'running', updated_at = ? WHERE id = ? AND state = 'pending'",
+        (_now_iso(), command_id),
+    )
+    conn.commit()
 
 
 def complete(
@@ -243,3 +303,4 @@ def prune(conn: sqlite3.Connection) -> None:
         "DELETE FROM phone_commands WHERE state IN ('done', 'failed', 'expired') AND expires_at < ?",
         (time.time() - EVENT_RETENTION_SECONDS,),
     )
+    conn.commit()

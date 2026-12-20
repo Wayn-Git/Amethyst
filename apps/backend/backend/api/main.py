@@ -802,6 +802,33 @@ async def _lifespan(_: FastAPI):
             log.exception("the boot-time connector start failed")
 
     _boot_connectors = asyncio.create_task(_start_connectors())
+    from backend.remote.host_hub import host_hub
+    from backend.link.service import link_service
+
+    await host_hub.start()
+    _tunnel_sock = None
+    _tunnel_server = None
+    _tunnel_task = None
+    if os.environ.get("PYTEST_CURRENT_TEST") is None or os.environ.get("AMETHYST_ENABLE_LINK_IN_TESTS") == "1":
+        try:
+            import socket as _socket
+            import uvicorn as _uvicorn
+
+            _tunnel_sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            _tunnel_sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+            _tunnel_sock.bind(("127.0.0.1", 0))
+            _tunnel_sock.listen(128)
+            _tunnel_sock.setblocking(False)
+            _tunnel_port = _tunnel_sock.getsockname()[1]
+            _tunnel_server = _uvicorn.Server(
+                _uvicorn.Config(RemoteTunnelMiddleware(app), log_level="warning", lifespan="off")
+            )
+            _tunnel_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+            _tunnel_task = asyncio.create_task(_tunnel_server.serve(sockets=[_tunnel_sock]))
+            _api_port = int(os.environ.get(BIND_PORT_ENV, "8000").strip() or "8000")
+            await link_service.start(target_port=_tunnel_port, api_port=_api_port)
+        except Exception as exc:
+            log.warning("Amethyst Link tunnel startup skipped: %s", exc)
     # Pre-warm launcher engine and provider indexes in background thread for instant sub-millisecond search
     asyncio.create_task(asyncio.to_thread(get_launcher_engine))
     # Stale subagent cleanup: runs every 60s, marks heartbeated-out subagents as failed
@@ -810,6 +837,16 @@ async def _lifespan(_: FastAPI):
     # First: these are the only responses that would otherwise still be open when
     # the grace period expires.
     close_control_streams()
+    await link_service.stop()
+    if _tunnel_server is not None:
+        _tunnel_server.should_exit = True
+    if _tunnel_task is not None:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await asyncio.wait_for(_tunnel_task, timeout=2.5)
+    if _tunnel_sock is not None:
+        with contextlib.suppress(OSError):
+            _tunnel_sock.close()
+    await host_hub.stop()
     await nectarlink_service.close()
     await nectarlink_session.stop()
     _stale_cleanup_task.cancel()
@@ -871,7 +908,13 @@ async def _lifespan(_: FastAPI):
 #: proxy is where authentication belongs in it. This defends the case the proxy
 #: is not there for: somebody on their own network, with no proxy, who wanted
 #: their phone to reach this.
-_PUBLIC_PATHS = frozenset({"/api/ping", "/api/pair/claim"})
+_PUBLIC_PATHS = frozenset({
+    "/api/ping",
+    "/api/pair/claim",
+    "/api/pairing/v2/claim-code",
+    "/api/pairing/v2/claim-code-status",
+    "/api/pairing/v2/ack",
+})
 
 #: Set by `amethyst serve` to the address it bound, before uvicorn starts.
 #:
@@ -936,6 +979,8 @@ def _is_local(host: str | None) -> bool:
 
     try:
         addr = ipaddress.ip_address(host)
+        if addr in ipaddress.ip_network("100.64.0.0/10"):
+            return False
         if addr.is_loopback:
             return True
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped and addr.ipv4_mapped.is_loopback:
@@ -952,6 +997,41 @@ def _is_local(host: str | None) -> bool:
     except Exception:
         pass
     return False
+
+
+_ALLOWED_AMETHYST_CLIENTS = frozenset(
+    {"app.amethyst.companion", "amethyst-web", "amethyst-desktop", "amethyst-link-v2"}
+)
+
+
+def _is_rejected_external_client(headers: dict[bytes, bytes], query_string: bytes) -> bool:
+    """Reject official NectarLink clients or spoofed non-Amethyst client headers."""
+    ua = headers.get(b"user-agent", b"").decode("latin1").lower()
+    x_client = headers.get(b"x-client", b"").decode("latin1").lower()
+    if "nectarlink" in ua or "nectarlink" in x_client:
+        return True
+    amethyst_client = headers.get(b"x-amethyst-client", b"").decode("latin1").strip().lower()
+    if amethyst_client and amethyst_client not in _ALLOWED_AMETHYST_CLIENTS:
+        return True
+    if query_string:
+        from urllib.parse import parse_qs
+
+        qs_client = (parse_qs(query_string.decode("latin1")).get("client", [""])[0] or "").strip().lower()
+        if qs_client and ("nectarlink" in qs_client or qs_client not in _ALLOWED_AMETHYST_CLIENTS):
+            return True
+    return False
+
+
+class RemoteTunnelMiddleware:
+    """Marks ASGI scope arriving through the off-LAN `amethyst-link` loopback ingress."""
+
+    def __init__(self, asgi_app) -> None:
+        self.asgi_app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            scope = {**scope, "amethyst_tunnel": True}
+        return await self.asgi_app(scope, receive, send)
 
 
 class RemoteCallerGuard:
@@ -971,25 +1051,35 @@ class RemoteCallerGuard:
         from urllib.parse import parse_qs
 
         headers = dict(scope.get("headers", []))
+        query_bytes = scope.get("query_string", b"")
+        if _is_rejected_external_client(headers, query_bytes):
+            if scope["type"] == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
+            response = JSONResponse(
+                {"detail": "Only the official Amethyst app is permitted to connect to this backend."},
+                status_code=403,
+            )
+            return await response(scope, receive, send)
         auth_header = headers.get(b"authorization", b"").decode("latin1")
         token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
         token = token or headers.get(b"x-amethyst-device-token", b"").decode("latin1").strip()
         if not token:
-            token = parse_qs(scope.get("query_string", b"").decode("latin1")).get("token", [""])[0]
+            token = parse_qs(query_bytes.decode("latin1")).get("token", [""])[0]
         forwarded_raw = headers.get(b"x-forwarded-for", b"") or headers.get(b"x-real-ip", b"")
         forwarded_ips = [ip.strip().decode("latin1") for ip in forwarded_raw.split(b",") if ip.strip()]
         forwarded = any(not _is_local(ip) for ip in forwarded_ips) if forwarded_ips else (b"forwarded" in headers)
         client = scope.get("client")
         client_ip = client[0] if client else None
         path = scope.get("path", "")
+        tunneled = bool(scope.get("amethyst_tunnel"))
         # When not bound wide (the default), OS loopback already protects the server.
-        # However, proxy requests from external networks or requests bearing companion tokens
-        # must still be inspected so companion credentials never inherit unrestricted desktop trust.
-        if not _bound_wide() and not forwarded and not token:
+        # However, tunneled requests, proxy requests from external networks, or requests
+        # bearing companion tokens must always be authenticated and capability-checked.
+        if not tunneled and not _bound_wide() and not forwarded and not token:
             return await self.app(scope, receive, send)
 
         # Local caller on loopback without a companion token is always permitted on their own machine.
-        if not forwarded and _is_local(client_ip) and not token:
+        if not tunneled and not forwarded and _is_local(client_ip) and not token:
             return await self.app(scope, receive, send)
         if not path.startswith("/api/") or path in _PUBLIC_PATHS:
             return await self.app(scope, receive, send)
@@ -1000,8 +1090,7 @@ class RemoteCallerGuard:
             from backend.db.connection import get_connection
             from backend.sync import devices as sync_devices
 
-            conn = get_connection()
-            device = sync_devices.authenticate(conn, token)
+            device = await asyncio.to_thread(lambda: sync_devices.authenticate(get_connection(), token))
             if device and device.revoked_at is None:
                 scope["device"] = device
                 method = "WS" if scope["type"] == "websocket" else scope.get("method", "GET")
@@ -1034,7 +1123,7 @@ app.add_middleware(RemoteCallerGuard)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
-    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?|(chrome-extension|moz-extension)://.*)$",
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)(:\d+)?|(chrome-extension|moz-extension|capacitor)://.*)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -1057,6 +1146,9 @@ app.include_router(widget_router)
 
 from backend.phone.router import router as phone_router
 app.include_router(phone_router)
+
+from backend.link.router import router as link_router
+app.include_router(link_router)
 
 from backend.nectarlink.router import router as nectarlink_router, service as nectarlink_service
 app.include_router(nectarlink_router)
@@ -8874,10 +8966,6 @@ class LibraryBody(BaseModel):
     remind_action: str | None = None
     private_notes: str | None = None
     checklist: list[dict] | None = None
-    key_points: list[str] | None = None
-    items: list[dict] | None = None
-    layout_type: str | None = None
-    takeaways: list[str] | None = None
     is_favorite: int | bool | None = None
     favorite: int | bool | None = None
     latitude: float | None = None
@@ -8887,16 +8975,11 @@ class LibraryBody(BaseModel):
     collection: str | None = None
     collection_id: int | None = None
     tags: list[str] | None = None
-    entity: dict | None = None
-    thumbnail_url: str | None = None
-    fast: bool = False
-    force: bool = False
 
 
 class LibraryPatch(BaseModel):
     title: str | None = None
     kind: str | None = None
-    status: str | None = None
     category: str | None = None
     author: str | None = None
     notes: str | None = None
@@ -8916,6 +8999,7 @@ class LibraryPatch(BaseModel):
     extra_data: dict | None = None
     collection: str | None = None
     collection_id: int | None = None
+    tags: list[str] | None = None
     deleted_at: str | None = None
     position: int | None = None
     remind_at: str | None = None
@@ -8923,10 +9007,6 @@ class LibraryPatch(BaseModel):
     reminded_at: str | None = None
     private_notes: str | None = None
     checklist: list[dict] | None = None
-    key_points: list[str] | None = None
-    items: list[dict] | None = None
-    layout_type: str | None = None
-    takeaways: list[str] | None = None
 
 
 class DetectBody(BaseModel):
@@ -8961,24 +9041,10 @@ class ReorderLibraryBody(BaseModel):
     item_ids: list[int]
 
 
-class PositionUpdateBody(BaseModel):
-    value: float | None = None
-    unit: str | None = None
-    total: float | None = None
-
-
 class MergeListsBody(BaseModel):
     source: str
     destination: str
     type: str = "tag"
-
-
-class PurgeBody(BaseModel):
-    days: int = 30
-
-
-class PrivacyToggleBody(BaseModel):
-    enabled: bool
 
 
 _webp_thumb_cache: dict[int, str] = {}
@@ -9037,28 +9103,20 @@ def get_library_counts() -> dict[str, Any]:
 
 
 @app.get("/api/library/resume")
-def get_library_resume(limit: int = 6, legacy: bool = False) -> Any:
+def get_library_resume() -> list[dict[str, Any]]:
     from backend.library.service import LibraryService, as_dict
 
-    limit = max(1, min(limit, 12))
     service = LibraryService()
-    rows = service.store.get_resume_items(limit=limit)
-    items = [as_dict(r, store=service.store) for r in rows]
-    if legacy:
-        return items
-    return {"items": items}
+    rows = service.store.get_resume_items(limit=2)
+    return [as_dict(r, store=service.store) for r in rows]
 
 
 @app.post("/api/library/detect")
 async def detect_library_url(body: DetectBody) -> dict[str, Any]:
-    from urllib.parse import urlparse
-    from backend.library.rate_limiter import get_rate_limiter
-    from backend.library.service import LibraryService, as_dict, kind_for
+    from backend.library.service import LibraryService
     from backend.library.enrich import infer_kind, normalize_url
     from backend.mcp.ssrf import check_url_async, UnsafeURL
     from backend.web.reader import fetch_readable
-
-    get_rate_limiter().enforce("detect", max_requests=60, window_seconds=60.0)
 
     raw_url = str(body.url or "").strip()
     norm = normalize_url(raw_url)
@@ -9069,11 +9127,7 @@ async def detect_library_url(body: DetectBody) -> dict[str, Any]:
     except UnsafeURL as exc:
         raise HTTPException(400, str(exc))
 
-    kind = kind_for(norm)
-    if kind == "article":
-        inferred = infer_kind(norm)
-        if inferred and inferred != "article":
-            kind = inferred
+    kind = infer_kind(norm)
     title = ""
     thumbnail = ""
     creator = ""
@@ -9088,74 +9142,27 @@ async def detect_library_url(body: DetectBody) -> dict[str, Any]:
             creator = page.author or ""
             if getattr(page, "thumbnail", None):
                 thumbnail = page.thumbnail
-            inferred = infer_kind(norm, title=title, text=getattr(page, "text", "") or "")
-            if inferred in ("recipe", "movie", "book", "game"):
-                kind = inferred
     except Exception:
         pass
-
-    # Compute classification confidence
-    parsed = urlparse(norm)
-    host = (parsed.hostname or "").lower()
-    path = (parsed.path or "").lower()
-    high_confidence_hosts = {
-        "youtube.com", "youtu.be", "instagram.com", "x.com", "twitter.com",
-        "open.spotify.com", "github.com", "steampowered.com", "store.steampowered.com",
-        "rawg.io", "openlibrary.org", "books.google.com", "themoviedb.org", "imdb.com",
-    }
-    if any(h in host for h in high_confidence_hosts):
-        confidence = 0.95
-    elif any(k in path for k in ("/recipe", "/podcast", "/game", "/book", "/movie", "/place")):
-        confidence = 0.85
-    elif title:
-        confidence = 0.80
-    else:
-        confidence = 0.60
 
     service = LibraryService()
     existing = service.store.by_url(norm)
     already_saved = existing is not None and not existing["deleted_at"]
-    existing_item = as_dict(existing) if already_saved and existing is not None else None
 
-    # Smart collection suggestion based on detected kind
     lists = service.store.get_lists()
-    KIND_LIST_MAP = {
-        "video": ["video", "movies", "movie", "watch", "youtube"],
-        "movie": ["movies", "movie", "films", "film", "watch"],
-        "game": ["games", "gaming", "steam"],
-        "book": ["books", "reading", "to read", "read"],
-        "podcast": ["podcasts", "podcast", "audio", "listen"],
-        "music": ["music", "songs", "tracks", "audio"],
-        "recipe": ["recipes", "recipe", "cooking", "food"],
-        "place": ["places", "travel", "locations", "trips"],
-        "app": ["apps", "tools", "tech", "development"],
-    }
-    keywords = KIND_LIST_MAP.get(kind, [])
-    matched_col = None
-    for lst in lists:
-        ltitle = (lst.get("title") or "").lower()
-        if any(kw in ltitle for kw in keywords):
-            matched_col = lst.get("title")
-            break
-
-    suggested_collection = matched_col or (lists[0]["title"] if lists else "General")
+    suggested_collection = lists[0]["title"] if lists else "General"
 
     return {
         "url": norm,
         "canonical_url": norm,
-        "type": kind,
-        "detected_kind": kind,
-        "confidence": confidence,
+        "detected_kind": kind or "article",
         "title": title or norm,
         "thumbnail": thumbnail,
         "duration_seconds": duration,
         "creator": creator,
         "source": source,
-        "collection_suggestion": suggested_collection,
         "suggested_collection": suggested_collection,
         "already_saved": already_saved,
-        "exists": already_saved,
-        "existing_item": existing_item,
     }
 
 
@@ -9163,40 +9170,32 @@ async def detect_library_url(body: DetectBody) -> dict[str, Any]:
 def bulk_delete_items(body: BulkIdsBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    if len(body.item_ids) > 100:
-        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
-    succeeded, failed = LibraryService().store.bulk_soft_delete_details(body.item_ids)
-    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
+    count = LibraryService().store.bulk_soft_delete(body.item_ids)
+    return {"ok": True, "count": count}
 
 
 @app.post("/api/library/bulk/restore")
 def bulk_restore_items(body: BulkIdsBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    if len(body.item_ids) > 100:
-        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
-    succeeded, failed = LibraryService().store.bulk_restore_details(body.item_ids)
-    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
+    count = LibraryService().store.bulk_restore(body.item_ids)
+    return {"ok": True, "count": count}
 
 
 @app.post("/api/library/bulk/collect")
 def bulk_collect_items(body: BulkCollectBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    if len(body.item_ids) > 100:
-        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
-    succeeded, failed = LibraryService().store.bulk_add_to_list_details(body.list_id, body.item_ids)
-    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
+    count = LibraryService().store.bulk_add_to_list(body.list_id, body.item_ids)
+    return {"ok": True, "count": count}
 
 
 @app.post("/api/library/bulk/tag")
 def bulk_tag_items(body: BulkTagBody) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    if len(body.item_ids) > 100:
-        raise HTTPException(status_code=400, detail="Cannot exceed 100 items per bulk request")
-    succeeded, failed = LibraryService().store.bulk_tag_details(body.item_ids, body.tags)
-    return {"ok": True, "count": len(succeeded), "succeeded": succeeded, "failed": failed}
+    count = LibraryService().store.bulk_tag(body.item_ids, body.tags)
+    return {"ok": True, "count": count}
 
 
 @app.get("/api/library/tags")
@@ -9232,165 +9231,6 @@ def delete_library_tag(tag: str) -> dict[str, Any]:
     return {"ok": True, "deleted": count}
 
 
-@app.get("/api/library/creators")
-def get_library_creators(limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    creators = LibraryService().store.get_creators(limit=limit, offset=offset)
-    return {"creators": creators, "total": len(creators)}
-
-
-@app.get("/api/library/sources")
-def get_library_sources(limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    sources = LibraryService().store.get_sources(limit=limit, offset=offset)
-    return {"sources": sources, "total": len(sources)}
-
-
-@app.get("/api/library/browse/tags")
-def browse_library_tags(
-    limit: int = 40, cursor: str | None = None, q: str | None = None
-) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    return LibraryService().browse_tags(limit=limit, cursor=cursor, q=q)
-
-
-@app.get("/api/library/browse/creators")
-def browse_library_creators(
-    limit: int = 40, cursor: str | None = None, q: str | None = None
-) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    return LibraryService().browse_creators(limit=limit, cursor=cursor, q=q)
-
-
-@app.get("/api/library/browse/sources")
-def browse_library_sources(
-    limit: int = 40, cursor: str | None = None, q: str | None = None
-) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    return LibraryService().browse_sources(limit=limit, cursor=cursor, q=q)
-
-
-@app.get("/api/library/browse/dates")
-def browse_library_dates(
-    limit: int = 40, cursor: str | None = None, tz: str | None = None
-) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    return LibraryService().browse_dates(limit=limit, cursor=cursor, tz=tz)
-
-
-@app.get("/api/library/lookup/search")
-async def search_library_lookup(
-    type: str = Query(..., description="Target metadata type (e.g. movie, tv, game, book)"),
-    q: str = Query(..., description="Search query string"),
-    limit: int = Query(5, ge=1, le=5),
-) -> dict[str, Any]:
-    from backend.library.rate_limiter import get_rate_limiter
-    from backend.library.providers import registry
-
-    get_rate_limiter().enforce("lookup", max_requests=60, window_seconds=60.0)
-    results = await registry.search(type, q, limit=limit)
-    return {"items": results, "total": len(results), "type": type, "query": q}
-
-
-@app.get("/api/library/lookup/{type}")
-async def lookup_library_item(
-    type: str,
-    id: str = Query(..., description="Item identifier, URL, or external ID"),
-) -> dict[str, Any]:
-    from backend.library.rate_limiter import get_rate_limiter
-    from backend.library.providers import registry
-
-    get_rate_limiter().enforce("lookup", max_requests=60, window_seconds=60.0)
-    return await registry.lookup(type, id)
-
-
-@app.get("/api/library/providers/health")
-def get_library_providers_health(provider: str | None = None) -> dict[str, Any]:
-    from backend.library.providers import health_tracker
-
-    return {"providers": health_tracker.get_health(provider)}
-
-
-@app.get("/api/library/providers/metrics")
-def get_library_providers_metrics() -> dict[str, Any]:
-    from backend.library.providers import health_tracker
-    from backend.library.providers.registry import get_metadata_cache_stats
-
-    return {
-        "health": health_tracker.get_health(),
-        "cache": get_metadata_cache_stats(),
-    }
-
-
-@app.get("/api/library/count")
-def get_library_count(
-    q: str | None = None,
-    kind: str | None = None,
-    types: str | None = None,
-    category: str | None = None,
-    tag: str | None = None,
-    tags_filter: str | None = Query(None, alias="tags"),
-    list_id: int | None = None,
-    state: str | None = None,
-    save_state: str | None = None,
-    status: str | None = None,
-    saved_within: str | None = None,
-    include_deleted: bool = False,
-) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    resolved_kind = kind or types or ""
-    resolved_tag = tag or tags_filter or ""
-    kinds = {v.strip() for v in resolved_kind.split(",") if v.strip()}
-    categories = {v.strip() for v in (category or "").split(",") if v.strip()}
-    tags = {v.strip() for v in resolved_tag.split(",") if v.strip()}
-
-    service = LibraryService()
-    cnt = service.store.count_query(
-        kind=next(iter(kinds), None) if len(kinds) == 1 else None,
-        category=next(iter(categories), None) if len(categories) == 1 else None,
-        tag=next(iter(tags), None) if len(tags) == 1 else None,
-        list_id=list_id,
-        state=state,
-        save_state=save_state or (status if status in ("received", "processing", "enriching", "ready", "failed") else None),
-        saved_within=saved_within,
-        include_deleted=include_deleted,
-        q=q,
-    )
-    return {"count": cnt}
-
-
-def compute_day_key(created_at_val: str | None, tz_name: str | None = None) -> str | None:
-    """Compute local calendar day (YYYY-MM-DD) from UTC created_at and user timezone."""
-    if not created_at_val:
-        return None
-    try:
-        from datetime import datetime, timezone
-        from zoneinfo import ZoneInfo
-
-        clean = str(created_at_val).strip()
-        if clean.endswith("Z"):
-            clean = clean[:-1] + "+00:00"
-        dt = datetime.fromisoformat(clean)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        if tz_name and tz_name.strip():
-            try:
-                target_tz = ZoneInfo(tz_name.strip())
-                dt = dt.astimezone(target_tz)
-            except Exception:
-                pass
-        return dt.strftime("%Y-%m-%d")
-    except Exception:
-        return None
-
-
 @app.get("/api/library")
 async def list_library(
     q: str | None = None,
@@ -9400,10 +9240,6 @@ async def list_library(
     tag: str | None = None,
     tags_filter: str | None = Query(None, alias="tags"),
     list_id: int | None = None,
-    state: str | None = None,
-    save_state: str | None = None,
-    saved_within: str | None = None,
-    cursor: str | None = None,
     order: str = "desc",
     sort: str | None = None,
     status: str | None = None,
@@ -9411,57 +9247,23 @@ async def list_library(
     include_deleted: bool = False,
     limit: int = 50,
     offset: int = 0,
-    tz: str | None = None,
 ) -> dict[str, Any]:
-    from backend.library.service import LibraryService, as_dict
+    from backend.library.service import LibraryService
 
     service = LibraryService()
-    limit = max(1, min(limit, 2000))
+    limit = max(1, min(limit, 500))
     resolved_kind = kind or types or ""
     resolved_tag = tag or tags_filter or ""
     kinds = {value.strip() for value in resolved_kind.split(",") if value.strip()}
     categories = {value.strip() for value in (category or "").split(",") if value.strip()}
     tags = {value.strip() for value in resolved_tag.split(",") if value.strip()}
 
-    next_cursor = None
-    has_more = False
-
-    use_query_engine = bool(cursor or state or save_state or saved_within or sort)
-    if use_query_engine and not (q and q.strip()):
-        res = service.store.query(
-            kind=next(iter(kinds), None) if len(kinds) == 1 else None,
-            category=next(iter(categories), None) if len(categories) == 1 else None,
-            tag=next(iter(tags), None) if len(tags) == 1 else None,
-            list_id=list_id,
-            state=state,
-            save_state=save_state or (status if status in ("received", "processing", "enriching", "ready", "failed") else None),
-            saved_within=saved_within,
-            sort=sort or order,
-            cursor=cursor,
-            include_deleted=include_deleted,
-            limit=limit,
-            offset=offset,
-            q=q,
-        )
-        rows = res["rows"]
-        next_cursor = res.get("next_cursor")
-        has_more = res.get("has_more", False)
-        item_ids = [r["id"] for r in rows if "id" in r.keys()]
-        cols_map = service.store.get_items_collections_batch(item_ids)
-        items = [as_dict(r, store=service.store, collections_map=cols_map) for r in rows]
-    elif q and q.strip():
+    if q and q.strip():
         items = await service.search(q, limit=max(limit, 200))
         if not include_deleted:
             items = [it for it in items if not it.get("deleted_at")]
         if status:
             items = [it for it in items if it.get("status") == status or it.get("progress") == status]
-        if state:
-            if state == "wishlist":
-                items = [it for it in items if it.get("progress") in ("wishlist", "watchlist", "want_to_go", "unstarted", "unread", "unopened", None, "")]
-            elif state == "in_progress":
-                items = [it for it in items if it.get("progress") in ("in_progress", "planned", "watching", "reading", "cooking", "listening", "playing")]
-            elif state == "done":
-                items = [it for it in items if it.get("progress") in ("completed", "visited", "finished", "watched", "read", "done")]
         if list_id is not None:
             items = [it for it in items if list_id in [c.get("id") for c in it.get("collection_details", [])]]
         if kinds:
@@ -9472,7 +9274,6 @@ async def list_library(
             items = [it for it in items if tags.intersection((it.get("tags") or []) + ([it.get("app")] if it.get("app") else []))]
         if str(sort or order).lower() in ("asc", "oldest"):
             items.reverse()
-        items = items[offset : offset + limit]
     else:
         if len(kinds) <= 1 and len(categories) <= 1 and len(tags) <= 1:
             items = service.recent(
@@ -9507,32 +9308,24 @@ async def list_library(
             items = items[offset : offset + limit]
 
     for it in items:
-        if not it.get("thumbnail_url") and (it.get("thumbnail_path") or it.get("has_thumbnail")):
+        webp_data = get_item_webp_thumb(it["id"], it.get("thumbnail_path"))
+        if webp_data:
+            it["thumbnail_url"] = webp_data
+        elif not it.get("thumbnail_url") and (it.get("thumbnail_path") or it.get("has_thumbnail")):
             it["thumbnail_url"] = f"/api/library/{it['id']}/thumbnail"
-        elif isinstance(it.get("thumbnail_url"), str) and it["thumbnail_url"].startswith("data:"):
-            it["thumbnail_url"] = f"/api/library/{it['id']}/thumbnail"
-        it.pop("thumbnail", None)
-        it["day_key"] = compute_day_key(it.get("created_at"), tz)
 
-    res_payload: dict[str, Any] = {
+    return {
         "items": items,
         "counts": service.counts(),
         "category_counts": service.category_counts(),
         "tag_counts": service.tag_counts(),
         "query": q or "",
     }
-    if cursor is not None or has_more or next_cursor is not None:
-        res_payload["next_cursor"] = next_cursor
-        res_payload["has_more"] = has_more
-    return res_payload
 
 
 @app.post("/api/library", status_code=201)
 async def add_library_item(body: LibraryBody) -> dict[str, Any]:
-    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.service import LibraryError, LibraryService
-
-    get_rate_limiter().enforce("capture", max_requests=30, window_seconds=60.0)
 
     service = LibraryService()
     KIND_ALIASES = {
@@ -9542,60 +9335,10 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         "page": "article",
     }
     normalized_kind = KIND_ALIASES.get(body.kind, body.kind)
-
-    # Extract URL if candidate is in url, title, or text.
-    # Selection notes/highlights/quotes embed their source URL in Markdown body
-    # ("Source: [title](url)") and must stay manual notes rather than URL captures.
-    from backend.media.reel import is_reel_url
-    has_substantive_note_body = (
-        bool((body.text or "").strip())
-        and not re.fullmatch(r"https?://\S+", str(body.text).strip())
-        and (
-            normalized_kind == "note"
-            or (isinstance(body.extra_data, dict) and body.extra_data.get("capture_mode") in ("quote", "selection", "note"))
-        )
-    )
-    is_note_with_body = has_substantive_note_body and (
-        not body.url
-        or normalized_kind == "note"
-        or (isinstance(body.extra_data, dict) and body.extra_data.get("capture_mode") in ("quote", "selection", "note"))
-    )
-    if not body.url and not is_note_with_body:
-        for cand in (body.title, body.text):
-            if not cand:
-                continue
-            cand_str = str(cand).strip()
-            # General URL extraction
-            url_match = re.search(r"https?://[^\s()<>\"\']+", cand_str)
-            if url_match:
-                body.url = url_match.group(0).strip()
-                if body.text and body.text.strip() == url_match.group(0).strip():
-                    body.text = None
-                break
-
-    # Normalize Instagram reel or video links across url, title, and text
-    if not is_note_with_body:
-        for cand in (body.url, body.title, body.text):
-            if not cand:
-                continue
-            c_str = str(cand).strip()
-            m = re.search(r"https?://(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
-            if not m:
-                m = re.search(r"(?:www\.)?(?:instagram\.com|instagr\.am)/(?:p|reel|reels|tv|share)/[A-Za-z0-9_\-]+/?(?:\?[^\s\"'<>]*)?", c_str, re.IGNORECASE)
-            if m:
-                ig_url = m.group(0).strip()
-                if not ig_url.startswith("http://") and not ig_url.startswith("https://"):
-                    ig_url = "https://" + ig_url.lstrip("/")
-                body.url = ig_url
-                normalized_kind = "video"
-                if body.text and (body.text.strip() == c_str or is_reel_url(body.text.strip())):
-                    body.text = None
-                break
-
     if not normalized_kind:
         # Text the user wrote is a note unless it asks to be something else;
         # URLs classify themselves inside capture_url.
-        normalized_kind = "note" if (body.text or "").strip() and not body.url else None
+        normalized_kind = "note" if (body.text or "").strip() else None
     if not body.checklist and body.text:
         # "- [ ] buy milk" lines are a checklist even when the caller sent plain text.
         parsed = []
@@ -9606,56 +9349,29 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         if parsed:
             body.checklist = parsed
     try:
-        # Notes/quotes with substantive body text keep their captured text & source URL instead of scraping login walls.
-        if is_note_with_body and body.text and body.text.strip():
+        if body.text and body.text.strip():
             text_content = body.text.strip()
-            captured = await service.log_manual(
-                title=body.title or text_content.splitlines()[0][:120] or "Note",
-                kind=normalized_kind or "note",
-                category=body.category,
-                text=text_content,
-                url=(body.url or "").strip() or None,
-                author=body.author,
-                notes=body.notes,
-                consumed_on=body.consumed_on,
-                rating=body.rating,
-            )
-        # When a URL is present without a manual quote/note body, run URL capture/skeleton pipeline
-        elif body.url and body.url.strip():
-            notes_val = body.notes or (body.text.strip() if body.text and body.text.strip() != body.url.strip() else None)
-            if body.fast:
-                captured = await service.stage_skeleton(
-                    body.url.strip(),
-                    kind=normalized_kind,
-                    category=body.category,
-                    notes=notes_val,
-                    caption=body.caption,
-                    title=body.title,
-                    tags=body.tags,
-                    force=bool(body.force),
-                )
-            else:
-                captured = await service.capture_url(
-                    body.url.strip(),
-                    kind=normalized_kind,
-                    category=body.category,
-                    consumed_on=body.consumed_on,
-                    notes=notes_val,
-                    caption=body.caption,
-                    title=body.title,
-                    force=bool(body.force),
-                )
-        elif body.text and body.text.strip():
-            text_content = body.text.strip()
+            if body.url and not text_content.startswith(">"):
+                text_content = f"> {text_content}\n\nSource: [{body.title or body.url}]({body.url})"
             captured = await service.log_manual(
                 title=body.title or "",
                 kind=normalized_kind or "note",
                 category=body.category,
                 text=text_content,
                 author=body.author,
-                notes=body.notes,
+                notes=body.notes or (f"Captured from {body.url}" if body.url else None),
                 consumed_on=body.consumed_on,
                 rating=body.rating,
+            )
+        elif body.url and body.url.strip():
+            captured = await service.capture_url(
+                body.url,
+                kind=normalized_kind,
+                category=body.category,
+                consumed_on=body.consumed_on,
+                notes=body.notes,
+                caption=body.caption,
+                title=body.title,
             )
         elif body.media_path and Path(body.media_path).is_file():
             captured = await service.capture_media_file(
@@ -9696,8 +9412,6 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
             "remind_action": body.remind_action,
             "private_notes": body.private_notes,
             "checklist": json.dumps(body.checklist) if body.checklist else None,
-            "entity": json.dumps(body.entity) if body.entity else None,
-            "extra_data": json.dumps(body.extra_data) if body.extra_data else None,
         }.items()
         if value is not None
     }
@@ -9713,11 +9427,6 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                 service.store.bulk_tag([item_id], body.tags)
             except Exception as exc:
                 log.warning("library tags not applied: %s", exc)
-        if body.thumbnail_url and isinstance(body.thumbnail_url, str) and body.thumbnail_url.startswith(("http://", "https://")):
-            try:
-                await service._save_thumb(item_id, body.thumbnail_url)
-            except Exception as exc:
-                log.debug("library thumbnail_url save skipped: %s", exc)
         if body.collection_id:
             try:
                 service.store.add_list_member(body.collection_id, item_id=item_id)
@@ -9780,15 +9489,6 @@ class AddListMemberBody(BaseModel):
     position: int = 0
 
 
-@app.get("/api/library/tags")
-def get_library_tags() -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    tags_count = LibraryService().tag_counts()
-    items = [{"name": tag, "count": count} for tag, count in tags_count.items()]
-    return {"tags": items, "total": len(items)}
-
-
 @app.get("/api/library/lists")
 async def get_library_lists() -> list[dict[str, Any]]:
     from backend.library.service import LibraryService
@@ -9838,11 +9538,8 @@ async def get_library_list_detail(list_id: int) -> dict[str, Any]:
 async def delete_library_list(list_id: int) -> dict[str, Any]:
     from backend.library.service import LibraryService
 
-    try:
-        deleted = LibraryService().store.delete_list(list_id)
-        return {"deleted": deleted, "id": list_id}
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+    deleted = LibraryService().store.delete_list(list_id)
+    return {"deleted": deleted, "id": list_id}
 
 
 @app.post("/api/library/lists/{list_id}/members")
@@ -9876,10 +9573,8 @@ async def auto_cluster_lists() -> dict[str, Any]:
 @app.get("/api/library/links")
 async def get_extracted_links(item_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
     from backend.library.service import LibraryService
-    from backend.library.links import curate_extracted_links
 
-    rows = LibraryService().store.get_extracted_links(item_id=item_id, limit=max(limit, 100))
-    return curate_extracted_links(rows)[:limit]
+    return LibraryService().store.get_extracted_links(item_id=item_id, limit=limit)
 
 
 @app.post("/api/library/links/backfill")
@@ -9890,124 +9585,147 @@ async def backfill_links() -> dict[str, Any]:
     return backfill_all_links(LibraryService())
 
 
-@app.get("/api/library/events")
-async def library_events(request: Request, poll: bool = False, since: int = 0, limit: int = 50) -> Any:
-    """Live SSE stream for library save-state changes, with polling fallback."""
-    from backend.library.events import get_event_bus
-    bus = get_event_bus()
-
-    # Polling fallback: if requested via query param or JSON Accept header
-    accept = request.headers.get("accept", "")
-    if poll or ("application/json" in accept and "text/event-stream" not in accept):
-        return {"events": bus.get_events(since_id=since, limit=limit)}
-
-    return StreamingResponse(bus.stream(request), media_type="text/event-stream")
+class LibraryKeysUpdateRequest(BaseModel):
+    composio_api_key: str | None = None
+    gemini_api_key: str | None = None
 
 
-@app.post("/api/library/captures/{job_id}/retry")
-async def retry_library_capture(job_id: str) -> dict[str, Any]:
-    """Retry a failed capture job by job_id or item_id."""
-    from backend.library.capture_jobs import get_capture_tracker, classify_failure_reason
-    from backend.library.service import LibraryService
-    from backend.jobs.store import JobStore
+def _get_library_keys_status() -> dict[str, Any]:
+    from backend import secrets
+    from backend.mcp.composio_service import composio_service
 
-    tracker = get_capture_tracker()
-    rec = tracker._jobs.get(job_id)
-    url = rec.url if rec else None
-    title = rec.title if rec else None
-    item_id = rec.item_id if rec else None
+    composio_configured = composio_service.is_configured()
+    composio_status = composio_service.get_status() if composio_configured else {"connected": False, "active": False}
 
-    if not url:
-        with contextlib.suppress(Exception):
-            job = JobStore().get(job_id)
-            if job and isinstance(job.payload, dict):
-                url = job.payload.get("url")
-                title = job.payload.get("title")
+    gemini_key = (
+        secrets.get_secret("amethyst/google")
+        or os.environ.get("GEMINI_API_KEY", "").strip()
+        or ""
+    )
+    from backend.config import configured_providers
+    from backend.provider_catalogue import preset as find_preset
 
-    if not url and job_id.isdigit():
-        item_id = int(job_id)
-        raw_row = LibraryService().store.get(item_id)
-        if raw_row:
-            row = dict(raw_row)
-            url = row.get("url")
-            title = row.get("title")
-            if not url:
-                search_text = f"{row.get('notes') or ''} {row.get('title') or ''}"
-                if row.get("text_path") and Path(row["text_path"]).is_file():
-                    with contextlib.suppress(Exception):
-                        search_text += " " + Path(row["text_path"]).read_text(encoding="utf-8")
-                m = re.search(r"https?://[^\s()<>\"']+", search_text)
-                if m:
-                    url = m.group(0).rstrip('.,;)"\'')
-                    LibraryService().store.update(item_id, url=url)
+    providers = configured_providers()
+    google_cfg = providers.get("google") or providers.get("gemini")
+    google_preset = find_preset("google")
+    model_name = (
+        (getattr(google_cfg, "default_model", None) if google_cfg else None)
+        or (google_preset.default_model if google_preset else None)
+        or "gemini-3.5-flash-lite"
+    )
+    if model_name in ("gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+        model_name = "gemini-3.5-flash-lite"
 
-    if not url:
-        raise HTTPException(404, f"cannot retry capture {job_id}: no URL found")
-
-    library = LibraryService()
-    try:
-        captured = await library.capture_url(url, title=title, existing_id=item_id, force=True)
-        outcome = "duplicate" if captured.already_logged else "saved"
-        reason = "already_saved" if captured.already_logged else None
-        tracker.complete_job(job_id, outcome=outcome, item_id=captured.item["id"], reason=reason)
-        return {"status": "retried", "outcome": outcome, "item_id": captured.item["id"]}
-    except Exception as exc:
-        reason = classify_failure_reason(exc)
-        tracker.complete_job(job_id, outcome="failed", error=str(exc))
-        return {"status": "failed", "outcome": "failed", "reason": reason}
+    return {
+        "composio": {
+            "configured": bool(composio_configured),
+            "connected": bool(composio_status.get("connected")),
+            "key_mode": composio_status.get("key_mode") or getattr(composio_service, "_key_mode", None),
+            "connected_count": composio_status.get("connected_count", 0),
+            "error": composio_status.get("error"),
+        },
+        "gemini": {
+            "configured": bool(gemini_key),
+            "provider": "google",
+            "model": model_name,
+        },
+    }
 
 
-@app.post("/api/library/{item_id}/retry")
-async def retry_library_item(item_id: int) -> dict[str, Any]:
-    """Retry a failed or incomplete library item."""
-    return await retry_library_capture(str(item_id))
+@app.get("/api/library/keys")
+def get_library_keys() -> dict[str, Any]:
+    """Retrieve configuration status for library keys (Composio and Gemini)."""
+    return _get_library_keys_status()
 
 
-@app.post("/api/library/purge")
-def purge_library(body: PurgeBody | None = None) -> dict[str, Any]:
-    from backend.library.upkeep import purge_soft_deleted
+@app.post("/api/library/keys")
+async def update_library_keys(body: LibraryKeysUpdateRequest) -> dict[str, Any]:
+    """Configure or update Composio and Gemini keys for Library and sync operations."""
+    from backend import secrets
+    from backend.capabilities import CapabilityService, Kind
+    from backend.mcp.composio_service import composio_service, sanitize_composio_key
 
-    days = body.days if body and body.days is not None else 30
-    res = purge_soft_deleted(days=days)
-    return {"status": "ok", **res}
+    if body.composio_api_key is not None:
+        raw_comp = body.composio_api_key.strip()
+        if raw_comp:
+            clean_comp = sanitize_composio_key(raw_comp)
+            valid, err = composio_service.validate_api_key(clean_comp)
+            if not valid:
+                raise HTTPException(status_code=400, detail=err or "Invalid Composio API key")
+            if not composio_service.set_api_key(clean_comp):
+                raise HTTPException(status_code=400, detail="Failed to store Composio API key")
+            CapabilityService().set_enabled(Kind.CONNECTOR, "composio", True)
+            try:
+                await _apply_connector("composio", True)
+            except Exception:
+                pass
+        else:
+            composio_service.delete_api_key()
+            CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
+            try:
+                await _apply_connector("composio", False)
+            except Exception:
+                pass
+
+    if body.gemini_api_key is not None:
+        raw_gem = body.gemini_api_key.strip()
+        if raw_gem:
+            secrets.set_secret("amethyst/google", raw_gem)
+            os.environ["GEMINI_API_KEY"] = raw_gem
+            try:
+                from backend.config import add_provider, configured_providers
+                from backend.provider_catalogue import entry_for, preset as find_preset
+
+                if "google" not in configured_providers():
+                    p = find_preset("google")
+                    if p:
+                        add_provider(entry_for(p))
+            except Exception as exc:
+                log.warning("Could not auto-register google preset: %s", exc)
+        else:
+            secrets.delete_secret("amethyst/google")
+            os.environ.pop("GEMINI_API_KEY", None)
+
+    return _get_library_keys_status()
 
 
-@app.get("/api/library/privacy")
-def get_library_privacy() -> dict[str, Any]:
-    from backend.library.privacy import get_privacy_manager
+@app.delete("/api/library/keys/{key_name}")
+async def delete_library_key(key_name: str) -> dict[str, Any]:
+    """Remove a library key (composio or gemini)."""
+    from backend import secrets
+    from backend.capabilities import CapabilityService, Kind
+    from backend.mcp.composio_service import composio_service
 
-    return {"providers": get_privacy_manager().get_report()}
+    norm = key_name.lower().strip()
+    if norm in ("composio", "composio_api_key"):
+        composio_service.delete_api_key()
+        CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
+        try:
+            await _apply_connector("composio", False)
+        except Exception:
+            pass
+    elif norm in ("gemini", "google", "gemini_api_key"):
+        secrets.delete_secret("amethyst/google")
+        os.environ.pop("GEMINI_API_KEY", None)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown key type '{key_name}'")
 
-
-@app.patch("/api/library/privacy/{provider}")
-def toggle_library_privacy(provider: str, body: PrivacyToggleBody) -> dict[str, Any]:
-    from backend.library.privacy import get_privacy_manager
-
-    mgr = get_privacy_manager()
-    mgr.set_enabled(provider, body.enabled)
-    return {"provider": provider, "enabled": body.enabled}
+    return _get_library_keys_status()
 
 
 @app.get("/api/library/{item_id}")
-def get_library_item(item_id: int, response: Response) -> dict[str, Any]:
+def get_library_item(item_id: int) -> dict[str, Any]:
     from backend.library.service import as_dict
     from backend.library.store import LibraryStore
 
     row = LibraryStore().get(item_id)
     if row is None:
         raise HTTPException(404, f"no library item {item_id}")
-    if row["updated_at"]:
-        response.headers["ETag"] = f'"{row["updated_at"]}"'
     return as_dict(row)
 
 
 @app.patch("/api/library/{item_id}")
-def update_library_item(
-    item_id: int,
-    body: LibraryPatch,
-    response: Response,
-    if_match: str | None = Header(default=None),
-) -> dict[str, Any]:
+def update_library_item(item_id: int, body: LibraryPatch) -> dict[str, Any]:
     from backend.library.service import as_dict
     from backend.library.store import KINDS, LibraryStore
 
@@ -10015,19 +9733,6 @@ def update_library_item(
     row = store.get(item_id)
     if row is None:
         raise HTTPException(404, f"no library item {item_id}")
-
-    if if_match is not None:
-        def _norm_etag(v: str) -> str:
-            val = v.strip()
-            if val.startswith("W/") or val.startswith("w/"):
-                val = val[2:].strip()
-            return val.strip('"\'')
-
-        expected = _norm_etag(str(row["updated_at"] or ""))
-        given = _norm_etag(if_match)
-        if expected != given:
-            raise HTTPException(412, "Precondition Failed: item modified by another device")
-
     fields = body.model_dump(exclude_unset=True)
     if "kind" in fields and fields["kind"] not in KINDS:
         raise HTTPException(400, f"unknown kind. One of: {', '.join(KINDS)}")
@@ -10039,7 +9744,6 @@ def update_library_item(
             fields["is_favorite"] = 1 if fav_val else 0
         elif "is_favorite" in fields:
             fields["is_favorite"] = 1 if fields["is_favorite"] else 0
-
     extra_data_dict = {}
     if row["extra_data"]:
         try:
@@ -10058,11 +9762,6 @@ def update_library_item(
         and not explicit_title_edited
     ):
         extra_data_dict["title_edited"] = True
-    for meta_key in ("key_points", "items", "layout_type", "takeaways"):
-        if meta_key in fields:
-            val = fields.pop(meta_key)
-            if val is not None:
-                extra_data_dict[meta_key] = val
     if extra_data_dict:
         fields["extra_data"] = json.dumps(extra_data_dict)
     for column in ("tags", "resources", "checklist"):
@@ -10078,10 +9777,7 @@ def update_library_item(
         _library.nudge()
     except Exception:
         pass
-    updated = store.get(item_id)
-    if updated and updated["updated_at"]:
-        response.headers["ETag"] = f'"{updated["updated_at"]}"'
-    return as_dict(updated)
+    return as_dict(store.get(item_id))
 
 
 @app.get("/api/library/{item_id}/job-status")
@@ -10131,28 +9827,6 @@ def restore_library_item(item_id: int) -> dict[str, Any]:
     return {"status": "restored", "id": item_id}
 
 
-@app.post("/api/library/{item_id}/open")
-def record_library_item_open(item_id: int) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    res = LibraryService().store.record_open(item_id)
-    if not res:
-        raise HTTPException(404, f"no library item {item_id}")
-    return {"ok": True, "id": item_id, **res}
-
-
-@app.put("/api/library/{item_id}/position")
-def update_library_item_position(item_id: int, body: PositionUpdateBody) -> dict[str, Any]:
-    from backend.library.service import LibraryService
-
-    res = LibraryService().store.update_position(
-        item_id, value=body.value, unit=body.unit, total=body.total
-    )
-    if not res:
-        raise HTTPException(404, f"no library item {item_id}")
-    return {"ok": True, "id": item_id, **res}
-
-
 @app.get("/api/settings/library")
 def get_library_settings() -> dict[str, Any]:
     """Library settings, including auto_enrich, enrich_provider, and enrich_model."""
@@ -10164,12 +9838,7 @@ def get_library_settings() -> dict[str, Any]:
 def update_library_settings(body: dict[str, Any]) -> dict[str, Any]:
     """Update library settings."""
     from backend.config import save_library
-    from backend.library.enrichment.quota import clear_quota_state
-    from backend.remote.router import notify_credentials_updated
-    res = save_library(body).as_dict()
-    clear_quota_state()
-    notify_credentials_updated()
-    return res
+    return save_library(body).as_dict()
 
 
 class StorageConfigPatch(BaseModel):
@@ -10344,246 +10013,22 @@ def cancel_library_sync() -> dict[str, Any]:
     return {"status": "cancelling", **engine.get_status()}
 
 
-class LibraryKeysUpdateRequest(BaseModel):
-    composio_api_key: str | None = None
-    gemini_api_key: str | None = None
-
-
-def _get_library_keys_status() -> dict[str, Any]:
-    from backend import secrets
-    from backend.mcp.composio_service import composio_service
-
-    composio_configured = composio_service.is_configured()
-    composio_status = composio_service.get_status() if composio_configured else {"connected": False, "active": False}
-
-    gemini_key = (
-        secrets.get_secret("amethyst/google")
-        or os.environ.get("GEMINI_API_KEY", "").strip()
-        or ""
-    )
-    from backend.config import configured_providers
-    from backend.provider_catalogue import preset as find_preset
-
-    providers = configured_providers()
-    google_cfg = providers.get("google") or providers.get("gemini")
-    google_preset = find_preset("google")
-    model_name = (
-        (getattr(google_cfg, "default_model", None) if google_cfg else None)
-        or (google_preset.default_model if google_preset else None)
-        or "gemini-3.5-flash"
-    )
-
-    from backend.library.enrichment.quota import get_quota_status
-
-    return {
-        "composio": {
-            "configured": bool(composio_configured),
-            "connected": bool(composio_status.get("connected")),
-            "key_mode": composio_status.get("key_mode") or getattr(composio_service, "_key_mode", None),
-            "connected_count": composio_status.get("connected_count", 0),
-            "error": composio_status.get("error"),
-        },
-        "gemini": {
-            "configured": bool(gemini_key),
-            "provider": "google",
-            "model": model_name,
-        },
-        "quota": get_quota_status(),
-    }
-
-
-@app.get("/api/library/keys")
-def get_library_keys() -> dict[str, Any]:
-    """Retrieve configuration status for library keys (Composio and Gemini)."""
-    return _get_library_keys_status()
-
-
-@app.post("/api/library/keys")
-async def update_library_keys(body: LibraryKeysUpdateRequest) -> dict[str, Any]:
-    """Configure or update Composio and Gemini keys for Library and sync operations."""
-    from backend import secrets
-    from backend.capabilities import CapabilityService, Kind
-    from backend.mcp.composio_service import composio_service, sanitize_composio_key
-
-    if body.composio_api_key is not None:
-        raw_comp = body.composio_api_key.strip()
-        if raw_comp:
-            clean_comp = sanitize_composio_key(raw_comp)
-            valid, err = composio_service.validate_api_key(clean_comp)
-            if not valid:
-                raise HTTPException(status_code=400, detail=err or "Invalid Composio API key")
-            if not composio_service.set_api_key(clean_comp):
-                raise HTTPException(status_code=400, detail="Failed to store Composio API key")
-            CapabilityService().set_enabled(Kind.CONNECTOR, "composio", True)
-            try:
-                await _apply_connector("composio", True)
-            except Exception:
-                pass
-        else:
-            composio_service.delete_api_key()
-            CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
-            try:
-                await _apply_connector("composio", False)
-            except Exception:
-                pass
-
-    if body.gemini_api_key is not None:
-        raw_gem = body.gemini_api_key.strip()
-        if raw_gem:
-            secrets.set_secret("amethyst/google", raw_gem)
-            os.environ["GEMINI_API_KEY"] = raw_gem
-            try:
-                from backend.config import add_provider, configured_providers
-                from backend.provider_catalogue import entry_for, preset as find_preset
-
-                if "google" not in configured_providers():
-                    p = find_preset("google")
-                    if p:
-                        add_provider(entry_for(p))
-            except Exception as exc:
-                log.warning("Could not auto-register google preset: %s", exc)
-        else:
-            secrets.delete_secret("amethyst/google")
-            os.environ.pop("GEMINI_API_KEY", None)
-        from backend.library.enrichment.quota import clear_quota_state
-        clear_quota_state()
-
-    return _get_library_keys_status()
-
-
-@app.delete("/api/library/keys/{key_name}")
-async def delete_library_key(key_name: str) -> dict[str, Any]:
-    """Remove a library key (composio or gemini)."""
-    from backend import secrets
-    from backend.capabilities import CapabilityService, Kind
-    from backend.mcp.composio_service import composio_service
-
-    norm = key_name.lower().strip()
-    if norm in ("composio", "composio_api_key"):
-        composio_service.delete_api_key()
-        CapabilityService().set_enabled(Kind.CONNECTOR, "composio", False)
-        try:
-            await _apply_connector("composio", False)
-        except Exception:
-            pass
-    elif norm in ("gemini", "google", "gemini_api_key"):
-        secrets.delete_secret("amethyst/google")
-        os.environ.pop("GEMINI_API_KEY", None)
-    else:
-        raise HTTPException(status_code=400, detail=f"Unknown key type '{key_name}'")
-
-    return _get_library_keys_status()
-
-
-class LibraryProviderUpdate(BaseModel):
-    slug: str
-    api_key: str | None = None
-    api_secret: str | None = None
-    enabled: bool | None = None
-
-
-class LibraryProvidersUpdateRequest(BaseModel):
-    providers: list[LibraryProviderUpdate] | None = None
-    slug: str | None = None
-    api_key: str | None = None
-    api_secret: str | None = None
-    enabled: bool | None = None
-
-
-class LibraryFlagUpdate(BaseModel):
-    flag: str | None = None
-    flags: dict[str, bool] | None = None
-    enabled: bool | None = None
-
-
-@app.get("/api/library/settings/providers")
-def get_library_provider_settings_endpoint() -> dict[str, Any]:
-    """List library external metadata providers, masked keys, and privacy switches."""
-    from backend.config import load_library_provider_settings
-
-    return {"providers": load_library_provider_settings()}
-
-
-@app.put("/api/library/settings/providers")
-def update_library_provider_settings_endpoint(
-    body: LibraryProvidersUpdateRequest,
-) -> dict[str, Any]:
-    """Update API keys or privacy switches for library external metadata providers."""
-    from backend.config import save_library_provider_settings
-
-    if body.providers:
-        for p in body.providers:
-            save_library_provider_settings(
-                slug=p.slug,
-                api_key=p.api_key,
-                api_secret=p.api_secret,
-                enabled=p.enabled,
-            )
-    elif body.slug:
-        save_library_provider_settings(
-            slug=body.slug,
-            api_key=body.api_key,
-            api_secret=body.api_secret,
-            enabled=body.enabled,
-        )
-    else:
-        raise HTTPException(
-            status_code=400, detail="Provide 'providers' list or 'slug' to update"
-        )
-
-    from backend.config import load_library_provider_settings
-
-    return {"providers": load_library_provider_settings()}
-
-
-@app.get("/api/library/settings/flags")
-def get_library_feature_flags_endpoint() -> dict[str, Any]:
-    """Retrieve capability feature flags for library rollout phases."""
-    from backend.config import load_library_feature_flags
-
-    return {"flags": load_library_feature_flags()}
-
-
-@app.put("/api/library/settings/flags")
-def update_library_feature_flags_endpoint(body: LibraryFlagUpdate) -> dict[str, Any]:
-    """Update capability feature flags for library rollout phases."""
-    from backend.config import load_library_feature_flags, set_library_feature_flag
-
-    if body.flags:
-        for flag_name, is_enabled in body.flags.items():
-            set_library_feature_flag(flag_name, is_enabled)
-    elif body.flag and body.enabled is not None:
-        set_library_feature_flag(body.flag, body.enabled)
-    else:
-        raise HTTPException(
-            status_code=400, detail="Provide 'flags' map or 'flag' and 'enabled'"
-        )
-
-    return {"flags": load_library_feature_flags()}
-
-
-
-
 @app.post("/api/library/{item_id}/enrich")
 async def enrich_library_item(
     item_id: int,
     body: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Say what this item is about, from the text it has. The mirror of reindex."""
-    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.service import LibraryError, LibraryService
-
-    get_rate_limiter().enforce("enrich", max_requests=15, window_seconds=60.0)
 
     provider = body.get("provider") if isinstance(body, dict) else None
     model = body.get("model") if isinstance(body, dict) else None
-    force = bool(body.get("force", True)) if isinstance(body, dict) else True
 
     try:
-        res = await LibraryService().enrich(item_id, provider=provider, model=model, force=force)
+        res = await LibraryService().enrich(item_id, provider=provider, model=model)
         if res and not res.get("summary") and res.get("enrichment_note"):
             note = str(res["enrichment_note"])
-            if any(k in note.lower() for k in ("deadline", "timed out", "timeout", "503", "504")):
+            if any(k in note.lower() for k in ("failed", "could not", "timed out", "error", "refused", "rate limit", "not configured")):
                 raise HTTPException(502, note)
         return res
     except LibraryError as exc:
@@ -10597,23 +10042,20 @@ async def enrich_library_item(
 
 
 @app.api_route("/api/library/{item_id}/thumbnail", methods=["GET", "HEAD"])
-async def library_thumbnail(item_id: int, size: str = "card", full: bool = False) -> FileResponse:
+async def library_thumbnail(item_id: int) -> FileResponse:
     """The still, by id. The browser is never handed a filesystem path."""
-    import mimetypes
     from backend.library.service import LibraryService
     from backend.library.store import LibraryStore, opt_thumbnail_path, thumbnail_path
 
     cache_headers = {"Cache-Control": "public, max-age=604800, stale-while-revalidate=86400"}
-    want_full = full or str(size or "").strip().lower() in ("full", "original", "raw")
     opt_cand = opt_thumbnail_path(item_id)
+    if opt_cand.is_file():
+        return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
 
     store = LibraryStore()
-    raw_row = store.get(item_id)
-    if raw_row is None:
-        if not want_full and opt_cand.is_file():
-            return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
+    row = store.get(item_id)
+    if row is None:
         raise HTTPException(404, f"no library item {item_id}")
-    row = dict(raw_row)
 
     path = None
     if row["thumbnail_path"]:
@@ -10645,66 +10087,24 @@ async def library_thumbnail(item_id: int, size: str = "card", full: bool = False
             if cache_thumb.is_file():
                 path = cache_thumb
 
-    if not want_full and opt_cand.is_file():
-        if not path or not path.is_file() or opt_cand.stat().st_mtime >= path.stat().st_mtime:
-            return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
-
-    # If missing or not yet downloaded, try on-demand fetch once with a short timeout (skip auth-walled sites)
-    _url_low = (row.get("url") or "").lower()
-    _note_low = (row.get("capture_note") or "").lower()
-    _skip_fetch = any(d in _url_low for d in ("drive.google.com", "127.0.0.1", "localhost", "linkedin.com", "claude.ai")) or ("login" in _note_low or "auth" in _note_low)
-    if not path and not _skip_fetch:
+    # If missing or not yet downloaded, try on-demand fetch once with a short timeout
+    if not path and row["url"] and not any(d in (row["url"] or "") for d in ("drive.google.com", "127.0.0.1", "localhost")):
         service = LibraryService(store)
         try:
-            fetched = await asyncio.wait_for(service.fetch_thumbnail_for_item(item_id), timeout=4.0)
+            fetched = await asyncio.wait_for(service.fetch_thumbnail_for_item(item_id), timeout=3.0)
             if fetched:
-                refreshed_row = store.get(item_id)
-                if refreshed_row:
-                    row = dict(refreshed_row)
-                    if row.get("thumbnail_path"):
-                        p = Path(row["thumbnail_path"])
-                        if p.is_file():
-                            path = p
+                row = store.get(item_id)
+                if row and row["thumbnail_path"]:
+                    p = Path(row["thumbnail_path"])
+                    if p.is_file():
+                        path = p
         except Exception:
             pass
 
     if not path or not path.is_file():
-        if not want_full and opt_cand.is_file():
-            return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
-        if row and row.get("thumbnail_url") and isinstance(row["thumbnail_url"], str) and row["thumbnail_url"].startswith("http"):
-            from fastapi.responses import RedirectResponse
-            return RedirectResponse(row["thumbnail_url"], status_code=307)
-        # Check resources list for any image/slide/poster
-        if row and row.get("resources"):
-            res = row["resources"]
-            if isinstance(res, str):
-                try:
-                    import json
-                    res = json.loads(res)
-                except Exception:
-                    res = []
-            if isinstance(res, list):
-                for r in res:
-                    if isinstance(r, dict):
-                        u = r.get("remote_url") or r.get("url")
-                        if u and isinstance(u, str) and u.startswith("http") and (r.get("type") in ("slide", "image", "poster", "cover") or any(ext in u.lower() for ext in (".jpg", ".jpeg", ".png", ".webp"))):
-                            from fastapi.responses import RedirectResponse
-                            return RedirectResponse(u, status_code=307)
-        # Check if URL is YouTube
-        raw_url = (row.get("url") or "") if row else ""
-        if "youtube.com" in raw_url or "youtu.be" in raw_url:
-            import re
-            m = re.search(r"(?:watch\?v=|shorts/|youtu\.be/)([\w-]{11})", raw_url)
-            if m:
-                from fastapi.responses import RedirectResponse
-                return RedirectResponse(f"https://img.youtube.com/vi/{m.group(1)}/hqdefault.jpg", status_code=307)
         raise HTTPException(404, "there is no thumbnail for that item")
 
-    if want_full:
-        mime, _ = mimetypes.guess_type(str(path))
-        return FileResponse(path, media_type=mime or "image/jpeg", headers=cache_headers)
-
-    # Compress and cache card thumbnail on the fly
+    # Compress and cache on the fly
     try:
         from PIL import Image
         with Image.open(path) as img:
@@ -10720,6 +10120,7 @@ async def library_thumbnail(item_id: int, size: str = "card", full: bool = False
             img.save(opt_cand, 'JPEG', quality=84, optimize=True)
             return FileResponse(opt_cand, media_type="image/jpeg", headers=cache_headers)
     except Exception:
+        import mimetypes
         mime, _ = mimetypes.guess_type(str(path))
         return FileResponse(path, media_type=mime or "image/jpeg", headers=cache_headers)
 
@@ -10745,32 +10146,17 @@ async def library_slide(item_id: int, index: int) -> FileResponse:
     if spath.is_file() and spath.stat().st_size > 500:
         return FileResponse(spath, media_type="image/jpeg")
 
-    # Fallback to direct remote slide URL from resources
-    res_val = row["resources"] if (row and hasattr(row, "keys") and "resources" in row.keys()) else (row.get("resources") if isinstance(row, dict) else None)
-    if res_val:
-        try:
-            import json as _json
-            res_list = _json.loads(res_val) if isinstance(res_val, str) else (res_val or [])
-            slide_res = [r for r in res_list if isinstance(r, dict) and r.get("type") in ("slide", "image")]
-            if 0 <= index < len(slide_res):
-                r_url = slide_res[index].get("remote_url") or slide_res[index].get("url")
-                if r_url and isinstance(r_url, str) and r_url.startswith("http"):
-                    from fastapi.responses import RedirectResponse
-                    return RedirectResponse(r_url, status_code=307)
-        except Exception:
-            pass
-
     raise HTTPException(404, f"slide {index} not found for item {item_id}")
 
 
 @app.api_route("/api/library/{item_id}/media", methods=["GET", "HEAD"])
-async def library_media(item_id: int, request: Request):
-    """Stream raw media from local disk/cache, live CDN range proxy, or last-resort fallback."""
+async def library_media(item_id: int) -> FileResponse:
+    """Stream raw media content from local disk, cache, or Google Drive, downloading on-demand if needed."""
     import mimetypes
     from pathlib import Path
 
     from backend.library.store import LibraryStore
-    from backend.library.storage.accessor import FileContentAccessor, is_valid_media_file
+    from backend.library.storage.accessor import FileContentAccessor
 
     with get_connection() as conn:
         row = LibraryStore(conn).get(item_id)
@@ -10782,58 +10168,13 @@ async def library_media(item_id: int, request: Request):
     # 1. Resolve from stored source (local disk, media_dir, cache, or Google Drive cloud)
     accessor = FileContentAccessor()
     stored_path = await accessor.get_media_path(item_id)
-    if stored_path and is_valid_media_file(stored_path):
+    if stored_path and stored_path.is_file() and stored_path.stat().st_size > 1000:
         mime_type, _ = mimetypes.guess_type(str(stored_path))
         return FileResponse(stored_path, media_type=mime_type or "video/mp4")
 
     # 2. On-demand download for videos / reels (Instagram, TikTok, Twitter/X, Reddit, etc.)
     from backend.library.store import media_path, media_dir
     from backend.library.storage.sync import trigger_auto_sync
-
-    # Skip yt-dlp on pure Instagram /p/ photo carousels (zero video streams)
-    url = row.get("url")
-    url_lower = (url or "").lower()
-    has_slide_only = False
-    has_video_res = False
-    if row.get("resources"):
-        try:
-            import json as _json
-            _res_arr = _json.loads(row["resources"])
-            if isinstance(_res_arr, list):
-                has_video_res = any(
-                    isinstance(r, dict) and r.get("type") in ("video", "mp4")
-                    for r in _res_arr
-                )
-                has_slides = any(
-                    isinstance(r, dict) and r.get("type") in ("slide", "image", "photo")
-                    for r in _res_arr
-                )
-                has_slide_only = bool(has_slides and not has_video_res and "instagram.com/p/" in url_lower)
-        except Exception:
-            pass
-    if has_slide_only:
-        raise HTTPException(404, "carousel post has photo slides only")
-
-    # 1.5 Zero-download live HTTP Range proxy for uncached social reels / videos
-    if url and url.startswith(("http://", "https://")) and any(
-        d in url_lower for d in ("instagram.com", "instagr.am", "tiktok.com", "twitter.com", "x.com", "threads.net", "threads.com", "reddit.com", "redd.it")
-    ):
-        from backend.media.stream import (
-            invalidate_live_video_cache,
-            resolve_live_video_url,
-            stream_remote_video,
-        )
-        range_hdr = request.headers.get("range")
-        live_url = await resolve_live_video_url(url)
-        if live_url:
-            stream_resp = await stream_remote_video(live_url, range_hdr, method=request.method)
-            if stream_resp is None:
-                invalidate_live_video_cache(url)
-                live_url = await resolve_live_video_url(url, force_refresh=True)
-                if live_url:
-                    stream_resp = await stream_remote_video(live_url, range_hdr, method=request.method)
-            if stream_resp is not None:
-                return stream_resp
 
     # Check if a direct video URL exists in resources
     if row.get("resources"):
@@ -10847,25 +10188,23 @@ async def library_media(item_id: int, request: Request):
                     is_vid = r.get("type") in ("video", "mp4") or (".mp4" in v_url or ".webm" in v_url or ".mov" in v_url)
                     if is_vid and v_url.startswith("http"):
                         target = media_path(item_id, ".mp4")
-                        if not is_valid_media_file(target):
+                        if not target.is_file() or target.stat().st_size < 1000:
                             v_headers = {}
                             if any(h in v_url for h in ("cdninstagram.com", "fbcdn.net", "instagram.com")):
                                 v_headers["Referer"] = "https://www.instagram.com/"
                                 v_headers["Origin"] = "https://www.instagram.com"
-                            async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-                                resp = await client.get(v_url, headers=v_headers)
-                                if resp.status_code == 200 and len(resp.content) > 2048:
+                            with httpx.Client(timeout=45.0, follow_redirects=True) as client:
+                                resp = client.get(v_url, headers=v_headers)
+                                if resp.status_code == 200 and len(resp.content) > 1000:
                                     target.parent.mkdir(parents=True, exist_ok=True)
                                     target.write_bytes(resp.content)
-                        if is_valid_media_file(target):
+                        if target.is_file() and target.stat().st_size > 1000:
                             with get_connection() as conn:
                                 conn.execute("UPDATE library_items SET media_path = ? WHERE id = ?", (str(target), item_id))
                                 conn.commit()
                             trigger_auto_sync(item_id)
                             mime_type, _ = mimetypes.guess_type(str(target))
                             return FileResponse(target, media_type=mime_type or "video/mp4")
-                        elif target.is_file():
-                            target.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -10905,23 +10244,15 @@ async def library_media(item_id: int, request: Request):
             }
             if settings.cookies_from_browser:
                 ydl_opts["cookiesfrombrowser"] = (settings.cookies_from_browser,)
-            def _dl_with_ydl():
-                browsers_to_try = [settings.cookies_from_browser] if settings.cookies_from_browser else [None, "chromium", "chrome", "brave", "firefox"]
-                for browser in browsers_to_try:
-                    attempt_opts = dict(ydl_opts)
-                    if browser:
-                        attempt_opts["cookiesfrombrowser"] = (browser,)
-                    else:
-                        attempt_opts.pop("cookiesfrombrowser", None)
-                    try:
-                        with yt_dlp.YoutubeDL(attempt_opts) as ydl:
-                            ydl.download([url])
-                        if any(p.is_file() and p.stat().st_size > 1000 and not p.name.endswith("-thumb.jpg") for p in m_dir.glob(f"{item_id:06d}.*")):
-                            return
-                    except Exception:
-                        continue
-
-            await asyncio.to_thread(_dl_with_ydl)
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.download([url])
+            except Exception:
+                # Retry anonymously without browser cookies if browser locked
+                if "cookiesfrombrowser" in ydl_opts:
+                    ydl_opts.pop("cookiesfrombrowser", None)
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        ydl.download([url])
             for cand in m_dir.glob(f"{item_id:06d}.*"):
                 if cand.is_file() and cand.stat().st_size > 1000 and not cand.name.endswith("-thumb.jpg"):
                     if cand.name.endswith(".mp4.mp4"):
@@ -10937,45 +10268,6 @@ async def library_media(item_id: int, request: Request):
                     return FileResponse(cand, media_type=mime_type or "video/mp4")
         except Exception:
             pass
-
-        # Last-resort Instagram captioned embed fallback for direct_video_url & missing thumbnail
-        if "instagram." in url_lower or "instagr.am" in url_lower:
-            try:
-                import httpx
-                from backend.media.reel import _fetch_embed_fallback
-                from backend.library.store import thumbnail_path as _thumb_path
-                embed_reel = await asyncio.to_thread(_fetch_embed_fallback, url, None)
-                if embed_reel.thumbnail_url and not row.get("thumbnail_path"):
-                    t_target = _thumb_path(item_id)
-                    if not t_target.is_file() or t_target.stat().st_size < 500:
-                        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-                            tr = await client.get(embed_reel.thumbnail_url)
-                            if tr.status_code == 200 and len(tr.content) > 500:
-                                t_target.parent.mkdir(parents=True, exist_ok=True)
-                                t_target.write_bytes(tr.content)
-                                with get_connection() as conn:
-                                    conn.execute("UPDATE library_items SET thumbnail_path = ? WHERE id = ?", (str(t_target), item_id))
-                                    conn.commit()
-                if embed_reel.direct_video_url:
-                    target = media_path(item_id, ".mp4")
-                    async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-                        vr = await client.get(
-                            embed_reel.direct_video_url,
-                            headers={"Referer": "https://www.instagram.com/", "Origin": "https://www.instagram.com"},
-                        )
-                        if vr.status_code == 200 and len(vr.content) > 2048:
-                            target.parent.mkdir(parents=True, exist_ok=True)
-                            target.write_bytes(vr.content)
-                    if is_valid_media_file(target):
-                        with get_connection() as conn:
-                            conn.execute("UPDATE library_items SET media_path = ? WHERE id = ?", (str(target), item_id))
-                            conn.commit()
-                        trigger_auto_sync(item_id)
-                        return FileResponse(target, media_type="video/mp4")
-                    elif target.is_file():
-                        target.unlink(missing_ok=True)
-            except Exception:
-                pass
 
     raise HTTPException(404, "there is no media for that item")
 
@@ -11871,10 +11163,7 @@ def revoke_share_token() -> dict[str, Any]:
 async def share_capture(body: ShareBody, request: Request) -> dict[str, Any]:
     """Log a URL. The only thing a share token can do."""
     from backend import share
-    from backend.library.rate_limiter import get_rate_limiter
     from backend.library.service import LibraryError, LibraryService
-
-    get_rate_limiter().enforce("share_capture", max_requests=30, window_seconds=60.0)
 
     if not share.enabled():
         # Not a 401: an endpoint that answers differently when it is switched

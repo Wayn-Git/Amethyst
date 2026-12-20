@@ -503,3 +503,39 @@ async def test_ring_route_pauses_gateway_session(monkeypatch):
     assert response.status_code == 200
     assert state["ring_called_paused"]
     assert not state["paused"]
+
+
+def test_session_scrubs_amethyst_pair_uri_and_join_command():
+    from backend.nectarlink.session import NativeSession
+
+    raw = (
+        'Scan amethyst://pair?id=abc123&s=supersecret&a=192.168.1.5:53320 '
+        'or run amethyst join "token-xyz-999"'
+    )
+    cleaned = NativeSession._sanitize(raw)
+    assert "supersecret" not in cleaned
+    assert "token-xyz-999" not in cleaned
+    assert "[redacted link]" in cleaned
+    assert "[redacted]" in cleaned
+
+
+@pytest.mark.asyncio
+async def test_read_pair_output_matches_amethyst_join_command(service):
+    class FakeStdout:
+        def __init__(self, payload: bytes):
+            self._chunks = [payload, b""]
+
+        async def read(self, _n: int) -> bytes:
+            return self._chunks.pop(0)
+
+    class FakeProc:
+        stdout = FakeStdout(b'Run:\n  amethyst join "amethyst://pair?id=123&s=sec"\n')
+        returncode = None
+
+    proc = FakeProc()
+    service._pair_process = proc
+    service._pair_expires_at = time.monotonic() + 60
+    service._pair_state = {"state": "starting"}
+    await service._read_pair_output(proc)
+    assert service._pair_state["state"] == "running"
+    assert service._pair_state["pairing_link"] == "amethyst://pair?id=123&s=sec"

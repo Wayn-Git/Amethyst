@@ -4,7 +4,6 @@ import Icon from './Icon.jsx'
 import BrandMark from './BrandMark.jsx'
 import { useApp } from '../store.jsx'
 import { MOD_LABEL } from '../keys.js'
-import { forRail } from '../nav.js'
 import { prefetchView } from '../views/registry.js'
 import { api, fmtDate, serverTime } from '../api.js'
 import { useConfirm } from './ui/ConfirmDialog.jsx'
@@ -13,7 +12,6 @@ import { SmoothInput } from './ui/skiper/index.js'
 import { AnimatePresence, motion } from 'framer-motion'
 import UserMenu from './UserMenu.jsx'
 import ModeSwitcher from './ModeSwitcher.jsx'
-import { safeStorage } from '../lib/storage.js'
 
 function parseSessionTime(val) {
   if (!val) return null
@@ -180,12 +178,12 @@ function recentItemAge(file) {
 export default function Sidebar() {
   const {
     appMode, setAppMode,
-    view, setView, setOverlay, health, healthError,
+    view, setView, navigate, setOverlay, health, healthError,
     compact, railOpen, toggleRail, closeRail,
     sidebar, setSidebar,
     conversations, activeId, chat,
     renaming, setRenaming, renameConversation, deleteConversation,
-    theme, setTheme, betaPages, refreshConvs, toast,
+    theme, setTheme, refreshConvs, toast,
     userProfile, updateUserProfile,
     workspace, setWorkspace,
   } = useApp()
@@ -202,17 +200,12 @@ export default function Sidebar() {
       })
       .catch(() => {})
 
-    api.library({ limit: 4 })
+    api.library({ limit: 8 })
       .then((res) => {
         if (res?.items) setRecentFiles(res.items)
       })
       .catch(() => {})
   }, [])
-
-  const toggleSidebar = toggleRail
-
-  // Real navigation places
-  const places = useMemo(() => forRail(betaPages), [betaPages])
 
   const isCollapsed = compact ? !railOpen : !sidebar
 
@@ -289,107 +282,11 @@ export default function Sidebar() {
     return parts[parts.length - 1] || 'Default Workspace'
   }, [workspace])
 
-  // Separate primary navigation places and grouped utility places (Tasks, Email, File Converter)
-  const { topPlaces, utilityPlaces, bottomPlaces } = useMemo(() => {
-    const utils = places.filter((p) => p.group === 'utilities')
-    const others = places.filter((p) => p.id !== 'chat' && p.id !== 'code' && p.group !== 'utilities')
-    const top = others.filter((p) => p.id === 'today')
-    const bottom = others.filter((p) => p.id !== 'today')
-    return { topPlaces: top, utilityPlaces: utils, bottomPlaces: bottom }
-  }, [places])
-
-  const isUtilityActive = useMemo(() => {
-    return utilityPlaces.some((p) => p.id === view)
-  }, [utilityPlaces, view])
-
-  const [utilitiesOpen, setUtilitiesOpen] = useState(() => {
-    return isUtilityActive || safeStorage.getItem('sb_utilities_open') !== 'false'
-  })
-
-  useEffect(() => {
-    if (isUtilityActive) {
-      setUtilitiesOpen(true)
-    }
-  }, [isUtilityActive])
-
-  const toggleUtilities = useCallback(() => {
-    setUtilitiesOpen((open) => {
-      const next = !open
-      safeStorage.setItem('sb_utilities_open', String(next))
-      return next
-    })
-  }, [])
-
-  const [miniUtilsOpen, setMiniUtilsOpen] = useState(false)
-  const miniUtilsRef = useRef(null)
-  useDismiss(miniUtilsRef, miniUtilsOpen, { onAway: () => setMiniUtilsOpen(false) })
-
   const status = healthError
     ? 'API offline'
     : health ? `${health.tools} tools · ${health.skills} skills` : 'connecting…'
 
   const showExpandedView = !isCollapsed
-
-  const renderConnectorsAndSkills = () => (
-    <div className="sb-fennel-section" aria-label="Connectors and Skills">
-      <div className="sb-fennel-section-header">
-        <span className="sb-fennel-section-label">Connectors & Skills</span>
-        {(activeConnectors.length > 0 || activeSkills.length > 0) && (
-          <HouseButton
-            type="button"
-            className="sb-fennel-section-manage-btn"
-            onClick={leave(() => setView('capabilities'))}
-            title="Manage connectors & skills"
-          >
-            Manage
-          </HouseButton>
-        )}
-      </div>
-      <div className="sb-fennel-recent-list">
-        {activeConnectors.length > 0 ? (
-          activeConnectors.slice(0, 3).map((c) => (
-            <HouseButton
-              key={`conn-${c.id || c.name}`}
-              type="button"
-              className="sb-fennel-recent-item"
-              onClick={leave(() => setView('capabilities'))}
-              title={`${c.title || c.name || c.id} — ${c.live?.connected ? 'Connected' : 'Configured'}`}
-            >
-              <span className={`sb-fennel-status-dot ${c.live?.connected ? 'sb-fennel-status-dot--live' : 'sb-fennel-status-dot--idle'}`} />
-              <span className="sb-fennel-recent-title">{c.title || c.name || c.id}</span>
-            </HouseButton>
-          ))
-        ) : null}
-
-        {activeSkills.length > 0 ? (
-          activeSkills.slice(0, 3).map((s) => (
-            <HouseButton
-              key={`skill-${s.name}`}
-              type="button"
-              className="sb-fennel-recent-item"
-              onClick={leave(() => setView('capabilities'))}
-              title={`${s.title || s.name} — Skill`}
-            >
-              <Icon name="spark" size={13} className="sb-fennel-recent-icon" />
-              <span className="sb-fennel-recent-title">{s.title || s.name}</span>
-            </HouseButton>
-          ))
-        ) : null}
-
-        {activeConnectors.length === 0 && activeSkills.length === 0 && (
-          <HouseButton
-            type="button"
-            className="sb-fennel-recent-item"
-            onClick={leave(() => setView('capabilities'))}
-            title="Configure connectors & skills"
-          >
-            <Icon name="plug" size={13} className="sb-fennel-recent-icon" />
-            <span className="sb-fennel-recent-title">Configure capabilities</span>
-          </HouseButton>
-        )}
-      </div>
-    </div>
-  )
 
   return (
     <aside
@@ -471,7 +368,6 @@ export default function Sidebar() {
               { id: 'capabilities', label: 'Skills & connectors', icon: 'connectors', digit: 4 },
               { id: 'memory', label: 'Memory', icon: 'brain', digit: 6 },
               { id: 'logs', label: 'Activity', icon: 'logs', digit: 7 },
-              { id: 'settings', label: 'Settings', icon: 'sliders' },
             ].map((item) => {
               const isActive = view === item.id
               return (
@@ -668,16 +564,6 @@ export default function Sidebar() {
                         </div>
                       </HouseButton>
 
-                      <HouseButton
-                        type="button"
-                        className={`sb-fennel-nav-item${view === 'settings' ? ' is-active' : ''}`}
-                        onClick={leave(() => setView('settings'))}
-                      >
-                        <div className="sb-fennel-nav-item-left">
-                          <Icon name="sliders" size={16} filled={view === 'settings'} />
-                          <span>Settings</span>
-                        </div>
-                      </HouseButton>
                     </nav>
                   </div>
 
@@ -698,7 +584,7 @@ export default function Sidebar() {
                     </div>
                     <div className="sb-fennel-recent-list">
                       {recentFiles.length > 0 ? (
-                        recentFiles.map((file) => {
+                        recentFiles.map((file, index) => {
                           const source = recentItemSource(file)
                           const age = recentItemAge(file)
                           const thumb =
@@ -707,39 +593,52 @@ export default function Sidebar() {
                             file.cover_url ||
                             ((file.has_thumbnail || file.thumbnail_path) && file.id ? api.thumbnailUrl(file.id) : null)
                           return (
-                            <HouseButton
+                            <motion.div
                               key={file.id}
-                              type="button"
-                              className="sb-fennel-recent-item"
-                              onClick={leave(() => setView('library'))}
-                              title={`${file.title || 'Untitled'} — ${source}`}
+                              initial={{ opacity: 0, y: 4 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{
+                                duration: 0.18,
+                                delay: Math.min(index * 0.02, 0.12),
+                                ease: [0.16, 1, 0.3, 1],
+                              }}
                             >
-                              <span className="sb-fennel-recent-icon-wrap">
-                                {thumb ? (
-                                  <img
-                                    src={thumb}
-                                    alt=""
-                                    className="sb-fennel-recent-thumb"
-                                    loading="lazy"
-                                    onLoad={(e) => {
-                                      const img = e.currentTarget
-                                      if (img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth / img.naturalHeight >= 1.5) {
-                                        img.classList.add('sb-fennel-recent-thumb--wide')
-                                      }
-                                    }}
-                                  />
-                                ) : (
-                                  <Icon name={recentItemIcon(file)} size={14} className="sb-fennel-recent-icon" />
-                                )}
-                              </span>
-                              <span className="sb-fennel-recent-body">
-                                <span className="sb-fennel-recent-title">{file.title || 'Untitled'}</span>
-                                <span className="sb-fennel-recent-meta">
-                                  <span className="sb-fennel-recent-source">{source}</span>
-                                  {age && <span className="sb-fennel-recent-age">{age}</span>}
+                              <HouseButton
+                                type="button"
+                                className="sb-fennel-recent-item"
+                                onClick={leave(() => {
+                                  if (file.id) navigate(`/library?item=${file.id}`)
+                                  else setView('library')
+                                })}
+                                title={`${file.title || 'Untitled'} — ${source}`}
+                              >
+                                <span className="sb-fennel-recent-icon-wrap">
+                                  {thumb ? (
+                                    <img
+                                      src={thumb}
+                                      alt=""
+                                      className="sb-fennel-recent-thumb"
+                                      loading="lazy"
+                                      onLoad={(e) => {
+                                        const img = e.currentTarget
+                                        if (img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth / img.naturalHeight >= 1.5) {
+                                          img.classList.add('sb-fennel-recent-thumb--wide')
+                                        }
+                                      }}
+                                    />
+                                  ) : (
+                                    <Icon name={recentItemIcon(file)} size={14} className="sb-fennel-recent-icon" />
+                                  )}
                                 </span>
-                              </span>
-                            </HouseButton>
+                                <span className="sb-fennel-recent-body">
+                                  <span className="sb-fennel-recent-title">{file.title || 'Untitled'}</span>
+                                  <span className="sb-fennel-recent-meta">
+                                    <span className="sb-fennel-recent-source">{source}</span>
+                                    {age && <span className="sb-fennel-recent-age">{age}</span>}
+                                  </span>
+                                </span>
+                              </HouseButton>
+                            </motion.div>
                           )
                         })
                       ) : (

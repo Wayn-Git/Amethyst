@@ -1,0 +1,100 @@
+/* SkySplash boot screen. Matches the supplied mobile design:
+   #1766CF -> #3F8AE6, white Nova, 40px wordmark, 20px gap. */
+@property --m-splash-hole {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+.m-splash {
+  --m-splash-hole: 0%;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  width: 100%;
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  color: #fff;
+  font-family: 'Inter Tight', 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  /* A growing hole, not an app clip: only this simple gradient layer is
+     masked, so the app underneath keeps its own composited paint. */
+  -webkit-mask-image: radial-gradient(circle at 50% 46%, transparent 0 var(--m-splash-hole), #000 calc(var(--m-splash-hole) + 1px));
+  mask-image: radial-gradient(circle at 50% 46%, transparent 0 var(--m-splash-hole), #000 calc(var(--m-splash-hole) + 1px));
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+
+.m-splash.is-blooming {
+  animation: m-splash-bloom 660ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  will-change: mask-image;
+  pointer-events: none;
+}
+
+@keyframes m-splash-bloom {
+  from { --m-splash-hole: 0%; }
+  to { --m-splash-hole: 100%; }
+}
+
+.m-splash-bg {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #1766CF 0%, #3F8AE6 100%);
+  transform-origin: 50% 45%;
+}
+
+.m-splash-lockup {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.m-splash-crystal {
+  display: block;
+  flex: none;
+}
+
+.m-splash-word {
+  margin: 0;
+  font-family: inherit;
+  font-size: 36px;
+  line-height: 1.05;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* No staggered spring: show the finished lockup for the short hold. */
+  .m-splash-word {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .m-splash-crystal path {
+    transform: none !important;
+  }
+  .m-splash-crystal path:nth-of-type(1) {
+    opacity: 1 !important;
+  }
+  .m-splash-crystal path:nth-of-type(2) {
+    opacity: 0.78 !important;
+  }
+  .m-splash-crystal path:nth-of-type(3) {
+    opacity: 0.55 !important;
+  }
+  .m-splash.is-blooming {
+    animation: none;
+    will-change: auto;
+  }
+}

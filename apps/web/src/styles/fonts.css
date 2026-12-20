@@ -41,4 +41,14 @@
   font-display: swap;
 }
 
+/* SkySplash / SkyOnboarding use Inter Tight. Bundled so the boot screen and
+   onboarding render in the designed face without a network request. */
+@font-face {
+  font-family: 'Inter Tight';
+  src: local('Inter Tight'), local('Inter Tight Variable'), url('/fonts/InterTight-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 

@@ -500,8 +500,9 @@ export async function refreshMicrosoftToken({ httpPost } = {}) {
  */
 export function getPcHostUrl() {
   try {
-    const tmHost = getTransportManager?.()?.getState?.()?.hostUrl
-    if (tmHost && !tmHost.includes('localhost') && !tmHost.includes('127.0.0.1')) {
+    const tmState = getTransportManager?.()?.getState?.()
+    const tmHost = tmState?.hostUrl
+    if (tmHost && (tmState?.path === 'relayed' || (!tmHost.includes('localhost') && !tmHost.includes('127.0.0.1')))) {
       return tmHost.replace(/\/+$/, '')
     }
     const stored = safeStorage.getItem('amethyst.pc_host')

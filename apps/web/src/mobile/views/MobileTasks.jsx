@@ -644,8 +644,9 @@ export default function MobileTasks() {
           {/* Search Bar Input (if opened) */}
           {showSearch && (
             <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               style={{ marginTop: 10 }}
             >
               <input
@@ -975,11 +976,13 @@ export default function MobileTasks() {
             <div style={{ width: 100, height: 8, background: '#2C2C30', borderRadius: 4, overflow: 'hidden' }}>
               <div
                 style={{
-                  width: `${myDayStats.percent}%`,
+                  width: '100%',
                   height: '100%',
                   background: '#fff',
                   borderRadius: 4,
-                  transition: 'width 0.3s ease',
+                  transformOrigin: 'left',
+                  transform: `scaleX(${Math.max(0, Math.min(100, myDayStats.percent)) / 100})`,
+                  transition: 'transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
                 }}
               />
             </div>
@@ -1567,7 +1570,7 @@ export default function MobileTasks() {
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ type: 'spring', stiffness: 460, damping: 42, mass: 0.9 }}
               style={{ top: 112 }}
             >
               <div className="crt-grab" />
@@ -1702,7 +1705,7 @@ export default function MobileTasks() {
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ type: 'spring', stiffness: 460, damping: 42, mass: 0.9 }}
               style={{ padding: '0 20px 24px' }}
               onSubmit={submitAddTask}
             >
@@ -1907,7 +1910,7 @@ export default function MobileTasks() {
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ type: 'spring', stiffness: 460, damping: 42, mass: 0.9 }}
               style={{ top: 80 }}
             >
               <div className="crt-grab" />
@@ -2076,7 +2079,7 @@ export default function MobileTasks() {
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ type: 'spring', stiffness: 420, damping: 40, mass: 0.9 }}
           >
             <div className="crt-pg">
               {/* Header */}

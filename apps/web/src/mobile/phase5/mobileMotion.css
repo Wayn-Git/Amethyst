@@ -1,0 +1,553 @@
+/* Comprehensive 60fps Mobile Motion System (Phases 01–05 + Shell)
+ * - Only animates GPU-composited properties: transform, opacity, clip-path (plus fast color tokens).
+ * - Zero transition: all, zero animated width/height/top/left/margin/padding/box-shadow/filter/background-size.
+ * - Hover elevation uses ::after pseudo-element opacity so shadow rasterizes once.
+ * - Unconditionally honors prefers-reduced-motion AND [data-mobile-reduced-motion='on']. */
+
+/* 1. Unified Press & Tap Feedback across all Phases */
+.m2-icon-btn,
+.m2-pill-btn,
+.m2-tile,
+.m2-quick4-card,
+.m2-row-action,
+.m2-tab-btn,
+.m2-fab,
+.m2-seg-btn,
+.m2-lib-item-card,
+.m2-jump-card,
+.m2-col-card,
+.m2-new-col-btn,
+.m2-ask-send,
+.m2-footer-btn,
+.m2-accordion-head,
+.m2-task-check,
+.m3-btn,
+.m3-seg-btn,
+.m3-row-btn,
+.m3-row-trail,
+.m3-photo-tile,
+.m3-dial-key,
+.m3-bubble,
+.m4-circle-btn,
+.m4-zoom-btn,
+.m4-torch-btn,
+.m4-side-action-btn,
+.m4-shutter-btn,
+.m4-mode-tab,
+.m4-dark-pill-btn,
+.m4-row-pill,
+.m4-click-btn,
+.m4-slide-nav-btn,
+.m4-deck-tile,
+.m4-pc-rail-btn,
+.m4-mini-pill-btn,
+.m4-shoulder-btn,
+.m4-dpad-btn,
+.m4-face-btn,
+.m4-desk-tile,
+.m5-text-action {
+  transition:
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease,
+    background-color 160ms ease,
+    color 160ms ease,
+    border-color 160ms ease;
+}
+
+.m2-row-action:active:not(:disabled),
+.m2-lib-item-card:active:not(:disabled),
+.m2-jump-card:active:not(:disabled),
+.m2-col-card:active:not(:disabled),
+.m2-new-col-btn:active:not(:disabled),
+.m2-ask-send:active:not(:disabled),
+.m2-footer-btn:active:not(:disabled),
+.m2-accordion-head:active:not(:disabled),
+.m2-task-check:active:not(:disabled),
+.m3-row-btn:active:not(:disabled),
+.m3-bubble:active:not(:disabled),
+.m4-circle-btn:active:not(:disabled),
+.m4-zoom-btn:active:not(:disabled),
+.m4-torch-btn:active:not(:disabled),
+.m4-side-action-btn:active:not(:disabled),
+.m4-shutter-btn:active:not(:disabled),
+.m4-mode-tab:active:not(:disabled),
+.m4-dark-pill-btn:active:not(:disabled),
+.m4-row-pill:active:not(:disabled),
+.m4-click-btn:active:not(:disabled),
+.m4-slide-nav-btn:active:not(:disabled),
+.m4-pc-rail-btn:active:not(:disabled),
+.m4-mini-pill-btn:active:not(:disabled),
+.m4-shoulder-btn:active:not(:disabled),
+.m4-dpad-btn:active:not(:disabled),
+.m4-face-btn:active:not(:disabled),
+.m4-desk-tile:active:not(:disabled),
+.m5-text-action:active:not(:disabled) {
+  transform: scale(0.955);
+}
+
+/* 2. Fine-Pointer Hover Elevation (via pseudo-element opacity, zero box-shadow paint thrash) */
+.m2-quick4-card,
+.m2-jump-card,
+.m2-lib-item-card,
+.m2-col-card,
+.m4-deck-tile,
+.onb-wcard {
+  position: relative;
+}
+
+.m2-quick4-card::after,
+.m2-jump-card::after,
+.m2-lib-item-card::after,
+.m2-col-card::after,
+.m4-deck-tile::after,
+.onb-wcard::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 10px 26px rgba(17, 45, 95, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .m2-icon-btn:hover:not(:disabled),
+  .m2-pill-btn:hover:not(:disabled),
+  .m2-fab:hover:not(:disabled),
+  .m3-btn:hover:not(:disabled),
+  .m4-circle-btn:hover:not(:disabled),
+  .m4-dark-pill-btn:hover:not(:disabled),
+  .m4-row-pill:hover:not(:disabled),
+  .m4-slide-nav-btn:hover:not(:disabled),
+  .m4-desk-tile:hover:not(:disabled) {
+    transform: translate3d(0, -1px, 0) scale(1.02);
+  }
+
+  .m2-quick4-card:hover:not(:disabled),
+  .m2-jump-card:hover:not(:disabled),
+  .m2-lib-item-card:hover:not(:disabled),
+  .m2-col-card:hover:not(:disabled),
+  .m4-deck-tile:hover:not(:disabled),
+  .onb-wcard:hover:not(:disabled) {
+    transform: translate3d(0, -2px, 0);
+  }
+
+  .m2-quick4-card:hover::after,
+  .m2-jump-card:hover::after,
+  .m2-lib-item-card:hover::after,
+  .m2-col-card:hover::after,
+  .m4-deck-tile:hover::after,
+  .onb-wcard:hover::after {
+    opacity: 1;
+  }
+
+  .m3-row-btn:hover:not(:disabled) {
+    background-color: rgba(241, 243, 248, 0.72);
+    border-radius: 12px;
+  }
+}
+
+/* 3. Bottom Navigation Active Pill & FAB Micro-Motion */
+.m2-tab-pill-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 22px;
+  background: var(--m2-blue-soft, #EAF2FF);
+  z-index: 0;
+}
+
+.m2-tab-btn-inner {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.m2-tab-btn svg {
+  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.m2-tab-btn.is-active svg {
+  transform: scale(1.06);
+}
+
+.m2-fab svg {
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .m2-fab:hover svg {
+    transform: rotate(90deg);
+  }
+}
+
+/* 4. Smooth Accordion Expand/Collapse (CSS Grid 0fr -> 1fr, zero height reflow) */
+.m2-accordion-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 250ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.m2-accordion-grid.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.m2-accordion-grid-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.m2-accordion-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m2-accordion-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+/* 5. Fast Search Sheet Entrance (keeps autofocus instant, zero keyboard delay) */
+.m2-overlay[data-screen='search'] {
+  animation: m-search-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes m-search-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* 6. Modal Sheet & Backdrop Entrances across Phase 01–04 */
+.m3-sheet-backdrop,
+.m4-sheet-backdrop,
+.onb-sheet-backdrop {
+  animation: m-backdrop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.m3-modal-sheet,
+.m4-sheet-card,
+.onb-sheet {
+  animation: m-sheet-up 260ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes m-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes m-sheet-up {
+  from {
+    opacity: 0.75;
+    transform: translate3d(0, 28px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* 7. Chat Bubbles, Thinking Wave Dots, Photo Checks, Task Circles, Dial Display */
+.m3-bubble,
+.m5-ask-bubble {
+  animation: m-bubble-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes m-bubble-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.m5-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.m5-thinking-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 3px;
+  background: #0A5FE0;
+  display: inline-block;
+  animation: m5-dot-wave 900ms ease-in-out infinite;
+}
+
+.m5-thinking-dots span:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+.m5-thinking-dots span:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+@keyframes m5-dot-wave {
+  0%, 100% {
+    opacity: 0.4;
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+.m2-task-circle {
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.m2-task-circle.is-done {
+  transform: scale(1.04);
+}
+
+.m3-photo-check {
+  animation: m-pop-badge 200ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes m-pop-badge {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 8. Phase 4 Live Dots, Scanner Sweep, Touchpad Dot & Gamepad Stick Return */
+.m4-live-dot:not(.m4-live-dot--idle):not(.m4-live-dot--warn) {
+  animation: m-live-breathe 2.2s ease-in-out infinite;
+}
+
+@keyframes m-live-breathe {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(1.28);
+  }
+}
+
+.m4-scan-beam {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: 16px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent 0%, #60A5FA 50%, transparent 100%);
+  opacity: 0.72;
+  pointer-events: none;
+  animation: m4-scan-sweep 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+
+@keyframes m4-scan-sweep {
+  from {
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    transform: translate3d(0, 196px, 0);
+  }
+}
+
+.m4-scan-page-chip {
+  animation: m-pop-badge 200ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.m4-touchpad-dot {
+  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m4-stick-nub {
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.m4-stick-well:active .m4-stick-nub {
+  transition: transform 16ms linear;
+}
+
+.m4-trigger-fill {
+  transition: transform 80ms ease-out;
+}
+
+/* 9. Subtle Desk & Nova Idle Breathing */
+.m2-header-logo svg {
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .m2-header-logo:hover svg {
+    transform: scale(1.06);
+  }
+}
+
+/* 10. Input Focus Smoothness (no layout properties) */
+.m2-shell .m2-input[data-slot='input'],
+.m3-shell-input.m2-input[data-slot='input'] {
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+
+/* 11. Reduced Motion Override (OS OR In-app Setting) */
+@media (prefers-reduced-motion: reduce) {
+  .m2-overlay[data-screen='search'],
+  .m3-sheet-backdrop,
+  .m4-sheet-backdrop,
+  .onb-sheet-backdrop,
+  .m3-modal-sheet,
+  .m4-sheet-card,
+  .onb-sheet,
+  .m3-bubble,
+  .m5-ask-bubble,
+  .m5-thinking-dots span,
+  .m3-photo-check,
+  .m4-live-dot,
+  .m4-scan-beam,
+  .m4-scan-page-chip {
+    animation: none !important;
+  }
+
+  .m2-accordion-grid,
+  .m2-accordion-chevron,
+  .m2-tab-btn svg,
+  .m2-fab svg,
+  .m2-task-circle,
+  .m4-stick-nub,
+  .m4-touchpad-dot,
+  .m4-trigger-fill,
+  .m2-quick4-card::after,
+  .m2-jump-card::after,
+  .m2-lib-item-card::after,
+  .m2-col-card::after,
+  .m4-deck-tile::after,
+  .onb-wcard::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+[data-mobile-reduced-motion='on'] .m2-overlay[data-screen='search'],
+[data-mobile-reduced-motion='on'] .m3-sheet-backdrop,
+[data-mobile-reduced-motion='on'] .m4-sheet-backdrop,
+[data-mobile-reduced-motion='on'] .onb-sheet-backdrop,
+[data-mobile-reduced-motion='on'] .m3-modal-sheet,
+[data-mobile-reduced-motion='on'] .m4-sheet-card,
+[data-mobile-reduced-motion='on'] .onb-sheet,
+[data-mobile-reduced-motion='on'] .m3-bubble,
+[data-mobile-reduced-motion='on'] .m5-ask-bubble,
+[data-mobile-reduced-motion='on'] .m5-thinking-dots span,
+[data-mobile-reduced-motion='on'] .m3-photo-check,
+[data-mobile-reduced-motion='on'] .m4-live-dot,
+[data-mobile-reduced-motion='on'] .m4-scan-beam,
+[data-mobile-reduced-motion='on'] .m4-scan-page-chip,
+[data-mobile-reduced-motion='on'] .sky-sheet,
+[data-mobile-reduced-motion='on'] .onb-rise,
+[data-mobile-reduced-motion='on'] .onb-pop,
+[data-mobile-reduced-motion='on'] .onb-spin,
+[data-mobile-reduced-motion='on'] .scanline,
+[data-mobile-reduced-motion='on'] .pair-corner,
+[data-mobile-reduced-motion='on'] .sky-check-pill {
+  animation: none !important;
+}
+
+[data-mobile-reduced-motion='on'] .m2-icon-btn,
+[data-mobile-reduced-motion='on'] .m2-pill-btn,
+[data-mobile-reduced-motion='on'] .m2-tile,
+[data-mobile-reduced-motion='on'] .m2-quick4-card,
+[data-mobile-reduced-motion='on'] .m2-row-action,
+[data-mobile-reduced-motion='on'] .m2-tab-btn,
+[data-mobile-reduced-motion='on'] .m2-fab,
+[data-mobile-reduced-motion='on'] .m2-seg-btn,
+[data-mobile-reduced-motion='on'] .m2-switch-thumb,
+[data-mobile-reduced-motion='on'] .m2-accordion-grid,
+[data-mobile-reduced-motion='on'] .m2-accordion-chevron,
+[data-mobile-reduced-motion='on'] .m2-task-circle,
+[data-mobile-reduced-motion='on'] .m3-btn,
+[data-mobile-reduced-motion='on'] .m3-seg-btn,
+[data-mobile-reduced-motion='on'] .m3-row-btn,
+[data-mobile-reduced-motion='on'] .m3-photo-tile,
+[data-mobile-reduced-motion='on'] .m3-dial-key,
+[data-mobile-reduced-motion='on'] .m4-shutter-core,
+[data-mobile-reduced-motion='on'] .m4-gauge-fill,
+[data-mobile-reduced-motion='on'] .m4-deck-tile,
+[data-mobile-reduced-motion='on'] .m4-stick-nub,
+[data-mobile-reduced-motion='on'] .m5-row-link,
+[data-mobile-reduced-motion='on'] .m5-row-trail,
+[data-mobile-reduced-motion='on'] .sky-btn,
+[data-mobile-reduced-motion='on'] .sky-header-btn,
+[data-mobile-reduced-motion='on'] .sky-row-btn,
+[data-mobile-reduced-motion='on'] .onb-wcard {
+  transition-duration: 0.01ms !important;
+}
+
+/* 6. Awwwards-grade Tab Stage, Recess Depth & Push Sheet Shadow (compositor-only) */
+.m2-shell:has(> .m-push-sheet) {
+  background: #0C1322;
+}
+
+.m-tab-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transform-origin: center top;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.m-push-sheet::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -24px;
+  width: 24px;
+  background: linear-gradient(to left, rgba(10, 20, 45, 0.24), transparent);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-tab-stage {
+    transform: none !important;
+  }
+  .m-push-sheet::before {
+    display: none;
+  }
+}
+
+[data-mobile-reduced-motion='on'] .m-tab-stage {
+  transform: none !important;
+}
+[data-mobile-reduced-motion='on'] .m-push-sheet::before {
+  display: none;
+}
+

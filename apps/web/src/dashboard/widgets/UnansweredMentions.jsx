@@ -1,7 +1,7 @@
 import { useMemo, useState, useEffect } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
-import template from '../../../../widgets/need.mentions/template.txt?raw'
-import fixture from '../../../../widgets/need.mentions/data.fixture.json'
+import template from '../../../../../packages/widgets/catalog/need.mentions/template.txt?raw'
+import fixture from '../../../../../packages/widgets/catalog/need.mentions/data.fixture.json'
 import './mentions/mentions.css'
 
 const LAYOUTS = [
