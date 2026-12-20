@@ -89,6 +89,8 @@ def record_events(device_id: str, events: list[dict[str, Any]]) -> None:
         payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
         if kind == "battery":
             slot["battery"] = payload
+        elif kind == "controls":
+            slot["controls"] = payload
         elif kind == "connectivity":
             slot["connectivity"] = payload
         elif kind == "permissions":

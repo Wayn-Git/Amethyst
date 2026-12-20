@@ -407,6 +407,18 @@ class PcScreenBroadcaster:
                 self._proc = None
 
 
+def _friendly_monitor_label(raw_name: str, primary: bool, index: int) -> str:
+    name = (raw_name or "").strip()
+    low = name.lower()
+    if low.startswith("edp") or "lvds" in low or "dsi" in low:
+        return f"Laptop ({name})"
+    if low.startswith("hdmi") or low.startswith("dp") or low.startswith("vga") or low.startswith("dvi"):
+        return f"Monitor ({name})"
+    if name:
+        return f"{'Primary' if primary else f'Display {index + 1}'} ({name})"
+    return f"Display {index + 1}"
+
+
 def get_monitors() -> list[dict]:
     """Detect connected displays via xrandr --listmonitors."""
     import re
@@ -417,20 +429,24 @@ def get_monitors() -> list[dict]:
             for line in res.stdout.splitlines()[1:]:
                 m = re.match(r"^\s*(\d+):\s+(\S+)\s+(\d+)(?:/\d+)?x(\d+)(?:/\d+)?([+-]\d+)([+-]\d+)\s+(.+)$", line)
                 if m:
+                    idx = int(m.group(1))
+                    primary = "*" in m.group(2)
+                    raw_name = m.group(7).strip()
                     monitors.append({
-                        "index": int(m.group(1)),
-                        "primary": "*" in m.group(2),
+                        "index": idx,
+                        "primary": primary,
                         "width": int(m.group(3)),
                         "height": int(m.group(4)),
                         "x": int(m.group(5)),
                         "y": int(m.group(6)),
-                        "name": m.group(7).strip(),
+                        "name": raw_name,
+                        "label": _friendly_monitor_label(raw_name, primary, idx),
                     })
             if monitors:
                 return monitors
     except Exception:
         pass
-    return [{"index": 0, "primary": True, "width": 1920, "height": 1080, "x": 0, "y": 0, "name": "Primary"}]
+    return [{"index": 0, "primary": True, "width": 1920, "height": 1080, "x": 0, "y": 0, "name": "Primary", "label": "Primary"}]
 
 
 pc_screen_broadcaster = PcScreenBroadcaster()

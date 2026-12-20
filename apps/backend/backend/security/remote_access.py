@@ -31,7 +31,7 @@ def capability(path: str, method: str) -> str | None:
         ("GET|POST", r"/api/remote/camera/(?:list|snapshot|frame|stream|stop)", "webcam"),
         ("GET|POST", r"/api/remote/phone-camera/(?:frame|stop|status|snapshot|stream)", "webcam"),
         ("WS", r"/api/remote/phone-camera/ws", "webcam"),
-        ("POST", r"/api/remote/input/(?:mouse|keyboard|gamepad)", "input"),
+        ("POST", r"/api/remote/input/(?:mouse|keyboard|gamepad|touch)", "input"),
         ("POST", r"/api/remote/present/overlay", "input"),
         ("GET|POST", r"/api/remote/clipboard", "clipboard"),
         ("GET|POST|DELETE", r"/api/remote/files(?:/(?:upload|(?:download|thumbnail|preview)/[^/]+|[^/]+))?", "files"),
@@ -55,9 +55,13 @@ def capability(path: str, method: str) -> str | None:
         ("POST", r"/api/confirmations/[^/]+", "agent"),
         ("GET", r"/api/jobs(?:/[^/]+)?", "agent"),
         ("POST", r"/api/jobs/[^/]+/(?:retry|cancel|pause|resume)", "agent"),
-        ("GET|POST|PUT|PATCH|DELETE", r"/api/library(?:/browse/[^/]+|/lookup(?:/[^/]+)?|/providers/health|/counts|/tags|/events|/lists(?:/[^/]+(?:/members)?)?|/[^/]+(?:/(?:thumbnail|media|slides/\d+|enrich|reindex|open|position))?)?", "library"),
+        ("GET|POST|PUT|PATCH|DELETE", r"/api/library(?:/browse/[^/]+|/lookup(?:/[^/]+)?|/providers/health|/counts|/resume|/links|/keys(?:/[^/]+)?|/media/purge|/bulk/(?:delete|restore|collect|tag)|/tags(?:/(?:rename|merge|[^/]+))?|/events|/lists(?:/[^/]+(?:/members)?)?|/[^/]+(?:/(?:thumbnail|media|slides/\d+|enrich|reindex|open|position|restore|job-status))?)?", "library"),
         ("GET|PUT|PATCH", r"/api/(?:library/settings(?:/[^/]+)?|settings/library)", "library"),
-        ("POST", r"/api/library/sync/(?:start|detect)", "library"),
+        ("GET|PATCH", r"/api/storage/(?:config|stats)", "library"),
+        ("GET|POST", r"/api/storage/migration/(?:status|start|retry)", "library"),
+        ("GET|POST|DELETE", r"/api/connectors(?:/(?:catalog|connected|tools|[^/]+/(?:authorize|status|test|accounts/[^/]+)|[^/]+))?", "library"),
+        ("GET|POST|DELETE", r"/api/share(?:/(?:token|capture))?", "library"),
+        ("POST", r"/api/library/sync/(?:start|detect|detect-path|cancel)", "library"),
         ("GET", r"/api/library/sync/status", "library"),
         ("POST", r"/api/mobile/captures", "library"),
         ("GET", r"/api/phone/commands/next", "phone"),
@@ -116,6 +120,7 @@ def frame_capability(payload) -> str | None:
         "set_mute",
         "set_mic_mute",
         "set_sink",
+        "set_source",
         "media_action",
         "media_seek",
         "speaker_start",
@@ -124,7 +129,7 @@ def frame_capability(payload) -> str | None:
         return "audio"
     if kind in {"set_radio", "app_focus"}:
         return "system"
-    if kind in {"mouse_move", "mouse_click", "mouse_scroll", "keyboard_type", "keyboard_press", "keyboard_combo", "gamepad_state", "present_black", "present_white", "present_laser"}:
+    if kind in {"mouse_move", "mouse_click", "mouse_down", "mouse_up", "mouse_scroll", "touch_event", "keyboard_type", "keyboard_press", "keyboard_combo", "gamepad_state", "present_black", "present_white", "present_laser"}:
         return "input"
     if kind in {"webcam_frame", "webcam_meta", "webcam_stop"}:
         return "webcam"

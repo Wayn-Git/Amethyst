@@ -8,6 +8,7 @@ from typing import Any
 from backend.remote.uinput_driver import (
     apply_gamepad_state,
     get_uinput_input,
+    get_uinput_touch,
     resolve_uinput_key,
 )
 
@@ -139,6 +140,36 @@ def mouse_scroll(dx: int = 0, dy: int = 0) -> dict[str, Any]:
         return {"ok": False, "error": str(e)}
 
 
+def mouse_button(button: str = "left", pressed: bool = True) -> dict[str, Any]:
+    """Press or release a mouse button (for drag-lock / touch drag)."""
+    uinput_dev = _get_uinput()
+    if uinput_dev:
+        try:
+            uinput_dev.button_state(button=button, pressed=pressed)
+            return {"ok": True, "via": "uinput", "button": button, "pressed": pressed}
+        except Exception as e:
+            log.warning("uinput button_state failed: %s", e)
+
+    mouse = _get_mouse()
+    if not mouse:
+        return {"ok": False, "error": "Mouse controller unavailable"}
+    try:
+        import pynput.mouse
+        btn_map = {
+            "left": pynput.mouse.Button.left,
+            "right": pynput.mouse.Button.right,
+            "middle": pynput.mouse.Button.middle,
+        }
+        btn = btn_map.get(button.lower(), pynput.mouse.Button.left)
+        if pressed:
+            mouse.press(btn)
+        else:
+            mouse.release(btn)
+        return {"ok": True, "button": button, "pressed": pressed}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def keyboard_type(text: str) -> dict[str, Any]:
     """Type a string of text directly into the focused window on PC."""
     uinput_dev = _get_uinput()
@@ -255,3 +286,40 @@ def keyboard_combo(keys: list[str]) -> dict[str, Any]:
 def gamepad_state(state: dict[str, Any]) -> dict[str, Any]:
     """Apply virtual Xbox controller stick/trigger/button state via /dev/uinput."""
     return apply_gamepad_state(state)
+
+
+def touch_event(action: str, x: float, y: float, monitor: int = 0) -> dict[str, Any]:
+    """Emit OS-level direct touchscreen event mapped to the selected monitor."""
+    from backend.remote.screen import get_monitors
+
+    mons = get_monitors()
+    mon = mons[monitor] if 0 <= monitor < len(mons) else (mons[0] if mons else {"x": 0, "y": 0, "width": 1920, "height": 1080})
+    min_x = min(m.get("x", 0) for m in mons) if mons else 0
+    min_y = min(m.get("y", 0) for m in mons) if mons else 0
+    max_x = max(m.get("x", 0) + m.get("width", 1920) for m in mons) if mons else 1920
+    max_y = max(m.get("y", 0) + m.get("height", 1080) for m in mons) if mons else 1080
+    total_w = max(1, max_x - min_x)
+    total_h = max(1, max_y - min_y)
+
+    nx = max(0.0, min(1.0, float(x)))
+    ny = max(0.0, min(1.0, float(y)))
+    px = mon.get("x", 0) + nx * mon.get("width", 1920)
+    py = mon.get("y", 0) + ny * mon.get("height", 1080)
+
+    touch_dev = get_uinput_touch()
+    if touch_dev:
+        try:
+            abs_x = int(round(((px - min_x) / total_w) * 32767))
+            abs_y = int(round(((py - min_y) / total_h) * 32767))
+            touch_dev.send(action, abs_x, abs_y)
+            return {"ok": True, "via": "uinput_touch", "action": action, "monitor": monitor}
+        except Exception as e:
+            log.warning("uinput touch failed: %s", e)
+
+    # Fallback: absolute pointer + button press/release
+    res = mouse_move(absolute=True, x=px, y=py, screen_width=total_w, screen_height=total_h)
+    if action == "down":
+        mouse_button("left", pressed=True)
+    elif action == "up":
+        mouse_button("left", pressed=False)
+    return res

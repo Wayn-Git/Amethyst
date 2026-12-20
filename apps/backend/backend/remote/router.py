@@ -58,9 +58,11 @@ from backend.remote.input import (
     keyboard_combo,
     keyboard_press,
     keyboard_type,
+    mouse_button,
     mouse_click,
     mouse_move,
     mouse_scroll,
+    touch_event,
 )
 from backend.remote.media import (
     get_cached_artwork,
@@ -68,6 +70,7 @@ from backend.remote.media import (
     media_control,
     media_seek,
     set_default_sink,
+    set_default_source,
     set_mic_mute,
     set_mute,
     set_volume,
@@ -397,6 +400,18 @@ async def remote_sink(req: SetSinkRequest) -> dict[str, Any]:
     return res
 
 
+class SetSourceRequest(BaseModel):
+    source: str
+
+
+@router.post("/media/source")
+async def remote_source(req: SetSourceRequest) -> dict[str, Any]:
+    res = await asyncio.to_thread(set_default_source, req.source)
+    media_state = await host_hub.refresh_media(force_broadcast=True)
+    await broadcast_remote_event("media_changed", {"result": media_state})
+    return res
+
+
 # -- Power & Wake --
 
 
@@ -453,6 +468,8 @@ def remote_mouse(req: MouseInputRequest) -> dict[str, Any]:
         )
     elif req.action == "click":
         return mouse_click(button=req.button, double=req.double)
+    elif req.action in ("down", "up"):
+        return mouse_button(button=req.button, pressed=(req.action == "down"))
     elif req.action == "scroll":
         return mouse_scroll(dx=int(req.dx), dy=int(req.dy))
     raise HTTPException(400, f"Unknown mouse action: {req.action}")
@@ -473,6 +490,19 @@ def remote_keyboard(req: KeyboardInputRequest) -> dict[str, Any]:
         return keyboard_press(req.key)
     elif req.action == "combo":
         return keyboard_combo(req.keys)
+    raise HTTPException(400, f"Unknown keyboard action: {req.action}")
+
+
+class TouchInputRequest(BaseModel):
+    action: str  # "down", "move", "up"
+    x: float
+    y: float
+    monitor: int = 0
+
+
+@router.post("/input/touch")
+def remote_touch(req: TouchInputRequest) -> dict[str, Any]:
+    return touch_event(action=req.action, x=req.x, y=req.y, monitor=req.monitor)
     raise HTTPException(400, f"Unknown keyboard action: {req.action}")
 
 
@@ -1122,6 +1152,11 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
                         if sink:
                             await asyncio.to_thread(set_default_sink, sink)
                             await host_hub.refresh_media(force_broadcast=True)
+                    elif cmd_type == "set_source":
+                        source = str(payload.get("source") or "").strip()
+                        if source:
+                            await asyncio.to_thread(set_default_source, source)
+                            await host_hub.refresh_media(force_broadcast=True)
                     elif cmd_type == "media_action":
                         action = str(payload.get("action") or "")
                         player = payload.get("player")
@@ -1208,6 +1243,17 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
                         )
                     elif cmd_type == "mouse_click":
                         mouse_click(button=payload.get("button", "left"), double=payload.get("double", False))
+                    elif cmd_type == "mouse_down":
+                        mouse_button(button=payload.get("button", "left"), pressed=True)
+                    elif cmd_type == "mouse_up":
+                        mouse_button(button=payload.get("button", "left"), pressed=False)
+                    elif cmd_type == "touch_event":
+                        touch_event(
+                            action=str(payload.get("action", "move")),
+                            x=float(payload.get("x", 0.5)),
+                            y=float(payload.get("y", 0.5)),
+                            monitor=int(payload.get("monitor", 0)),
+                        )
                     elif cmd_type == "mouse_scroll":
                         mouse_scroll(dx=payload.get("dx", 0), dy=payload.get("dy", 0))
                     elif cmd_type == "keyboard_type":
