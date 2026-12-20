@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { appendAuthToken, api, getBase } from '../../api'
 import { usePhoneHub } from './PhoneHubContext.jsx'
-import { EmptyState, RangeInput, Segmented, Switch } from './PhoneHubChrome.jsx'
+import { EmptyState, NotchSlider, Segmented, Switch } from './PhoneHubChrome.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
 import PhoneMirrorPanel from './PhoneScreenMirror.jsx'
 import { formatSecs } from './phonehubUtils.js'
@@ -17,31 +17,6 @@ function SwitchRow({ icon, title, sub, checked, onChange, disabled }) {
       </div>
       <Switch checked={checked} onChange={onChange} label={title} disabled={disabled} />
     </div>
-  )
-}
-
-function DebouncedRange({ value, onChange, label, min = 0, max = 100 }) {
-  const [draft, setDraft] = useState(value)
-  const dirtyRef = useRef(false)
-  const timerRef = useRef(null)
-  useEffect(() => { if (!dirtyRef.current) setDraft(value) }, [value])
-  useEffect(() => () => { if (timerRef.current) window.clearTimeout(timerRef.current) }, [])
-  return (
-    <RangeInput
-      value={draft}
-      min={min}
-      max={max}
-      label={label}
-      onChange={(next) => {
-        setDraft(next)
-        dirtyRef.current = true
-        if (timerRef.current) window.clearTimeout(timerRef.current)
-        timerRef.current = window.setTimeout(() => {
-          dirtyRef.current = false
-          onChange(next)
-        }, 250)
-      }}
-    />
   )
 }
 
@@ -167,8 +142,8 @@ function WebcamPanel() {
 
   return (
     <div className="phx-lay phx-lay--340">
-      <section className="phx-sec" aria-label="Camera preview">
-        <div className="phx-hd"><h2>Preview</h2></div>
+      <section className="phx-bcard" aria-label="Camera preview">
+        <div className="phx-bcard-head"><h2>Preview</h2></div>
         <div className="phx-screen-stage">
           {activeUrl ? (
             <img
@@ -222,8 +197,8 @@ function WebcamPanel() {
       </section>
 
       <aside className="phx-col" aria-label="Camera settings">
-        <section className="phx-well" style={{ padding: 14 }}>
-          <h2 style={{ marginBottom: 8 }}>Camera</h2>
+        <section className="phx-bcard">
+          <div className="phx-bcard-head"><h2>Camera</h2></div>
           <div className="phx-row" style={{ borderTop: 0, paddingTop: 4 }}>
             <div className="phx-t">
               <b>Source</b>
@@ -356,17 +331,22 @@ function AudioPanel() {
   const {
     audioState, phoneControls, soundPrefs, media, toggleSpeakerBridge, toggleMicBridge,
     updateSoundPrefs, togglePcMute, pcVolumeChange, togglePcMicMute, mediaAction,
+    toggleNativeControl, busy, online, activeDevice, navigate,
   } = ctx
   const speakerOn = Boolean(audioState?.speakerOn || phoneControls?.speakerOn)
   const micOn = Boolean(audioState?.micOn || phoneControls?.micOn)
   const chimeVolume = typeof soundPrefs?.volume === 'number' ? soundPrefs.volume : 100
   const pcVolume = typeof media?.volume === 'number' ? media.volume : 100
   const muted = Boolean(media?.muted)
+  const phoneVolPct = Number.isFinite(Number(phoneControls?.volumePercent))
+    ? Number(phoneControls.volumePercent)
+    : Math.round(((Number(phoneControls?.volume) || 0) / (Number(phoneControls?.volumeMax) || 15)) * 100)
   const players = Array.isArray(media?.players) ? media.players : []
   const activePlayer = players.find((p) => p.id === media?.activePlayer) || players[0] || null
-  const { navigate } = ctx
+  const [phoneVolDraft, setPhoneVolDraft] = useState(null)
+  const [chimeDraft, setChimeDraft] = useState(null)
 
-  if (!ctx.activeDevice) {
+  if (!activeDevice) {
     return (
       <EmptyState
         icon="sound"
@@ -380,59 +360,95 @@ function AudioPanel() {
 
   return (
     <div className="phx-lay phx-lay--2">
-      <section className="phx-sec" aria-label="Sound routing">
-        <div className="phx-hd"><h2>Sound routing</h2></div>
-        <div className="phx-well">
-          <SwitchRow
-            icon="speaker"
-            title="PC audio to phone"
-            sub="Streams this PC’s audio to the phone speaker"
-            checked={speakerOn}
-            onChange={toggleSpeakerBridge}
-          />
-          <SwitchRow
-            icon="sound"
-            title="Phone sound to PC"
-            sub="Plays phone notifications and chimes on this PC"
-            checked={Boolean(soundPrefs?.enabled)}
-            onChange={(next) => updateSoundPrefs({ enabled: next })}
-          />
-          <SwitchRow
-            icon="mic"
-            title="Phone as microphone"
-            sub="Streams the phone microphone to this PC"
-            checked={micOn}
-            onChange={toggleMicBridge}
-          />
-          <div className="phx-row is-sl">
-            <span className="phx-ico"><Icon name="sound" size={18} strokeWidth={1.7} /></span>
-            <div className="phx-t">
-              <b>Notification chime volume</b>
-              <span className="phx-mut">Volume for phone sounds on this PC</span>
-            </div>
-            <b className="phx-val">{chimeVolume}%</b>
-            <DebouncedRange
-              value={chimeVolume}
-              onChange={(v) => updateSoundPrefs({ volume: v })}
-              label="Notification chime volume"
+      <div className="phx-col" style={{ gap: 16 }}>
+        <section className="phx-bcard" aria-label="Sound routing">
+          <div className="phx-bcard-head"><h2>Sound routing</h2></div>
+          <div className="phx-well">
+            <SwitchRow
+              icon="speaker"
+              title="PC audio to phone"
+              sub="Streams this PC’s audio to the phone speaker"
+              checked={speakerOn}
+              onChange={toggleSpeakerBridge}
+            />
+            <SwitchRow
+              icon="sound"
+              title="Phone sound to PC"
+              sub="Plays phone notifications and chimes on this PC"
+              checked={Boolean(soundPrefs?.enabled)}
+              onChange={(next) => updateSoundPrefs({ enabled: next })}
+            />
+            <SwitchRow
+              icon="mic"
+              title="Phone as microphone"
+              sub="Streams the phone microphone to this PC"
+              checked={micOn}
+              onChange={toggleMicBridge}
             />
           </div>
-        </div>
-      </section>
+        </section>
+
+        <section className="phx-bcard" aria-label="Sound levels">
+          <div className="phx-bcard-head">
+            <h2>Sound levels</h2>
+            <span className="phx-bcard-meta">Synced with {activeDevice.name}</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <NotchSlider
+              icon="phone"
+              title="Phone volume"
+              value={phoneVolDraft ?? phoneVolPct}
+              ticks
+              label="Phone volume"
+              disabled={busy || !online}
+              onChange={(v) => setPhoneVolDraft(v)}
+              onCommit={(v) => {
+                setPhoneVolDraft(null)
+                toggleNativeControl('volume', v)
+              }}
+            />
+            <div style={{ borderTop: '1px solid var(--phx-line)', paddingTop: 14 }}>
+              <NotchSlider
+                icon="bell"
+                title="Notification chime volume"
+                value={chimeDraft ?? chimeVolume}
+                ticks
+                label="Notification chime volume"
+                onChange={(v) => setChimeDraft(v)}
+                onCommit={(v) => {
+                  setChimeDraft(null)
+                  updateSoundPrefs({ volume: v })
+                }}
+              />
+            </div>
+            <div style={{ borderTop: '1px solid var(--phx-line)', paddingTop: 14 }}>
+              <NotchSlider
+                icon="sound"
+                title="PC output volume"
+                value={muted ? 0 : pcVolume}
+                ticks
+                label="PC volume"
+                formatValue={(v) => (muted ? 'Muted' : `${Math.round(v)}%`)}
+                onChange={pcVolumeChange}
+              />
+            </div>
+          </div>
+        </section>
+      </div>
 
       <aside className="phx-col" aria-label="PC media">
-        <section className="phx-well" style={{ padding: 14 }}>
-          <div className="phx-hd" style={{ marginBottom: 8 }}>
+        <section className="phx-bcard">
+          <div className="phx-bcard-head">
             <h2>PC media</h2>
             {activePlayer && (
-              <span className="phx-mut">{activePlayer.playing ? 'Playing' : 'Paused'}</span>
+              <span className="phx-bcard-meta">{activePlayer.playing ? 'Playing' : 'Paused'}</span>
             )}
           </div>
           {activePlayer ? (
-            <div style={{ marginBottom: 12 }}>
+            <div>
               <b style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activePlayer.title}</b>
-              <span className="phx-mut">{[activePlayer.app, activePlayer.artist].filter(Boolean).join(', ')}</span>
-              <div className="phx-tr" style={{ marginTop: 10 }}>
+              <span className="phx-mut">{[activePlayer.app, activePlayer.artist].filter(Boolean).join(' · ')}</span>
+              <div className="phx-tr" style={{ marginTop: 12 }}>
                 <button
                   type="button"
                   className="phx-ib"
@@ -461,35 +477,28 @@ function AudioPanel() {
                 </button>
               </div>
               {activePlayer.duration > 0 && (
-                <p className="phx-mut" style={{ textAlign: 'center', marginTop: 4 }}>
+                <p className="phx-bcard-meta" style={{ textAlign: 'center', marginTop: 6 }}>
                   {formatSecs(activePlayer.position)} / {formatSecs(activePlayer.duration)}
                 </p>
               )}
             </div>
           ) : (
-            <p className="phx-mut" style={{ marginBottom: 12 }}>Nothing is playing on this PC.</p>
+            <p className="phx-mut">Nothing is playing on this PC.</p>
           )}
 
-          <div className="phx-row">
+          <div className="phx-row" style={{ borderTop: '1px solid var(--phx-line)', paddingTop: 10 }}>
             <div className="phx-t">
-              <b>PC volume</b>
+              <b>PC output mute</b>
               <span className="phx-mut">{media?.default_sink?.description || 'System output'}</span>
             </div>
-            <b className="phx-val">{muted ? 'Muted' : `${pcVolume}%`}</b>
-          </div>
-          <div className="phx-row-actions" style={{ gap: 8 }}>
             <button
               type="button"
-              className="phx-ib"
-              aria-label={muted ? 'Unmute PC' : 'Mute PC'}
+              className={`phx-b phx-btn-sm${muted ? ' is-on' : ''}`}
               aria-pressed={muted}
               onClick={togglePcMute}
             >
-              <Icon name={muted ? 'mute' : 'sound'} size={18} />
+              <Icon name={muted ? 'mute' : 'sound'} size={14} /> {muted ? 'Unmute' : 'Mute'}
             </button>
-            <div style={{ flex: 1, minWidth: 120 }}>
-              <RangeInput value={muted ? 0 : pcVolume} onChange={pcVolumeChange} label="PC volume" />
-            </div>
           </div>
           <div className="phx-row">
             <div className="phx-t">

@@ -32,9 +32,8 @@ third-party APK.
   kinds (battery, notification, clipboard, connectivity, ...). The host drains
   them with `GET /api/phone/events`; drain deletes, and retention is one hour or
   2,000 rows, whichever comes first.
-- **Desktop Phone Hub (`/today`, `PhoneHub.jsx`):** A native Amethyst surface inside the shell, using the shell's semantic tokens, Inter typography, hairline borders, 6–14px radii, Lucide icons, and theme (light/dark follows Amethyst; no separate gradient, palette or CSS zoom layer). A top tab bar switches across `Home`, `Notifications`, `Messages`, `Calls`, `Photos` (with a `Files` tab), `Share` (Clipboard, Transfers, Notes, Timeline, Folder sync), `Apps`, `Screen` (Mirror, Webcam, Audio, Remote control), `Tools` (Deck, Automations, Agents and API, Power and security, Windows and tray), plus `Guide`, `Settings`, `Search` and `Pair`. Providers live in `apps/web/src/views/phonehub/` and `phone-hub.css`; `usePhonePairing.js` owns the shared pairing window for Pair and Connect. When no phone is paired or reachable, Home renders the Connect screen. Local read/archive state for notifications and message threads is stored in `amethyst.phonehub.ui.v2`. Backed by `WS /api/remote/ws`, `SSE /api/phone/events/stream`, and `WS /api/phone/ws`.
-- **Android.** `apps/web/android/app/src/main/java/app/amethyst/companion/NativePhonePlugin.java`
-  runs the operations (status, ring, clipboard, notifications + reply, files + `content://media` download, controls, `sms.*`, `calls.*`, `contacts.list`, `photos.list`/`photos.thumbnail`, `apps.list`/`apps.icons`/`apps.launch`, and remote `audio.speaker`/`audio.mic` toggles) over `WS /api/phone/ws` (`AmethystPhoneSocket.java`) with REST fallback. `NotificationRelayService.java` keeps a bounded snapshot, emits `notification_sound` events gated by `/api/phone/sound`, and dismisses/replies by key. `MainActivity` registers the plugin.
+- **Desktop Phone Hub (`/today`, `PhoneHub.jsx`):** Full-width native Amethyst surface matching the shell's neutral theme tokens (`--canvas-deep`, `--canvas`, `--surface-2`, `--surface-3`, `--hairline`, `--accent`) across light and dark modes, paired with `Inter` (`font-weight: 400/500/600` + `calt`/`liga`) and `Geist Mono` (`tabular-nums`) typography, auto-collapsed app sidebar on `/today`, Lucide icons + cached `96x96` Android app icons via `AppIconBadge.jsx`, 60fps compositor-only transitions, and recessed `NotchSlider` controls (also mirrored in `apps/web/src/mobile/components/NotchSlider.jsx` for the Android app). A top pill tab bar with live device status pill switches across `Home` (device hero card with 8 quick toggles + wide 2-column bento grid with live scrubbing & timestamp preview, synced phone sound mode, volume, and brightness sliders), `Notifications` (2-column card grid), `Messages` (paginated thread/message history via `offset` + `hasMore`), `Calls`, `Photos` (with `Files` tab), `Share`, `Apps` (full-width edge-to-edge `apps.list` grid up to 1,000 apps, `All`/`Installed`/`System` filter, `Open phone window` via `scrcpy --new-display --start-app=<package>`), `Screen` (Mirror with interactive `<canvas>` tap/swipe/wheel and Back/Home/Recents/Power controls, Webcam, Audio, Remote control), `Tools`, plus `Guide`, `Settings`, `Search` and `Pair`. Providers live in `apps/web/src/views/phonehub/` and `phone-hub.css`. Backed by `WS /api/remote/ws`, `SSE /api/phone/events/stream`, `WS /api/phone/ws`, `POST /api/phone/mirror`, and `POST /api/phone/input`.
+- **Android.** `apps/web/android/app/src/main/java/app/amethyst/companion/NativePhonePlugin.java` and `AndroidManifest.xml` (`QUERY_ALL_PACKAGES` + `MAIN`/`LAUNCHER` `<queries>`) run operations (`status.get`, `ring`, `clipboard.*`, `notifications.list`/`dismiss`/`reply`, `files.*`, `controls`/`control.set` including `ringerMode` and real `TorchCallback`/`AudioManager`/`SCREEN_BRIGHTNESS` sync pushed via `controls` SSE events, `sms.*` with `offset`, `calls.*`, `contacts.list`, `photos.*`, `apps.list` up to 1,000, `96x96` `apps.icons`, `apps.launch`, and remote `audio.speaker`/`audio.mic`) over `WS /api/phone/ws` (`AmethystPhoneSocket.java`) with REST fallback. `NotificationRelayService.java` keeps a bounded snapshot, emits `notification_sound` events gated by `/api/phone/sound`, and dismisses/replies by key. `MainActivity` registers the plugin.
 - **JS.** `apps/web/src/lib/phone/native.js` configures the plugin from the
   stored sync identity and starts it. `Companion.jsx` starts it when paired;
   `MobileSettings` → Phone bridge shows the permission prompts. The desktop
@@ -49,15 +48,16 @@ third-party APK.
 ### Verification
 
 - `tests/test_phone_bridge.py` covers queue lifecycle, the `phone` grant,
-  remote-caller refusal, TTL expiry, event bounds, and transfer upload.
-- `apps/web` production build succeeds with the new panel and wrapper.
-- The Android Java has not been compiled in this environment: the installed SDK
-  has no `android-36` platform. Permission prompts, notification mirroring,
-  ringing, controls, and file transfer remain unverified on a physical phone.
+  remote-caller refusal, TTL expiry, event bounds, `controls`/`ringerMode` sync,
+  `apps.list` `1000` limit, `/phone/input` bridge queuing, and transfer upload.
+- `apps/web` production build (`npm run build`), `npx cap sync android`,
+  `./gradlew assembleDebug`, and physical-device APK installation (`10BD6N042K000F3`,
+  Android 15) succeeded and verified `apps.list`, `96x96` `apps.icons`, `controls`
+  state sync, and virtual app window display routing (`scrcpy --new-display`).
 
 ### Screen mirroring
 
-Phase 1 (view-only) live H.264 screen mirroring is implemented across `backend/phone/screen.py` (`ScreenHub`), `backend/phone/router.py` (`WS /api/phone/screen/ws`, `GET /api/phone/screen/status`, `POST /api/phone/screen/stop`, `0x05` binary branch on `/api/phone/ws`), `apps/web/src/views/phonehub/PhoneScreenMirror.jsx`, `apps/web/src/lib/phone/h264.js`, and Android `NativeScreenController.java` / `ScreenCaptureService.java`. The `POST /api/phone/mirror` `scrcpy` action remains as fallback for non-companion devices. Physical-device Android verification remains pending.
+Live H.264 screen mirroring runs across `backend/phone/screen.py` (`ScreenHub`), `backend/phone/router.py` (`WS /api/phone/screen/ws`, `GET /api/phone/screen/status`, `POST /api/phone/screen/stop`, `POST /api/phone/input`, `0x05` binary branch on `/api/phone/ws`), `apps/web/src/views/phonehub/PhoneScreenMirror.jsx`, `apps/web/src/lib/phone/h264.js`, and Android `NativeScreenController.java` / `ScreenCaptureService.java`. The `<canvas>` viewport supports tap, swipe, and scroll-wheel interaction plus Back/Home/Recents/Power navigation controls, alongside `POST /api/phone/mirror` for standalone desktop windows (`scrcpy --new-display --start-app=<pkg>`).
 
 ### Off-LAN QUIC tunnel (`amethyst-link`)
 

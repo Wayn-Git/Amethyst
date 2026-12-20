@@ -2,15 +2,59 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePhoneHub } from './PhoneHubContext.jsx'
 import { EmptyState } from './PhoneHubChrome.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
+import { AppIconBadge, usePhoneAppIcons } from './AppIconBadge.jsx'
 import { runNativePhoneCommand } from '../phoneHubClient.js'
 import {
   classifyNotification,
   firstUrl,
   formatClockTime,
+  formatDateLabel,
   isChatApp,
 } from './phonehubUtils.js'
 
 const HIDDEN_KEY = 'amethyst.phonehub.threads.hidden.v1'
+const THREADS_CACHE_KEY = 'amethyst.phonehub.sms.threads.v1'
+const MSGS_CACHE_KEY = 'amethyst.phonehub.sms.msgs.v1'
+
+function loadCachedThreads(nativeId) {
+  if (!nativeId) return []
+  try {
+    const raw = JSON.parse(localStorage.getItem(THREADS_CACHE_KEY) || '{}')
+    return Array.isArray(raw?.[nativeId]) ? raw[nativeId] : []
+  } catch {
+    return []
+  }
+}
+
+function saveCachedThreads(nativeId, items) {
+  if (!nativeId || !Array.isArray(items)) return
+  try {
+    const raw = JSON.parse(localStorage.getItem(THREADS_CACHE_KEY) || '{}')
+    raw[nativeId] = items.slice(0, 200)
+    localStorage.setItem(THREADS_CACHE_KEY, JSON.stringify(raw))
+  } catch {}
+}
+
+function loadCachedMsgs(nativeId, threadId) {
+  if (!nativeId || !threadId) return []
+  try {
+    const raw = JSON.parse(localStorage.getItem(MSGS_CACHE_KEY) || '{}')
+    return Array.isArray(raw?.[`${nativeId}:${threadId}`]) ? raw[`${nativeId}:${threadId}`] : []
+  } catch {
+    return []
+  }
+}
+
+function saveCachedMsgs(nativeId, threadId, items) {
+  if (!nativeId || !threadId || !Array.isArray(items)) return
+  try {
+    const raw = JSON.parse(localStorage.getItem(MSGS_CACHE_KEY) || '{}')
+    const keys = Object.keys(raw)
+    if (keys.length > 40) delete raw[keys[0]]
+    raw[`${nativeId}:${threadId}`] = items.slice(-300)
+    localStorage.setItem(MSGS_CACHE_KEY, JSON.stringify(raw))
+  } catch {}
+}
 
 function loadHidden() {
   try {
@@ -115,8 +159,15 @@ export default function PhoneHubMessagesSection() {
   } = ctx
   const nativeId = activeDevice?.nativeDevice?.id
   const canPhone = Boolean(nativeId && activeDevice?.nativeDevice?.permissions?.phone)
+  const msgPackages = useMemo(
+    () => ruleNotifications.map((n) => n.package).filter(Boolean),
+    [ruleNotifications],
+  )
+  const appIcons = usePhoneAppIcons(nativeId, online, msgPackages)
 
-  const [threads, setThreads] = useState([])
+  const [threads, setThreads] = useState(() => loadCachedThreads(nativeId))
+  const [hasMoreThreads, setHasMoreThreads] = useState(false)
+  const [loadingMoreThreads, setLoadingMoreThreads] = useState(false)
   const [contacts, setContacts] = useState([])
   const contactsLoadedRef = useRef(false)
   const [loadingThreads, setLoadingThreads] = useState(false)
@@ -127,6 +178,8 @@ export default function PhoneHubMessagesSection() {
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState('')
   const [messages, setMessages] = useState([])
+  const [hasMoreMessages, setHasMoreMessages] = useState(false)
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false)
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [messageError, setMessageError] = useState('')
   const [draft, setDraft] = useState('')
@@ -140,6 +193,8 @@ export default function PhoneHubMessagesSection() {
   const [syncing, setSyncing] = useState(false)
   const [tick, setTick] = useState(0)
   const endRef = useRef(null)
+  const bubblesRef = useRef(null)
+  const skipNextAutoScrollRef = useRef(false)
   const manualSelectRef = useRef(false)
 
   useEffect(() => {
@@ -157,38 +212,77 @@ export default function PhoneHubMessagesSection() {
   }, [])
 
   const loadThreads = useCallback(async ({ silent = false } = {}) => {
-    if (!canPhone || !online || !nativeId) {
+    if (!canPhone || !nativeId) {
       setThreads([])
+      setHasMoreThreads(false)
       setLoadingThreads(false)
-      if (canPhone && !online) setThreadError('Phone is offline')
-      else if (canPhone) setThreadError('')
+      setThreadError('')
+      return
+    }
+    if (!online) {
+      setThreads((prev) => (prev.length > 0 ? prev : loadCachedThreads(nativeId)))
+      setLoadingThreads(false)
+      setThreadError('')
       return
     }
     if (!silent) setLoadingThreads(true)
     setThreadError('')
     try {
-      const res = await runNativePhoneCommand(nativeId, 'sms.threads', { limit: 50 }, 9000)
+      const res = await runNativePhoneCommand(nativeId, 'sms.threads', { limit: 100, offset: 0 }, 12000)
       const items = Array.isArray(res?.items) ? res.items : []
-      setThreads(
-        items.map((row) => ({
-          id: `sms:${row.threadId}`,
-          threadId: row.threadId,
-          channel: 'SMS',
-          sender: row.address || 'Unknown',
-          address: row.address || '',
-          snippet: row.body || '',
-          date: Number(row.date || 0),
-          unreadFromPhone: Boolean(row.unread),
-          notifications: [],
-        }))
-      )
+      const mapped = items.map((row) => ({
+        id: `sms:${row.threadId}`,
+        threadId: row.threadId,
+        channel: 'SMS',
+        sender: row.address || 'Unknown',
+        address: row.address || '',
+        snippet: row.body || '',
+        date: Number(row.date || 0),
+        unreadFromPhone: Boolean(row.unread),
+        notifications: [],
+      }))
+      setThreads(mapped)
+      saveCachedThreads(nativeId, mapped)
+      setHasMoreThreads(Boolean(res?.hasMore))
       setLastSyncedAt(Date.now())
     } catch (err) {
+      setThreads((prev) => (prev.length > 0 ? prev : loadCachedThreads(nativeId)))
       setThreadError(err?.message || 'Could not load SMS threads')
     } finally {
       setLoadingThreads(false)
     }
   }, [canPhone, nativeId, online])
+
+  const loadMoreThreads = useCallback(async () => {
+    if (!canPhone || !online || !nativeId || loadingMoreThreads) return
+    setLoadingMoreThreads(true)
+    try {
+      const res = await runNativePhoneCommand(nativeId, 'sms.threads', { limit: 100, offset: threads.length }, 12000)
+      const items = Array.isArray(res?.items) ? res.items : []
+      const mapped = items.map((row) => ({
+        id: `sms:${row.threadId}`,
+        threadId: row.threadId,
+        channel: 'SMS',
+        sender: row.address || 'Unknown',
+        address: row.address || '',
+        snippet: row.body || '',
+        date: Number(row.date || 0),
+        unreadFromPhone: Boolean(row.unread),
+        notifications: [],
+      }))
+      setThreads((prev) => {
+        const seen = new Set(prev.map((t) => t.id))
+        const merged = [...prev, ...mapped.filter((m) => !seen.has(m.id))]
+        saveCachedThreads(nativeId, merged)
+        return merged
+      })
+      setHasMoreThreads(Boolean(res?.hasMore))
+    } catch (err) {
+      setError(err?.message || 'Could not load older conversations')
+    } finally {
+      setLoadingMoreThreads(false)
+    }
+  }, [canPhone, online, nativeId, loadingMoreThreads, threads.length, setError])
 
   useEffect(() => {
     Promise.resolve().then(() => loadThreads())
@@ -341,9 +435,20 @@ export default function PhoneHubMessagesSection() {
   )
 
   useEffect(() => {
-    if (!selectedThread || !selectedThread.threadId || !nativeId || !online) {
+    if (!selectedThread || !selectedThread.threadId || !nativeId) {
       Promise.resolve().then(() => {
         setMessages([])
+        setHasMoreMessages(false)
+        setMessageError('')
+        setLoadingMessages(false)
+      })
+      return undefined
+    }
+    const cached = loadCachedMsgs(nativeId, selectedThread.threadId)
+    if (!online) {
+      Promise.resolve().then(() => {
+        setMessages(cached)
+        setHasMoreMessages(false)
         setMessageError('')
         setLoadingMessages(false)
       })
@@ -352,25 +457,70 @@ export default function PhoneHubMessagesSection() {
     let active = true
     Promise.resolve().then(() => {
       if (!active) return
-      setLoadingMessages(true)
+      if (cached.length > 0) setMessages(cached)
+      setLoadingMessages(cached.length === 0)
+      setHasMoreMessages(false)
       setMessageError('')
     })
-    runNativePhoneCommand(nativeId, 'sms.messages', { thread_id: selectedThread.threadId, limit: 60 }, 9000)
+    runNativePhoneCommand(nativeId, 'sms.messages', { thread_id: selectedThread.threadId, limit: 150, offset: 0 }, 12000)
       .then((res) => {
         if (!active) return
         const rows = Array.isArray(res?.items) ? [...res.items].reverse() : []
         setMessages(rows)
+        saveCachedMsgs(nativeId, selectedThread.threadId, rows)
+        setHasMoreMessages(Boolean(res?.hasMore))
       })
       .catch((err) => {
         if (!active) return
-        setMessages([])
-        setMessageError(err?.message || 'Could not load messages')
+        if (cached.length === 0) {
+          setMessages([])
+          setMessageError(err?.message || 'Could not load messages')
+        }
       })
       .finally(() => { if (active) setLoadingMessages(false) })
     return () => { active = false }
   }, [selectedThread, nativeId, online])
 
+  const loadOlderMessages = useCallback(async () => {
+    if (!selectedThread?.threadId || !nativeId || !online || loadingMoreMessages) return
+    const container = bubblesRef.current
+    const prevHeight = container ? container.scrollHeight : 0
+    const prevTop = container ? container.scrollTop : 0
+    setLoadingMoreMessages(true)
+    try {
+      const serverCount = messages.filter((m) => !String(m.id || '').startsWith('local-')).length
+      const res = await runNativePhoneCommand(
+        nativeId,
+        'sms.messages',
+        { thread_id: selectedThread.threadId, limit: 150, offset: serverCount },
+        12000,
+      )
+      const older = Array.isArray(res?.items) ? [...res.items].reverse() : []
+      skipNextAutoScrollRef.current = true
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id || `${m.date}-${m.body}`))
+        const next = [...older.filter((m) => !seen.has(m.id || `${m.date}-${m.body}`)), ...prev]
+        saveCachedMsgs(nativeId, selectedThread.threadId, next)
+        return next
+      })
+      setHasMoreMessages(Boolean(res?.hasMore))
+      window.requestAnimationFrame(() => {
+        if (container) {
+          container.scrollTop = prevTop + (container.scrollHeight - prevHeight)
+        }
+      })
+    } catch (err) {
+      setError(err?.message || 'Could not load older messages')
+    } finally {
+      setLoadingMoreMessages(false)
+    }
+  }, [selectedThread?.threadId, nativeId, online, loadingMoreMessages, messages.length, setError])
+
   useEffect(() => {
+    if (skipNextAutoScrollRef.current) {
+      skipNextAutoScrollRef.current = false
+      return
+    }
     if (endRef.current) endRef.current.scrollIntoView({ block: 'end' })
   }, [messages, selectedThread?.id, composing])
 
@@ -751,7 +901,13 @@ export default function PhoneHubMessagesSection() {
                       }}
                     >
                       <span className="phx-avatar-wrap">
-                        <span className="phx-ava" aria-hidden="true">{(displayName(t) || '?')[0].toUpperCase()}</span>
+                        <AppIconBadge
+                          app={t.channel || 'SMS'}
+                          pkg={t.notifications?.[0]?.package || (t.channel === 'SMS' ? 'com.google.android.apps.messaging' : '')}
+                          icons={appIcons}
+                          size={34}
+                          radius={9}
+                        />
                       </span>
                       <span className="phx-t" style={{ minWidth: 0 }}>
                         <span className="phx-thread-top">
@@ -767,6 +923,18 @@ export default function PhoneHubMessagesSection() {
                 )
               })
             )}
+            {hasMoreThreads && (
+              <div style={{ padding: '10px 4px', textAlign: 'center' }}>
+                <button
+                  type="button"
+                  className="phx-b phx-btn-sm"
+                  disabled={loadingMoreThreads || !online}
+                  onClick={loadMoreThreads}
+                >
+                  {loadingMoreThreads ? 'Loading older threads…' : 'Load older conversations'}
+                </button>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -774,7 +942,7 @@ export default function PhoneHubMessagesSection() {
           {composing ? (
             <form className="phx-col" onSubmit={handleComposeSend} style={{ gap: 10 }}>
               <div className="phx-th" style={{ marginBottom: 0 }}>
-                <span className="phx-ava is-lg" aria-hidden="true">S</span>
+                <AppIconBadge app="SMS" pkg="com.google.android.apps.messaging" icons={appIcons} size={36} radius={10} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <b>New SMS message</b>
                   <span className="phx-mut">Send from {activeDevice.name}</span>
@@ -832,7 +1000,13 @@ export default function PhoneHubMessagesSection() {
           ) : (
             <>
               <div className="phx-th">
-                <span className="phx-ava is-lg" aria-hidden="true">{(displayName(selectedThread) || '?')[0].toUpperCase()}</span>
+                <AppIconBadge
+                  app={selectedThread.channel || 'SMS'}
+                  pkg={selectedThread.notifications?.[0]?.package || (selectedThread.channel === 'SMS' ? 'com.google.android.apps.messaging' : '')}
+                  icons={appIcons}
+                  size={36}
+                  radius={10}
+                />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <b>{displayName(selectedThread)}</b>
                   <span className="phx-mut">
@@ -871,7 +1045,7 @@ export default function PhoneHubMessagesSection() {
                 </div>
               </div>
 
-              <div className="phx-bubbles" aria-label="Messages">
+              <div className="phx-bubbles" ref={bubblesRef} aria-label="Messages">
                 {selectedThread.threadId ? (
                   loadingMessages ? (
                     <p className="phx-mut" style={{ padding: '6px 2px' }}>Loading messages…</p>
@@ -883,17 +1057,41 @@ export default function PhoneHubMessagesSection() {
                   ) : messages.length === 0 ? (
                     <p className="phx-mut" style={{ padding: '6px 2px' }}>No messages in this thread yet.</p>
                   ) : (
-                    messages.map((m) => (
-                      <div
-                        key={m.id || `${m.date}-${m.body}`}
-                        className={`phx-bubble-wrap${m.direction === 'out' ? ' is-out' : ''}`}
-                      >
-                        <div className="phx-bubble">
-                          <div>{m.body}</div>
+                    <>
+                      {hasMoreMessages && (
+                        <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0 8px' }}>
+                          <button
+                            type="button"
+                            className="phx-b phx-btn-sm"
+                            disabled={loadingMoreMessages || !online}
+                            onClick={loadOlderMessages}
+                          >
+                            {loadingMoreMessages ? 'Loading older messages…' : 'Load older messages'}
+                          </button>
                         </div>
-                        <span className="phx-bubble-time">{formatClockTime(m.date)}</span>
-                      </div>
-                    ))
+                      )}
+                      {messages.map((m, idx) => {
+                        const curDay = m.date ? formatDateLabel(m.date) : ''
+                        const prevDay = idx > 0 && messages[idx - 1]?.date ? formatDateLabel(messages[idx - 1].date) : ''
+                        const showDay = Boolean(curDay && curDay !== prevDay)
+                        const isOut = m.direction === 'out'
+                        return (
+                          <div key={m.id || `${m.date}-${m.body}`} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {showDay && (
+                              <div className="phx-day-sep" style={{ textAlign: 'center', margin: '8px 0 4px', fontSize: 'var(--phx-fs-xs)', color: 'var(--phx-text-faint)' }}>
+                                {curDay}
+                              </div>
+                            )}
+                            <div className={`phx-bubble-wrap${isOut ? ' is-out' : ''}`}>
+                              <div className={`phx-bubble${isOut ? ' is-out' : ''}`}>
+                                <div>{m.body}</div>
+                              </div>
+                              <span className="phx-bubble-time">{formatClockTime(m.date)}</span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </>
                   )
                 ) : (
                   selectedThread.notifications.map((n) => (

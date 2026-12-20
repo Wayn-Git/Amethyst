@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import BrandMark from '../../components/BrandMark.jsx'
+import { useRef, useState } from 'react'
 import { usePhoneHub } from './PhoneHubContext.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
 import {
@@ -22,25 +21,17 @@ const TABS = [
 export function TopBar() {
   const ctx = usePhoneHub()
   const {
-    view, navigate, openSearch, unreadThreads, uiPrefs, activeDevice, online, ringing,
-    unreadNotifications,
+    view, navigate, openSearch, unreadThreads, activeDevice, online,
+    unreadNotifications, phoneStatus, pingMs,
   } = ctx
-  const showIsland = Boolean(uiPrefs.showIsland)
-  const islandText = !activeDevice
-    ? 'No phone'
-    : ringing
-      ? `Ringing ${activeDevice.name}`
-      : online
-        ? `Connected, ${activeDevice.name}`
-        : `Offline, ${activeDevice.name}`
+  const level = Number(phoneStatus?.battery?.level)
+  const hasBat = activeDevice && Number.isFinite(level)
+  const batPct = hasBat ? Math.max(0, Math.min(100, Math.round(level))) : 0
+  const connected = Boolean(activeDevice && online)
+  const bars = !connected ? 0 : (pingMs && pingMs > 80 ? 2 : 3)
 
   return (
     <header className="phx-top">
-      <div className="phx-brand">
-        <BrandMark size={20} glow />
-        <span>Phone</span>
-      </div>
-
       <nav className="phx-ttabs" aria-label="Phone Hub sections">
         {TABS.map((tab) => {
           const active = view === tab.id
@@ -68,42 +59,60 @@ export function TopBar() {
       </nav>
 
       <span className="phx-top-spacer" />
-      {showIsland && (
-        <span className="phx-island-top" title="Phone activity">
-          <span className={`phx-island-dot${online ? ' is-on' : ''}`} aria-hidden="true" />
-          {islandText}
-        </span>
-      )}
-      <button
-        type="button"
-        className="phx-top-search"
-        onClick={openSearch}
-        aria-label="Search Phone Hub, shortcut Ctrl Alt Space"
-      >
-        <Icon name="search" size={15} />
-        <span>Search</span>
-        <span>Ctrl Alt Space</span>
-      </button>
-      <div className="phx-top-icons">
+
+      <div className="phx-top-right">
         <button
           type="button"
-          className={`phx-ib${view === 'guide' ? ' is-on' : ''}`}
-          aria-label="Guide"
-          title="Guide"
-          aria-current={view === 'guide' ? 'page' : undefined}
-          onClick={() => navigate('guide')}
+          className="phx-dev-pill"
+          onClick={() => navigate('pair')}
+          title={connected ? `Manage ${activeDevice.name}` : activeDevice ? `${activeDevice.name} offline` : 'Pair a phone'}
         >
-          <Icon name="guide" size={17} />
+          <span className={`phx-top-bars is-${bars}`} aria-hidden="true">
+            <i /><i /><i />
+          </span>
+          <span className="phx-dev-pill-name">{activeDevice ? activeDevice.name : 'Not paired'}</span>
+          {hasBat && (
+            <>
+              <span className="phx-dev-pill-sep" aria-hidden="true" />
+              <span className="phx-dev-bat-wrap">
+                <span className="phx-dev-bat-icon" aria-hidden="true">
+                  <span style={{ transform: `scaleX(${batPct / 100})` }} />
+                </span>
+                <span className="phx-dev-pill-bat">{batPct}%</span>
+              </span>
+            </>
+          )}
         </button>
+
         <button
           type="button"
-          className={`phx-ib${view === 'settings' ? ' is-on' : ''}`}
-          aria-label="Settings"
+          className="phx-top-search"
+          onClick={openSearch}
+          aria-label="Search Phone Hub, shortcut Ctrl Alt Space"
+        >
+          <Icon name="search" size={14} />
+          <span>Search</span>
+        </button>
+
+        <button
+          type="button"
+          className={`phx-top-icon${view === 'notifications' ? ' is-on' : ''}`}
+          aria-label="Open notifications"
+          title="Notifications"
+          onClick={() => navigate('notifications')}
+        >
+          <Icon name="bell" size={16} />
+        </button>
+
+        <button
+          type="button"
+          className={`phx-top-icon${view === 'settings' ? ' is-on' : ''}`}
+          aria-label="Preferences"
           title="Settings"
           aria-current={view === 'settings' ? 'page' : undefined}
           onClick={() => navigate('settings')}
         >
-          <Icon name="settings" size={17} />
+          <Icon name="sliders" size={16} />
         </button>
       </div>
     </header>
@@ -411,21 +420,170 @@ export function Segmented({ options, value, onChange, label }) {
   )
 }
 
-export function RangeInput({ value, onChange, label, min = 0, max = 100, step = 1, disabled = false }) {
+export function NotchSlider({
+  value,
+  onChange,
+  onCommit,
+  label,
+  title,
+  sub,
+  icon,
+  min = 0,
+  max = 100,
+  step = 1,
+  variant = 'bar',
+  ticks = false,
+  inline = false,
+  formatValue = (v) => `${Math.round(v)}%`,
+  formatPreview,
+  previewTooltip,
+  showValue = true,
+  disabled = false,
+  className = '',
+}) {
   const safeValue = Math.max(min, Math.min(max, Number.isFinite(Number(value)) ? Number(value) : min))
-  const filled = max > min ? ((safeValue - min) / (max - min)) * 100 : 0
+  const ratio = max > min ? (safeValue - min) / (max - min) : 0
+  const pct = Math.max(0, Math.min(100, ratio * 100))
+  const showTip = previewTooltip ?? (variant === 'scrubber' || typeof formatPreview === 'function')
+  const stageRef = useRef(null)
+  const latestRef = useRef(safeValue)
+  latestRef.current = safeValue
+  const [hoverInfo, setHoverInfo] = useState(null)
+  const [dragging, setDragging] = useState(false)
+
+  const handleChange = (e) => {
+    const next = Number(e.target.value)
+    latestRef.current = next
+    onChange?.(next)
+  }
+
+  const handleCommit = (e) => {
+    setDragging(false)
+    const raw = e?.currentTarget?.value
+    const committed = raw !== undefined ? Number(raw) : latestRef.current
+    onCommit?.(Number.isFinite(committed) ? committed : latestRef.current)
+  }
+
+  const updateHover = (clientX) => {
+    if (!showTip || disabled || !stageRef.current || max <= min) return
+    const rect = stageRef.current.getBoundingClientRect()
+    if (!rect.width) return
+    const r = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    const rawVal = min + r * (max - min)
+    const snapped = step > 0 ? Math.round((rawVal - min) / step) * step + min : rawVal
+    setHoverInfo({
+      pct: r * 100,
+      value: Math.max(min, Math.min(max, snapped)),
+    })
+  }
+
+  const activeTip = showTip && !disabled && (dragging || hoverInfo)
+    ? dragging
+      ? { pct, value: safeValue }
+      : hoverInfo
+    : null
+
+  const renderPreviewText = (v) => (formatPreview ? formatPreview(v) : formatValue(v))
+
+  const track = (
+    <div
+      ref={stageRef}
+      className="phx-nslider-stage"
+      onPointerMove={(e) => updateHover(e.clientX)}
+      onPointerLeave={() => { if (!dragging) setHoverInfo(null) }}
+    >
+      {activeTip && (
+        <div className="phx-nslider-tip" style={{ left: `${Math.max(4, Math.min(96, activeTip.pct))}%` }} aria-hidden="true">
+          {renderPreviewText(activeTip.value)}
+        </div>
+      )}
+      <div className={`phx-nslider-track${disabled ? ' is-disabled' : ''}`}>
+        <div
+          className="phx-nslider-fill"
+          style={{ transform: `scaleX(${ratio})` }}
+          aria-hidden="true"
+        />
+        {ticks && (
+          <div className="phx-nslider-ticks" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </div>
+        )}
+        {variant !== 'scrubber' && pct > 4 && (
+          <div
+            className="phx-nslider-thumb"
+            style={{ transform: `translateX(${pct}%)` }}
+            aria-hidden="true"
+          />
+        )}
+        <input
+          type="range"
+          className="phx-nslider-input"
+          min={min}
+          max={max}
+          step={step}
+          value={safeValue}
+          aria-label={label || title || 'Slider'}
+          disabled={disabled}
+          onPointerDown={() => setDragging(true)}
+          onTouchStart={() => setDragging(true)}
+          onChange={handleChange}
+          onPointerUp={onCommit ? handleCommit : () => setDragging(false)}
+          onTouchEnd={onCommit ? handleCommit : () => setDragging(false)}
+          onKeyUp={onCommit ? handleCommit : undefined}
+        />
+      </div>
+      {variant === 'scrubber' && !disabled && (hoverInfo || dragging) && (
+        <span
+          className="phx-nslider-scrub-knob"
+          style={{ left: `${pct}%` }}
+          aria-hidden="true"
+        />
+      )}
+    </div>
+  )
+
+  if (inline) {
+    return (
+      <div className={`phx-nslider is-inline is-${variant}${disabled ? ' is-disabled' : ''}${className ? ` ${className}` : ''}`}>
+        {icon ? <Icon name={icon} size={16} strokeWidth={1.75} /> : null}
+        {track}
+        {showValue && <span className="phx-nslider-val">{formatValue(safeValue)}</span>}
+      </div>
+    )
+  }
+
   return (
-    <input
-      type="range"
-      className="phx-rng"
+    <div className={`phx-nslider is-${variant}${disabled ? ' is-disabled' : ''}${className ? ` ${className}` : ''}`}>
+      {(title || icon || (showValue && variant !== 'scrubber')) && (
+        <div className="phx-nslider-head">
+          <span className="phx-nslider-label">
+            {icon ? <Icon name={icon} size={16} strokeWidth={1.75} /> : null}
+            {title ? <span>{title}</span> : null}
+            {sub ? <span className="phx-nslider-sub">{sub}</span> : null}
+          </span>
+          {showValue && <span className="phx-nslider-val">{formatValue(safeValue)}</span>}
+        </div>
+      )}
+      {track}
+    </div>
+  )
+}
+
+export function RangeInput({ value, onChange, label, min = 0, max = 100, step = 1, disabled = false, ticks = false }) {
+  return (
+    <NotchSlider
+      value={value}
+      onChange={onChange}
+      label={label}
       min={min}
       max={max}
       step={step}
-      value={safeValue}
-      aria-label={label}
       disabled={disabled}
-      onChange={(e) => onChange(Number(e.target.value))}
-      style={{ '--v': `${filled}%` }}
+      variant="compact"
+      ticks={ticks}
+      showValue={false}
     />
   )
 }
