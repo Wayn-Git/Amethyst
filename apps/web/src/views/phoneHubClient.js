@@ -282,13 +282,7 @@ export async function loadPhoneHubBaseSnapshot() {
 
   const media =
     mediaRes.status === 'fulfilled' && mediaRes.value
-      ? {
-          title: mediaRes.value.now_playing?.title || mediaRes.value.title || 'Nothing playing',
-          artist: mediaRes.value.now_playing?.artist || mediaRes.value.artist || 'No active media',
-          playing: String(mediaRes.value.status || '').toLowerCase() === 'playing',
-          muted: Boolean(mediaRes.value.muted),
-          volume: typeof mediaRes.value.volume === 'number' ? mediaRes.value.volume : null,
-        }
+      ? mediaRes.value
       : { title: 'Nothing playing', artist: 'No active media', playing: false, muted: false, volume: null }
 
   const pcClipboard =

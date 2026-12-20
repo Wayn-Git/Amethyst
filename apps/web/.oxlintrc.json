@@ -27,7 +27,9 @@
         "src/components/base/**",
         "src/components/arc/**",
         "src/components/application/modals/**",
-        "src/dashboard/primitives.jsx"
+        "src/dashboard/primitives.jsx",
+        "src/views/PhoneHub.jsx",
+        "src/views/phonehub/**"
       ],
       "rules": {
         "amethyst-ui/no-raw-controls": "off"
