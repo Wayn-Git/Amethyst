@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { animate, motion, useInView, useMotionValue, useTransform } from 'framer-motion'
 import {
   Bell,
   Camera,
@@ -50,6 +51,7 @@ import NovaMark from '../../components/NovaMark.jsx'
 import { MediaConsoleCard } from '../phase4/MediaConsoleCard.jsx'
 import { DAY_STRIP, getTaskMetrics } from './phase2Data.js'
 import { Phase2Switch } from './Phase2Primitives.jsx'
+import { M_EASE_CUSTOM } from '../motionTokens.js'
 
 function formatMediaTime(sec) {
   if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '0:00'
@@ -75,8 +77,133 @@ function formatLiveGreetingAndDate() {
   return { greeting, dateLabel }
 }
 
+/* Masked word rise for the greeting, date and section titles. Words slide up
+   from behind their own baseline instead of fading in from the side. */
+function MaskedWords({ text, delay = 0, reduced = false }) {
+  if (reduced) return text
+  const words = String(text).split(' ')
+  return words.map((word, i) => (
+    <span key={`${word}-${i}`} className="m2-word-mask">
+      <motion.span
+        className="m2-word-rise"
+        initial={{ y: '112%' }}
+        animate={{ y: '0%' }}
+        transition={{ duration: 0.46, ease: M_EASE_CUSTOM, delay: delay + i * 0.045 }}
+      >
+        {word}
+        {i < words.length - 1 ? '\u00A0' : ''}
+      </motion.span>
+    </span>
+  ))
+}
+
+function RevealHeading({ children, reduced = false, delay = 0, className = 'm2-section-h2' }) {
+  if (reduced) return <h2 className={className}>{children}</h2>
+  return (
+    <h2 className={className}>
+      <span className="m2-word-mask">
+        <motion.span
+          className="m2-word-rise"
+          initial={{ y: '115%' }}
+          whileInView={{ y: '0%' }}
+          viewport={{ once: true, amount: 0.6 }}
+          transition={{ duration: 0.42, ease: M_EASE_CUSTOM, delay }}
+        >
+          {children}
+        </motion.span>
+      </span>
+    </h2>
+  )
+}
+
+/* Section entrance: settles up once as it enters the viewport. Children with
+   .m2-tile / .m2-quick4-card stagger through the CSS child-rise keyframe. */
+function RevealSection({ reduced = false, className = '', style, children, delay = 0, as = 'section', ...rest }) {
+  const ref = useRef(null)
+  const inView = useInView(ref, { once: true, amount: 0.08 })
+  const Tag = as
+  if (reduced) {
+    return (
+      <Tag ref={ref} className={className} style={style} {...rest}>
+        {children}
+      </Tag>
+    )
+  }
+  return (
+    <Tag
+      ref={ref}
+      className={`${className}${className ? ' ' : ''}m2-reveal${inView ? ' is-in' : ''}`}
+      style={{ '--reveal-delay': `${delay}ms`, ...style }}
+      {...rest}
+    >
+      {children}
+    </Tag>
+  )
+}
+
+function TaskDial({ done, total, reduced = false }) {
+  const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0
+  const count = useMotionValue(reduced ? done : 0)
+  const rounded = useTransform(count, (value) => Math.round(value))
+
+  useEffect(() => {
+    if (reduced) {
+      count.set(done)
+      return undefined
+    }
+    const controls = animate(count, done, {
+      duration: 0.9,
+      delay: 0.12,
+      ease: M_EASE_CUSTOM,
+    })
+    return () => controls.stop()
+  }, [count, done, reduced])
+
+  return (
+    <div
+      className="m2-dial"
+      role="group"
+      aria-label={`${done} of ${total} tasks done today`}
+    >
+      <svg className="m2-dial-svg" viewBox="0 0 204 204" aria-hidden="true">
+        <circle className="m2-dial-aura" cx="102" cy="102" r="99" />
+        <circle className="m2-dial-rim" cx="102" cy="102" r="90" />
+        <circle className="m2-dial-track" cx="102" cy="102" r="82" />
+        <g transform="rotate(-90 102 102)">
+          <motion.circle
+            className="m2-dial-progress"
+            cx="102"
+            cy="102"
+            r="82"
+            initial={{ pathLength: reduced ? ratio : 0, opacity: reduced ? 1 : 0 }}
+            animate={{ pathLength: ratio, opacity: 1 }}
+            transition={
+              reduced
+                ? { duration: 0 }
+                : {
+                    pathLength: { duration: 0.95, delay: 0.1, ease: M_EASE_CUSTOM },
+                    opacity: { duration: 0.2 },
+                  }
+            }
+          />
+        </g>
+      </svg>
+      <div className="m2-dial-center">
+        <p className="m2-hero-big m2-hero-big--dial">
+          <motion.span className="m2-dial-count">{reduced ? done : rounded}</motion.span>
+          <span className="m2-hero-den">/{total}</span>
+        </p>
+        <p className="m2-hero-sub m2-hero-sub--dial">
+          <MaskedWords text="tasks done today" delay={0.42} reduced={reduced} />
+        </p>
+      </div>
+    </div>
+  )
+}
+
 export default function HomeTab({
   state,
+  reducedMotion = false,
   permsSummary,
   transferQueue = [],
   pinnedFolders = [],
@@ -160,8 +287,8 @@ export default function HomeTab({
             <NovaMark size={22} variant="white" />
           </div>
           <div className="m2-header-text">
-            <h1>{greeting}</h1>
-            <p>{dateLabel}</p>
+            <h1><MaskedWords text={greeting} delay={0.04} reduced={reducedMotion} /></h1>
+            <p><MaskedWords text={dateLabel} delay={0.12} reduced={reducedMotion} /></p>
           </div>
           <AppButton
             variant="plain"
@@ -182,7 +309,7 @@ export default function HomeTab({
         </header>
 
         <main className="m2-scroll m2-scroll--sheet">
-          <div className="m2-status-card" role="status">
+          <RevealSection as="div" className="m2-status-card" role="status" reduced={reducedMotion} delay={60}>
             <Smartphone size={20} strokeWidth={2} color="#0A5FE0" style={{ flex: 'none' }} />
             <span style={{ flex: 1, minWidth: 0 }}>
               <b>Add a PC when you’re ready</b>
@@ -195,9 +322,9 @@ export default function HomeTab({
             >
               Reconnect
             </AppButton>
-          </div>
+          </RevealSection>
 
-          <div className="m2-tile-grid-4">
+          <RevealSection as="div" className="m2-tile-grid-4" reduced={reducedMotion} delay={100}>
             <AppButton variant="plain" className="m2-quick4-card" onClick={onOpenNewCollection}>
               <PlusSquare size={20} color="#0A5FE0" strokeWidth={2} />
               <span>Save link</span>
@@ -214,10 +341,10 @@ export default function HomeTab({
               <FolderOpen size={20} color="#0A5FE0" strokeWidth={2} />
               <span>Library</span>
             </AppButton>
-          </div>
+          </RevealSection>
 
-          <h2 className="m2-section-h2">Add a PC</h2>
-          <div className="m2-group">
+          <RevealHeading reduced={reducedMotion}>Add a PC</RevealHeading>
+          <RevealSection as="div" className="m2-group" reduced={reducedMotion} delay={40}>
             <div className="m2-row">
               <span className="m2-row-ic"><QrCode size={18} strokeWidth={2} /></span>
               <span className="m2-row-copy">
@@ -248,10 +375,10 @@ export default function HomeTab({
                 Start
               </AppButton>
             </div>
-          </div>
+          </RevealSection>
 
-          <h2 className="m2-section-h2">Today</h2>
-          <div className="m2-group">
+          <RevealHeading reduced={reducedMotion}>Today</RevealHeading>
+          <RevealSection as="div" className="m2-group" reduced={reducedMotion} delay={40}>
             {openTasks.length > 0 ? (
               openTasks.map((task) => (
                 <div key={task.id} className="m2-row">
@@ -293,10 +420,10 @@ export default function HomeTab({
                 </AppButton>
               </div>
             )}
-          </div>
+          </RevealSection>
 
-          <h2 className="m2-section-h2">Tips</h2>
-          <div className="m2-group">
+          <RevealHeading reduced={reducedMotion}>Tips</RevealHeading>
+          <RevealSection as="div" className="m2-group" reduced={reducedMotion} delay={40}>
             <div className="m2-row">
               <span className="m2-row-ic"><Upload size={18} strokeWidth={2} /></span>
               <span className="m2-row-copy">
@@ -313,7 +440,7 @@ export default function HomeTab({
               </span>
               <span style={{ fontSize: 12, fontWeight: 600, color: '#5B6270' }}>Tip</span>
             </div>
-          </div>
+          </RevealSection>
         </main>
       </div>
     )
@@ -330,8 +457,8 @@ export default function HomeTab({
           <NovaMark size={22} variant="white" />
         </div>
         <div className="m2-header-text">
-          <h1>{greeting}</h1>
-          <p>{dateLabel}</p>
+          <h1><MaskedWords text={greeting} delay={0.04} reduced={reducedMotion} /></h1>
+          <p><MaskedWords text={dateLabel} delay={0.12} reduced={reducedMotion} /></p>
         </div>
         <AppButton
           variant="plain"
@@ -360,28 +487,43 @@ export default function HomeTab({
       </header>
 
       <main className="m2-scroll">
-        <section aria-label="Today progress">
+        <section aria-label="Today progress" className="m2-hero">
           <div className="m2-day-strip">
-            {DAY_STRIP.map((d) => (
-              <div
-                key={d.day}
-                className={`m2-day-cell${d.active ? ' is-active' : ''}`}
-                style={{ paddingTop: d.padTop, fontWeight: d.active ? 700 : 400 }}
-              >
-                <span>{d.day}</span>
-                <div className="m2-day-num">{d.date}</div>
-              </div>
-            ))}
+            {DAY_STRIP.map((d, i) => {
+              const cellStyle = { paddingTop: d.padTop, fontWeight: d.active ? 700 : 400 }
+              const cellClass = `m2-day-cell${d.active ? ' is-active' : ''}`
+              const content = (
+                <>
+                  <span>{d.day}</span>
+                  <div className="m2-day-num">{d.date}</div>
+                </>
+              )
+              if (reducedMotion) {
+                return (
+                  <div key={d.day} className={cellClass} style={cellStyle}>
+                    {content}
+                  </div>
+                )
+              }
+              return (
+                <motion.div
+                  key={d.day}
+                  className={cellClass}
+                  style={cellStyle}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.42, ease: M_EASE_CUSTOM, delay: 0.04 + i * 0.038 }}
+                >
+                  {content}
+                </motion.div>
+              )
+            })}
           </div>
-          <p className="m2-hero-big">
-            {done}
-            <span className="m2-hero-den">/{total}</span>
-          </p>
-          <p className="m2-hero-sub">tasks done today</p>
+          <TaskDial done={done} total={total} reduced={reducedMotion} />
         </section>
 
         {pc.sharingScreen && (
-          <div className="m2-glass-card">
+          <RevealSection as="div" className="m2-glass-card" reduced={reducedMotion} delay={80}>
             <span className="m2-row-ic m2-row-ic--pill">
               <Cast size={18} strokeWidth={2} />
             </span>
@@ -406,10 +548,16 @@ export default function HomeTab({
             >
               Stop
             </AppButton>
-          </div>
+          </RevealSection>
         )}
 
-        <section className="m2-glass-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+        <RevealSection
+          as="section"
+          className="m2-glass-card"
+          reduced={reducedMotion}
+          delay={40}
+          style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <span className="m2-row-ic m2-row-ic--pill">
               <Laptop size={18} strokeWidth={2} />
@@ -451,7 +599,7 @@ export default function HomeTab({
             <span className="m2-pc-bar" />
             <span className="m2-pc-dot" style={{ background: '#0A5FE0' }} />
           </div>
-        </section>
+        </RevealSection>
 
         {pcOffline && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 4px 10px' }}>
@@ -478,7 +626,13 @@ export default function HomeTab({
 
         {/* Group 1: Screen, camera and input */}
         {(!pcOffline || !hideOfflineTools) && (
-        <section className="m2-accordion" style={offlineGroupStyle}>
+        <RevealSection
+          as="section"
+          className="m2-accordion"
+          reduced={reducedMotion}
+          delay={40}
+          style={offlineGroupStyle}
+        >
           <AppButton
             variant="plain"
             className="m2-accordion-head"
@@ -569,11 +723,11 @@ export default function HomeTab({
               </div>
             </div>
           </div>
-        </section>
+        </RevealSection>
         )}
 
         {/* Group 2: Quick transfer and clipboard */}
-        <section className="m2-accordion">
+        <RevealSection as="section" className="m2-accordion" reduced={reducedMotion} delay={40}>
           <AppButton
             variant="plain"
             className="m2-accordion-head"
@@ -654,11 +808,17 @@ export default function HomeTab({
               </div>
             </div>
           </div>
-        </section>
+        </RevealSection>
 
         {/* Group 3: Sound and media */}
         {(!pcOffline || !hideOfflineTools) && (
-        <section className="m2-accordion" style={offlineGroupStyle}>
+        <RevealSection
+          as="section"
+          className="m2-accordion"
+          reduced={reducedMotion}
+          delay={40}
+          style={offlineGroupStyle}
+        >
           <AppButton
             variant="plain"
             className="m2-accordion-head"
@@ -690,9 +850,30 @@ export default function HomeTab({
                   media={pc.media}
                   volume={pc.volume}
                   muted={Boolean(pc.muted)}
+                  micMuted={Boolean(pc.micMuted)}
+                  defaultSource={pc.defaultSource}
+                  sources={pc.sources}
+                  sourceOutputs={pc.sourceOutputs}
                   showVolume
                   onVolumeInput={(v) => onUpdatePc({ volume: v })}
                   onToggleMute={() => onUpdatePc({ muted: !pc.muted })}
+                  onToggleMicMute={() => onUpdatePc({ micMuted: !pc.micMuted })}
+                  onSelectSource={(source) => {
+                    if (!source) return
+                    const nextSource = (pc.sources || []).find((s) => s.name === source) || null
+                    onUpdatePc({ source, ...(nextSource ? { defaultSource: nextSource } : {}) })
+                  }}
+                  onSeek={(position, playerId) =>
+                    onUpdatePc({
+                      media: {
+                        ...pc.media,
+                        position: Math.max(0, Math.round(position)),
+                        positionTs: Date.now() / 1000,
+                        seekPosition: Math.max(0, Math.round(position)),
+                        playerId: playerId || pc.media?.playerId || null,
+                      },
+                    })
+                  }
                   onPlayPause={(pid, isPl) =>
                     onUpdatePc({
                       media: {
@@ -805,12 +986,18 @@ export default function HomeTab({
               </div>
             </div>
           </div>
-        </section>
+        </RevealSection>
         )}
 
         {/* Group 4: System and power */}
         {(!pcOffline || !hideOfflineTools) && (
-        <section className="m2-accordion" style={offlineGroupStyle}>
+        <RevealSection
+          as="section"
+          className="m2-accordion"
+          reduced={reducedMotion}
+          delay={40}
+          style={offlineGroupStyle}
+        >
           <AppButton
             variant="plain"
             className="m2-accordion-head"
@@ -911,11 +1098,11 @@ export default function HomeTab({
               </div>
             </div>
           </div>
-        </section>
+        </RevealSection>
         )}
 
         {/* Bottom links card */}
-        <section className="m2-group">
+        <RevealSection as="section" className="m2-group" reduced={reducedMotion} delay={40}>
           <div className="m2-row">
             <span className="m2-row-ic"><ShieldCheck size={18} strokeWidth={2} /></span>
             <span className="m2-row-copy">
@@ -956,15 +1143,15 @@ export default function HomeTab({
               Open
             </AppButton>
           </div>
-        </section>
+        </RevealSection>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h2 className="m2-section-h2">Transfers</h2>
+          <RevealHeading reduced={reducedMotion}>Transfers</RevealHeading>
           <AppButton variant="plain" className="m2-row-action" onClick={() => onOpenPhase3?.('files')}>
             View all
           </AppButton>
         </div>
-        <section className="m2-group">
+        <RevealSection as="section" className="m2-group" reduced={reducedMotion} delay={40}>
           {displayTransfers.map((tr) => {
             const label = tr.fileName || tr.name
             const sub =
@@ -997,7 +1184,7 @@ export default function HomeTab({
               </AppButton>
             )
           })}
-        </section>
+        </RevealSection>
       </main>
     </div>
   )

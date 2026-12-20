@@ -39,8 +39,9 @@ export function Phase3SkyShell({ title, subtitle, onBack, rightAction = null, gr
   )
 }
 
-export function Phase3Segmented({ options, value, onChange, label }) {
-  const pillId = useId()
+export function Phase3Segmented({ options, value, onChange, label, pillLayoutId }) {
+  const generatedId = useId()
+  const pillId = pillLayoutId || generatedId
   return (
     <div className="m3-seg" role="tablist" aria-label={label}>
       {options.map((opt, idx) => {

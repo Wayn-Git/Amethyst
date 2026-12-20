@@ -80,7 +80,7 @@ call and re-reads it so an open socket does not retain a revoked permission:
 | Credentials | `GET /credentials/bundle` |
 | Capabilities | `GET /capabilities` |
 | System | `GET /status`, `/system/radios`, `POST /system/radios`, `/processes`, `/applications`, `POST /command` |
-| Media | `GET /media`, `GET /media/artwork`, `POST /media/{volume,mute,mic,action,seek,sink}` |
+| Media | `GET /media`, `GET /media/artwork`, `POST /media/{volume,mute,mic,action,seek,sink,source}` |
 | Remote WS | `WS /ws` (JSON RPC + binary PCM `0x01`/`0x02` + `HostTelemetryHub` push) |
 | Power | `POST /power/{action}`, `GET /power/wake` |
 | Input | `POST /input/mouse`, `/input/keyboard` |
@@ -147,12 +147,17 @@ There is exactly one visible brand mark at launch: the in-app SkySplash.
   `html`, `body`, and `#root` until the in-app splash paints, so no dark or light
   frame can slip between the two layers.
 - `MobileSplash.jsx` / `MobileSplash.css` own the animated Nova and wordmark
-  (`#1766CF → #3F8AE6`, white mark, 40px Inter Tight wordmark). `PhoneApp` holds
-  the flows underneath for 1500 ms (500 ms reduced motion), then opens a radial
-  mask hole in the splash out of the Nova centre (660 ms CSS `@property`
-  animation on `.m-splash.is-blooming`). Only the simple splash layer is masked,
-  so the app is never clipped or re-layered. The splash unmounts at 720 ms, once
-  fully transparent.
+  (`#1766CF → #3F8AE6`, white mark, 40px Inter Tight wordmark). A halo blooms
+  as the four Nova facets spring into place, then the wordmark rises letter by
+  letter from masks. `PhoneApp` holds the flows underneath for 1500 ms (500 ms
+  when OS `prefers-reduced-motion: reduce` or the in-app Appearance
+  `Reduced motion: On` preference is set), then opens a radial mask hole in the
+  splash out of the Nova centre (660 ms CSS `@property` animation on
+  `.m-splash.is-blooming`). Under reduced motion the finished lockup is shown
+  immediately (no halo, facet springs, letter rise, or bloom), and the splash
+  unmounts as soon as the short hold ends. Only the simple splash layer is
+  masked, so the app is never clipped or re-layered. The normal splash unmounts
+  at 720 ms, once fully transparent.
 - `AndroidBridge.onSplashFinished()` fires 480 ms into the bloom, when the light
   surface reaches the system bars, and flips them to dark icons. It is not a
   signal to unmount the WebView splash.

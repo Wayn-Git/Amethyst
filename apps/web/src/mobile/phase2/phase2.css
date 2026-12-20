@@ -254,6 +254,144 @@
   margin-bottom: 0;
 }
 
+/* Home hero: task completion dial
+   Only transform / opacity / SVG pathLength animate. */
+.m2-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.m2-dial {
+  position: relative;
+  width: 196px;
+  height: 196px;
+  flex: none;
+  margin: 2px auto 20px;
+  display: grid;
+  place-items: center;
+}
+
+.m2-dial-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.m2-dial-aura {
+  fill: rgba(255, 255, 255, 0.10);
+}
+
+.m2-dial-rim {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.20);
+  stroke-width: 1;
+}
+
+.m2-dial-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.24);
+  stroke-width: 8;
+}
+
+.m2-dial-progress {
+  fill: none;
+  stroke: #FFFFFF;
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+
+.m2-dial-center {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.m2-hero-big.m2-hero-big--dial {
+  font-size: 38px;
+  line-height: 1;
+  margin: 0;
+  letter-spacing: -0.05em;
+  white-space: nowrap;
+}
+
+.m2-dial-count {
+  display: inline-block;
+}
+
+.m2-hero-sub.m2-hero-sub--dial {
+  font-size: 12px;
+  line-height: 1.25;
+  margin: 6px 0 0;
+  opacity: 0.88;
+  white-space: nowrap;
+}
+
+/* Masked word rise for home headers and labels */
+.m2-word-mask {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: bottom;
+  padding: 0.06em 0.02em;
+  margin: -0.06em -0.02em;
+}
+
+.m2-word-rise {
+  display: inline-block;
+  will-change: transform;
+}
+
+/* Scroll reveal for home sections and their items */
+.m2-reveal {
+  opacity: 0;
+  transform: translate3d(0, 10px, 0);
+  transition: opacity 0.34s ease, transform 0.44s var(--m2-ease);
+  transition-delay: var(--reveal-delay, 0ms);
+  will-change: transform, opacity;
+}
+
+.m2-reveal.is-in {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.m2-reveal.is-in > * {
+  animation: m2-item-rise 0.42s var(--m2-ease) backwards;
+  animation-delay: var(--reveal-delay, 0ms);
+}
+
+.m2-reveal.is-in > :nth-child(2) {
+  animation-delay: calc(var(--reveal-delay, 0ms) + 42ms);
+}
+.m2-reveal.is-in > :nth-child(3) {
+  animation-delay: calc(var(--reveal-delay, 0ms) + 84ms);
+}
+.m2-reveal.is-in > :nth-child(4) {
+  animation-delay: calc(var(--reveal-delay, 0ms) + 126ms);
+}
+.m2-reveal.is-in > :nth-child(5) {
+  animation-delay: calc(var(--reveal-delay, 0ms) + 168ms);
+}
+.m2-reveal.is-in > :nth-child(6) {
+  animation-delay: calc(var(--reveal-delay, 0ms) + 210ms);
+}
+
+@keyframes m2-item-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 /* Cards & grouped lists matching Phase 02 specs */
 .m2-glass-card {
   flex: none;
@@ -1100,6 +1238,21 @@
   .m2-hero-sub {
     margin-bottom: 12px;
   }
+
+  .m2-dial {
+    width: 148px;
+    height: 148px;
+    margin-bottom: 8px;
+  }
+
+  .m2-hero-big.m2-hero-big--dial {
+    font-size: 30px;
+  }
+
+  .m2-hero-sub.m2-hero-sub--dial {
+    font-size: 11px;
+    margin-top: 4px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1117,5 +1270,45 @@
   .m2-fab {
     transition-duration: 0.01ms !important;
   }
+
+  .m2-word-mask {
+    overflow: visible;
+  }
+
+  .m2-word-rise {
+    transform: none !important;
+  }
+
+  .m2-reveal,
+  .m2-reveal.is-in {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+    will-change: auto;
+  }
+
+  .m2-reveal.is-in > * {
+    animation: none !important;
+  }
+}
+
+[data-mobile-reduced-motion='on'] .m2-word-mask {
+  overflow: visible;
+}
+
+[data-mobile-reduced-motion='on'] .m2-word-rise {
+  transform: none !important;
+}
+
+[data-mobile-reduced-motion='on'] .m2-reveal,
+[data-mobile-reduced-motion='on'] .m2-reveal.is-in {
+  opacity: 1 !important;
+  transform: none !important;
+  transition: none !important;
+  will-change: auto;
+}
+
+[data-mobile-reduced-motion='on'] .m2-reveal.is-in > * {
+  animation: none !important;
 }
 

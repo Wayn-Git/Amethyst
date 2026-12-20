@@ -8,6 +8,7 @@ import { getBundle } from '../bundle.js'
 import { getSecureKey } from '../secureStorage.js'
 import { syncItemsBatchToDrive, getTargetDriveFolder } from '../driveSync.js'
 import { summarizeInstagramItem } from '../shareQueue.js'
+import { shareContentNative } from '../liveBridge.js'
 import { loadSavedItems, persistSavedItems } from '../capturePipeline.js'
 import { loadCachedLibraryFromDb } from '../storageDb.js'
 import { isInstagramUrl } from '../shareJob.js'
@@ -285,12 +286,14 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     openUrl(url)
   }
 
-  const handleShare = () => {
-    if (navigator.share) {
-      navigator.share({ title: item.title, url: item.url }).catch(() => {})
-    } else {
-      showToast('Link copied to clipboard')
-    }
+  const handleShare = async () => {
+    const res = await shareContentNative({
+      title: item.title,
+      text: item.summary || item.notes || '',
+      url: item.url,
+    })
+    if (res === 'copied') showToast('Link copied to clipboard')
+    else if (res === 'empty') showToast('Nothing to share yet', 'error')
   }
 
   const handleReEnrich = async () => {

@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core'
-import { api, appendAuthToken, getApiOrigin, getAuthHeaders, getBase } from '../api.js'
+import { api, appendAuthToken, copyText, getApiOrigin, getAuthHeaders, getBase } from '../api.js'
 import { isNativeMobile, saveIdentity, storedIdentity } from '../lib/credentials.js'
 import { isNativePhone, startRelay } from '../lib/phone/native.js'
 import {
@@ -149,11 +149,13 @@ export async function importBundleSecrets(bundle) {
       hosts
         .filter(Boolean)
         .map((h) => (String(h).startsWith('http') ? String(h).replace(/\/+$/, '') : `http://${h}:${port}`))
+        .sort((a, b) => (a.includes('127.0.0.1') ? 1 : 0) - (b.includes('127.0.0.1') ? 1 : 0))
     )
   )
   if (hostUrls[0]) {
     safeStorage.setItem('amethyst.pc_host', hostUrls[0])
     safeStorage.setItem('amethyst.pc_hosts', JSON.stringify(hostUrls))
+    safeStorage.setItem('amethyst.last_pc_hosts', JSON.stringify(hostUrls))
   }
   if (bundle.link?.endpoint_id) {
     setSavedPcEndpointId(bundle.link.endpoint_id)
@@ -186,14 +188,23 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
     throw new Error('Enter a 6-digit pairing code from your PC.')
   }
   onStatusChange?.('connecting')
-  let resolvedHost = String(customHost || '').trim()
+  let resolvedHost = String(customHost || '').trim().replace(/\/+$/, '')
+  if (resolvedHost && !/^https?:\/\//i.test(resolvedHost)) {
+    resolvedHost = resolvedHost.includes(':') ? `http://${resolvedHost}` : `http://${resolvedHost}:8000`
+  }
   if (!resolvedHost) {
     const id = storedIdentity()
     let storedHosts = []
+    let lastHosts = []
     try {
       const raw = JSON.parse(safeStorage.getItem('amethyst.pc_hosts') || '[]')
       if (Array.isArray(raw)) storedHosts = raw
     } catch {}
+    try {
+      const raw = JSON.parse(safeStorage.getItem('amethyst.last_pc_hosts') || '[]')
+      if (Array.isArray(raw)) lastHosts = raw
+    } catch {}
+    const tunnelUrl = getCachedTunnelUrl?.() || ''
     const candidates = Array.from(
       new Set(
         [
@@ -201,9 +212,13 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
           id?.hostUrl,
           ...(Array.isArray(id?.hosts) ? id.hosts : []),
           ...storedHosts,
+          ...lastHosts,
+          tunnelUrl,
+          'http://127.0.0.1:8000',
         ]
           .map((u) => String(u || '').trim().replace(/\/+$/, ''))
-          .filter((u) => u && !u.includes('127.0.0.1') && !u.includes('localhost'))
+          .filter(Boolean)
+          .map((u) => (/^https?:\/\//i.test(u) ? u : `http://${u}:8000`))
       )
     )
     if (candidates.length > 0) {
@@ -211,25 +226,43 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
         resolvedHost = await Promise.any(
           candidates.map(async (origin) => {
             const c = new AbortController()
-            const t = setTimeout(() => c.abort(), 1500)
+            const t = setTimeout(() => c.abort(), 1200)
             try {
-              const r = await fetch(`${origin}/api/ping`, { signal: c.signal })
+              const r = await fetch(`${origin}/api/pairing/v2/status`, { signal: c.signal, cache: 'no-store' })
               if (!r.ok) throw new Error(`HTTP ${r.status}`)
-              return origin
+              const st = await r.json().catch(() => null)
+              if (st?.status === 'waiting_for_phone' || st?.status === 'pending_approval') return origin
+              throw new Error('No active pairing window')
             } finally {
               clearTimeout(t)
             }
           })
         )
       } catch {
-        resolvedHost = candidates[0] || ''
+        try {
+          const disc = await executeNativePhoneOp('network.discoverPc', { port: 8000 })
+          if (disc?.ok && disc?.host) resolvedHost = disc.host
+        } catch {}
       }
+    } else {
+      try {
+        const disc = await executeNativePhoneOp('network.discoverPc', { port: 8000 })
+        if (disc?.ok && disc?.host) resolvedHost = disc.host
+      } catch {}
     }
+  }
+  if (!resolvedHost && isNativeMobile()) {
+    throw new Error('Could not find your PC on Wi-Fi. Enter your PC IP (e.g. 192.168.1.5) or scan the QR code.')
   }
   const claim = await api.claimPairingCode(clean, getDeviceLabel(), resolvedHost || undefined)
   if (claim?.status !== 'waiting_approval' && !claim?.ok) {
     throw new Error(claim?.error || 'Could not claim pairing code.')
   }
+  try {
+    if (resolvedHost && !resolvedHost.includes('127.0.0.1')) {
+      safeStorage.setItem('amethyst.pc_host', resolvedHost)
+    }
+  } catch {}
   onStatusChange?.('waiting_approval')
 
   const deadline = Date.now() + 120_000
@@ -241,18 +274,22 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
     if (status?.status === 'approved' && status?.bundle) {
       const bundle = status.bundle
       await saveBundle(bundle)
-      const matchedHost = bundle.hosts?.[0] || customHost || ''
+      const matchedHost = bundle.hosts?.find((h) => h && h !== '127.0.0.1') || resolvedHost || customHost || bundle.hosts?.[0] || ''
       const apiPort = bundle.api_port || 8000
       const hostUrl = matchedHost
         ? (matchedHost.startsWith('http') ? matchedHost : `http://${matchedHost}:${apiPort}`)
         : ''
       const allHosts = Array.from(
         new Set(
-          [matchedHost, ...(Array.isArray(bundle.hosts) ? bundle.hosts : [])]
+          [resolvedHost, matchedHost, ...(Array.isArray(bundle.hosts) ? bundle.hosts : [])]
             .filter(Boolean)
             .map((h) => (String(h).startsWith('http') ? String(h).replace(/\/+$/, '') : `http://${h}:${apiPort}`))
         )
       )
+      try {
+        safeStorage.setItem('amethyst.last_pc_hosts', JSON.stringify(allHosts))
+        if (hostUrl) safeStorage.setItem('amethyst.pc_host', hostUrl)
+      } catch {}
       await saveIdentity({
         deviceId: bundle.device_id,
         token: bundle.token,
@@ -327,6 +364,37 @@ export async function executeNativePhoneOp(op, payload = {}) {
   const plugin = getNativePhone()
   if (!plugin || !Capacitor.isNativePlatform()) return null
   return plugin.execute({ op, payload })
+}
+
+export async function shareContentNative({ title = '', text = '', url = '' } = {}) {
+  const cleanTitle = String(title || '').trim()
+  const cleanText = String(text || '').trim()
+  const cleanUrl = String(url || '').trim()
+  try {
+    const res = await executeNativePhoneOp('system.share', { title: cleanTitle, text: cleanText, url: cleanUrl })
+    if (res?.ok) return 'shared'
+  } catch {}
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      await navigator.share({
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+        ...(cleanText ? { text: cleanText } : {}),
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+      })
+      return 'shared'
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') return 'cancelled'
+  }
+  const copyPayload = cleanUrl || [cleanTitle, cleanText].filter(Boolean).join('\n')
+  if (!copyPayload) return 'empty'
+  try {
+    await executeNativePhoneOp('clipboard.set', { text: copyPayload })
+  } catch {}
+  try {
+    await copyText(copyPayload)
+  } catch {}
+  return 'copied'
 }
 
 export async function probeBackendHealth() {
@@ -405,6 +473,19 @@ function resolveRemoteArtUrl(rawUrl) {
   return appendAuthToken(rawUrl)
 }
 
+function normalizeAudioSource(s) {
+  if (!s || typeof s !== 'object') return null
+  return {
+    id: String(s.id ?? s.name ?? ''),
+    name: s.name || '',
+    displayName: s.display_name || s.displayName || s.description || s.name || 'Microphone',
+    description: s.description || s.display_name || s.displayName || s.name || 'Microphone',
+    driver: s.driver || '',
+    muted: Boolean(s.muted),
+    isDefault: Boolean(s.is_default ?? s.isDefault),
+  }
+}
+
 export function normalizeMediaPayload(m) {
   if (!m || typeof m !== 'object') return null
   const playersRaw = Array.isArray(m.players) ? m.players : []
@@ -446,6 +527,26 @@ export function normalizeMediaPayload(m) {
       name: s.name,
       description: s.description || s.display_name || s.name,
       isDefault: Boolean(s.is_default),
+    }))
+  }
+  if (m.default_source) {
+    out.defaultSource = normalizeAudioSource(m.default_source)
+  }
+  if (Array.isArray(m.sources)) {
+    out.sources = m.sources.map(normalizeAudioSource)
+  }
+  if (Array.isArray(m.source_outputs)) {
+    out.sourceOutputs = m.source_outputs.map((o) => ({
+      id: String(o.id ?? ''),
+      sourceId: String(o.source_id ?? ''),
+      sourceName: o.source_name || '',
+      sourceDisplayName: o.source_display_name || o.source_name || '',
+      appName: o.app_name || 'App',
+      appIcon: o.app_icon || '',
+      title: o.title || '',
+      muted: Boolean(o.muted),
+      corked: Boolean(o.corked),
+      volume: typeof o.volume === 'number' ? o.volume : null,
     }))
   }
   out.media = {
@@ -760,8 +861,14 @@ export async function syncPcControl(patch) {
     if (typeof patch.muted === 'boolean') {
       await sendRemoteWsOrRest({ type: 'set_mute', muted: patch.muted })
     }
+    if (typeof patch.micMuted === 'boolean') {
+      await sendRemoteWsOrRest({ type: 'set_mic_mute', muted: patch.micMuted })
+    }
     if (typeof patch.sink === 'string' && patch.sink) {
       await sendRemoteWsOrRest({ type: 'set_sink', sink: patch.sink })
+    }
+    if (typeof patch.source === 'string' && patch.source) {
+      await sendRemoteWsOrRest({ type: 'set_source', source: patch.source })
     }
     if (typeof patch.wifi === 'boolean' || typeof patch.bluetooth === 'boolean') {
       await sendRemoteWsOrRest({
@@ -1543,19 +1650,22 @@ export async function sendRemoteWsOrRest(payload) {
       return await api.remoteVolume(payload.volume)
     }
     if (t === 'set_mute') {
-      return await api.post('/remote/media/mute', { muted: payload.muted ?? null })
+      return await api.remoteMute(payload.muted ?? null)
     }
     if (t === 'set_mic_mute') {
-      return await api.post('/remote/media/mic', { muted: payload.muted ?? null })
+      return await api.remoteMicMute(payload.muted ?? null)
     }
     if (t === 'set_sink') {
-      return await api.post('/remote/media/sink', { sink: payload.sink })
+      return await api.remoteSink(payload.sink)
+    }
+    if (t === 'set_source') {
+      return await api.remoteSource(payload.source)
     }
     if (t === 'media_action') {
-      return await api.post('/remote/media/action', { action: payload.action, player: payload.player ?? null })
+      return await api.remoteMediaAction(payload.action, payload.player ?? null)
     }
     if (t === 'media_seek') {
-      return await api.post('/remote/media/seek', { position: payload.position, player: payload.player ?? null })
+      return await api.remoteSeek(payload.position, payload.player ?? null)
     }
     if (t === 'set_radio') {
       return await api.post('/remote/system/radios', {
@@ -1581,6 +1691,20 @@ export async function sendRemoteWsOrRest(payload) {
         action: 'click',
         button: payload.button || 'left',
         double: Boolean(payload.double),
+      })
+    }
+    if (t === 'mouse_down' || t === 'mouse_up') {
+      return await api.remoteMouse({
+        action: t === 'mouse_down' ? 'down' : 'up',
+        button: payload.button || 'left',
+      })
+    }
+    if (t === 'touch_event') {
+      return await api.post('/remote/input/touch', {
+        action: payload.action || 'move',
+        x: Number(payload.x ?? 0.5),
+        y: Number(payload.y ?? 0.5),
+        monitor: Number(payload.monitor ?? 0),
       })
     }
     if (t === 'mouse_scroll') {
@@ -1775,6 +1899,22 @@ export async function dispatchRemoteCommand(cmd, detail) {
   }
   if (cmd === 'remote.doubleClick') {
     return sendRemoteWsOrRest({ type: 'mouse_click', button: 'left', double: true })
+  }
+  if (cmd === 'remote.mouseDown') {
+    return sendRemoteWsOrRest({ type: 'mouse_down', button: String(detail || 'left') })
+  }
+  if (cmd === 'remote.mouseUp') {
+    return sendRemoteWsOrRest({ type: 'mouse_up', button: String(detail || 'left') })
+  }
+  if (cmd === 'remote.touch') {
+    const p = typeof detail === 'object' && detail ? detail : {}
+    return sendRemoteWsOrRest({
+      type: 'touch_event',
+      action: p.action || 'move',
+      x: Number(p.x ?? 0.5),
+      y: Number(p.y ?? 0.5),
+      monitor: Number(p.monitor ?? 0),
+    })
   }
   if (cmd === 'remote.scroll') {
     return sendRemoteWsOrRest({

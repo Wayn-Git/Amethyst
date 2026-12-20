@@ -1,9 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Keyboard, Maximize2, Mic, RotateCcw, X } from 'lucide-react'
+import { Keyboard, Maximize2, Mic, MousePointerClick, RotateCcw, X } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
 import { Input } from '../../components/ui/input'
+import NotchSlider from '../components/NotchSlider'
 import { Phase3Segmented, Phase3SkyShell } from '../phase3/Phase3Chrome'
+import { PcKeyboardSheet } from './PcKeyboardSheet'
+
+function MouseButtonIcon({ side = 'left' }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="6" y="3" width="12" height="18" rx="6" />
+      <path d="M12 3v7" />
+      <path d="M6 10h12" />
+      {side === 'left' ? (
+        <path d="M7.5 8.5V6.5A3.5 3.5 0 0 1 11 3.5v5h-3.5Z" fill="currentColor" stroke="none" />
+      ) : (
+        <path d="M13 3.5A3.5 3.5 0 0 1 16.5 6.5v2H13v-5Z" fill="currentColor" stroke="none" />
+      )}
+    </svg>
+  )
+}
 
 /**
  * Shared top mode switcher for Remote, Air mouse, and Present.
@@ -13,6 +29,7 @@ export function RemoteModeTabs({ mode, onSelectMode }) {
     <Phase3Segmented
       label="Remote control mode"
       value={mode}
+      pillLayoutId="m4-remote-mode-pill"
       options={[
         { id: 'touchpad', label: 'Touchpad' },
         { id: 'air-mouse', label: 'Air mouse' },
@@ -44,16 +61,18 @@ export function RemoteScreen({
   onToast,
 }) {
   const [sheet, setSheet] = useState(null) // 'keyboard' | 'dictate' | null
-  const [typedText, setTypedText] = useState('')
   const [dictatedText, setDictatedText] = useState('')
   const [touchDot, setTouchDot] = useState({ active: false, x: 50, y: 50 })
+  const [draggingLock, setDraggingLock] = useState(false)
 
   const padRef = useRef(null)
   const pointersRef = useRef(new Map())
   const downTimeRef = useRef(0)
   const dragDistRef = useRef(0)
+  const maxPointersRef = useRef(0)
   const remRef = useRef({ x: 0, y: 0, scrollY: 0 })
   const lastTapRef = useRef(0)
+  const dragHoldRef = useRef(false)
   const sendDeltaRef = useRef(onSendDelta)
 
   useEffect(() => {
@@ -75,10 +94,18 @@ export function RemoteScreen({
     if (!pcConnected) return
     e.currentTarget.setPointerCapture?.(e.pointerId)
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    maxPointersRef.current = Math.max(maxPointersRef.current, pointersRef.current.size)
     if (pointersRef.current.size === 1) {
-      downTimeRef.current = Date.now()
+      const now = Date.now()
+      downTimeRef.current = now
       dragDistRef.current = 0
+      maxPointersRef.current = 1
       remRef.current = { x: 0, y: 0, scrollY: 0 }
+      if (now - lastTapRef.current < 280) {
+        dragHoldRef.current = true
+        setDraggingLock(true)
+        onSendCommand?.('remote.mouseDown', 'left')
+      }
     }
     updateTouchVisual(e.clientX, e.clientY, true)
     if (!remote.hintSeen) onUpdateRemote({ hintSeen: true })
@@ -122,51 +149,31 @@ export function RemoteScreen({
   }
 
   const handlePointerUp = (e) => {
-    const hadSingle = pointersRef.current.size === 1 && pointersRef.current.has(e.pointerId)
     pointersRef.current.delete(e.pointerId)
     if (pointersRef.current.size === 0) {
       updateTouchVisual(0, 0, false)
       const elapsed = Date.now() - downTimeRef.current
-      if (pcConnected && hadSingle && dragDistRef.current < 8 && elapsed < 320) {
-        const now = Date.now()
-        if (now - lastTapRef.current < 260) {
+      if (dragHoldRef.current) {
+        dragHoldRef.current = false
+        setDraggingLock(false)
+        onSendCommand?.('remote.mouseUp', 'left')
+        if (pcConnected && dragDistRef.current < 8 && elapsed < 260) {
           lastTapRef.current = 0
-          onSendCommand?.('remote.doubleClick', 'Double click')
+          onSendCommand?.('remote.tapClick', 'Left click')
+        }
+        return
+      }
+      if (pcConnected && dragDistRef.current < 10 && elapsed < 320) {
+        if (maxPointersRef.current >= 2) {
+          lastTapRef.current = 0
+          onSendCommand?.('remote.rightClick', 'Right click')
         } else {
-          lastTapRef.current = now
+          lastTapRef.current = Date.now()
           onSendCommand?.('remote.tapClick', 'Left click')
         }
       }
+      maxPointersRef.current = 0
     }
-  }
-
-  const closeKeyboardSheet = () => {
-    setTypedText('')
-    setSheet(null)
-  }
-
-  const handleLiveTypeChange = (next) => {
-    const prev = typedText
-    if (pcConnected && next !== prev) {
-      let prefix = 0
-      const minLen = Math.min(prev.length, next.length)
-      while (prefix < minLen && prev[prefix] === next[prefix]) prefix += 1
-      const backspaces = prev.length - prefix
-      const added = next.slice(prefix)
-      for (let i = 0; i < backspaces; i += 1) {
-        onSendCommand?.('remote.key', 'Backspace')
-      }
-      if (added) {
-        onSendCommand?.('remote.type', added)
-      }
-    }
-    setTypedText(next)
-  }
-
-  const submitTypedText = () => {
-    if (!pcConnected) return
-    onSendCommand?.('remote.key', 'Return')
-    setTypedText('')
   }
 
   const openDictate = () => {
@@ -260,9 +267,11 @@ export function RemoteScreen({
           )}
 
           <div className="m4-touchpad-hint">
-            {remote.hintSeen
-              ? `${pcName} cursor ready · 2-finger scroll`
-              : 'Move, tap, two-finger scroll'}
+            {draggingLock
+              ? 'Dragging (left button held) · lift to drop'
+              : remote.hintSeen
+                ? `${pcName} ready · 2× tap & hold to drag · 2-finger tap right-click`
+                : 'Move, tap, double-tap & hold to drag, 2-finger scroll'}
           </div>
         </div>
 
@@ -272,16 +281,20 @@ export function RemoteScreen({
             className="m4-click-btn"
             disabled={!pcConnected}
             onClick={() => onSendCommand?.('remote.leftClick', 'Left click')}
+            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
           >
-            Left click
+            <MouseButtonIcon side="left" />
+            <span>Left click</span>
           </AppButton>
           <AppButton
             variant="plain"
             className="m4-click-btn"
             disabled={!pcConnected}
             onClick={() => onSendCommand?.('remote.rightClick', 'Right click')}
+            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
           >
-            Right click
+            <MouseButtonIcon side="right" />
+            <span>Right click</span>
           </AppButton>
         </div>
 
@@ -321,14 +334,15 @@ export function RemoteScreen({
               </AppButton>
             </div>
           </div>
-          <Input
-            type="range"
+          <NotchSlider
+            variant="compact"
+            ticks
+            showValue={false}
             min={30}
             max={160}
             value={remote.touchpadSpeed || 100}
-            aria-label="Touchpad speed"
-            className="m4-range-input"
-            onChange={(e) => onUpdateRemote({ touchpadSpeed: Number(e.target.value) })}
+            label="Touchpad speed"
+            onChange={(v) => onUpdateRemote({ touchpadSpeed: v })}
           />
         </div>
 
@@ -360,132 +374,13 @@ export function RemoteScreen({
         </div>
       </Phase3SkyShell>
 
-      {sheet === 'keyboard' && typeof document !== 'undefined' && createPortal(
-        <div
-          className="m4-sheet-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="PC keyboard input"
-          onClick={closeKeyboardSheet}
-        >
-          <div className="m4-sheet-card" onClick={(e) => e.stopPropagation()}>
-            <div className="m4-sheet-head">
-              <h2 className="m4-sheet-title">Keyboard to {pcName}</h2>
-              <AppButton
-                variant="plain"
-                className="m3-header-btn"
-                aria-label="Close keyboard"
-                onClick={closeKeyboardSheet}
-              >
-                <X size={18} strokeWidth={2} />
-              </AppButton>
-            </div>
-            <Input
-              autoFocus
-              className="m4-sheet-input"
-              value={typedText}
-              onChange={(e) => handleLiveTypeChange(e.target.value)}
-              placeholder={`Type live to ${pcName}...`}
-              aria-label="Text to type on PC"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  submitTypedText()
-                } else if (e.key === 'Backspace' && typedText.length === 0 && pcConnected) {
-                  onSendCommand?.('remote.key', 'Backspace')
-                }
-              }}
-            />
-            <div className="m4-range-card">
-          <div className="m4-range-head">
-            <span>Touchpad speed</span>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              <span>{remote.touchpadSpeed || 100}%</span>
-              <AppButton
-                variant="plain"
-                className="m4-mini-reset-btn"
-                aria-label="Reset touchpad speed"
-                disabled={(remote.touchpadSpeed || 100) === 100}
-                onClick={() => onUpdateRemote({ touchpadSpeed: 100 })}
-              >
-                <RotateCcw size={12} strokeWidth={2.2} />
-                <span>Reset</span>
-              </AppButton>
-            </div>
-          </div>
-          <Input
-            type="range"
-            min={30}
-            max={160}
-            value={remote.touchpadSpeed || 100}
-            aria-label="Touchpad speed"
-            className="m4-range-input"
-            onChange={(e) => onUpdateRemote({ touchpadSpeed: Number(e.target.value) })}
-          />
-        </div>
-
-        <div className="m4-arrow-row" role="group" aria-label="Arrow keys">
-          <AppButton
-            variant="plain"
-            className="m4-arrow-btn"
-            aria-label="Arrow Left"
-            onClick={() => onSendCommand?.('remote.key', 'Left')}
-          >
-            <ArrowLeft size={18} strokeWidth={2.2} />
-          </AppButton>
-          <AppButton
-            variant="plain"
-            className="m4-arrow-btn"
-            aria-label="Arrow Up"
-            onClick={() => onSendCommand?.('remote.key', 'Up')}
-          >
-            <ArrowUp size={18} strokeWidth={2.2} />
-          </AppButton>
-          <AppButton
-            variant="plain"
-            className="m4-arrow-btn"
-            aria-label="Arrow Down"
-            onClick={() => onSendCommand?.('remote.key', 'Down')}
-          >
-            <ArrowDown size={18} strokeWidth={2.2} />
-          </AppButton>
-          <AppButton
-            variant="plain"
-            className="m4-arrow-btn"
-            aria-label="Arrow Right"
-            onClick={() => onSendCommand?.('remote.key', 'Right')}
-          >
-            <ArrowRight size={18} strokeWidth={2.2} />
-          </AppButton>
-        </div>
-
-        <div className="m4-tool-row-3">
-              <AppButton
-                variant="plain"
-                className="m3-btn m3-btn--ghost"
-                onClick={() => onSendCommand?.('remote.key', 'Return')}
-              >
-                Enter
-              </AppButton>
-              <AppButton
-                variant="plain"
-                className="m3-btn m3-btn--ghost"
-                onClick={() => onSendCommand?.('remote.key', 'Backspace')}
-              >
-                Backspace
-              </AppButton>
-              <AppButton
-                variant="plain"
-                className="m3-btn m3-btn--primary"
-                onClick={submitTypedText}
-              >
-                Send
-              </AppButton>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      <PcKeyboardSheet
+        open={sheet === 'keyboard'}
+        pcName={pcName}
+        pcConnected={pcConnected}
+        onSendCommand={onSendCommand}
+        onClose={() => setSheet(null)}
+      />
 
       {sheet === 'dictate' && (
         <div

@@ -40,7 +40,7 @@ import {
   Clock,
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
-import { Input } from '../../components/ui/input'
+import NotchSlider from '../components/NotchSlider'
 import { Phase3Segmented, Phase3SkyShell } from '../phase3/Phase3Chrome'
 import { getRemoteAppIconUrl } from '../liveBridge'
 import { MediaConsoleCard, RemoteThumbImg } from './MediaConsoleCard'
@@ -148,6 +148,12 @@ export function DeckScreen({
   onTileCommand,
   onVolumeChange,
   onStreamSliderChange,
+  onSelectSource,
+  onSeek,
+  micMuted = false,
+  defaultSource = null,
+  sources = [],
+  sourceOutputs = [],
   onBack,
 }) {
   const [draftVolume, setDraftVolume] = useState(null)
@@ -237,6 +243,7 @@ export function DeckScreen({
     >
       <Phase3Segmented
         label="Deck groups"
+        pillLayoutId="m4-deck-group-pill"
         value={group}
         options={[
           { id: 'main', label: 'Main' },
@@ -315,53 +322,38 @@ export function DeckScreen({
             className={`m2-list-card ${streamConnected ? '' : 'm4-skeleton-grey'}`}
             style={{ padding: 14, gap: 10 }}
           >
-            <div className="m4-range-head">
-              <span>Desktop audio</span>
-              <span>{streamConnected && typeof metrics.desktopAudio === 'number' ? `${metrics.desktopAudio}%` : '--'}</span>
-            </div>
-            <Input
-              type="range"
+            <NotchSlider
+              title="Desktop audio"
               min={0}
               max={100}
+              ticks
               value={typeof metrics.desktopAudio === 'number' ? metrics.desktopAudio : 0}
               disabled={!streamConnected}
-              aria-label="Desktop audio level"
-              className="m4-range-input"
-              onChange={(e) =>
-                onStreamSliderChange?.('desktopAudio', Number(e.target.value))
-              }
+              label="Desktop audio level"
+              formatValue={(v) => (streamConnected && typeof metrics.desktopAudio === 'number' ? `${Math.round(v)}%` : '--')}
+              onChange={(v) => onStreamSliderChange?.('desktopAudio', v)}
             />
-            <div className="m4-range-head">
-              <span>Mic</span>
-              <span>{streamConnected && typeof metrics.streamMic === 'number' ? `${metrics.streamMic}%` : '--'}</span>
-            </div>
-            <Input
-              type="range"
+            <NotchSlider
+              title="Mic"
               min={0}
               max={100}
+              ticks
               value={typeof metrics.streamMic === 'number' ? metrics.streamMic : 0}
               disabled={!streamConnected}
-              aria-label="Stream microphone level"
-              className="m4-range-input"
-              onChange={(e) =>
-                onStreamSliderChange?.('streamMic', Number(e.target.value))
-              }
+              label="Stream microphone level"
+              formatValue={(v) => (streamConnected && typeof metrics.streamMic === 'number' ? `${Math.round(v)}%` : '--')}
+              onChange={(v) => onStreamSliderChange?.('streamMic', v)}
             />
-            <div className="m4-range-head">
-              <span>Music</span>
-              <span>{streamConnected && typeof metrics.streamMusic === 'number' ? `${metrics.streamMusic}%` : '--'}</span>
-            </div>
-            <Input
-              type="range"
+            <NotchSlider
+              title="Music"
               min={0}
               max={100}
+              ticks
               value={typeof metrics.streamMusic === 'number' ? metrics.streamMusic : 0}
               disabled={!streamConnected}
-              aria-label="Stream music level"
-              className="m4-range-input"
-              onChange={(e) =>
-                onStreamSliderChange?.('streamMusic', Number(e.target.value))
-              }
+              label="Stream music level"
+              formatValue={(v) => (streamConnected && typeof metrics.streamMusic === 'number' ? `${Math.round(v)}%` : '--')}
+              onChange={(v) => onStreamSliderChange?.('streamMusic', v)}
             />
           </div>
         </>
@@ -380,10 +372,17 @@ export function DeckScreen({
                 media={media}
                 volume={sliderVal}
                 muted={Boolean(metrics.pcMuted)}
+                micMuted={Boolean(metrics.pcMicMuted ?? micMuted)}
+                defaultSource={defaultSource}
+                sources={sources}
+                sourceOutputs={sourceOutputs}
                 showVolume={showVolume}
                 onVolumeInput={handleVolumeInput}
                 onVolumeRelease={flushVolumeRelease}
                 onToggleMute={() => onTileCommand({ id: 'mute', cmd: 'media.mute' })}
+                onToggleMicMute={() => onTileCommand({ id: 'mic', cmd: 'media.mic' })}
+                onSelectSource={onSelectSource}
+                onSeek={onSeek}
                 onPlayPause={(pid, isPl) =>
                   onTileCommand({ id: 'play', cmd: 'media.playPause', playerId: pid, playing: isPl })
                 }
@@ -391,26 +390,6 @@ export function DeckScreen({
                 onNext={(pid) => onTileCommand({ id: 'next', cmd: 'media.next', playerId: pid })}
                 onPauseAll={onPauseAllMedia}
               />
-              <div className="m4-deck-mic-strip">
-                <div className="m4-deck-mic-info">
-                  <span className={`m4-deck-mic-badge ${metrics.pcMicMuted ? 'm4-deck-mic-badge--muted' : ''}`} aria-hidden="true">
-                    {metrics.pcMicMuted ? <MicOff size={18} strokeWidth={2} /> : <Mic size={18} strokeWidth={2} />}
-                  </span>
-                  <div>
-                    <span className="m4-deck-mic-label">PC Microphone</span>
-                    <span className="m4-deck-mic-sub">{metrics.pcMicMuted ? 'Muted on PC' : 'Live input'}</span>
-                  </div>
-                </div>
-                <AppButton
-                  variant="plain"
-                  disabled={!pcConnected}
-                  className={`m4-deck-mic-pill ${metrics.pcMicMuted ? 'm4-deck-mic-pill--muted' : ''}`}
-                  aria-pressed={Boolean(metrics.pcMicMuted)}
-                  onClick={() => onTileCommand({ id: 'mic', cmd: 'media.mic' })}
-                >
-                  {metrics.pcMicMuted ? 'Unmute' : 'Mute'}
-                </AppButton>
-              </div>
             </div>
           )
         }
@@ -461,7 +440,13 @@ export function DeckScreen({
                         ...tile,
                         ...(resolvedApp?.id ? { targetDesktopId: resolvedApp.id } : {}),
                         ...(tile.cmd.startsWith('media.')
-                          ? { playerId: activePlayer?.playerId || null, playing: effectivePlaying }
+                          ? {
+                              playerId:
+                                media?.playerId ||
+                                media?.players?.[0]?.playerId ||
+                                null,
+                              playing: effectivePlaying,
+                            }
                           : {}),
                       })
                     }}
@@ -483,22 +468,17 @@ export function DeckScreen({
 
       {showVolume && !(groupData.sections || []).some((s) => s.id === 'media' && s.tiles?.some((t) => t.visible !== false)) && (
         <div className={`m4-range-card ${pcConnected ? '' : 'm4-skeleton-grey'}`}>
-          <div className="m4-range-head">
-            <span>Volume</span>
-            <span>{pcConnected ? `${sliderVal}%` : '--'}</span>
-          </div>
-          <Input
-            type="range"
+          <NotchSlider
+            title="Volume"
             min={0}
             max={100}
+            ticks
             value={sliderVal}
             disabled={!pcConnected}
-            aria-label="PC volume"
-            className="m4-range-input"
-            onChange={(e) => handleVolumeInput(Number(e.target.value))}
-            onPointerUp={flushVolumeRelease}
-            onTouchEnd={flushVolumeRelease}
-            onBlur={flushVolumeRelease}
+            label="PC volume"
+            formatValue={(v) => (pcConnected ? `${Math.round(v)}%` : '--')}
+            onChange={(v) => handleVolumeInput(v)}
+            onRelease={flushVolumeRelease}
           />
         </div>
       )}

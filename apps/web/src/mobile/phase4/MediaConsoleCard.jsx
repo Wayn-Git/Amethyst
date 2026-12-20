@@ -1,15 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   ChevronLeft,
   Globe,
-  Heart,
   Maximize2,
+  Mic,
+  MicOff,
   Music,
   Pause,
   Play,
-  Repeat,
   SkipBack,
   SkipForward,
   Video,
@@ -17,42 +17,48 @@ import {
   VolumeX,
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
-import { Input } from '../../components/ui/input'
+import NotchSlider from '../components/NotchSlider'
 import { fetchRemoteImageUrl, getCachedRemoteImageUrl, getRemoteAppIconUrl } from '../liveBridge'
 import { formatDurationClock } from './phase4Data'
 
 export function RemoteThumbImg({ url, className, fallback }) {
-  const [src, setSrc] = useState(() => (url ? getCachedRemoteImageUrl(url) || url : ''))
-  const [failed, setFailed] = useState(false)
+  const cachedForUrl = url ? getCachedRemoteImageUrl(url) || '' : ''
+  const [resolved, setResolved] = useState(() => ({ url, src: cachedForUrl, failed: false }))
 
   useEffect(() => {
     let active = true
-    setFailed(false)
     if (!url) {
-      setSrc('')
-      return
+      setResolved({ url: '', src: '', failed: false })
+      return undefined
     }
     const cached = getCachedRemoteImageUrl(url)
     if (cached) {
-      setSrc(cached)
-      return
+      setResolved({ url, src: cached, failed: false })
+      return undefined
     }
-    setSrc(url)
-    fetchRemoteImageUrl(url).then((resolved) => {
-      if (active && resolved) setSrc(resolved)
+    setResolved({ url, src: '', failed: false })
+    fetchRemoteImageUrl(url).then((src) => {
+      if (active && src) {
+        setResolved({ url, src, failed: false })
+      }
     })
     return () => {
       active = false
     }
   }, [url])
 
-  if (src && !failed) {
+  const current =
+    resolved.url === url ? resolved : { url, src: cachedForUrl, failed: false }
+
+  if (current.src && !current.failed) {
     return (
       <img
-        src={src}
+        src={current.src}
         alt=""
         className={className}
-        onError={() => setFailed(true)}
+        loading="lazy"
+        decoding="async"
+        onError={() => setResolved((prev) => (prev.url === url ? { ...prev, failed: true } : prev))}
       />
     )
   }
@@ -79,7 +85,15 @@ export function MediaConsoleCard({
   volume = 0,
   muted = false,
   showVolume = true,
+  showMic = true,
   minimal = false,
+  micMuted = false,
+  defaultSource = null,
+  sources = [],
+  sourceOutputs = [],
+  onToggleMicMute,
+  onSelectSource,
+  onSeek,
   onVolumeInput,
   onVolumeRelease,
   onToggleMute,
@@ -93,10 +107,16 @@ export function MediaConsoleCard({
   const [selectedPlayerId, setSelectedPlayerId] = useState('')
   const [lastByApp, setLastByApp] = useState({})
   const [mediaModalOpen, setMediaModalOpen] = useState(false)
-  const [likedIds, setLikedIds] = useState({})
-  const [repeatIds, setRepeatIds] = useState({})
   const [pausingAll, setPausingAll] = useState(false)
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000)
+  const [seekDraft, setSeekDraft] = useState(null)
+  const seekTimerRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current)
+    }
+  }, [])
 
   const playersList = useMemo(
     () => (Array.isArray(media?.players) ? media.players : []),
@@ -160,15 +180,136 @@ export function MediaConsoleCard({
     effectivePlaying && activePlayer?.positionTs
       ? Math.min(durationSec || Infinity, Math.floor(basePos + Math.max(0, nowSec - activePlayer.positionTs)))
       : basePos
-  const progressPct =
-    durationSec > 0 ? Math.max(0, Math.min(100, Math.round((positionSec / durationSec) * 100))) : 0
+  const displayPositionSec = seekDraft ?? positionSec
+  const canSeek = Boolean(activePlayer?.canSeek && durationSec > 0 && onSeek)
 
   const safeVol = typeof volume === 'number' && Number.isFinite(volume) ? volume : 0
   const effectiveVol = muted ? 0 : safeVol
   const liveCount = playersList.filter((p) => p.playing).length
-  const activeIdKey = activePlayer?.playerId || 'default'
-  const isLiked = Boolean(likedIds[activeIdKey])
-  const isRepeat = Boolean(repeatIds[activeIdKey])
+  const sourceList = Array.isArray(sources) ? sources.filter((s) => s && s.name) : []
+  const activeSourceName = defaultSource?.name || sourceList.find((s) => s.isDefault)?.name || sourceList[0]?.name || ''
+  const activeSource = defaultSource || sourceList.find((s) => s.name === activeSourceName) || null
+  const micConsumers = Array.isArray(sourceOutputs) ? sourceOutputs : []
+
+  const commitSeek = (value) => {
+    if (!canSeek || typeof value !== 'number' || !Number.isFinite(value)) return
+    const clamped = Math.max(0, Math.min(durationSec, value))
+    setSeekDraft(clamped)
+    onSeek(clamped, activePlayer?.playerId || null)
+    if (seekTimerRef.current) clearTimeout(seekTimerRef.current)
+    seekTimerRef.current = setTimeout(() => setSeekDraft(null), 450)
+  }
+
+  const renderProgress = () => (
+    <div className="m4-deck-media-prog-wrap">
+      <NotchSlider
+        variant="scrubber"
+        ticks={false}
+        showValue={false}
+        min={0}
+        max={Math.max(1, Math.floor(durationSec || 0))}
+        step={1}
+        value={Math.max(0, Math.min(Math.floor(durationSec || 0), Math.floor(displayPositionSec)))}
+        disabled={!pcConnected || !canSeek}
+        label="Seek media position"
+        onChange={(v) => setSeekDraft(v)}
+        onRelease={(v) => commitSeek(v)}
+      />
+      <div className="m4-deck-media-times">
+        <span>{formatDurationClock(displayPositionSec)}</span>
+        <span>{durationSec > 0 ? formatDurationClock(durationSec) : 'Live'}</span>
+      </div>
+    </div>
+  )
+
+  const renderMicPanel = () =>
+    showMic && (
+      <div className={`m4-mic-panel ${pcConnected ? '' : 'm4-skeleton-grey'}`}>
+        <div className="m4-mic-head">
+          <div className="m4-mic-info">
+            <span className={`m4-deck-mic-badge ${micMuted ? 'm4-deck-mic-badge--muted' : ''}`} aria-hidden="true">
+              {micMuted ? <MicOff size={18} strokeWidth={2} /> : <Mic size={18} strokeWidth={2} />}
+            </span>
+            <div className="m4-mic-copy">
+              <span className="m4-deck-mic-label">PC Microphone</span>
+              <span className="m4-deck-mic-sub">
+                {!pcConnected
+                  ? `${pcName} offline`
+                  : activeSource
+                    ? `${activeSource.displayName || activeSource.description || activeSource.name}${micMuted ? ' · Muted' : ''}`
+                    : micMuted
+                      ? 'Muted on PC'
+                      : 'No microphone found'}
+              </span>
+            </div>
+          </div>
+          <AppButton
+            variant="plain"
+            disabled={!pcConnected || !onToggleMicMute}
+            className={`m4-deck-mic-pill ${micMuted ? 'm4-deck-mic-pill--muted' : ''}`}
+            aria-label={micMuted ? 'Unmute PC microphone' : 'Mute PC microphone'}
+            aria-pressed={Boolean(micMuted)}
+            onClick={onToggleMicMute}
+          >
+            {micMuted ? <MicOff size={15} strokeWidth={2} /> : <Mic size={15} strokeWidth={2} />}
+            <span>{micMuted ? 'Unmute' : 'Mute'}</span>
+          </AppButton>
+        </div>
+
+        {sourceList.length > 0 && (
+          <label className="m4-mic-source-row">
+            <span>Default input</span>
+            <select
+              className="m4-mic-select"
+              aria-label="Default PC microphone"
+              value={activeSourceName}
+              disabled={!pcConnected || !onSelectSource}
+              onChange={(e) => {
+                const next = e.target.value
+                if (next && next !== activeSourceName) onSelectSource?.(next)
+              }}
+            >
+              {sourceList.map((src) => (
+                <option key={src.name} value={src.name}>
+                  {src.displayName || src.description || src.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <div className="m4-mic-apps">
+          <span className="m4-mic-apps-title">Apps using microphone</span>
+          {micConsumers.length > 0 ? (
+            <ul className="m4-mic-app-list">
+              {micConsumers.map((out) => {
+                const iconUrl = out.appIcon ? getRemoteAppIconUrl(out.appIcon) : ''
+                return (
+                  <li key={out.id || `${out.appName}-${out.sourceName}`} className="m4-mic-app-row">
+                    <RemoteThumbImg
+                      url={iconUrl}
+                      className="m4-mic-app-icon-img"
+                      fallback={<Mic size={14} strokeWidth={2} />}
+                    />
+                    <span className="m4-mic-app-copy">
+                      <b>{out.appName || 'App'}</b>
+                      <span>
+                        {out.sourceDisplayName || out.sourceName || 'Unknown microphone'}
+                        {out.muted ? ' · Muted' : ''}
+                      </span>
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <span className="m4-mic-empty">
+              {pcConnected ? 'No apps are using a microphone' : `${pcName} offline`}
+            </span>
+          )}
+        </div>
+      </div>
+    )
 
   const handlePauseAllClick = () => {
     if (!pcConnected || liveCount === 0 || !onPauseAll) return
@@ -340,28 +481,9 @@ export function MediaConsoleCard({
           >
             <Maximize2 size={16} strokeWidth={2} />
           </AppButton>
-          <AppButton
-            variant="plain"
-            className={`m4-deck-media-icon-btn ${isLiked ? 'm4-deck-media-icon-btn--liked' : ''}`}
-            aria-label="Favourite"
-            aria-pressed={isLiked}
-            onClick={() => setLikedIds((prev) => ({ ...prev, [activeIdKey]: !isLiked }))}
-          >
-            <Heart size={18} strokeWidth={2} fill={isLiked ? 'currentColor' : 'none'} />
-          </AppButton>
         </div>
 
-        {hasMediaPlayer && (
-          <div className="m4-deck-media-prog-wrap">
-            <div className="m4-deck-media-prog-track">
-              <div className="m4-deck-media-prog-fill" style={{ width: `${progressPct}%` }} />
-            </div>
-            <div className="m4-deck-media-times">
-              <span>{formatDurationClock(positionSec)}</span>
-              <span>{durationSec > 0 ? formatDurationClock(durationSec) : 'Live'}</span>
-            </div>
-          </div>
-        )}
+        {hasMediaPlayer && renderProgress()}
 
         <div className="m4-deck-transport-row m4-deck-transport-row--native">
           <motion.button
@@ -414,27 +536,25 @@ export function MediaConsoleCard({
             >
               {muted ? <VolumeX size={18} strokeWidth={2} /> : <Volume2 size={18} strokeWidth={2} />}
             </motion.button>
-            <Input
-              type="range"
-              min={0}
-              max={100}
-              value={effectiveVol}
-              disabled={!pcConnected}
-              aria-label="PC volume"
-              className="m4-range-input m4-deck-vol-slider"
-              style={{
-                background: `linear-gradient(to right, #0A5FE0 ${effectiveVol}%, #E5E8F0 ${effectiveVol}%)`,
-              }}
-              onChange={(e) => onVolumeInput?.(Number(e.target.value))}
-              onPointerUp={onVolumeRelease}
-              onTouchEnd={onVolumeRelease}
-              onBlur={onVolumeRelease}
-            />
-            <span className="m4-deck-vol-pct">
-              {!pcConnected ? '--' : muted ? 'Muted' : `${effectiveVol}%`}
-            </span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <NotchSlider
+                inline
+                variant="compact"
+                ticks
+                min={0}
+                max={100}
+                value={effectiveVol}
+                disabled={!pcConnected}
+                label="PC volume"
+                formatValue={() => (!pcConnected ? '--' : muted ? 'Muted' : `${effectiveVol}%`)}
+                onChange={(v) => onVolumeInput?.(v)}
+                onRelease={onVolumeRelease}
+              />
+            </div>
           </div>
         )}
+
+        {renderMicPanel()}
       </div>
 
       {typeof document !== 'undefined' &&
@@ -527,39 +647,11 @@ export function MediaConsoleCard({
                           : 'Open a player on PC'}
                     </p>
                   </div>
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.85 }}
-                    className={`m4-deck-media-icon-btn ${isLiked ? 'm4-deck-media-icon-btn--liked' : ''}`}
-                    aria-label="Favourite"
-                    aria-pressed={isLiked}
-                    onClick={() => setLikedIds((prev) => ({ ...prev, [activeIdKey]: !isLiked }))}
-                  >
-                    <Heart size={22} strokeWidth={2} fill={isLiked ? 'currentColor' : 'none'} />
-                  </motion.button>
                 </div>
 
-                <div className="m4-deck-media-prog-wrap">
-                  <div className="m4-deck-media-prog-track">
-                    <div className="m4-deck-media-prog-fill" style={{ width: `${progressPct}%` }} />
-                  </div>
-                  <div className="m4-deck-media-times">
-                    <span>{formatDurationClock(positionSec)}</span>
-                    <span>{durationSec > 0 ? formatDurationClock(durationSec) : 'Live'}</span>
-                  </div>
-                </div>
+                {renderProgress()}
 
                 <div className="m4-full-media-controls">
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.9 }}
-                    className={`m4-deck-media-icon-btn ${isRepeat ? 'm4-deck-media-icon-btn--accent' : ''}`}
-                    aria-label="Repeat"
-                    aria-pressed={isRepeat}
-                    onClick={() => setRepeatIds((prev) => ({ ...prev, [activeIdKey]: !isRepeat }))}
-                  >
-                    <Repeat size={20} strokeWidth={2} />
-                  </motion.button>
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.88 }}
@@ -595,16 +687,6 @@ export function MediaConsoleCard({
                   >
                     <SkipForward size={26} fill="currentColor" strokeWidth={1.6} />
                   </motion.button>
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.9 }}
-                    className={`m4-deck-media-icon-btn ${isLiked ? 'm4-deck-media-icon-btn--liked' : ''}`}
-                    aria-label="Favourite"
-                    aria-pressed={isLiked}
-                    onClick={() => setLikedIds((prev) => ({ ...prev, [activeIdKey]: !isLiked }))}
-                  >
-                    <Heart size={20} strokeWidth={2} fill={isLiked ? 'currentColor' : 'none'} />
-                  </motion.button>
                 </div>
 
                 <div className="m4-deck-vol-row">
@@ -619,26 +701,24 @@ export function MediaConsoleCard({
                   >
                     {muted ? <VolumeX size={20} strokeWidth={2} /> : <Volume2 size={20} strokeWidth={2} />}
                   </motion.button>
-                  <Input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={effectiveVol}
-                    disabled={!pcConnected}
-                    aria-label="PC volume"
-                    className="m4-range-input m4-deck-vol-slider"
-                    style={{
-                      background: `linear-gradient(to right, #0A5FE0 ${effectiveVol}%, #E5E8F0 ${effectiveVol}%)`,
-                    }}
-                    onChange={(e) => onVolumeInput?.(Number(e.target.value))}
-                    onPointerUp={onVolumeRelease}
-                    onTouchEnd={onVolumeRelease}
-                    onBlur={onVolumeRelease}
-                  />
-                  <span className="m4-deck-vol-pct">
-                    {!pcConnected ? '--' : muted ? 'Muted' : `${effectiveVol}%`}
-                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <NotchSlider
+                      inline
+                      variant="compact"
+                      ticks
+                      min={0}
+                      max={100}
+                      value={effectiveVol}
+                      disabled={!pcConnected}
+                      label="PC volume"
+                      formatValue={() => (!pcConnected ? '--' : muted ? 'Muted' : `${effectiveVol}%`)}
+                      onChange={(v) => onVolumeInput?.(v)}
+                      onRelease={onVolumeRelease}
+                    />
+                  </div>
                 </div>
+
+                {renderMicPanel()}
               </motion.div>
             )}
           </AnimatePresence>,

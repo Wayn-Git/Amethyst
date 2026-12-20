@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { HeaderCircleButton, ListRowCard, SectionLabel, BottomSheet, Skeleton } from '../libraryUi.jsx'
 import { INK, MUTED, BLUE, BLUE_SOFT, DEEP_BLUE, CARD_SHADOW, LINE, DANGER_RED } from './tokens.js'
 import { api } from '../../../api.js'
+import { shareContentNative } from '../../liveBridge.js'
 import ConfirmDeleteModal from './ConfirmDeleteModal.jsx'
 import { CollectionCover } from './LibraryCollectionsView.jsx'
 import AmethystMap from './map/AmethystMap.jsx'
@@ -256,20 +257,18 @@ export default function CollectionDetailView({
     }
   }
 
-  const handleShareCollection = () => {
+  const handleShareCollection = async () => {
     if (onShare) {
       onShare()
       return
     }
     const shareTitle = collectionDetail?.title || 'Collection'
-    if (navigator.share) {
-      navigator.share({ title: shareTitle, text: `Collection: ${shareTitle}` }).catch(() => {})
-    } else {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(window.location.href).catch(() => {})
-      }
-      showToast?.('Collection link copied to clipboard', 'success')
-    }
+    const lines = displayedItems.slice(0, 15).map((it) => [it.title, it.url].filter(Boolean).join(' — '))
+    const res = await shareContentNative({
+      title: shareTitle,
+      text: lines.length ? `${shareTitle}\n${lines.join('\n')}` : `Collection: ${shareTitle}`,
+    })
+    if (res === 'copied') showToast?.('Collection copied to clipboard', 'success')
   }
 
   const handleRenameSubmit = async (e) => {
