@@ -9308,7 +9308,7 @@ async def list_library(
             items = items[offset : offset + limit]
 
     for it in items:
-        webp_data = get_item_webp_thumb(it["id"], it.get("thumbnail_path"))
+        webp_data = _webp_thumb_cache.get(it["id"])
         if webp_data:
             it["thumbnail_url"] = webp_data
         elif not it.get("thumbnail_url") and (it.get("thumbnail_path") or it.get("has_thumbnail")):
