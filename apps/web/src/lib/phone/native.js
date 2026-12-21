@@ -62,10 +62,10 @@ export async function startRelay({ activeHost = '', tunnelUrl: explicitTunnel = 
   }
 }
 
-export async function stopRelay() {
+export async function stopRelay({ clearConfig = false } = {}) {
   if (!isNativePhone()) return
   try {
-    await NativePhone.stop()
+    await NativePhone.stop({ clearConfig })
   } catch {
     // Already stopped.
   }

@@ -270,6 +270,15 @@ public class NativePhonePlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         running = false;
+        boolean clearConfig = call != null && call.getBoolean("clearConfig", false);
+        if (clearConfig) {
+            hostUrl = "";
+            token = "";
+            synchronized (candidateHosts) {
+                candidateHosts.clear();
+                hostIndex = 0;
+            }
+        }
         unregisterClipboardMonitor();
         unregisterStateBroadcastReceiver();
         closePhoneSocket();

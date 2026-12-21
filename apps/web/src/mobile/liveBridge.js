@@ -435,28 +435,53 @@ export async function probeBackendHealth() {
 }
 
 export async function unpairFromBackend() {
-  try {
-    if (isPairedWithPc()) {
-      await api.post('/remote/revoke', {})
-    }
-  } catch {
-    // Proceed with local wipe even if PC is unreachable
-  }
+  const id = storedIdentity()
   const b = await getBundle()
-  if (b?.device_id) {
-    try {
-      await api.revokeDeviceV2(b.device_id)
-    } catch {
-      // Ignore if remote or already gone
-    }
+  const token = id?.token || b?.token || ''
+  const candidateOrigins = Array.from(
+    new Set(
+      [
+        getApiOrigin(),
+        safeStorage.getItem('amethyst.pc_host'),
+        id?.hostUrl,
+        ...(Array.isArray(id?.hosts) ? id.hosts : []),
+        getCachedTunnelUrl(),
+      ]
+        .map((u) => String(u || '').trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    )
+  )
+
+  if (token && candidateOrigins.length > 0) {
+    await Promise.any(
+      candidateOrigins.map(async (origin) => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 2500)
+        try {
+          const res = await fetch(`${origin}/api/remote/revoke`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: '{}',
+            signal: controller.signal,
+          })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          return true
+        } finally {
+          clearTimeout(timer)
+        }
+      })
+    ).catch(() => {})
+  } else if (isPairedWithPc()) {
+    await api.post('/remote/revoke', {}).catch(() => {})
   }
-  try {
-    const plugin = getNativePhone()
-    if (plugin && isNativePhone()) {
-      await plugin.configure({ hostUrl: '', hosts: [], tunnelUrl: '', token: '' }).catch(() => {})
-    }
-  } catch {}
-  await stopRelay().catch(() => {})
+
+  if (b?.device_id) {
+    await api.revokeDeviceV2(b.device_id).catch(() => {})
+  }
+  await stopRelay({ clearConfig: true }).catch(() => {})
   await stopLinkTunnel().catch(() => {})
   setSavedPcEndpointId('')
   _linkRegisteredForSession = false

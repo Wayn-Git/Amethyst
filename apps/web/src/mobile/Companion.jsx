@@ -7,7 +7,8 @@ import AppButton from '../components/ui/AppButton.jsx'
 import { storedIdentity } from '../lib/credentials.js'
 import { safeStorage } from '../lib/storage.js'
 import { getTransportManager } from '../lib/sync/transportManager.js'
-import { addLinkNetworkListener, ensureLinkTunnel, getCachedTunnelUrl, refreshLinkStatus } from '../lib/phone/link.js'
+import { addLinkNetworkListener, ensureLinkTunnel, getCachedTunnelUrl, refreshLinkStatus, stopLinkTunnel } from '../lib/phone/link.js'
+import { stopRelay } from '../lib/phone/native.js'
 import {
   captureRemoteScreenshot,
   dialLiveNumber,
@@ -427,6 +428,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const [tabDir, setTabDir] = useState(1)
   const [noPcPreview, setNoPcPreview] = useState(Boolean(initialRoute.forceNoPc))
   const [overlayStack, setOverlayStack] = useState(initialRoute.stack)
+  const manualDisconnectRef = useRef(false)
+  const tmRef = useRef(null)
   const overlayStackRef = useRef(initialRoute.stack)
   const [overlayMotion, setOverlayMotion] = useState(() =>
     describeOverlayMotion([], initialRoute.stack)
@@ -669,7 +672,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       getTunnelStatus: () => refreshLinkStatus(),
       getToken: () => storedIdentity()?.token || '',
       onStateChange: (tmState) => {
-        if (!active) return
+        if (!active || manualDisconnectRef.current) return
         const prevPath = lastTmPath
         lastTmPath = tmState.path
         if (tmState.path === 'direct' && tmState.hostUrl) {
@@ -702,24 +705,27 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }
       },
     })
-    tm.startAutoProbe(20000)
+    tmRef.current = tm
+    if (!manualDisconnectRef.current) {
+      tm.startAutoProbe(20000)
+    }
     let netTimer = null
     let unsubNet = () => {}
     addLinkNetworkListener(() => {
-      if (!active) return
+      if (!active || manualDisconnectRef.current) return
       if (netTimer) clearTimeout(netTimer)
       netTimer = setTimeout(() => {
-        if (active) tm.probe().catch(() => {})
+        if (active && !manualDisconnectRef.current) tm.probe().catch(() => {})
       }, 450)
     }).then((fn) => {
       if (active) unsubNet = fn
       else fn?.()
     })
     tm.waitForInitialProbe?.(1200).then((resolvedPath) => {
-      if (!active) return
+      if (!active || manualDisconnectRef.current) return
       if (resolvedPath !== 'direct' && resolvedPath !== 'relayed') {
         ensureNativePhoneRelayRunning().then((res) => {
-          if (active && res?.tunnelUrl && tm.getState().path !== 'direct') {
+          if (active && !manualDisconnectRef.current && res?.tunnelUrl && tm.getState().path !== 'direct') {
             tm.probe().catch(() => {})
           }
         })
@@ -1488,6 +1494,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       const pcName = state.pc.name || 'cavelinux'
       popOverlay()
       if (actionId === 'disconnect') {
+        manualDisconnectRef.current = true
+        tmRef.current?.stopAutoProbe?.()
+        stopRelay().catch(() => {})
+        stopLinkTunnel().catch(() => {})
         handleUpdatePc({ connected: false, sharingScreen: false })
         commitPhase3((prev) => ({
           ...prev,
@@ -1577,6 +1587,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }))
         showToast(`Reset ${group} deck group to default`)
       } else if (actionId === 'unpair-pc') {
+        manualDisconnectRef.current = true
+        tmRef.current?.stopAutoProbe?.()
         handleUpdatePc({ connected: false, sharingScreen: false })
         commitPhase3((prev) => ({
           ...prev,
@@ -2573,6 +2585,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     }))
                   }
                   onReconnectSuccess={() => {
+                    manualDisconnectRef.current = false
+                    tmRef.current?.startAutoProbe?.(20000)
+                    tmRef.current?.probe?.().catch(() => {})
+                    ensureNativePhoneRelayRunning().catch(() => {})
                     handleUpdatePc({ connected: true })
                     commitTransfers((prev) => drainOfflineQueue(prev, { pcConnected: true }))
                     commitPhase3((prev) => ({

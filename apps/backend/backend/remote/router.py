@@ -166,7 +166,7 @@ def remote_link_register(request: Request, body: LinkRegisterBody) -> dict[str, 
 
 
 @router.post("/revoke")
-def remote_revoke_self(request: Request) -> dict[str, Any]:
+async def remote_revoke_self(request: Request) -> dict[str, Any]:
     """Revoke the calling companion device from the host and invalidate its token."""
     device = request.scope.get("device")
     if not device:
@@ -180,6 +180,11 @@ def remote_revoke_self(request: Request) -> dict[str, Any]:
     try:
         from backend.link.service import link_service
         link_service.revoke_device(device.id)
+    except Exception:
+        pass
+    try:
+        from backend.phone.screen import screen_hub
+        await screen_hub.phone_disconnected(device.id)
     except Exception:
         pass
     return {"revoked": device.id}
