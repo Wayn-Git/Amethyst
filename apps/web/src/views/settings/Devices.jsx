@@ -1333,9 +1333,6 @@ export default function Devices() {
                         }}
                         style={{ width: '100%', height: '100%' }}
                       />
-                      <div className="conn-qr-center-badge is-large">
-                        <Icon name="mobile" size={24} />
-                      </div>
                     </div>
                   </div>
 
@@ -1568,9 +1565,6 @@ export default function Devices() {
                                 }}
                                 style={{ width: '100%', height: '100%' }}
                               />
-                              <div className="conn-qr-center-badge">
-                                <Icon name="mobile" size={16} />
-                              </div>
                             </div>
 
                             <div className="conn-box-corner-tools">

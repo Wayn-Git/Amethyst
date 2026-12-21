@@ -597,19 +597,27 @@ export const api = {
   cancelPairingV2: () => j('/pairing/v2/cancel', json('POST')),
   claimPairingCode: (code, deviceLabel, customHost) => {
     const origin = customHost ? (customHost.startsWith('http') ? customHost : `http://${customHost}:8000`) : getApiOrigin()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5000)
     return fetch(`${origin}/api/pairing/v2/claim-code`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code, device_label: deviceLabel || 'Mobile Companion' }),
+      signal: controller.signal,
     }).then(async (r) => {
       const data = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(data.detail || data.error || 'Failed to claim code')
       return data
-    })
+    }).finally(() => clearTimeout(timer))
   },
   getPairingCodeStatus: (code, customHost) => {
     const origin = customHost ? (customHost.startsWith('http') ? customHost : `http://${customHost}:8000`) : getApiOrigin()
-    return fetch(`${origin}/api/pairing/v2/claim-code-status?code=${encodeURIComponent(code)}`).then((r) => r.json())
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 4000)
+    return fetch(`${origin}/api/pairing/v2/claim-code-status?code=${encodeURIComponent(code)}`, {
+      signal: controller.signal,
+      cache: 'no-store',
+    }).then((r) => r.json()).finally(() => clearTimeout(timer))
   },
   revokeDeviceV2: (deviceId) => j(`/pairing/v2/devices/${encodeURIComponent(deviceId)}`, json('DELETE')),
   getPhoneLlmSettings: () => j('/settings/phone-llm'),

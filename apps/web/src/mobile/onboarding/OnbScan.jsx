@@ -43,6 +43,7 @@ export default function OnbScan({
         <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }} aria-label="Camera QR scanner preview">
           <QrScanner
             inline
+            showReticle={false}
             torch={torch}
             onTorchSupport={(sup) => setTorchSupported(sup)}
             onScan={onScan}
