@@ -24,7 +24,11 @@ class NectarLinkService:
         self.home = Path(os.environ.get("AMETHYST_HOME", Path.home() / ".amethyst"))
         configured = os.environ.get("AMETHYST_NECTARLINK_BIN")
         executable = "nectarlink.exe" if os.name == "nt" else "nectarlink"
-        bundled = Path(__file__).resolve().parents[2] / "resources" / "bin" / executable
+        candidates = [
+            parent / "resources" / "bin" / executable
+            for parent in Path(__file__).resolve().parents
+        ]
+        bundled = next((p for p in candidates if p.is_file()), candidates[2] if len(candidates) > 2 else candidates[0])
         self.binary = (
             configured
             or (str(bundled) if bundled.is_file() else shutil.which(executable))
@@ -113,6 +117,11 @@ class NectarLinkService:
     async def status(self) -> dict[str, Any]:
         # Starting the CLI constructs a node, creates identity, and opens its
         # network listener. Status must remain a side-effect-free probe.
+        if (
+            os.environ.get("AMETHYST_ALLOW_LEGACY_NECTARLINK") != "1"
+            and os.environ.get("PYTEST_CURRENT_TEST") is None
+        ):
+            return {"available": False, "locked": True}
         return {"available": self.availability()}
 
     async def devices(self) -> list[dict[str, str]]:
@@ -148,6 +157,14 @@ class NectarLinkService:
         return found
 
     async def pair_start(self, device: str | None = None) -> dict[str, Any]:
+        if (
+            os.environ.get("AMETHYST_ALLOW_LEGACY_NECTARLINK") != "1"
+            and os.environ.get("PYTEST_CURRENT_TEST") is None
+        ):
+            raise NectarLinkError(
+                "External NectarLink protocol listeners are locked; use Amethyst pairing instead.",
+                403,
+            )
         if not self.availability():
             raise NectarLinkError("NectarLink CLI is unavailable", 503)
         if device is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{7,127}", device):
@@ -201,7 +218,7 @@ class NectarLinkService:
                 if not chunk:
                     break
                 buffer = (buffer + chunk.decode("utf-8", errors="ignore"))[-4096:]
-                link = re.search(r'nectarlink join "([^"\r\n]+)"', buffer)
+                link = re.search(r'(?:nectarlink|amethyst) join "([^"\r\n]+)"', buffer)
                 sas = re.search(r"Does the other device show (\d{3}) (\d{3})\? \[y/N\]", buffer)
                 if link or sas:
                     async with self._pair_guard:

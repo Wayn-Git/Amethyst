@@ -1,123 +1,91 @@
 import React from 'react'
+import { Check, X } from 'lucide-react'
+import AppButton from '../../components/ui/AppButton.jsx'
+import { GoogleDriveIcon } from './OnbIcons.jsx'
 import './onboarding.css'
 
 export default function OnbDriveConsent({ onApprove, onClose }) {
   return (
     <>
       <div className="onb-sheet-backdrop" onClick={onClose} />
-      <div className="onb-sheet onb-rise">
+      <div className="onb-sheet onb-rise" role="dialog" aria-modal="true" aria-labelledby="drive-consent-title">
         <div className="onb-sheet-handle" />
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 42 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 44 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <span
               style={{
-                flex: 'none',
-                width: 28,
-                height: 28,
-                borderRadius: 8,
-                background: '#E4EDFC',
-                color: '#0A55C4',
+                width: 32,
+                height: 32,
+                borderRadius: 10,
+                background: 'var(--onb-surface-2)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
               }}
+              aria-hidden="true"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M9 4h6l6 10-3 5H6l-3-5z" />
-                <path d="M9 4l-6 10M15 4l6 10M6 19l3-5h12" />
-              </svg>
+              <GoogleDriveIcon size={18} />
             </span>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800, letterSpacing: '-0.025em', color: '#151517' }}>
+            <h2 id="drive-consent-title" style={{ margin: 0, fontSize: 18, fontWeight: 600, color: 'var(--onb-ink)' }}>
               Google Drive
             </h2>
           </div>
-          <button
-            className="onb-glass onb-tap"
+          <AppButton
+            variant="plain"
             aria-label="Close"
             style={{
-              width: 36,
-              height: 36,
-              borderRadius: 18,
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              background: 'var(--onb-ground)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--onb-ink)',
             }}
             onClick={onClose}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          </button>
+            <X size={18} strokeWidth={1.8} aria-hidden="true" />
+          </AppButton>
         </div>
 
-        <div style={{ marginTop: 6, fontSize: 14, lineHeight: '20px', color: '#636366' }}>
-          Amethyst is asking Google for access to:
-        </div>
+        <p style={{ marginTop: 6, fontSize: 14, color: 'var(--onb-muted)' }}>
+          Amethyst requests access only to:
+        </p>
 
-        <div style={{ marginTop: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 40, borderBottom: '1px solid #ECECF0', color: '#14703A' }}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M5 12.5l4.5 4.5L19 7.5" />
-            </svg>
-            <span style={{ color: '#151517', fontSize: 14, lineHeight: '19px' }}>
-              Files and folders Amethyst creates
+        <div className="sky-group" style={{ marginTop: 10 }}>
+          <div className="sky-row">
+            <span className="sky-badge" aria-hidden="true"><Check size={16} strokeWidth={2} /></span>
+            <span className="sky-row-copy">
+              <b className="sky-row-title">Files and folders Amethyst creates</b>
             </span>
           </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 40, borderBottom: '1px solid #ECECF0', color: '#B3261E' }}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-            <span style={{ color: '#151517', fontSize: 14, lineHeight: '19px' }}>
-              Your other files and folders
+          <div className="sky-row">
+            <span className="sky-badge" style={{ color: 'var(--onb-danger)' }} aria-hidden="true"><X size={16} strokeWidth={2} /></span>
+            <span className="sky-row-copy">
+              <b className="sky-row-title">Your other files and folders</b>
             </span>
           </div>
         </div>
 
-        <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#636366' }}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="5" y="11" width="14" height="9" rx="2" />
-            <path d="M8 11V8a4 4 0 018 0v3" />
-          </svg>
-          You will approve on Google's own page next.
+        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+          <AppButton
+            variant="plain"
+            className="sky-btn sky-btn--secondary"
+            onClick={onClose}
+          >
+            Cancel
+          </AppButton>
+          <AppButton
+            variant="plain"
+            className="sky-btn sky-btn--primary"
+            onClick={onApprove}
+          >
+            Continue to Google
+          </AppButton>
         </div>
-
-        <button
-          className="onb-rise onb-tap"
-          style={{
-            marginTop: 14,
-            width: '100%',
-            height: 48,
-            borderRadius: 14,
-            background: '#0B5FD9',
-            color: '#fff',
-            fontSize: 16,
-            fontWeight: 700,
-          }}
-          onClick={onApprove}
-        >
-          Continue to Google
-        </button>
-
-        <button
-          className="onb-rise onb-tap"
-          style={{
-            marginTop: 4,
-            width: '100%',
-            height: 42,
-            background: 'transparent',
-            color: '#636366',
-            fontSize: 15,
-            fontWeight: 600,
-          }}
-          onClick={onClose}
-        >
-          Cancel
-        </button>
       </div>
     </>
   )
 }
-

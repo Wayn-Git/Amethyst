@@ -1,7 +1,7 @@
 import { useMemo, useState, useEffect } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
-import template from '../../../../widgets/agent.feed/template.txt?raw'
-import fixture from '../../../../widgets/agent.feed/data.fixture.json'
+import template from '../../../../../packages/widgets/catalog/agent.feed/template.txt?raw'
+import fixture from '../../../../../packages/widgets/catalog/agent.feed/data.fixture.json'
 import './activity/activity.css'
 
 const DIRECTIONS = [

@@ -257,6 +257,19 @@ export default function LibraryToolbar({
             </button>
           )}
 
+          {/* Share & Capture Integrations button */}
+          {onToggleShare && (
+            <button
+              type="button"
+              className={`lib-icon-btn ${showShare ? 'is-active' : ''}`}
+              onClick={onToggleShare}
+              title="Capture & Share Integrations"
+              aria-label="Capture & Share Integrations"
+            >
+              <Icon name="share" size={14} />
+            </button>
+          )}
+
           <HouseButton
             type="button"
             className="lib-add-btn lib-add-btn--primary"

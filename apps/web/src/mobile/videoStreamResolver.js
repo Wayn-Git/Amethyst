@@ -1,5 +1,6 @@
 import { api, getAuthHeaders, appendAuthToken } from '../api.js'
 import { initializeCredentials, isNativeMobile } from '../lib/credentials.js'
+import { getCachedTunnelUrl } from '../lib/phone/link.js'
 import { safeStorage } from '../lib/storage.js'
 import { resolvePlayableMediaUrl } from './socialExtractor.js'
 import { getResolvedBase } from './views/MobileLibrary.jsx'
@@ -110,6 +111,11 @@ export async function resolveMobileVideoStream(item) {
     const candidates = []
     const primaryUrl = buildBackendMediaUrl(item.id)
     if (primaryUrl) candidates.push({ url: primaryUrl, isAdbFallback: false })
+    const tunnelOrigin = isNativeMobile() ? getCachedTunnelUrl().replace(/\/+$/, '') : ''
+    if (tunnelOrigin && (!primaryUrl || !primaryUrl.startsWith(tunnelOrigin))) {
+      const tunnelUrl = buildBackendMediaUrl(item.id, tunnelOrigin)
+      if (tunnelUrl) candidates.push({ url: tunnelUrl, isAdbFallback: false })
+    }
     if (isNativeMobile() && (!primaryUrl || !primaryUrl.startsWith('http://127.0.0.1:8000'))) {
       const adbUrl = buildBackendMediaUrl(item.id, 'http://127.0.0.1:8000')
       if (adbUrl) candidates.push({ url: adbUrl, isAdbFallback: true })

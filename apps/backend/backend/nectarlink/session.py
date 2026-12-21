@@ -11,12 +11,13 @@ from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 _SECRET = re.compile(
-    r'(?i)(?:nectarlink join\s+"?\S+|(?:token|secret|password|key|sas(?:_code)?)\s*[:=]\s*\S+)'
+    r'(?i)(?:(?:nectarlink|amethyst) join\s+"?\S+|(?:token|secret|password|key|sas(?:_code)?)\s*[:=]\s*\S+)'
 )
-_SENSITIVE_URL = re.compile(r"(?i)\b(?:https?://|nectarlink://)\S+")
+_SENSITIVE_URL = re.compile(r"(?i)\b(?:https?://|nectarlink://|amethyst://)\S+")
 _PAIRING_CODE = re.compile(r"\b\d{6}\b")
 _ANSI = re.compile(r"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\)|[@-_])")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -78,6 +79,16 @@ class NativeSession:
         self._stderr_reader = asyncio.create_task(self._read_stderr(self.process))
 
     async def start(self) -> dict[str, Any]:
+        if (
+            os.environ.get("AMETHYST_ALLOW_LEGACY_NECTARLINK") != "1"
+            and os.environ.get("PYTEST_CURRENT_TEST") is None
+        ):
+            from .service import NectarLinkError
+
+            raise NectarLinkError(
+                "External NectarLink network daemon is disabled; Amethyst companion uses exclusive Amethyst transport.",
+                403,
+            )
         if not self._lifecycle_lock.locked():
             self._ensure_service_idle()
         async with self._lifecycle_lock:

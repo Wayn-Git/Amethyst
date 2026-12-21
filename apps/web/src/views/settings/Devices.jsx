@@ -1628,22 +1628,22 @@ export default function Devices() {
                         transition={{ duration: 0.16 }}
                         style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}
                       >
-                        {v2Pairing?.code || invite?.secret ? (
+                        {v2Pairing?.payload?.code || v2Pairing?.code || invite?.secret ? (
                           <>
                             <div className="conn-code-display-wrap">
                               <div
                                 className="conn-code-display-number"
                                 title="Click to copy code"
                                 onClick={() => {
-                                  const c = v2Pairing?.code || invite?.secret
+                                  const c = v2Pairing?.payload?.code || v2Pairing?.code || invite?.secret
                                   if (c) {
                                     copyText(c)
                                     toast('Pairing code copied', 'ok')
                                   }
                                 }}
                               >
-                                {v2Pairing?.code
-                                  ? `${v2Pairing.code.slice(0, 3)} ${v2Pairing.code.slice(3)}`
+                                {(v2Pairing?.payload?.code || v2Pairing?.code)
+                                  ? `${(v2Pairing?.payload?.code || v2Pairing?.code).slice(0, 3)} ${(v2Pairing?.payload?.code || v2Pairing?.code).slice(3)}`
                                   : invite.secret.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).replace(/(.{4})/, '$1-').toUpperCase()}
                               </div>
 
@@ -1651,7 +1651,7 @@ export default function Devices() {
                                 type="button"
                                 className="conn-code-copy-pill"
                                 onClick={() => {
-                                  const c = v2Pairing?.code || invite?.secret
+                                  const c = v2Pairing?.payload?.code || v2Pairing?.code || invite?.secret
                                   if (c) {
                                     copyText(c)
                                     toast('Pairing code copied', 'ok')

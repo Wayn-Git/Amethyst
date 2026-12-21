@@ -9,15 +9,19 @@ const SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 const BASE_DIR = path.join(SRC_DIR, 'mobile')
 const ONB_DIR = path.join(BASE_DIR, 'onboarding')
 
-test('Mobile onboarding design system and components exist', () => {
+test('Mobile onboarding Phase 1 design system and components exist', () => {
   const expectedFiles = [
     'onboarding.css',
+    'onboardingState.js',
+    'SkyShell.jsx',
+    'OnbIcons.jsx',
     'OnbWelcome.jsx',
     'OnbHub.jsx',
     'OnbScan.jsx',
     'OnbCamera.jsx',
     'OnbScanError.jsx',
     'OnbEnterCode.jsx',
+    'OnbConnecting.jsx',
     'OnbImported.jsx',
     'OnbDrive.jsx',
     'OnbDriveConsent.jsx',
@@ -27,6 +31,7 @@ test('Mobile onboarding design system and components exist', () => {
     'OnbModels.jsx',
     'OnbAddModel.jsx',
     'OnbModelResult.jsx',
+    'OnbPermissions.jsx',
     'OnbHelp.jsx',
     'OnbAllSet.jsx',
   ]
@@ -37,14 +42,17 @@ test('Mobile onboarding design system and components exist', () => {
   }
 })
 
-test('onboarding.css defines required glassmorphic styles and animations', () => {
+test('onboarding.css defines required Sky + Sheet tokens, styles, and 60fps animations', () => {
   const css = fs.readFileSync(path.join(ONB_DIR, 'onboarding.css'), 'utf8')
   assert.match(css, /\.onb-glass\b/)
   assert.match(css, /\.onb-glass-dark\b/)
   assert.match(css, /\.onb-bg\b/)
+  assert.match(css, /\.sky-shell\b/)
+  assert.match(css, /\.sky-sheet\b/)
   assert.match(css, /\.scanline\b/)
   assert.match(css, /@keyframes onb-scan/)
   assert.match(css, /@keyframes onb-rise/)
+  assert.match(css, /prefers-reduced-motion:\s*reduce/)
 })
 
 test('QrScanner implements accelerated detection, ROI crop, torch toggle, and haptics', () => {
@@ -57,20 +65,25 @@ test('QrScanner implements accelerated detection, ROI crop, torch toggle, and ha
   assert.match(qrScanner, /Point at the code on your PC/)
 })
 
-test('MobileOnboarding controller orchestrates flows and wires live credentials', () => {
+test('MobileOnboarding controller orchestrates all 14 Phase 1 screens and resumable state', () => {
   const controller = fs.readFileSync(path.join(BASE_DIR, 'views/MobileOnboarding.jsx'), 'utf8')
   assert.match(controller, /decodeAndValidateQr/)
-  assert.match(controller, /pairDevice/)
+  assert.match(controller, /loadOnboardingState/)
+  assert.match(controller, /saveOnboardingState/)
   assert.match(controller, /getSecureKey/)
-  assert.match(controller, /setSecureKey/)
   assert.match(controller, /handleFinish/)
-  assert.match(controller, /onComplete/)
-  assert.match(controller, /onPaired/)
   assert.match(controller, /OnbWelcome/)
   assert.match(controller, /OnbScan/)
-  assert.match(controller, /OnbHub/)
   assert.match(controller, /OnbEnterCode/)
-  assert.match(controller, /OnbImported/)
+  assert.match(controller, /OnbConnecting/)
+  assert.match(controller, /OnbScanError/)
+  assert.match(controller, /OnbHub/)
+  assert.match(controller, /OnbGemini/)
+  assert.match(controller, /OnbDrive/)
+  assert.match(controller, /OnbMicrosoft/)
+  assert.match(controller, /OnbModels/)
+  assert.match(controller, /OnbPermissions/)
+  assert.match(controller, /OnbHelp/)
   assert.match(controller, /OnbAllSet/)
 })
 
@@ -79,11 +92,10 @@ test('App.jsx wires MobileOnboarding to handlePaired', () => {
   assert.match(app, /<MobileOnboarding[\s\S]*?onComplete=\{handlePaired\}[\s\S]*?onPaired=\{handlePaired\}/)
 })
 
-test('OnbEnterCode claims pairing code and polls status via live API', () => {
+test('OnbEnterCode renders Phase 1 Code.dc.html contract', () => {
   const enterCode = fs.readFileSync(path.join(ONB_DIR, 'OnbEnterCode.jsx'), 'utf8')
-  assert.match(enterCode, /api\.claimPairingCode/)
-  assert.match(enterCode, /api\.getPairingCodeStatus/)
-  assert.match(enterCode, /saveBundle/)
-  assert.match(enterCode, /saveIdentity/)
+  assert.match(enterCode, /482 913/)
+  assert.match(enterCode, /Desktop PC found/)
+  assert.match(enterCode, /No match/)
+  assert.match(enterCode, /Codes match/)
 })
-

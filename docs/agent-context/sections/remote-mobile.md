@@ -3,7 +3,7 @@
 The phone companion and remote-control surfaces: `/pair`, `/remote`, the
 Capacitor app, and the `/api/remote/*` backend.
 
-**Verified 2026-12-10 · commit `915f2e12` · GitHub-first Android updates.**
+**Verified 2026-12-14 · Phase 1–5 live companion wiring + Rust NectarLink binary staging.**
 
 ## Entry points
 
@@ -79,16 +79,18 @@ call and re-reads it so an open socket does not retain a revoked permission:
 |---|---|
 | Credentials | `GET /credentials/bundle` |
 | Capabilities | `GET /capabilities` |
-| System | `GET /status`, `/processes`, `/applications`, `POST /command` |
-| Media | `GET /media`, `POST /media/*` |
+| System | `GET /status`, `/system/radios`, `POST /system/radios`, `/processes`, `/applications`, `POST /command` |
+| Media | `GET /media`, `GET /media/artwork`, `POST /media/{volume,mute,mic,action,seek,sink,source}` |
+| Remote WS | `WS /ws` (JSON RPC + binary PCM `0x01`/`0x02` + `HostTelemetryHub` push) |
 | Power | `POST /power/{action}`, `GET /power/wake` |
 | Input | `POST /input/mouse`, `/input/keyboard` |
 | Clipboard | `GET/POST /clipboard` |
 | Screen | `GET /screenshot`, `GET /screen/stream` |
 | Camera | `GET /camera/*` |
-| Files | `GET/POST/DELETE /files*` |
+| Files | `GET/POST/DELETE /files*`, `GET/POST/PATCH/DELETE /shared*`, `GET /fs/{list,download,thumbnail,preview,icon}` |
 | Drafts | `POST /actions/{draft_id}/decision` |
-| Terminal | `WS /ws` |
+| Terminal | `WS /ws` (`/api/terminal/ws`) |
+| Phone bridge WS | `WS /api/phone/ws` |
 
 Every route requires an authenticated device token and the matching permission.
 `RemoteCallerGuard` rejects non-loopback callers without a token. The terminal
@@ -128,6 +130,40 @@ npm run mobile:ios
 Companion tabs: `today`, `tasks`, `library`, `agent`, `pc`, `terminal`, `settings`. Styled with Apple iOS 18 / Liquid-Glass design system (`companion.css`) with frosted glass pill navigation, fluid gesture/view transitions (`framer-motion`), and live backend data (no mock data). It reads
 through the sync replica and the remote API, caches snapshots in native
 storage, and queues captures when offline.
+
+### Boot splash and handoff
+
+There is exactly one visible brand mark at launch: the in-app SkySplash.
+
+- The Android launch theme paints the same `#1766CF` canvas and uses a fully
+  transparent `windowSplashScreenAnimatedIcon`
+  (`android/app/src/main/res/drawable/splash_icon_empty.xml`). Both the
+  `android:` and androidx `windowSplashScreenAnimatedIcon` attributes must point
+  at that transparent drawable; a leftover `splash_icon_card` there produces the
+  second mark the new flow removed.
+- `MainActivity` hands off immediately and sets the WebView/decor background to
+  `#1766CF`, so the native fade and the first WebView paint are both blue.
+  `index.html` and the phone-viewport rule in `index.css` hold that same blue on
+  `html`, `body`, and `#root` until the in-app splash paints, so no dark or light
+  frame can slip between the two layers.
+- `MobileSplash.jsx` / `MobileSplash.css` own the animated Nova and wordmark
+  (`#1766CF → #3F8AE6`, white mark, 40px Inter Tight wordmark). A halo blooms
+  as the four Nova facets spring into place, then the wordmark rises letter by
+  letter from masks. `PhoneApp` holds the flows underneath for 1500 ms (500 ms
+  when OS `prefers-reduced-motion: reduce` or the in-app Appearance
+  `Reduced motion: On` preference is set), then opens a radial mask hole in the
+  splash out of the Nova centre (660 ms CSS `@property` animation on
+  `.m-splash.is-blooming`). Under reduced motion the finished lockup is shown
+  immediately (no halo, facet springs, letter rise, or bloom), and the splash
+  unmounts as soon as the short hold ends. Only the simple splash layer is
+  masked, so the app is never clipped or re-layered. The normal splash unmounts
+  at 720 ms, once fully transparent.
+- `AndroidBridge.onSplashFinished()` fires 480 ms into the bloom, when the light
+  surface reaches the system bars, and flips them to dark icons. It is not a
+  signal to unmount the WebView splash.
+- New-flow transitions are spring page pushes inside `MobileOnboarding.jsx` and
+  `App.jsx`; tab roots are instant, with a sliding dock indicator in
+  `Companion.jsx`. Do not reintroduce fade/slide splash exits.
 
 - `frontend/src/components/AmethystLogo.jsx` — authentic Amethyst crystal facet vector icon.
 - `frontend/src/mobile/companion.css` — Liquid-Glass tokens (`#F2F2F7` surface, `#FFFFFF` rounded-3xl cards, `#111113` dark blocks, `#0071E3` accent, `.glass` blur/saturate, `.pill` dock).
@@ -197,8 +233,8 @@ The phone holds a replica and exchanges sealed ops through either direct LAN or 
 [systems/sync.md](../systems/sync.md) for the op format, HLC merge and
 allowlists. The short version:
 
-- Pairing establishes the group key and records direct LAN and relay endpoints.
-- `TransportManager` continuously tracks network health and routes requests to the fastest available path (`direct` -> `relayed` -> `offline`).
+- Pairing establishes the group key and records direct LAN, Tailscale fallback (`get_candidate_ipv4_addresses()`), and `amethyst-link` `endpoint_id` metadata (`amethyst/0` ALPN, isolated from NectarLink).
+- `TransportManager` continuously tracks network health and routes requests to the fastest available path (`direct` -> `relayed` via local `AmethystLinkPlugin` `iroh` QUIC tunnel -> `standalone` -> `offline`).
 - Every synced write goes to an outbox and is sealed.
 - Cloudflare quotas are safeguarded: polling stops completely when the screen is locked/backgrounded (`visibilityState === 'hidden'`).
 - Ops are acknowledged on the next poll.
@@ -251,4 +287,4 @@ Rules:
 - [FRONTEND.md](../FRONTEND.md)
 - [sections/settings.md](settings.md)
 
-_Last verified: 2026-12-10 · commit `915f2e12` · GitHub-first Android updates._
+_Last verified: 2026-12-14 · Phase 1–5 live companion integration & Rust NectarLink staging._

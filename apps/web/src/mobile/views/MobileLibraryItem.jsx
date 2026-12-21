@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
+import { getSubTabVariants } from '../motionTokens.js'
 import { api, openUrl } from '../../api.js'
 import { safeStorage } from '../../lib/storage.js'
 import { deleteLibraryItemEverywhere } from '../deleteLibraryItem.js'
@@ -7,7 +8,9 @@ import { getBundle } from '../bundle.js'
 import { getSecureKey } from '../secureStorage.js'
 import { syncItemsBatchToDrive, getTargetDriveFolder } from '../driveSync.js'
 import { summarizeInstagramItem } from '../shareQueue.js'
+import { shareContentNative } from '../liveBridge.js'
 import { loadSavedItems, persistSavedItems } from '../capturePipeline.js'
+import { loadCachedLibraryFromDb } from '../storageDb.js'
 import { isInstagramUrl } from '../shareJob.js'
 import { extractInstagramTier1 } from '../instagramExtractor.js'
 import { GlassIconButton } from '../components/libraryUi.jsx'
@@ -25,6 +28,8 @@ import './libraryItem.css'
 
 export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem }) {
   const mainScrollRef = useRef(null)
+  const prefersReduced = useReducedMotion()
+  const drillVariants = useMemo(() => getSubTabVariants(Boolean(prefersReduced)), [prefersReduced])
   const [item, setItem] = useState(initialItem)
   const [resources, setResources] = useState(initialItem?.resources || [])
   const [activeEntityScreen, setActiveEntityScreen] = useState(null)
@@ -59,6 +64,18 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       if (targetId && /^\d+$/.test(String(targetId))) {
         try {
           fullItem = await api.libraryItem(targetId)
+        } catch {}
+      }
+
+      if (!fullItem && initialItem?.id != null) {
+        try {
+          const cachedList = await loadCachedLibraryFromDb()
+          const localSaved = loadSavedItems()
+          const needle = String(initialItem.id)
+          fullItem =
+            cachedList?.find((it) => String(it.id) === needle || String(it.backend_id) === needle) ||
+            localSaved?.find((it) => String(it.id) === needle || String(it.backend_id) === needle) ||
+            null
         } catch {}
       }
 
@@ -269,12 +286,14 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     openUrl(url)
   }
 
-  const handleShare = () => {
-    if (navigator.share) {
-      navigator.share({ title: item.title, url: item.url }).catch(() => {})
-    } else {
-      showToast('Link copied to clipboard')
-    }
+  const handleShare = async () => {
+    const res = await shareContentNative({
+      title: item.title,
+      text: item.summary || item.notes || '',
+      url: item.url,
+    })
+    if (res === 'copied') showToast('Link copied to clipboard')
+    else if (res === 'empty') showToast('Nothing to share yet', 'error')
   }
 
   const handleReEnrich = async () => {
@@ -585,31 +604,45 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           width: '100%',
         }}
       >
-        <LibraryTypeDetails
-          item={activeEntityScreen ? activeEntityScreen.item : item}
-          screen={activeEntityScreen ? activeEntityScreen.screen : screen}
-          resources={activeEntityScreen ? (activeEntityScreen.item?.resources || []) : resources}
-          sourceText={item.text_content || item.notes || ''}
-          isEnriching={isEnriching}
-          onUpdate={handleUpdate}
-          onOpenLink={handleOpenLink}
-          onReEnrich={handleReEnrich}
-          showToast={showToast}
-          onNavigateToEntity={handleNavigateToEntity}
-          onBackToParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
-        />
+        <AnimatePresence mode="popLayout" custom={activeEntityScreen ? 1 : -1} initial={false}>
+          <motion.div
+            key={activeEntityScreen ? `entity-${activeEntityScreen.item?.id || activeEntityScreen.screen}` : `root-${item.id}`}
+            custom={activeEntityScreen ? 1 : -1}
+            variants={drillVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            style={{ width: '100%', willChange: 'transform, opacity' }}
+          >
+            <LibraryTypeDetails
+              item={activeEntityScreen ? activeEntityScreen.item : item}
+              screen={activeEntityScreen ? activeEntityScreen.screen : screen}
+              resources={activeEntityScreen ? (activeEntityScreen.item?.resources || []) : resources}
+              sourceText={item.text_content || item.notes || ''}
+              isEnriching={isEnriching}
+              onUpdate={handleUpdate}
+              onOpenLink={handleOpenLink}
+              onReEnrich={handleReEnrich}
+              showToast={showToast}
+              onNavigateToEntity={handleNavigateToEntity}
+              onBackToParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+            />
+          </motion.div>
+        </AnimatePresence>
       </main>
 
-      {/* Floating Bottom Bar */}
+      {/* Floating Bottom Bar with soft bottom fade scrim so scrolled text never collides */}
       <div
         style={{
           position: 'absolute',
           left: 0,
           right: 0,
           bottom: 0,
+          paddingTop: 28,
           paddingLeft: 16,
           paddingRight: 16,
           paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 16px), 24px)',
+          background: 'linear-gradient(to top, rgba(242, 242, 247, 0.97) 58%, rgba(242, 242, 247, 0))',
           display: 'flex',
           alignItems: 'center',
           gap: 10,

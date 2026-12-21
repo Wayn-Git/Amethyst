@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { api } from '../../api.js'
+import { getBundle } from '../bundle.js'
+import { chatWithLlm } from '../llmClient.js'
 
 export default function MobileAskLibrary({ onBack, onSelectItem }) {
   const [mode, setMode] = useState('ask') // 'ask' | 'semantic' | 'keyword'
@@ -27,6 +29,28 @@ export default function MobileAskLibrary({ onBack, onSelectItem }) {
           topItem.summary ||
           topItem.description ||
           `Found ${foundItems.length} matching items in your vault regarding "${q}".`
+
+        if (mode === 'ask') {
+          try {
+            const bundle = await getBundle().catch(() => null)
+            if (bundle?.llm) {
+              const contextText = foundItems
+                .slice(0, 5)
+                .map((it, i) => `[${i + 1}] ${it.title || 'Untitled'} (${it.kind || 'item'}): ${it.summary || it.description || it.url || ''}`)
+                .join('\n')
+              const aiRes = await chatWithLlm({
+                llmConfig: bundle.llm,
+                messages: [{ role: 'user', content: `Library context:\n${contextText}\n\nQuestion: ${q}` }],
+                systemPrompt: 'Answer concisely using only the provided Library context. Mention relevant item titles.',
+              })
+              if (aiRes?.text && aiRes.text.trim()) {
+                responseText = aiRes.text.trim()
+              }
+            }
+          } catch {
+            // Fall back to retrieved summary when offline or unconfigured
+          }
+        }
       } else {
         responseText = `No matching items found in your library for "${q}".`
       }

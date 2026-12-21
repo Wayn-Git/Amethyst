@@ -20,17 +20,17 @@ function formatWhen(value) {
 }
 
 function getResolvedBase() {
-  const tm = getTransportManager?.()
-  const tmHost = tm?.getState?.()?.hostUrl
-  if (tmHost && !tmHost.includes('localhost') && !tmHost.includes('127.0.0.1')) {
+  const tmState = getTransportManager?.()?.getState?.()
+  const tmHost = tmState?.hostUrl
+  if (tmHost && (tmState?.path === 'relayed' || (!tmHost.includes('localhost') && !tmHost.includes('127.0.0.1')))) {
     return tmHost.replace(/\/+$/, '')
   }
+  const base = getBase().replace(/\/api$/, '')
+  if (base && (tmState?.path === 'relayed' || (!base.includes('localhost') && !base.includes('127.0.0.1')))) return base
   const id = storedIdentity()
   if (id?.hostUrl && !id.hostUrl.includes('localhost') && !id.hostUrl.includes('127.0.0.1')) {
     return id.hostUrl.replace(/\/+$/, '')
   }
-  const base = getBase().replace(/\/api$/, '')
-  if (base && !base.includes('localhost') && !base.includes('127.0.0.1')) return base
   try {
     const pcHost = safeStorage.getItem('amethyst.pc_host') || localStorage.getItem('amethyst.pc_host')
     if (pcHost && !pcHost.includes('localhost')) {
@@ -194,10 +194,6 @@ export default function MobileToday({
         flexDirection: 'column',
         gap: 16,
       }}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.16, ease: 'easeOut' }}
     >
       {/* Top Profile / Greeting Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
@@ -276,7 +272,6 @@ export default function MobileToday({
             alignItems: 'center',
             gap: 12,
             boxShadow: '0 14px 30px rgba(15,15,18,0.22)',
-            willChange: 'transform',
           }}
         >
           <div
@@ -391,7 +386,6 @@ export default function MobileToday({
             justifyContent: 'space-between',
             boxShadow: '0 14px 30px rgba(15,15,18,0.2)',
             cursor: 'pointer',
-            willChange: 'transform',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -470,7 +464,6 @@ export default function MobileToday({
             flexDirection: 'column',
             justifyContent: 'space-between',
             cursor: 'pointer',
-            willChange: 'transform',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -485,7 +478,7 @@ export default function MobileToday({
               {completedTasks}<span style={{ color: '#9A9DAA' }}>/{totalTasks || 8}</span>
             </div>
             <div style={{ height: 5, borderRadius: 999, background: '#E6E8F0', marginTop: 8 }}>
-              <div style={{ width: `${taskPercent}%`, height: '100%', borderRadius: 999, background: '#1570EF', transition: 'width 0.4s ease' }} />
+              <div style={{ width: '100%', height: '100%', borderRadius: 999, background: '#1570EF', transformOrigin: 'left', transform: `scaleX(${Math.max(0, Math.min(100, taskPercent)) / 100})`, transition: 'transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)' }} />
             </div>
           </div>
         </motion.div>
@@ -604,7 +597,6 @@ export default function MobileToday({
           cursor: 'pointer',
           overflow: 'hidden',
           boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-          willChange: 'transform',
         }}
       >
         {/* Top Header Row */}

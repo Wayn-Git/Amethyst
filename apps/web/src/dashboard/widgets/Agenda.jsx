@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { WidgetRenderer } from '@tugan/widgets'
 import { request } from '../api.js'
 import { Button, Segmented } from '../../components/ui/bento/index.jsx'
-import template from '../../../../widgets/task.agenda/template.txt?raw'
+import template from '../../../../../packages/widgets/catalog/task.agenda/template.txt?raw'
 import './agenda/agenda.css'
 
 const CALENDAR_RED = {

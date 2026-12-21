@@ -6,7 +6,9 @@ import {
   formatConnectionLabel,
   getGoogleDriveAccessToken,
   refreshGoogleDriveToken,
+  loadConnections,
 } from './connectionStatus.js'
+import { getSecureKey } from './secureStorage.js'
 import { getBundle } from './bundle.js'
 import { executeComposioTool } from './composioClient.js'
 import { api } from '../api.js'
@@ -211,12 +213,25 @@ export async function syncCollections({
     bundle = await getBundle()
   } catch {}
 
-  const composioConfig = customComposio || bundle?.composio
-  const driveConfig = customDrive || bundle?.drive
+  const storedConns = await loadConnections().catch(() => null)
+  const fallbackComposioKey = await getSecureKey('COMPOSIO_API_KEY').catch(() => null)
+  const composioConfig = customComposio || bundle?.composio || (
+    storedConns?.composio?.apiKey
+      ? { api_key: storedConns.composio.apiKey, user_id: storedConns.composio.userId || 'default' }
+      : fallbackComposioKey
+        ? { api_key: fallbackComposioKey, user_id: 'default' }
+        : null
+  )
+  const driveConfig = customDrive || bundle?.drive || (
+    storedConns?.googleDrive?.rootFolderId
+      ? { root_folder_id: storedConns.googleDrive.rootFolderId, inbox_folder_id: storedConns.googleDrive.inboxFolderId }
+      : null
+  )
 
   let pulledLists = []
   let pulledItems = []
   let syncSource = 'none'
+  let driveError = ''
 
   // Strategy 1: Try local API if connected (e.g. LAN PC or proxy)
   try {
@@ -236,8 +251,11 @@ export async function syncCollections({
   } catch {}
 
   // Strategy 2: If API was unavailable or returned empty items, sync directly from Google Drive / Composio
-  if ((pulledItems.length === 0 || pulledLists.length === 0) && (driveConfig?.root_folder_id || driveConfig?.rootFolderId)) {
-    const rootFolderId = driveConfig.root_folder_id || driveConfig.rootFolderId
+  if ((pulledItems.length === 0 || pulledLists.length === 0) && (driveConfig?.root_folder_id || driveConfig?.rootFolderId || composioConfig?.api_key)) {
+    const rootFolderId = driveConfig?.root_folder_id || driveConfig?.rootFolderId || ''
+    const catalogQuery = rootFolderId
+      ? `'${rootFolderId}' in parents and name = 'library-catalog.json' and trashed = false`
+      : `name = 'library-catalog.json' and trashed = false`
 
     // 2a. Download library-catalog.json via Composio or direct Drive API
     let catalogJson = null
@@ -247,7 +265,7 @@ export async function syncCollections({
           composioConfig,
           toolSlug: 'GOOGLEDRIVE_FIND_FILE',
           args: {
-            q: `'${rootFolderId}' in parents and name = 'library-catalog.json' and trashed = false`,
+            q: catalogQuery,
           },
         })
         const files = findRes?.files || []
@@ -264,7 +282,8 @@ export async function syncCollections({
           }
         }
       } catch (composioErr) {
-        console.warn('[collectionsSync] Composio catalog pull failed:', composioErr.message)
+        driveError = composioErr.message || 'Composio sync failed'
+        console.warn('[collectionsSync] Composio catalog pull failed:', driveError)
       }
     }
 
@@ -273,7 +292,7 @@ export async function syncCollections({
       try {
         const token = await getGoogleDriveAccessToken()
         if (token) {
-          const findUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${rootFolderId}' in parents and name = 'library-catalog.json' and trashed = false`)}&fields=files(id,name,modifiedTime)`
+          const findUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(catalogQuery)}&fields=files(id,name,modifiedTime)`
           const findRes = await fetch(findUrl, {
             headers: { Authorization: `Bearer ${token}` },
           })
@@ -349,6 +368,7 @@ export async function syncCollections({
   return {
     success: true,
     source: syncSource,
+    driveError,
     isFreshInstall,
     listsCount: nextLists.length,
     itemsCount: nextItems.length,

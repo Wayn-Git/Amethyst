@@ -185,11 +185,19 @@ export async function pairDevice({ qrPayload, deviceLabel, onStatusChange }) {
       const matchedHost = result?.host || (hosts && hosts[0]) || ''
       const apiPort = result.bundle?.api_port || 8000
       const hostUrl = matchedHost ? `http://${matchedHost}:${apiPort}` : ''
+      const allHosts = Array.from(
+        new Set(
+          [matchedHost, ...(Array.isArray(result.bundle?.hosts) ? result.bundle.hosts : []), ...(hosts || [])]
+            .filter(Boolean)
+            .map((h) => (String(h).startsWith('http') ? String(h).replace(/\/+$/, '') : `http://${h}:${apiPort}`))
+        )
+      )
       try {
         await saveIdentity({
           deviceId: result.bundle.device_id,
           token,
           hostUrl,
+          hosts: allHosts,
           name: label,
           permissions: { library: true, agent: true, terminal: true, pc: true },
         })

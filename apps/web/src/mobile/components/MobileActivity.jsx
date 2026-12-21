@@ -337,11 +337,7 @@ export const MobileActivity = memo(function MobileActivity({
           gap: 8,
           padding: '6px 12px',
           borderRadius: 20,
-          background: running
-            ? 'rgba(255, 255, 255, 0.9)'
-            : 'rgba(255, 255, 255, 0.65)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
+          background: 'rgba(255, 255, 255, 0.94)',
           border: '1px solid rgba(255, 255, 255, 0.85)',
           boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
           cursor: 'pointer',
@@ -404,9 +400,9 @@ export const MobileActivity = memo(function MobileActivity({
       <AnimatePresence initial={false}>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
+            initial={{ opacity: 0, y: -6, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.98 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             style={{
               overflow: 'hidden',
@@ -416,9 +412,7 @@ export const MobileActivity = memo(function MobileActivity({
               gap: 8,
               padding: '10px 12px',
               borderRadius: 18,
-              background: 'rgba(255, 255, 255, 0.65)',
-              backdropFilter: 'blur(20px)',
-              WebkitBackdropFilter: 'blur(20px)',
+              background: 'rgba(255, 255, 255, 0.94)',
               border: '1px solid rgba(255, 255, 255, 0.8)',
               boxShadow: '0 4px 14px rgba(0, 0, 0, 0.04)',
             }}

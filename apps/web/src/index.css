@@ -563,6 +563,12 @@ html[data-mobile="1"], body[data-mobile="1"] {
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch;
   }
+  /* The native launch theme is the SkySplash blue. Hold that canvas on phone
+     viewports until the in-app splash paints, so no dark or light frame can
+     slip between the two. */
+  html, html body, #root {
+    background: #1766CF;
+  }
 }
 
 /* Every pressable answers the press. 97% is felt rather than seen, which is

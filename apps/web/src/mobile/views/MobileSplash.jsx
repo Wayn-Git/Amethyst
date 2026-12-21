@@ -1,121 +1,96 @@
 import React from 'react'
 import { motion } from 'framer-motion'
-import AmethystLogo from '../../components/AmethystLogo.jsx'
-import '../companion.css'
+import { M_EASE_CUSTOM } from '../motionTokens.js'
+import './MobileSplash.css'
 
-export default function MobileSplash() {
+const WORDMARK = 'Amethyst'.split('')
+const CENTER_ORIGIN = { transformBox: 'view-box', transformOrigin: '295px 570px' }
+const WING_ORIGIN = { transformBox: 'view-box', transformOrigin: '295px 452px' }
+const BASE_ORIGIN = { transformBox: 'view-box', transformOrigin: '295px 570px' }
+
+/* SkySplash boot screen: #1766CF -> #3F8AE6, white 84x96 Nova mark,
+   measured Amethyst wordmark, 20px gap.
+   The Nova crystal blooms open facet by facet from a halo, the wordmark
+   tracks in letter by letter, then tapping or booting skips straight into
+   the app with the radial mask bloom. */
+export default function MobileSplash({ blooming = false, onSkip }) {
   return (
-    <motion.div
-      className="m-shell"
-      style={{
-        position: 'relative',
-        width: '100%',
-        maxWidth: 480,
-        height: '100dvh',
-        margin: '0 auto',
-        overflow: 'hidden',
-        boxSizing: 'border-box',
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
-        color: '#fff',
-        background: 'radial-gradient(70% 40% at 105% 8%, rgba(255,176,196,0.95) 0%, rgba(255,176,196,0) 70%), radial-gradient(75% 34% at 100% 42%, #F2214B 0%, rgba(242,33,75,0.65) 40%, rgba(242,33,75,0) 100%), radial-gradient(60% 30% at 38% 36%, rgba(194,60,170,0.7) 0%, rgba(194,60,170,0) 100%), radial-gradient(90% 40% at 0% 8%, #2A19C9 0%, rgba(42,25,201,0) 80%), linear-gradient(180deg,#3B2BE6 0%,#3A32F2 50%,#2E22D8 100%)',
-      }}
-      initial={{ opacity: 1 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.22, ease: [0.16, 1, 0.3, 1] } }}
+    <div
+      className={'m-splash' + (blooming ? ' is-blooming' : '')}
+      role="status"
+      aria-label="Amethyst is starting"
+      onClick={onSkip}
     >
-      {/* Center Brand Lockup */}
-      <div
-        style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          top: '38%',
-          transform: 'translateY(-50%)',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: 22,
-          zIndex: 10,
-        }}
-      >
-        <motion.div
-          style={{
-            width: 104,
-            height: 104,
-            borderRadius: 30,
-            background: '#fff',
-            boxShadow: '0 24px 60px rgba(20, 10, 120, 0.45)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          initial={{ scale: 0.88, opacity: 0, y: 16 }}
-          animate={{ scale: [0.92, 1, 1.02, 1], opacity: 1, y: 0 }}
-          transition={{
-            scale: { repeat: Infinity, duration: 2.4, ease: 'easeInOut' },
-            opacity: { duration: 0.35 },
-            y: { type: 'spring', stiffness: 360, damping: 26 },
-          }}
-        >
-          <AmethystLogo size={58} color="#2441ff" />
-        </motion.div>
+      <div className="m-splash-bg" />
 
-        <motion.div
-          style={{
-            fontSize: 34,
-            fontWeight: 800,
-            letterSpacing: '-0.045em',
-            color: '#fff',
-          }}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, delay: 0.12 }}
-        >
-          Amethyst
-        </motion.div>
+      <div className="m-splash-lockup">
+        <div className="m-splash-crystal-wrap">
+          <motion.span
+            className="m-splash-halo"
+            aria-hidden="true"
+            initial={{ opacity: 0.55, scale: 0.5 }}
+            animate={{ opacity: 0, scale: 1.45 }}
+            transition={{ duration: 0.95, ease: M_EASE_CUSTOM, delay: 0.08 }}
+          />
+          <svg
+            className="m-splash-crystal"
+            width="84"
+            height="96"
+            viewBox="78 78 434 494"
+            fill="#fff"
+            role="img"
+            aria-label="Nova"
+          >
+            <motion.path
+              d="M295 80L405 183 310 515H283L185 183z"
+              style={CENTER_ORIGIN}
+              initial={{ opacity: 0, y: 74, scale: 0.58, rotate: -10 }}
+              animate={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 190, damping: 20, mass: 0.92, delay: 0.04 }}
+            />
+            <motion.path
+              d="M100 230l80 18 75 239-97-99-78-20z"
+              style={WING_ORIGIN}
+              initial={{ opacity: 0, scale: 0.72, rotate: 16 }}
+              animate={{ opacity: 0.78, scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 170, damping: 21, mass: 0.92, delay: 0.14 }}
+            />
+            <motion.path
+              d="M490 230l-80 18-73 239 98-99 75-20z"
+              style={WING_ORIGIN}
+              initial={{ opacity: 0, scale: 0.72, rotate: -16 }}
+              animate={{ opacity: 0.78, scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 170, damping: 21, mass: 0.92, delay: 0.19 }}
+            />
+            <motion.path
+              d="M82 402h76l125 113h27l125-113h73L295 570z"
+              style={BASE_ORIGIN}
+              initial={{ opacity: 0, y: 52, scaleX: 0.84, scaleY: 0.45 }}
+              animate={{ opacity: 0.55, y: 0, scaleX: 1, scaleY: 1 }}
+              transition={{ type: 'spring', stiffness: 155, damping: 23, mass: 0.95, delay: 0.28 }}
+            />
+          </svg>
+        </div>
+
+        <h1 className="m-splash-word" aria-label="Amethyst">
+          {WORDMARK.map((char, i) => (
+            <span key={`${char}-${i}`} className="m-splash-char-mask" aria-hidden="true">
+              <motion.span
+                className="m-splash-char"
+                initial={{ opacity: 0, y: '108%' }}
+                animate={{ opacity: 1, y: '0%' }}
+                transition={{
+                  duration: 0.46,
+                  ease: M_EASE_CUSTOM,
+                  delay: 0.44 + i * 0.035,
+                }}
+              >
+                {char}
+              </motion.span>
+            </span>
+          ))}
+        </h1>
       </div>
-
-      {/* Tagline */}
-      <motion.div
-        style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          bottom: 'max(92px, calc(env(safe-area-inset-bottom, 24px) + 68px))',
-          textAlign: 'center',
-          fontSize: 15,
-          fontWeight: 500,
-          color: 'rgba(255, 255, 255, 0.88)',
-          zIndex: 10,
-        }}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.4, delay: 0.2 }}
-      >
-        One mind for your digital life.
-      </motion.div>
-
-      {/* 3 Pagination / Loading Dots */}
-      <motion.div
-        style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          bottom: 'max(56px, calc(env(safe-area-inset-bottom, 24px) + 32px))',
-          display: 'flex',
-          justifyContent: 'center',
-          gap: 8,
-          zIndex: 10,
-        }}
-        aria-hidden="true"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.4, delay: 0.25 }}
-      >
-        <div style={{ width: 8, height: 8, borderRadius: 999, background: '#fff' }} />
-        <div style={{ width: 8, height: 8, borderRadius: 999, background: 'rgba(255, 255, 255, 0.5)' }} />
-        <div style={{ width: 8, height: 8, borderRadius: 999, background: 'rgba(255, 255, 255, 0.25)' }} />
-      </motion.div>
-    </motion.div>
+    </div>
   )
 }

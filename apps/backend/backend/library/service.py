@@ -492,12 +492,25 @@ def as_dict(
     if not data["summary_fields"]:
         data["summary_fields"] = sum_fields
 
-    extra = data.get("extra_data") or {}
-    overview = extra.get("overview_block") or {}
+    extra = _json_dict(data.get("extra_data")) or {}
+    raw_overview = extra.get("overview_block")
+    overview = _json_dict(raw_overview) or ({} if not isinstance(raw_overview, dict) else raw_overview)
     data["overview_block"] = overview
-    takeaways = overview.get("takeaways") or extra.get("key_points") or extra.get("takeaways") or (
-        [ing.get("name") for ing in overview.get("ingredients", []) if ing.get("name")]
-    ) or overview.get("tips") or overview.get("pros") or []
+    raw_ingredients = overview.get("ingredients") if isinstance(overview.get("ingredients"), list) else []
+    ingredient_names = [
+        (ing.get("name") if isinstance(ing, dict) else str(ing)).strip()
+        for ing in raw_ingredients
+        if (ing.get("name") if isinstance(ing, dict) else str(ing or "").strip())
+    ]
+    takeaways = (
+        overview.get("takeaways")
+        or extra.get("key_points")
+        or extra.get("takeaways")
+        or ingredient_names
+        or overview.get("tips")
+        or overview.get("pros")
+        or []
+    )
     if not takeaways and data.get("summary"):
         lines = [l.strip() for l in str(data["summary"]).split("\n") if l.strip()]
         takeaways = [re.sub(r"^[-*•]\s*", "", l) for l in lines if re.match(r"^[-*•]\s*", l)]

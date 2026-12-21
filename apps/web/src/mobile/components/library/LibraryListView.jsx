@@ -30,9 +30,70 @@ const JUMP_COLORS = {
 }
 
 /* Page 16: Empty Library state matching empty_library.html */
-export function EmptyLibraryState({ onSaveFirst }) {
+export function EmptyLibraryState({ onSaveFirst, connectionNotice, onOpenPairing, onOpenSettings }) {
   return (
     <div style={{ padding: '0 0 40px', boxSizing: 'border-box' }}>
+      {connectionNotice && (
+        <div
+          style={{
+            margin: '8px 0 18px',
+            padding: '14px 16px',
+            borderRadius: 18,
+            background: '#FFF8E6',
+            border: '1px solid rgba(180, 83, 9, 0.22)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ fontSize: 14, fontWeight: 700, color: '#92400E' }}>
+            {connectionNotice.title}
+          </div>
+          <div style={{ fontSize: 13, lineHeight: '18px', color: '#78350F' }}>
+            {connectionNotice.body}
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {onOpenPairing && (
+              <button
+                type="button"
+                onClick={onOpenPairing}
+                style={{
+                  height: 36,
+                  padding: '0 14px',
+                  borderRadius: 10,
+                  border: 0,
+                  background: BLUE,
+                  color: '#FFFFFF',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {connectionNotice.primaryLabel || 'Pair with PC'}
+              </button>
+            )}
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                style={{
+                  height: 36,
+                  padding: '0 14px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(180, 83, 9, 0.35)',
+                  background: '#FFFFFF',
+                  color: '#78350F',
+                  fontSize: 13,
+                  fontWeight: 650,
+                  cursor: 'pointer',
+                }}
+              >
+                Google Drive &amp; Sync
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {/* Visual illustration stack */}
       <div style={{ position: 'relative', width: 200, height: 150, margin: '34px auto 0' }}>
         <div
@@ -328,6 +389,9 @@ export default function LibraryListView({
   onCreateClick,
   onOpenCreate,
   onOpenActions,
+  connectionNotice,
+  onOpenPairing,
+  onOpenSettings,
 }) {
   const realResume = resumeItems.length ? resumeItems : jumpItems
   const handleItemClick = onSelectItem || onOpenItem
@@ -614,7 +678,12 @@ export default function LibraryListView({
             </div>
           )
         })() : (
-          <EmptyLibraryState onSaveFirst={handleCreate} />
+          <EmptyLibraryState
+            onSaveFirst={handleCreate}
+            connectionNotice={connectionNotice}
+            onOpenPairing={onOpenPairing}
+            onOpenSettings={onOpenSettings}
+          />
         )
       )}
 

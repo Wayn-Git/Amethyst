@@ -49,15 +49,18 @@ while the first API answer is pending.
 
 | Component | Role |
 |---|---|
-| `Sidebar.jsx` | Primary navigation, conversation list, search, pin/rename/archive/delete, user menu |
+| `Sidebar.jsx` | Primary navigation, conversation list, search, recent library items, pin/rename/archive/delete, user menu |
 | `MobileNav.jsx` | Bottom bar: Chat, Today, Tasks, Library, More |
 | `CommandPalette.jsx` | Global search, navigation, web results, actions |
 | `Shortcuts.jsx` | Keyboard reference overlay |
 | `nav.js` | Route metadata, rail groups, palette entries, digit shortcuts |
 | `keys.js` | Chord normalization, labels, typing detection |
 
-`Sidebar` reads `forRail()` from `nav.js`; it does not hardcode a second route
-list. `prefetchView()` warms a lazy chunk on hover.
+`Sidebar` keeps its own navigation markup, not `forRail()`: the collapsed mini
+rail and the expanded app-mode list are hand-written and can drift. Settings is
+reached from `UserMenu`, not the rail. The Recent section loads eight library
+items and deep-links each row through `navigate('/library?item=<id>')`.
+`prefetchView()` warms a lazy chunk on hover.
 
 The command palette has a native spotlight mode for pywebview. It calls
 `window.pywebview.api.open_main`, `hide`, `minimize`, `maximize` or `close` when
@@ -190,4 +193,4 @@ Rules:
   choosing one rather than adding a fourth.
 - `views/Today.jsx` and `views/today/` are legacy and not routed.
 
-_Last verified: 2026-10-31 · commit `3c363b7` · dirty working tree._
+_Last verified: 2026-12-12 · commit `c247f184` · dirty working tree._

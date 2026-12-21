@@ -173,7 +173,7 @@ export default function NativePhonePanel({ title = 'Native phone bridge', onRefr
       <header className="native-phone__header">
         <div>
           <h2 id="native-phone-title">{title}</h2>
-          <p>Uses the paired Amethyst Android app. No NectarLink CLI or APK involved.</p>
+          <p>Uses the paired Amethyst Android app directly.</p>
         </div>
         <Button onClick={loadDevices} disabled={busy}>Refresh phones</Button>
       </header>

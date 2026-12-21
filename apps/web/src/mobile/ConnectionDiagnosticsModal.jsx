@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import Icon from '../components/Icon.jsx'
+import { getSavedPcEndpointId } from '../lib/phone/link.js'
 import { identity, queued } from '../lib/sync/client.js'
 
 export default function ConnectionDiagnosticsModal({ open, onClose, onOpenSettings, transportState, lastSync }) {
@@ -8,29 +9,36 @@ export default function ConnectionDiagnosticsModal({ open, onClose, onOpenSettin
   if (!open) return null
 
   const held = identity() || {}
+  const pcEndpointId = held.linkEndpointId || getSavedPcEndpointId()
   const path = transportState?.path || 'standalone'
+  const tunnelPath = transportState?.tunnelPath || ''
   const isDirect = path === 'direct'
   const isStandalone = path === 'standalone'
   const isRelayed = path === 'relayed'
+  const isP2pQuic = isRelayed && tunnelPath === 'direct'
   const isReconnecting = path === 'reconnecting'
   const isOffline = path === 'offline'
 
   const statusLabel = isDirect
     ? 'Connected (Direct LAN)'
+    : isP2pQuic
+    ? 'Connected (P2P QUIC)'
+    : isRelayed
+    ? 'Connected (QUIC Relay)'
     : isStandalone
     ? 'Cloud Standalone'
-    : isRelayed
-    ? 'Connected (Cloud Relay)'
     : isReconnecting
     ? 'Reconnecting…'
     : 'Offline'
 
   const transportLabel = isDirect
     ? 'Direct Local Wi-Fi'
+    : isP2pQuic
+    ? 'Direct Hole-Punched QUIC (Off-LAN)'
+    : isRelayed
+    ? 'Encrypted Amethyst QUIC Relay'
     : isStandalone
     ? 'Direct Cloud (Google Drive & Cloud LLMs)'
-    : isRelayed
-    ? 'Encrypted Cloudflare Worker Relay'
     : 'None (Offline)'
 
   const pendingCount = queued()
@@ -42,8 +50,8 @@ export default function ConnectionDiagnosticsModal({ open, onClose, onOpenSettin
       `Transport Path: ${transportLabel}`,
       `Host Computer: ${held.name || 'Desktop Host'}`,
       `LAN Address: ${held.hostUrl || 'Not configured'}`,
-      `Relay URL: ${held.relayUrl || 'Not configured'}`,
-      `Latency: ${transportState?.latency >= 0 ? `${transportState.latency}ms` : 'N/A (Relayed)'}`,
+      `Amethyst Link Peer: ${pcEndpointId || 'Not configured'}`,
+      `Latency: ${transportState?.latency >= 0 ? `${transportState.latency}ms` : 'N/A'}`,
       `Pending Outbox Queue: ${pendingCount}`,
       `Last Sync: ${lastSync ? new Date(lastSync).toLocaleString() : 'Never'}`,
       `Device ID: ${held.deviceId || 'Unpaired'}`,
@@ -98,7 +106,7 @@ export default function ConnectionDiagnosticsModal({ open, onClose, onOpenSettin
             <div className="diag-row">
               <span className="diag-label">Host Latency</span>
               <span className="diag-val">
-                {transportState?.latency >= 0 ? `${transportState.latency} ms` : isStandalone ? 'Cloud Direct' : isRelayed ? 'Relayed Mailbox' : '—'}
+                {transportState?.latency >= 0 ? `${transportState.latency} ms` : isStandalone ? 'Cloud Direct' : isRelayed ? 'QUIC Tunnel' : '—'}
               </span>
             </div>
             <div className="diag-row">
@@ -118,8 +126,8 @@ export default function ConnectionDiagnosticsModal({ open, onClose, onOpenSettin
               <span className="diag-val diag-val--mono">{held.hostUrl || 'Not set'}</span>
             </div>
             <div className="diag-row">
-              <span className="diag-label">Cloudflare Relay</span>
-              <span className="diag-val diag-val--mono">{held.relayUrl ? new URL(held.relayUrl).hostname : 'None'}</span>
+              <span className="diag-label">Amethyst Link Peer</span>
+              <span className="diag-val diag-val--mono">{pcEndpointId ? `${pcEndpointId.slice(0, 12)}…` : 'None'}</span>
             </div>
             <div className="diag-row">
               <span className="diag-label">Last Synced</span>

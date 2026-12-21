@@ -116,16 +116,13 @@ export default function LibraryCloudStorage() {
   }
 
   const handlePurgeLibrary = async () => {
-    if (!window.confirm('Permanently purge soft-deleted library items older than 30 days and clean temporary media cache?')) {
+    if (!window.confirm('Clean temporary cached library media files?')) {
       return
     }
     setPurging(true)
     try {
-      await Promise.allSettled([
-        api.purgeLibrary(30),
-        api.purgeLibraryMedia(),
-      ])
-      toast('Library retention purge completed', 'ok')
+      await api.purgeLibraryMedia()
+      toast('Temporary media cache cleaned', 'ok')
     } catch (err) {
       toast(err.message || 'Purge failed', 'bad')
     } finally {

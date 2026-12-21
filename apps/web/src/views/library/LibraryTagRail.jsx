@@ -170,7 +170,17 @@ export default function LibraryTagRail({
       {/* Connected Platforms */}
       {activeApps.length > 0 && (
         <div className="lib-rail-group">
-          <div className="lib-rail-heading" style={{ padding: '6px 4px 4px' }}>Sources</div>
+          <div className="lib-rail-heading" style={{ padding: '6px 4px 4px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span>Sources</span>
+            <button
+              type="button"
+              onClick={() => { window.location.hash = '#/capabilities' }}
+              style={{ background: 'none', border: 'none', color: 'var(--accent)', fontSize: 11, cursor: 'pointer', padding: 0 }}
+              title="Connect platforms & APIs"
+            >
+              Connect
+            </button>
+          </div>
           {activeApps.map((app) => {
             const isActive = selectedTag === app.id
             return (

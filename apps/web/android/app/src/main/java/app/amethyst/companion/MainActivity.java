@@ -19,11 +19,34 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "AmethystSpike";
     private volatile boolean isAppReady = false;
+    private volatile boolean isSplashVisible = true;
+    private volatile boolean webcamOverlayActive = false;
+
+    public void setWebcamOverlayActive(boolean active) {
+        webcamOverlayActive = active;
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView wv = getBridge().getWebView();
+                wv.setBackgroundColor(active ? Color.TRANSPARENT : Color.parseColor("#F2F2F7"));
+            }
+        });
+    }
 
     public class AndroidBridge {
         @android.webkit.JavascriptInterface
         public void onAppReady() {
             isAppReady = true;
+        }
+
+        /* The web boot animation owns the screen for a moment after the native
+           splash is gone. Keep the system bar icons white on the blue gradient
+           until that finishes, then hand them back to the light UI. */
+        @android.webkit.JavascriptInterface
+        public void onSplashFinished() {
+            runOnUiThread(() -> {
+                isSplashVisible = false;
+                setupEdgeToEdgeAndSystemBars();
+            });
         }
     }
 
@@ -47,7 +70,7 @@ public class MainActivity extends BridgeActivity {
 
     private void setupEdgeToEdgeAndSystemBars() {
         Window window = getWindow();
-        int screenBg = Color.parseColor("#F2F2F7");
+        int screenBg = isSplashVisible ? Color.parseColor("#1766CF") : Color.parseColor("#F2F2F7");
 
         WindowCompat.setDecorFitsSystemWindows(window, false);
         window.getDecorView().setBackgroundColor(screenBg);
@@ -61,13 +84,13 @@ public class MainActivity extends BridgeActivity {
 
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
         if (controller != null) {
-            controller.setAppearanceLightStatusBars(true);
-            controller.setAppearanceLightNavigationBars(true);
+            controller.setAppearanceLightStatusBars(!isSplashVisible);
+            controller.setAppearanceLightNavigationBars(!isSplashVisible);
         }
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView wv = getBridge().getWebView();
-            wv.setBackgroundColor(screenBg);
+            wv.setBackgroundColor(webcamOverlayActive ? Color.TRANSPARENT : screenBg);
             WebSettings settings = wv.getSettings();
             if (settings != null) {
                 settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -83,19 +106,16 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PairingPlugin.class);
         registerPlugin(ShareTargetPlugin.class);
         registerPlugin(NativePhonePlugin.class);
+        registerPlugin(AmethystLinkPlugin.class);
         super.onCreate(savedInstanceState);
         WebView.setWebContentsDebuggingEnabled(true);
 
         setupEdgeToEdgeAndSystemBars();
 
-        // Keep native splash active until the React app signals it has mounted!
-        final long startTime = System.currentTimeMillis();
-        splashScreen.setKeepOnScreenCondition(() -> {
-            if (System.currentTimeMillis() - startTime > 3500) {
-                return false;
-            }
-            return !isAppReady;
-        });
+        // The launch theme is the same blue canvas as the in-app SkySplash.
+        // Hand off immediately: holding a second mark here would read as two
+        // splash screens, and the WebView already paints the same blue.
+        splashScreen.setKeepOnScreenCondition(() -> false);
 
         splashScreen.setOnExitAnimationListener(splashScreenViewProvider -> {
             android.view.View view = splashScreenViewProvider.getView();

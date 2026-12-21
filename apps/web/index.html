@@ -6,7 +6,7 @@
   <link rel="icon" type="image/svg+xml" href="/logo.svg" />
   <link rel="apple-touch-icon" href="/logo.svg" />
   <link rel="mask-icon" href="/logo.svg" color="#873FFF" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' blob: data:; script-src * 'unsafe-inline' 'unsafe-eval' blob:; worker-src * blob: data:; child-src * blob: data:; img-src * 'self' data: blob: https: http:; media-src * blob: data:; font-src * data:; connect-src * blob: data: https: http:; style-src * 'unsafe-inline';" />
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" />
@@ -45,6 +45,12 @@
       color: var(--startup-text);
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       overflow-x: hidden;
+    }
+    /* The native launch theme is the SkySplash blue. Match it on phone-shaped
+       viewports so the first HTML paint cannot flash the light desktop canvas
+       between the native splash and the in-app splash. */
+    @media (max-width: 599.98px), (max-height: 429.98px) and (orientation: landscape) {
+      body { background: #1766CF; }
     }
     @media (max-width: 768px), (pointer: coarse) {
       * {

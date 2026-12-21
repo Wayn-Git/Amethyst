@@ -1,10 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
+import { getSubTabVariants, getCrossfadeScaleVariants } from '../motionTokens.js'
 import { App } from '@capacitor/app'
 import { api, onServerState } from '../../api.js'
 import { safeStorage } from '../../lib/storage.js'
 import { storedIdentity } from '../../lib/credentials.js'
 import { getTransportManager } from '../../lib/sync/transportManager.js'
+import { shareContentNative } from '../liveBridge.js'
 import {
   getStoredCollections,
   loadCollectionsFromStore,
@@ -173,11 +175,14 @@ async function pushUnsyncedSavedItemsToServer(toPush, apiClient) {
   return pushedAny
 }
 
-const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
+const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange, onUnpair, onOpenPairing }) {
   // Navigation & View Mode State
   const [mainTab, setMainTab] = useState('library') // 'library' | 'collections'
   const [mainTabDirection, setMainTabDirection] = useState(1)
   const [viewMode, setViewMode] = useState(() => safeStorage.getItem('amethyst.default_view') || 'list') // 'list' | 'grid'
+  const prefersReduced = useReducedMotion()
+  const subTabVariants = useMemo(() => getSubTabVariants(Boolean(prefersReduced)), [prefersReduced])
+  const crossfadeVariants = useMemo(() => getCrossfadeScaleVariants(Boolean(prefersReduced)), [prefersReduced])
 
   const switchMainTab = useCallback((targetTab) => {
     if (targetTab === mainTab) return
@@ -208,12 +213,6 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
 
-  // Report overlay state to Companion navigation bar
-  const hasOverlay = Boolean(createOpen || searchOpen || activeCollection || shareSheetData || actionItem || collectionSheetItem || filterOpen || tagManagerOpen)
-  useEffect(() => {
-    onOverlayChange?.(hasOverlay)
-  }, [hasOverlay, onOverlayChange])
-
   // Format pipeline items (saved offline/on-device) to Library schema
   const formatPipelineItem = useCallback((p) => {
     if (!p || isTombstoned(p.id, p.canonicalUrl || p.url)) return null
@@ -241,6 +240,25 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
   })
   const [resumeItems, setResumeItems] = useState([])
   const [reminderItem, setReminderItem] = useState(null)
+
+  // Report overlay state to Companion navigation bar
+  const hasOverlay = Boolean(
+    createOpen ||
+      searchOpen ||
+      settingsOpen ||
+      activeCollection ||
+      shareSheetData ||
+      actionItem ||
+      collectionSheetItem ||
+      filterOpen ||
+      tagManagerOpen ||
+      reminderItem ||
+      deleteModal.open ||
+      selectMode
+  )
+  useEffect(() => {
+    onOverlayChange?.(hasOverlay)
+  }, [hasOverlay, onOverlayChange])
   const [collections, setCollections] = useState(() => {
     const store = getStoredCollections()
     if (Array.isArray(store)) return store
@@ -249,6 +267,8 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
   })
   const [loading, setLoading] = useState(true)
   const [syncingCount, setSyncingCount] = useState(0)
+  const [manualSyncing, setManualSyncing] = useState(false)
+  const [syncNotice, setSyncNotice] = useState(null)
   const [lastSynced, setLastSynced] = useState(() => formatLastSyncedTime(getLastSyncedTime()))
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '', actionLabel: null, onAction: null })
   const scrollContainerRef = useRef(null)
@@ -294,6 +314,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
 
       if (libRes.status === 'fulfilled' && Array.isArray(libRes.value?.items)) {
         serverSyncedRef.current = true
+        setSyncNotice(null)
         reconcileTombstonesWithServer(libRes.value.items, getPendingDeletes())
         const fresh = libRes.value.items.filter((it) => !isTombstoned(it.id, it.url))
         const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
@@ -338,7 +359,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       } else {
         // Off-LAN fallback: pull structured library-catalog.json via Drive / Composio store
         const synced = await syncCollections({ apiClient: api }).catch(() => null)
-        const fallbackItems = synced?.store?.items || loadCollectionsFromStore()?.items || []
+        const idbCached = await loadCachedLibraryFromDb().catch(() => [])
+        const storeItems = synced?.store?.items || getStoredCollections()?.items || []
+        const fallbackItems = storeItems.length > 0 ? storeItems : idbCached
         if (Array.isArray(fallbackItems) && fallbackItems.length > 0) {
           const fresh = fallbackItems.filter((it) => !isTombstoned(it.id, it.url))
           const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
@@ -360,10 +383,42 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         if (synced?.store?.lists?.length) {
           setCollections(synced.store.lists)
         }
+        if ((!fallbackItems || fallbackItems.length === 0) && (!serverSyncedRef.current)) {
+          const id = storedIdentity()
+          const hasHost = Boolean(id?.token && (id?.hostUrl || safeStorage.getItem('amethyst.pc_host')))
+          if (synced?.driveError && /reconnect|invalid|key/i.test(synced.driveError)) {
+            setSyncNotice({
+              title: 'Google Drive key needs updating',
+              body: 'Pair with your running PC or update your Google Drive / Composio key in Library Settings to pull your library.',
+              primaryLabel: 'Pair with PC',
+            })
+          } else if (!hasHost) {
+            setSyncNotice({
+              title: 'Not connected to PC',
+              body: 'Start Amethyst on your PC and pair this phone (or connect Google Drive in Settings) to sync your saved items.',
+              primaryLabel: 'Connect PC',
+            })
+          } else {
+            setSyncNotice({
+              title: 'PC unreachable right now',
+              body: 'Your PC backend did not answer. Make sure Amethyst is running on your PC or enable Google Drive sync in Settings.',
+              primaryLabel: 'Reconnect PC',
+            })
+          }
+        } else {
+          setSyncNotice(null)
+        }
       }
 
-      if (resumeRes.status === 'fulfilled' && Array.isArray(resumeRes.value?.items)) {
-        setResumeItems(resumeRes.value.items)
+      if (resumeRes.status === 'fulfilled') {
+        const resumeList = Array.isArray(resumeRes.value)
+          ? resumeRes.value
+          : Array.isArray(resumeRes.value?.items)
+          ? resumeRes.value.items
+          : null
+        if (resumeList) {
+          setResumeItems(resumeList)
+        }
       }
 
       if (listsRes.status === 'fulfilled' && Array.isArray(listsRes.value)) {
@@ -377,12 +432,47 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     }
   }, [])
 
+  const handleManualSync = useCallback(async () => {
+    if (manualSyncing) return
+    setManualSyncing(true)
+    try {
+      let driveErr = null
+      try {
+        await api.librarySyncStart?.()
+      } catch (err) {
+        driveErr = err?.message || ''
+      }
+      const synced = await syncCollections({ isManual: true, fullPull: true, apiClient: api }).catch(() => null)
+      await loadData()
+      setLastSynced(formatLastSyncedTime(new Date().toISOString()))
+      if (synced?.itemsCount > 0) {
+        showToast(`Synced ${synced.itemsCount} items`)
+      } else if (driveErr && /not connected|re-authentication|settings/i.test(driveErr)) {
+        showToast('Connect Google Drive in Library Settings to sync', 'info', 'Settings', () => setSettingsOpen(true))
+      } else {
+        showToast('Library synced')
+      }
+    } catch (err) {
+      showToast(err?.message || 'Sync failed', 'error')
+    } finally {
+      setManualSyncing(false)
+    }
+  }, [manualSyncing, loadData, showToast])
+
   useEffect(() => {
     loadData()
     const unsubServer = onServerState((st) => {
       if (st?.verified && !serverSyncedRef.current) {
         loadData()
       }
+    })
+    let prevTransportPath = getTransportManager?.()?.getState?.()?.path || ''
+    const unsubTransport = getTransportManager?.()?.subscribe?.((st) => {
+      const nextPath = st?.path || ''
+      if ((nextPath === 'direct' || nextPath === 'relayed') && nextPath !== prevTransportPath) {
+        loadData()
+      }
+      prevTransportPath = nextPath
     })
     const unsub = subscribeCollections((cols) => {
       if (Array.isArray(cols)) {
@@ -399,6 +489,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     })
     return () => {
       unsubServer?.()
+      unsubTransport?.()
       unsub?.()
       unsubPipeline?.()
     }
@@ -956,35 +1047,36 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         msOverflowStyle: 'none',
         WebkitOverflowScrolling: 'touch',
         position: 'relative',
-        background: '#F2F2F7',
+        background: 'linear-gradient(180deg, #1766CF 0, #3B86E4 132px, #F2F2F7 132px)',
         color: INK,
-        paddingBottom: 110,
+        paddingBottom: 'calc(124px + env(safe-area-inset-bottom, 0px))',
         boxSizing: 'border-box',
       }}
     >
-      {/* Top Main Header matching Main.dc.html */}
+      {/* Sky Top Header matching existing app design, curving cleanly into classic Library sheet */}
       <header
         style={{
           position: 'relative',
-          padding: 'calc(env(safe-area-inset-top, 0px) + 38px) 16px 12px',
+          padding: 'max(46px, calc(env(safe-area-inset-top, 16px) + 12px)) 16px 18px',
           zIndex: 10,
+          color: '#FFFFFF',
         }}
       >
         {/* Title row */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-          <div>
-            <h1 style={{ margin: 0, fontSize: 40, lineHeight: '44px', fontWeight: 800, letterSpacing: '-0.035em', color: INK }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ minWidth: 0 }}>
+            <h1 style={{ margin: 0, fontSize: 30, lineHeight: '34px', fontWeight: 700, letterSpacing: '-0.03em', color: '#FFFFFF' }}>
               Library
             </h1>
-            {syncingCount > 0 ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 14, color: '#0A55C4', fontWeight: 600 }}>
+            {syncingCount > 0 || manualSyncing ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 12.5, color: 'rgba(255,255,255,0.92)', fontWeight: 600 }}>
                 <svg
-                  width="14"
-                  height="14"
+                  width="13"
+                  height="13"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.6"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
@@ -992,48 +1084,92 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
                 >
                   <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
                 </svg>
-                Syncing {syncingCount} save{syncingCount > 1 ? 's' : ''}
+                {syncingCount > 0 ? `Syncing ${syncingCount} save${syncingCount > 1 ? 's' : ''}` : 'Syncing library…'}
               </div>
             ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 14, color: MUTED }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <button
+                type="button"
+                onClick={handleManualSync}
+                aria-label="Sync library now"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 4,
+                  padding: '2px 0',
+                  border: 0,
+                  background: 'transparent',
+                  fontSize: 12.5,
+                  color: 'rgba(255,255,255,0.92)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
                 </svg>
                 Synced {lastSynced}
-              </div>
+              </button>
             )}
           </div>
 
-          {/* Top-Right Circular Glass Buttons */}
-          <div style={{ display: 'flex', gap: 10, marginTop: 2 }}>
-            <GlassIconButton label="Search" width={46} height={46} onClick={() => setSearchOpen(true)}>
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          {/* Top-Right Circular Sky Glass Buttons */}
+          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="m2-icon-btn"
+              aria-label="Search"
+              onClick={() => setSearchOpen(true)}
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7" />
                 <path d="M20 20l-4-4" />
               </svg>
-            </GlassIconButton>
+            </button>
 
-            <GlassIconButton label="Sort and filter" width={46} height={46} onClick={() => setFilterOpen(true)}>
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <button
+              type="button"
+              className="m2-icon-btn"
+              aria-label="Sort and filter"
+              onClick={() => setFilterOpen(true)}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
               </svg>
-            </GlassIconButton>
+            </button>
 
-            <GlassIconButton label="Settings" width={46} height={46} onClick={() => setSettingsOpen(true)}>
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <button
+              type="button"
+              className="m2-icon-btn"
+              aria-label="Settings"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="3" />
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
               </svg>
-            </GlassIconButton>
+            </button>
           </div>
         </div>
+      </header>
 
+      {/* Rounded Sheet Surface containing all Classic Cards, Collections, Thumbnails & Posts */}
+      <div
+        style={{
+          background: '#F2F2F7',
+          borderRadius: '24px 24px 0 0',
+          padding: '14px 16px 0',
+          minHeight: 'calc(100% - 110px)',
+          position: 'relative',
+          zIndex: 11,
+        }}
+      >
         {/* Segmented Control: Saved vs Collections with Apple Hardware-Accelerated Sliding Pill */}
         <div
           role="tablist"
           aria-label="Library main view"
           style={{
-            marginTop: 12,
+            marginTop: 0,
             display: 'flex',
             padding: 3,
             borderRadius: 20,
@@ -1057,7 +1193,6 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
               boxShadow: '0 2px 8px rgba(0,0,0,.12), inset 0 0 0 1px rgba(255,255,255,.9)',
               transform: `translate3d(${mainTab === 'collections' ? '100%' : '0%'}, 0, 0)`,
               transition: 'transform 0.28s cubic-bezier(0.2, 0, 0, 1)',
-              willChange: 'transform',
               zIndex: 1,
             }}
           />
@@ -1214,7 +1349,6 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
                   boxShadow: '0 2px 6px rgba(0,0,0,.12), inset 0 0 0 0.5px rgba(0,0,0,0.04)',
                   transform: `translate3d(${viewMode === 'grid' ? '46px' : '0px'}, 0, 0)`,
                   transition: 'transform 0.25s cubic-bezier(0.2, 0, 0, 1)',
-                  willChange: 'transform',
                   zIndex: 1,
                 }}
               />
@@ -1299,7 +1433,6 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
                     flexDirection: 'column',
                     gap: 2,
                     transformOrigin: 'top left',
-                    willChange: 'transform, opacity',
                   }}
                 >
                   <button
@@ -1356,10 +1489,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
             </AnimatePresence>
           </div>
         )}
-      </header>
 
       {/* Main Content Area */}
-      <main style={{ padding: '4px 16px 0', position: 'relative' }}>
+      <main style={{ padding: '12px 0 0', position: 'relative' }}>
         {/* Active Filter indicator pill */}
         {mainTab === 'library' && statusFilter !== 'all' && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 14px', background: '#E4EDFC', borderRadius: 14, marginBottom: 10 }}>
@@ -1412,92 +1544,137 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           </>
         )}
 
-        {/* Collections Tab (mounted only when active) */}
-        {mainTab === 'collections' && (
-          <LibraryCollectionsView
-            collections={collections}
-            items={items}
-            onOpenCollection={setActiveCollection}
-            onCreateCollection={async (title) => {
-              const tempCol = {
-                id: `col-${Date.now()}`,
-                title,
-                item_count: 0,
-                is_optimistic: true,
-              }
-              setCollections((prev) => [tempCol, ...prev])
-              setActiveCollection(tempCol)
-              showToast(`Created "${title}"`, 'success')
-              try {
-                const res = await api.createLibraryList({ title })
-                if (res?.id) {
-                  setCollections((prev) =>
-                    prev.map((c) => (c.id === tempCol.id ? { ...c, id: res.id, is_optimistic: false } : c))
-                  )
-                  setActiveCollection((prev) =>
-                    prev?.id === tempCol.id ? { ...prev, id: res.id, is_optimistic: false } : prev
-                  )
-                }
-              } catch (err) {
-                console.warn('Backend collection creation deferred (offline):', err)
-              }
-            }}
-            onOpenSmartGroup={(group) => {
-              switchMainTab('library')
-              setStatusFilter(group)
-            }}
-            onOpenItem={onSelectItem}
-            onOpenActions={(it) => setActionItem(it)}
-            showToast={showToast}
-          />
-        )}
-
-        {/* Saved (Library) Tab */}
-        {mainTab === 'library' && (viewMode === 'grid' ? (
-            <LibraryGridView
-              items={processedItems}
-              activeFilter={activeFilter}
-              statusFilter={statusFilter}
-              onFilterChange={setActiveFilter}
-              onResetFilters={() => {
-                setActiveFilter('all')
-                setStatusFilter('all')
-                setSelectedTag(null)
-              }}
-              onOpenItem={onSelectItem}
-              onOpenActions={(it) => setActionItem(it)}
-              selectMode={selectMode}
-              selectedIds={selectedIds}
-              onToggleSelect={handleToggleSelect}
-            />
+        {/* Animated Saved ↔ Collections Sub-tab Stage */}
+        <AnimatePresence mode="popLayout" custom={mainTabDirection} initial={false}>
+          {mainTab === 'collections' ? (
+            <motion.div
+              key="subtab-collections"
+              custom={mainTabDirection}
+              variants={subTabVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              style={{ willChange: 'transform, opacity' }}
+            >
+              <LibraryCollectionsView
+                collections={collections}
+                items={items}
+                onOpenCollection={setActiveCollection}
+                onCreateCollection={async (title) => {
+                  const tempCol = {
+                    id: `col-${Date.now()}`,
+                    title,
+                    item_count: 0,
+                    is_optimistic: true,
+                  }
+                  setCollections((prev) => [tempCol, ...prev])
+                  setActiveCollection(tempCol)
+                  showToast(`Created "${title}"`, 'success')
+                  try {
+                    const res = await api.createLibraryList({ title })
+                    if (res?.id) {
+                      setCollections((prev) =>
+                        prev.map((c) => (c.id === tempCol.id ? { ...c, id: res.id, is_optimistic: false } : c))
+                      )
+                      setActiveCollection((prev) =>
+                        prev?.id === tempCol.id ? { ...prev, id: res.id, is_optimistic: false } : prev
+                      )
+                    }
+                  } catch (err) {
+                    console.warn('Backend collection creation deferred (offline):', err)
+                  }
+                }}
+                onOpenSmartGroup={(group) => {
+                  switchMainTab('library')
+                  setStatusFilter(group)
+                }}
+                onOpenItem={onSelectItem}
+                onOpenActions={(it) => setActionItem(it)}
+                showToast={showToast}
+              />
+            </motion.div>
           ) : (
-            <LibraryListView
-              items={processedItems}
-              jumpItems={jumpItems}
-              activeFilter={activeFilter}
-              statusFilter={statusFilter}
-              onFilterChange={setActiveFilter}
-              onStatusFilterChange={setStatusFilter}
-              onSeeAllInProgress={() => {
-                setActiveFilter('all')
-                setSelectedTag(null)
-                setStatusFilter('in_progress')
-              }}
-              onResetFilters={() => {
-                setActiveFilter('all')
-                setStatusFilter('all')
-                setSelectedTag(null)
-              }}
-              onRefresh={loadData}
-              onOpenItem={onSelectItem}
-              onOpenActions={(it) => setActionItem(it)}
-              onOpenCreate={() => setCreateOpen(true)}
-              selectMode={selectMode}
-              selectedIds={selectedIds}
-              onToggleSelect={handleToggleSelect}
-            />
-          ))}
+            <motion.div
+              key="subtab-library"
+              custom={mainTabDirection}
+              variants={subTabVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              style={{ willChange: 'transform, opacity' }}
+            >
+              <AnimatePresence mode="popLayout" initial={false}>
+                {viewMode === 'grid' ? (
+                  <motion.div
+                    key="view-grid"
+                    variants={crossfadeVariants}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    style={{ willChange: 'transform, opacity' }}
+                  >
+                    <LibraryGridView
+                      items={processedItems}
+                      activeFilter={activeFilter}
+                      statusFilter={statusFilter}
+                      onFilterChange={setActiveFilter}
+                      onResetFilters={() => {
+                        setActiveFilter('all')
+                        setStatusFilter('all')
+                        setSelectedTag(null)
+                      }}
+                      onOpenItem={onSelectItem}
+                      onOpenActions={(it) => setActionItem(it)}
+                      selectMode={selectMode}
+                      selectedIds={selectedIds}
+                      onToggleSelect={handleToggleSelect}
+                    />
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="view-list"
+                    variants={crossfadeVariants}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    style={{ willChange: 'transform, opacity' }}
+                  >
+                    <LibraryListView
+                      items={processedItems}
+                      jumpItems={jumpItems}
+                      activeFilter={activeFilter}
+                      statusFilter={statusFilter}
+                      onFilterChange={setActiveFilter}
+                      onStatusFilterChange={setStatusFilter}
+                      onSeeAllInProgress={() => {
+                        setActiveFilter('all')
+                        setSelectedTag(null)
+                        setStatusFilter('in_progress')
+                      }}
+                      onResetFilters={() => {
+                        setActiveFilter('all')
+                        setStatusFilter('all')
+                        setSelectedTag(null)
+                      }}
+                      onRefresh={loadData}
+                      onOpenItem={onSelectItem}
+                      onOpenActions={(it) => setActionItem(it)}
+                      onOpenCreate={() => setCreateOpen(true)}
+                      connectionNotice={syncNotice}
+                      onOpenPairing={onOpenPairing}
+                      onOpenSettings={() => setSettingsOpen(true)}
+                      selectMode={selectMode}
+                      selectedIds={selectedIds}
+                      onToggleSelect={handleToggleSelect}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </main>
+      </div>
 
       {/* Modals & Action Sheets (mounted only when active) */}
       {createOpen && (
@@ -1577,12 +1754,14 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           isOpen={Boolean(actionItem)}
           item={actionItem}
           onClose={() => setActionItem(null)}
-          onShare={(it) => {
-            if (navigator.share) {
-              navigator.share({ title: it.title, url: it.url }).catch(() => {})
-            } else {
-              showToast('Link copied to clipboard')
-            }
+          onShare={async (it) => {
+            const res = await shareContentNative({
+              title: it.title,
+              text: it.summary || it.notes || '',
+              url: it.url,
+            })
+            if (res === 'copied') showToast('Link copied to clipboard')
+            else if (res === 'empty') showToast('Nothing to share', 'error')
           }}
           onAddToCollection={(it) => setCollectionSheetItem(it)}
           onToggleFavorite={handleToggleFavorite}
@@ -1662,7 +1841,18 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
             showToast('Add to collection ready')
           }}
           onTag={() => setTagManagerOpen(true)}
-          onShare={() => showToast('Sharing selected items')}
+          onShare={async () => {
+            const chosen = items.filter((it) => selectedIds.has(it.id))
+            const lines = chosen.map((it) => [it.title, it.url].filter(Boolean).join(' — ')).filter(Boolean)
+            const res = await shareContentNative({
+              title: `${chosen.length} saved items`,
+              text: lines.join('\n'),
+              url: chosen.length === 1 ? chosen[0]?.url || '' : '',
+            })
+            if (res === 'copied') showToast(`Copied ${chosen.length} item${chosen.length === 1 ? '' : 's'}`)
+            setSelectMode(false)
+            setSelectedIds(new Set())
+          }}
           onDelete={() => setDeleteModal({ open: true, item: null, count: selectedIds.size })}
         />
       )}
@@ -1678,7 +1868,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       )}
 
       {/* Subviews with Apple iOS Push/Slide Transitions */}
-      <AnimatePresence>
+      <AnimatePresence mode="popLayout" initial={false}>
         {searchOpen && (
           <LibrarySearchScreen
             key="library-search"
@@ -1702,6 +1892,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
               setSettingsOpen(false)
               setTagManagerOpen(true)
             }}
+            onSyncNow={handleManualSync}
+            syncing={manualSyncing}
+            onSignOut={onUnpair}
             showToast={showToast}
           />
         )}

@@ -6,7 +6,7 @@ import hmac
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from backend.pairing.config import (
@@ -62,6 +62,13 @@ class ConfirmPairingRequest(BaseModel):
 class ClaimCodeRequest(BaseModel):
     code: str
     device_label: str | None = None
+    link_endpoint_id: str | None = None
+
+
+class LinkClaimRequest(BaseModel):
+    endpoint_id: str
+    device_label: str = "Mobile Companion"
+    secret: str
 
 
 # --- Pairing Endpoints ---
@@ -116,12 +123,34 @@ def acknowledge_pairing(body: ConfirmPairingRequest | None = None) -> dict[str, 
 def claim_code(body: ClaimCodeRequest) -> dict[str, Any]:
     """Claim active pairing session using 6-digit numeric code."""
     try:
-        return pairing_service.claim_code(code=body.code, device_label=body.device_label)
+        return pairing_service.claim_code(
+            code=body.code,
+            device_label=body.device_label,
+            link_endpoint_id=body.link_endpoint_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         log.exception("Error claiming pairing code")
         raise HTTPException(status_code=500, detail=f"Failed to claim code: {exc}")
+
+
+@router.post("/link-claim")
+def complete_link_claim(request: Request, body: LinkClaimRequest) -> dict[str, Any]:
+    """Internal loopback handler for off-LAN `amethyst-link://pair` claims."""
+    if request.scope.get("device") is not None or request.scope.get("amethyst_tunnel"):
+        raise HTTPException(status_code=403, detail="Loopback link daemon required")
+    try:
+        return pairing_service.complete_link_claim(
+            endpoint_id=body.endpoint_id,
+            device_label=body.device_label,
+            secret=body.secret,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except Exception as exc:
+        log.exception("Error completing off-LAN link claim")
+        raise HTTPException(status_code=500, detail=f"Failed to complete pairing: {exc}")
 
 
 @router.get("/claim-code-status")

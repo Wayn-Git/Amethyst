@@ -1232,6 +1232,7 @@ export default function MobileSettings({
           open={true}
           onClose={() => setActiveModal(null)}
           onBack={() => setActiveModal(null)}
+          onSignOut={onUnpair}
           showToast={showToast}
         />
       )}

@@ -60,6 +60,7 @@ const SECTIONS = [
   { id: 'library', label: 'Library' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'notifications', label: 'Notifications' },
+  { id: 'storage', label: 'Google Drive & Sync' },
   { id: 'data', label: 'Data' },
   { id: 'account', label: 'Account' },
 ]
@@ -104,6 +105,10 @@ export default function PcLibrarySettings({
   )
   const [counts, setCounts] = useState(null)
   const [exporting, setExporting] = useState(false)
+  const [driveConnected, setDriveConnected] = useState(false)
+  const [connectingDrive, setConnectingDrive] = useState(false)
+  const [syncingDrive, setSyncingDrive] = useState(false)
+  const [gdriveRoot, setGdriveRoot] = useState('Amethyst/library')
 
   const themeMode = app.prefs?.themeMode || safeStorage.getItem('amethyst.theme_mode', 'dark')
   const textSize = Number(app.prefs?.textSize || 100)
@@ -131,6 +136,23 @@ export default function PcLibrarySettings({
       .then((res) => {
         const list = Array.isArray(res) ? res : res?.lists || res?.items || []
         if (mounted) setCollections(list)
+      })
+      .catch(() => {})
+
+    api
+      .connectorsConnected?.()
+      .then((res) => {
+        if (!mounted) return
+        const services = res?.services || []
+        const gd = services.find((s) => s.id === 'googledrive' || s.name === 'googledrive')
+        setDriveConnected(Boolean(gd && (gd.connected || gd.status === 'ACTIVE')))
+      })
+      .catch(() => {})
+
+    api
+      .storageConfig?.()
+      .then((cfg) => {
+        if (mounted && cfg?.gdrive_root_name) setGdriveRoot(cfg.gdrive_root_name)
       })
       .catch(() => {})
 
@@ -221,14 +243,44 @@ export default function PcLibrarySettings({
     }
   }
 
+  const handleConnectDrive = async () => {
+    setConnectingDrive(true)
+    try {
+      const res = await api.connectorsAuthorize?.('googledrive')
+      if (res?.already_connected) {
+        setDriveConnected(true)
+        toast('Google Drive connected')
+      } else if (res?.url) {
+        window.open(res.url, '_blank', 'noopener,noreferrer')
+        toast('Complete Google Drive sign-in in the opened tab')
+      }
+    } catch (err) {
+      toast(err?.message || 'Could not connect Google Drive')
+    } finally {
+      setConnectingDrive(false)
+    }
+  }
+
+  const handleSyncNow = async () => {
+    setSyncingDrive(true)
+    try {
+      await api.updateStorageConfig?.({ gdrive_root_name: gdriveRoot.trim() || 'Amethyst/library' })
+      await api.librarySyncStart?.({ root_path: gdriveRoot.trim() || 'Amethyst/library' })
+      toast('Two-way sync started with Google Drive')
+    } catch (err) {
+      toast(err?.message || 'Sync failed')
+    } finally {
+      setSyncingDrive(false)
+    }
+  }
+
   const handleSignOut = async () => {
     try {
       await removeIdentity?.()
       setIdentity(null)
       toast('Signed out')
-      onBack?.()
-    } catch {
-      onBack?.()
+    } catch (err) {
+      toast(err?.message || 'Sign out failed')
     }
   }
 
@@ -475,6 +527,69 @@ export default function PcLibrarySettings({
                     onClick={handleTogglePriceAlerts}
                   >
                     <span className="pc12-switch-knob" />
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section id="pc12-sec-storage" className="pc12-sec">
+              <div className="pc-lib-mono pc12-sec-label">Google Drive & Sync</div>
+              <div className="pc12-card">
+                <div className="pc12-row">
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>Google Drive</div>
+                    <div style={{ fontSize: 12, color: 'var(--mute)', marginTop: 2 }}>
+                      {driveConnected ? 'Connected for two-way library sync' : 'Not connected'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="pc-lib-btn"
+                    disabled={connectingDrive}
+                    onClick={handleConnectDrive}
+                  >
+                    {connectingDrive ? 'Opening…' : driveConnected ? 'Reconnect' : 'Connect'}
+                  </button>
+                </div>
+
+                <div className="pc12-row">
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>Drive folder</div>
+                    <input
+                      type="text"
+                      className="pc-lib-input"
+                      value={gdriveRoot}
+                      onChange={(e) => setGdriveRoot(e.target.value)}
+                      placeholder="Amethyst/library"
+                      style={{ marginTop: 6, width: '100%', maxWidth: 260 }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="pc-lib-btn"
+                    disabled={syncingDrive || !driveConnected}
+                    onClick={handleSyncNow}
+                  >
+                    {syncingDrive ? 'Syncing…' : 'Sync now'}
+                  </button>
+                </div>
+
+                <div className="pc12-row">
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>Connected platforms</div>
+                    <div style={{ fontSize: 12, color: 'var(--mute)', marginTop: 2 }}>
+                      Connect apps, links, and APIs
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="pc-lib-btn"
+                    onClick={() => {
+                      window.location.hash = '#/capabilities'
+                      onBack?.()
+                    }}
+                  >
+                    Open Platforms
                   </button>
                 </div>
               </div>

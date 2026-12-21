@@ -1,174 +1,149 @@
 import React, { useState } from 'react'
+import { X, HelpCircle, Flashlight, CameraOff } from 'lucide-react'
+import AppButton from '../../components/ui/AppButton.jsx'
 import QrScanner from '../../components/QrScanner.jsx'
 import './onboarding.css'
 
+/* Pair.dc.html: full-bleed dark camera surface, 40px top actions,
+   four white corner brackets, rgba(10,12,16,.72) bottom sheet with
+   instructions, Enter code and Torch actions. */
 export default function OnbScan({
   onScan,
   onClose,
   onOpenHelp,
   onEnterCode,
   onCameraOff,
+  onNotify,
 }) {
   const [torch, setTorch] = useState(false)
   const [torchSupported, setTorchSupported] = useState(false)
+  const [cameraBlocked, setCameraBlocked] = useState(false)
 
   const handleScannerError = (err) => {
-    if (err.code === 'PERMISSION_DENIED' || err.code === 'NO_CAMERA') {
+    if (err.code === 'PERMISSION_DENIED' || err.code === 'NO_CAMERA' || err.code === 'INSECURE_CONTEXT' || err.code === 'UNSUPPORTED') {
+      setCameraBlocked(true)
       onCameraOff?.(err)
     }
   }
 
+  const handleTorch = () => {
+    if (cameraBlocked || !torchSupported) {
+      setTorch((prev) => !prev)
+      onNotify?.(cameraBlocked ? 'Camera is off' : torchSupported ? (torch ? 'Torch off' : 'Torch on') : 'Torch unavailable in browser')
+      return
+    }
+    setTorch((prev) => !prev)
+  }
+
   return (
-    <div className="onb-shell" style={{ background: '#08090B', color: '#fff' }}>
+    <div className="onb-shell pair-cam-shell">
       <div className="onb-scan-backdrop" />
 
-      {/* Camera Video Viewport with Center Reticle */}
-      <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
-        <QrScanner
-          inline
-          torch={torch}
-          onTorchSupport={(sup) => setTorchSupported(sup)}
-          onScan={onScan}
-          onError={handleScannerError}
-        />
-      </div>
-
-      {/* Top Header Controls */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 'max(48px, calc(env(safe-area-inset-top, 24px) + 16px))',
-          left: 20,
-          right: 20,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          zIndex: 20,
-        }}
-      >
-        <button
-          className="onb-glass"
-          aria-label="Close"
+      {!cameraBlocked ? (
+        <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }} aria-label="Camera QR scanner preview">
+          <QrScanner
+            inline
+            torch={torch}
+            onTorchSupport={(sup) => setTorchSupported(sup)}
+            onScan={onScan}
+            onError={handleScannerError}
+          />
+        </div>
+      ) : (
+        <div
+          role="status"
           style={{
-            width: 44,
-            height: 44,
-            borderRadius: 22,
+            position: 'absolute',
+            left: '50%',
+            top: 215,
+            transform: 'translateX(-50%)',
+            width: 224,
+            height: 190,
             display: 'flex',
+            flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            color: '#151517',
+            textAlign: 'center',
+            gap: 8,
+            zIndex: 5,
+            padding: '0 12px',
           }}
+        >
+          <span
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              background: 'rgba(255,255,255,0.14)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            aria-hidden="true"
+          >
+            <CameraOff size={20} strokeWidth={1.8} />
+          </span>
+          <p style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>Camera unavailable</p>
+          <p style={{ fontSize: 12, lineHeight: 1.4, color: 'rgba(255,255,255,0.75)' }}>
+            Use Enter code below to match your PC.
+          </p>
+        </div>
+      )}
+
+      <header className="pair-cam-topbar">
+        <AppButton
+          variant="plain"
+          className="pair-cam-btn"
+          aria-label="Close"
           onClick={onClose}
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" />
-          </svg>
-        </button>
+          <X size={20} strokeWidth={1.8} aria-hidden="true" />
+        </AppButton>
 
-        <span
-          className="onb-glass-dark"
-          style={{
-            height: 38,
-            padding: '0 16px',
-            borderRadius: 19,
-            color: '#fff',
-            fontSize: 14,
-            fontWeight: 650,
-            display: 'flex',
-            alignItems: 'center',
-          }}
-        >
-          Scan QR code
-        </span>
+        <h1 className="pair-cam-pill">Scan QR code</h1>
 
-        <button
-          className="onb-glass"
+        <AppButton
+          variant="plain"
+          className="pair-cam-btn"
           aria-label="Help"
-          style={{
-            width: 44,
-            height: 44,
-            borderRadius: 22,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#151517',
-          }}
           onClick={onOpenHelp}
         >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M9.5 9.5a2.5 2.5 0 015 .5c0 1.7-2.5 2-2.5 3.5M12 17v.01" />
-          </svg>
-        </button>
+          <HelpCircle size={20} strokeWidth={1.8} aria-hidden="true" />
+        </AppButton>
+      </header>
+
+      <div className="pair-reticle-box" aria-hidden="true">
+        <span className="pair-corner pair-corner--tl" />
+        <span className="pair-corner pair-corner--tr" />
+        <span className="pair-corner pair-corner--bl" />
+        <span className="pair-corner pair-corner--br" />
       </div>
 
-      {/* Bottom Instructions Card */}
-      <div
-        className="onb-glass-dark"
-        style={{
-          position: 'absolute',
-          left: 20,
-          right: 20,
-          bottom: 'max(24px, env(safe-area-inset-bottom, 16px))',
-          padding: '16px 18px',
-          borderRadius: 24,
-          color: '#fff',
-          zIndex: 20,
-        }}
-      >
-        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.07em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.65)' }}>
-          On your computer
-        </div>
-        <div style={{ marginTop: 6, fontSize: 14, lineHeight: '21px', color: 'rgba(255,255,255,0.92)' }}>
-          1. Open Amethyst on PC<br />
-          2. Go to Settings &rarr; Connect phone<br />
+      <div className="pair-cam-sheet">
+        <p className="pair-cam-instructions">
+          1. Open Amethyst on your PC<br />
+          2. Go to Settings, then Connect phone<br />
           3. Point this camera at the code
-        </div>
+        </p>
 
-        <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
-          <button
-            className="onb-glass onb-tap"
-            style={{
-              flex: 1,
-              height: 52,
-              borderRadius: 16,
-              color: '#151517',
-              fontSize: 15,
-              fontWeight: 650,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-            }}
+        <div className="pair-cam-actions">
+          <AppButton
+            variant="plain"
+            className="pair-cam-cta-white"
             onClick={onEnterCode}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="6" width="18" height="12" rx="2" />
-              <path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10" />
-            </svg>
             Enter code
-          </button>
+          </AppButton>
 
-          <button
-            className="onb-glass onb-tap"
-            aria-label="Flashlight"
-            style={{
-              flex: 'none',
-              width: 52,
-              height: 52,
-              borderRadius: 16,
-              color: torch ? '#0B5FD9' : '#151517',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: torch ? '#E4EDFC' : undefined,
-            }}
-            onClick={() => setTorch((prev) => !prev)}
+          <AppButton
+            variant="plain"
+            className={`pair-cam-cta-ghost${torch ? ' is-on' : ''}`}
+            aria-pressed={torch}
+            onClick={handleTorch}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M8 3h8v5l-2 3v10h-4V11L8 8z" />
-            </svg>
-          </button>
+            <Flashlight size={16} strokeWidth={1.8} aria-hidden="true" />
+            <span>Torch</span>
+          </AppButton>
         </div>
       </div>
     </div>
