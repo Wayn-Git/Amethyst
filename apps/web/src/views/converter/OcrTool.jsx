@@ -1,19 +1,24 @@
 import { Input as HouseInput, Button as HouseButton, Textarea as HouseTextarea } from '../../components/ui/bento/index.jsx'
-import { useCallback, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
-import { AnimatePresence, motion } from 'framer-motion'
+import ToolDropzone from './components/ToolDropzone.jsx'
 
 export default function OcrTool() {
   const { toast } = useApp()
-  const fileInputRef = useRef(null)
 
   const [file, setFile] = useState(null)
   const [filePreview, setFilePreview] = useState(null)
   const [extractedText, setExtractedText] = useState('')
   const [loading, setLoading] = useState(false)
   const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    return () => {
+      if (filePreview) URL.revokeObjectURL(filePreview)
+    }
+  }, [filePreview])
 
   const handleFileSelect = (selectedFile) => {
     if (!selectedFile) return
@@ -102,36 +107,16 @@ export default function OcrTool() {
               Extract clean readable text from images (PNG, JPG), PDF documents, Word (DOCX), and Excel spreadsheets.
             </p>
 
-            <div
-              className="fc-dropzone-shell cursor-pointer mb-4"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <div className="fc-dropzone-core py-8 flex flex-col items-center gap-3">
-                <HouseInput
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,.pdf,.docx,.xlsx,.txt,.csv"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    if (e.target.files?.[0]) {
-                      handleFileSelect(e.target.files[0])
-                      e.target.value = ''
-                    }
-                  }}
-                />
-                <div className="fc-drop-featured-icon">
-                  <Icon name="type" size={24} />
-                </div>
-                <div className="flex flex-col items-center text-center gap-1">
-                  <span className="text-sm font-semibold text-[var(--fc-text)]">
-                    {file ? file.name : 'Upload or drop document / image'}
-                  </span>
-                  <span className="text-xs text-[var(--fc-text-faint)]">
-                    PDF, DOCX, XLSX, PNG, JPG up to 500 MB · On-device OCR
-                  </span>
-                </div>
-              </div>
-            </div>
+            <ToolDropzone
+              icon="type"
+              heading={file ? file.name : 'Drop document or image, or click to browse'}
+              subtext="PDF, DOCX, XLSX, PNG, JPG · up to 500 MB · On-device OCR"
+              accept="image/*,.pdf,.docx,.xlsx,.txt,.csv"
+              compact
+              onFiles={(files) => {
+                if (files?.[0]) handleFileSelect(files[0])
+              }}
+            />
 
             {file && (
               <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--fc-surface-2)] border border-[var(--fc-border)] text-xs mb-4">
@@ -207,11 +192,9 @@ export default function OcrTool() {
             {/* Textarea View */}
             <div className="relative">
               {loading && (
-                <div className="absolute inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center rounded-xl z-10">
-                  <div className="flex items-center gap-2 text-[var(--fc-accent)] text-sm font-semibold">
-                    <span className="fc-local-dot animate-ping" />
-                    <span>Extracting readable text…</span>
-                  </div>
+                <div className="fc-ocr-loading">
+                  <Icon name="loader" size={16} />
+                  <span>Extracting readable text…</span>
                 </div>
               )}
               <HouseTextarea

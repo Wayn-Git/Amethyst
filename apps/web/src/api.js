@@ -1109,8 +1109,8 @@ export const api = {
   },
   converterProcess: (payload) => j('/converter/process', json('POST', payload)),
   converterDelete: (fileId) => j(`/converter/files/${encodeURIComponent(fileId)}`, json('DELETE')),
-  converterDownloadUrl: (jobId) => `${getBase()}/converter/download/${encodeURIComponent(jobId)}`,
-  converterPreviewUrl: (jobId) => `${getBase()}/converter/preview/${encodeURIComponent(jobId)}`,
+  converterDownloadUrl: (jobId) => appendAuthToken(`${getBase()}/converter/download/${encodeURIComponent(jobId)}`),
+  converterPreviewUrl: (jobId) => appendAuthToken(`${getBase()}/converter/preview/${encodeURIComponent(jobId)}`),
   converterThumbnailUrl: (fileId) => appendAuthToken(`${getBase()}/converter/thumbnail/${encodeURIComponent(fileId)}`),
   converterGenerateQR: (payload) => j('/converter/qr', json('POST', payload)),
 

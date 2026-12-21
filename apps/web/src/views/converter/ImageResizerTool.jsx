@@ -1,18 +1,12 @@
 import { Input as HouseInput, Button as HouseButton, Select as HouseSelect } from '../../components/ui/bento/index.jsx'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
-import { AnimatePresence, motion } from 'framer-motion'
 import { consumeHandoff } from './handoff.js'
-
-function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
-}
+import { formatBytes } from './catalog.js'
+import ToolDropzone from './components/ToolDropzone.jsx'
+import ResultCard from './components/ResultCard.jsx'
 
 const PRESETS = [
   { label: 'Instagram Square (1080×1080)', width: 1080, height: 1080 },
@@ -25,12 +19,17 @@ const PRESETS = [
 
 export default function ImageResizerTool({ handoffSlug = '' }) {
   const { toast } = useApp()
-  const fileInputRef = useRef(null)
 
   const [file, setFile] = useState(null)
   const [filePreview, setFilePreview] = useState(null)
   const [origDimensions, setOrigDimensions] = useState({ width: 0, height: 0 })
-  const [isDragging, setIsDragging] = useState(false)
+
+  // Revoke object URL on change or unmount
+  useEffect(() => {
+    return () => {
+      if (filePreview) URL.revokeObjectURL(filePreview)
+    }
+  }, [filePreview])
 
   // Resize controls
   const [mode, setMode] = useState('dimensions') // 'dimensions' | 'percentage' | 'preset'
@@ -123,19 +122,19 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
       const fileId = up.uploaded[0]?.file_id
       if (!fileId) throw new Error('Upload failed')
 
-      // 2. Perform resize / compression
+      // 2. Perform resize / compression (and grayscale when requested)
       const options = {
         quality,
         width: mode === 'dimensions' || mode === 'preset' ? width : '',
         height: mode === 'dimensions' || mode === 'preset' ? height : '',
         percentage: mode === 'percentage' ? percentage : '',
         angle: rotateAngle,
+        grayscale,
       }
 
-      // If grayscale is requested or format is different, operation is resize
       const res = await api.converterProcess({
         file_id: fileId,
-        operation: 'resize',
+        operation: grayscale ? 'grayscale' : 'resize',
         target_format: targetFormat,
         options,
       })
@@ -153,68 +152,17 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
   return (
     <div className="fc-tool-workspace">
       {!file ? (
-        <div
-          className={`fc-dropzone-shell${isDragging ? ' is-dragging' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault()
-            setIsDragging(true)
+        <ToolDropzone
+          icon="image"
+          heading="Drop your image here, or click to browse"
+          subtext="Resize, rotate, grayscale, compress, and convert locally · up to 500 MB"
+          formats={['JPG', 'PNG', 'WEBP', 'AVIF', 'GIF', 'TIFF', 'BMP']}
+          accept="image/*"
+          buttonLabel="Select Image"
+          onFiles={(files) => {
+            if (files?.[0]) handleFileSelect(files[0])
           }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault()
-            setIsDragging(false)
-            if (e.dataTransfer?.files?.[0]) {
-              handleFileSelect(e.dataTransfer.files[0])
-            }
-          }}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <div className="fc-dropzone-core">
-            <HouseInput
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                if (e.target.files?.[0]) {
-                  handleFileSelect(e.target.files[0])
-                  e.target.value = ''
-                }
-              }}
-            />
-            <div className="fc-drop-featured-icon">
-              <Icon name="image" size={26} />
-            </div>
-            <div className="fc-drop-prompt-group">
-              <h2 className="fc-drop-heading">
-                {isDragging ? 'Release to resize image' : 'Drop your image here, or click to browse'}
-              </h2>
-              <p className="fc-drop-subtext">
-                Lossless resizing, format transcoding, and WebP compression · 100% on-device
-              </p>
-            </div>
-            <div className="fc-drop-format-tags">
-              {['JPG', 'PNG', 'WEBP', 'AVIF', 'GIF', 'TIFF', 'BMP'].map((fmt) => (
-                <span key={fmt} className="fc-format-tag-pill">.{fmt}</span>
-              ))}
-            </div>
-            <div className="fc-drop-action-row">
-              <HouseButton
-                type="button"
-                className="fc-btn fc-btn-primary fc-btn-pill"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  fileInputRef.current?.click()
-                }}
-              >
-                <span>Select Image</span>
-                <span className="fc-btn-icon-bubble">
-                  <Icon name="arrow-right" size={13} />
-                </span>
-              </HouseButton>
-            </div>
-          </div>
-        </div>
+        />
       ) : (
         <div className="fc-tool-grid">
           {/* Left Panel: Resizing and Quality Controls */}
@@ -452,46 +400,11 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
             </div>
 
             {/* Processing Result */}
-            {result && (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mt-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col gap-3"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-emerald-400 text-sm font-semibold">
-                    <Icon name="check-circle" size={18} />
-                    <span>Processed Successfully!</span>
-                  </div>
-                  <span className="text-xs font-mono text-emerald-400">
-                    {(result.elapsed_ms / 1000).toFixed(2)}s
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between text-xs text-[var(--fc-text)]">
-                  <span>New file size:</span>
-                  <div className="flex items-center gap-2 font-mono">
-                    <span className="font-semibold text-emerald-400">{formatBytes(result.size)}</span>
-                    {file.size > 0 && (
-                      <span className="text-[var(--fc-text-dim)]">
-                        ({Math.round(((result.size - file.size) / file.size) * 100)}%)
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 mt-1">
-                  <a
-                    href={api.converterDownloadUrl(result.job_id)}
-                    download={result.filename}
-                    className="fc-btn fc-btn-success flex-1"
-                  >
-                    <Icon name="download" size={15} />
-                    <span>Download Resized Image</span>
-                  </a>
-                </div>
-              </motion.div>
-            )}
+            <ResultCard
+              result={result}
+              originalSize={file?.size || 0}
+              downloadLabel="Download Resized Image"
+            />
           </div>
         </div>
       )}

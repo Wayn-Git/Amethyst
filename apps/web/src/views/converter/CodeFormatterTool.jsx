@@ -50,9 +50,13 @@ export default function CodeFormatterTool({ handoffSlug = '', initialLang = '' }
   }, [handoffSlug, toast])
 
   const handleLangChange = (newLang) => {
+    const prevSample = SAMPLES[lang] || ''
+    const shouldLoadSample = !code.trim() || code === prevSample
     setLang(newLang)
     setError(null)
-    setCode(SAMPLES[newLang] || '')
+    if (shouldLoadSample) {
+      setCode(SAMPLES[newLang] || '')
+    }
   }
 
   const formatCode = () => {

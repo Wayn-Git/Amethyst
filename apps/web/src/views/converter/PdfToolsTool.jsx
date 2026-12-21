@@ -1,18 +1,12 @@
 import { Button as HouseButton, Input as HouseInput, Select as HouseSelect } from '../../components/ui/bento/index.jsx'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
-import { AnimatePresence, motion } from 'framer-motion'
 import { consumeHandoff } from './handoff.js'
-
-function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
-}
+import { formatBytes } from './catalog.js'
+import ToolDropzone from './components/ToolDropzone.jsx'
+import ResultCard from './components/ResultCard.jsx'
 
 export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
   const { toast } = useApp()
@@ -20,17 +14,14 @@ export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
 
   // Multi-file merge queue
   const [mergeFiles, setMergeFiles] = useState([])
-  const mergeInputRef = useRef(null)
 
   // Single file state (for split, compress, to-images, to-word)
   const [singleFile, setSingleFile] = useState(null)
-  const singleInputRef = useRef(null)
   const [pageRange, setPageRange] = useState('1-3')
   const [imgFmt, setImgFmt] = useState('png')
 
   // Images to PDF state
   const [imageFiles, setImageFiles] = useState([])
-  const imagesInputRef = useRef(null)
 
   // Progress & results
   const [processing, setProcessing] = useState(false)
@@ -246,33 +237,15 @@ export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
               Combine multiple PDF documents into a single unified file. Drag or reorder documents below.
             </p>
 
-            <div
-              className="fc-dropzone-shell cursor-pointer mb-4"
-              onClick={() => mergeInputRef.current?.click()}
-            >
-              <div className="fc-dropzone-core py-8 flex flex-col items-center gap-3">
-                <HouseInput
-                  ref={mergeInputRef}
-                  type="file"
-                  multiple
-                  accept=".pdf,application/pdf"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    if (e.target.files?.length) {
-                      handleAddMergeFiles(e.target.files)
-                      e.target.value = ''
-                    }
-                  }}
-                />
-                <div className="fc-drop-featured-icon">
-                  <Icon name="layers" size={24} />
-                </div>
-                <div className="flex flex-col items-center text-center gap-1">
-                  <span className="text-sm font-semibold text-[var(--fc-text)]">Click or drop PDF documents to merge</span>
-                  <span className="text-xs text-[var(--fc-text-faint)]">Select 2 or more PDFs · Preserves bookmarks & vector layers</span>
-                </div>
-              </div>
-            </div>
+            <ToolDropzone
+              icon="layers"
+              heading="Drop PDF documents to merge, or click to browse"
+              subtext="Select 2 or more PDFs · Preserves bookmarks & vector layers"
+              accept=".pdf,application/pdf"
+              multiple
+              compact
+              onFiles={handleAddMergeFiles}
+            />
 
             {mergeFiles.length > 0 && (
               <div className="flex flex-col gap-2 mb-4 max-h-72 overflow-y-auto pr-1">
@@ -338,29 +311,10 @@ export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
               </div>
             </div>
 
-            {result && (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mt-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col gap-3"
-              >
-                <div className="flex items-center gap-2 text-emerald-400 text-sm font-semibold">
-                  <Icon name="check-circle" size={18} />
-                  <span>{result.filename}</span>
-                </div>
-                <div className="text-xs text-[var(--fc-text)] font-mono">
-                  Size: {formatBytes(result.size)} · Processed in {(result.elapsed_ms / 1000).toFixed(2)}s
-                </div>
-                <a
-                  href={api.converterDownloadUrl(result.job_id)}
-                  download={result.filename}
-                  className="fc-btn fc-btn-success w-full"
-                >
-                  <Icon name="download" size={15} />
-                  <span>Download Merged PDF</span>
-                </a>
-              </motion.div>
-            )}
+            <ResultCard
+              result={result}
+              downloadLabel="Download Merged PDF"
+            />
           </div>
         </div>
       )}
@@ -383,32 +337,16 @@ export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
             </p>
 
             {!singleFile ? (
-              <div
-                className="fc-dropzone-shell cursor-pointer mb-4"
-                onClick={() => singleInputRef.current?.click()}
-              >
-                <div className="fc-dropzone-core py-8 flex flex-col items-center gap-3">
-                  <HouseInput
-                    ref={singleInputRef}
-                    type="file"
-                    accept=".pdf,application/pdf"
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      if (e.target.files?.[0]) {
-                        handleSingleSelect(e.target.files[0])
-                        e.target.value = ''
-                      }
-                    }}
-                  />
-                  <div className="fc-drop-featured-icon">
-                    <Icon name="file" size={24} />
-                  </div>
-                  <div className="flex flex-col items-center text-center gap-1">
-                    <span className="text-sm font-semibold text-[var(--fc-text)]">Choose a PDF Document</span>
-                    <span className="text-xs text-[var(--fc-text-faint)]">PDF up to 500 MB · 100% on-device processing</span>
-                  </div>
-                </div>
-              </div>
+              <ToolDropzone
+                icon="file"
+                heading="Drop a PDF document, or click to browse"
+                subtext="PDF up to 500 MB · 100% on-device processing"
+                accept=".pdf,application/pdf"
+                compact
+                onFiles={(files) => {
+                  if (files?.[0]) handleSingleSelect(files[0])
+                }}
+              />
             ) : (
               <div className="flex flex-col gap-4">
                 <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--fc-surface-2)] border border-[var(--fc-border)] text-xs">
@@ -490,29 +428,11 @@ export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
               </p>
             </div>
 
-            {result && (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mt-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col gap-3"
-              >
-                <div className="flex items-center gap-2 text-emerald-400 text-sm font-semibold">
-                  <Icon name="check-circle" size={18} />
-                  <span>{result.filename}</span>
-                </div>
-                <div className="text-xs text-[var(--fc-text)] font-mono">
-                  Output size: {formatBytes(result.size)} · Completed in {(result.elapsed_ms / 1000).toFixed(2)}s
-                </div>
-                <a
-                  href={api.converterDownloadUrl(result.job_id)}
-                  download={result.filename}
-                  className="fc-btn fc-btn-success w-full"
-                >
-                  <Icon name="download" size={15} />
-                  <span>Download Result</span>
-                </a>
-              </motion.div>
-            )}
+            <ResultCard
+              result={result}
+              originalSize={singleFile?.size || 0}
+              downloadLabel="Download Result"
+            />
           </div>
         </div>
       )}
@@ -526,33 +446,15 @@ export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
               Select one or more JPG, PNG, or WebP images to generate a multi-page PDF document.
             </p>
 
-            <div
-              className="fc-dropzone-shell cursor-pointer mb-4"
-              onClick={() => imagesInputRef.current?.click()}
-            >
-              <div className="fc-dropzone-core py-8 flex flex-col items-center gap-3">
-                <HouseInput
-                  ref={imagesInputRef}
-                  type="file"
-                  multiple
-                  accept="image/*"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    if (e.target.files?.length) {
-                      handleAddImages(e.target.files)
-                      e.target.value = ''
-                    }
-                  }}
-                />
-                <div className="fc-drop-featured-icon">
-                  <Icon name="image" size={24} />
-                </div>
-                <div className="flex flex-col items-center text-center gap-1">
-                  <span className="text-sm font-semibold text-[var(--fc-text)]">Click to add images</span>
-                  <span className="text-xs text-[var(--fc-text-faint)]">PNG, JPG, WebP images · Auto-formatted to PDF</span>
-                </div>
-              </div>
-            </div>
+            <ToolDropzone
+              icon="image"
+              heading="Drop images to combine, or click to browse"
+              subtext="PNG, JPG, WebP images · Auto-formatted to PDF"
+              accept="image/*"
+              multiple
+              compact
+              onFiles={handleAddImages}
+            />
 
             {imageFiles.length > 0 && (
               <div className="flex flex-col gap-2 mb-4 max-h-56 overflow-y-auto pr-1">
@@ -593,29 +495,10 @@ export default function PdfToolsTool({ handoffSlug = '', initialTab = '' }) {
               </p>
             </div>
 
-            {result && (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mt-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col gap-3"
-              >
-                <div className="flex items-center gap-2 text-emerald-400 text-sm font-semibold">
-                  <Icon name="check-circle" size={18} />
-                  <span>{result.filename}</span>
-                </div>
-                <div className="text-xs text-[var(--fc-text)] font-mono">
-                  {formatBytes(result.size)} · Generated in {(result.elapsed_ms / 1000).toFixed(2)}s
-                </div>
-                <a
-                  href={api.converterDownloadUrl(result.job_id)}
-                  download={result.filename}
-                  className="fc-btn fc-btn-success w-full"
-                >
-                  <Icon name="download" size={15} />
-                  <span>Download PDF Document</span>
-                </a>
-              </motion.div>
-            )}
+            <ResultCard
+              result={result}
+              downloadLabel="Download PDF Document"
+            />
           </div>
         </div>
       )}
