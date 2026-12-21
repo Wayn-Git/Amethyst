@@ -37,10 +37,12 @@ export async function capabilities() {
 }
 
 /** Point the plugin at the host it was paired with and start the poll loop. */
-export async function startRelay({ activeHost = '', tunnelUrl: explicitTunnel = '' } = {}) {
+export async function startRelay({ activeHost = '', tunnelUrl: explicitTunnel = '', skipTunnel = false } = {}) {
   if (!isNativePhone()) return { started: false, reason: 'not-native' }
   const held = identity()
-  const tunnelRes = explicitTunnel ? { tunnelUrl: explicitTunnel } : await ensureLinkTunnel(held?.linkEndpointId || '')
+  const tunnelRes = (explicitTunnel || skipTunnel)
+    ? { tunnelUrl: explicitTunnel }
+    : await ensureLinkTunnel(held?.linkEndpointId || '')
   const tunnelUrl = String(tunnelRes?.tunnelUrl || getCachedTunnelUrl() || '').replace(/\/+$/, '')
   const preferredHost = String(activeHost || '').replace(/\/+$/, '')
   const hostUrl = preferredHost || String(safeStorage.getItem('amethyst.pc_host') || held?.hostUrl || tunnelUrl || '').replace(/\/+$/, '')

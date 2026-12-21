@@ -4,4 +4,5 @@
     <string name="title_activity_main">Amethyst</string>
     <string name="package_name">app.amethyst.companion</string>
     <string name="custom_url_scheme">app.amethyst.companion</string>
+    <string name="accessibility_service_description">Allow Amethyst to assist with user-approved PC remote control actions.</string>
 </resources>
