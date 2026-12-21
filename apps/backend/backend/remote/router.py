@@ -177,6 +177,11 @@ def remote_revoke_self(request: Request) -> dict[str, Any]:
     conn = get_connection()
     with transaction(conn):
         sync_devices.revoke(conn, device.id)
+    try:
+        from backend.link.service import link_service
+        link_service.revoke_device(device.id)
+    except Exception:
+        pass
     return {"revoked": device.id}
 
 

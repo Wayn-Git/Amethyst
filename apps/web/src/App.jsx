@@ -1086,7 +1086,7 @@ export default function App() {
       <>
         <PhoneApp
           paired={paired}
-          onPaired={() => setPaired(true)}
+          onPaired={(next = true) => setPaired(Boolean(next))}
           onDesktop={() => {
             safeStorage.setItem(DESKTOP_KEY, '1')
             setForceDesktop(true)

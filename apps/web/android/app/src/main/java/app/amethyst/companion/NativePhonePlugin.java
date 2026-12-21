@@ -892,6 +892,42 @@ public class NativePhonePlugin extends Plugin {
             foundPing.compareAndSet(null, loopback);
         }
         String winner = foundPairing.get() != null ? foundPairing.get() : foundPing.get();
+        if (winner == null && port == 8000 && !prefixes.isEmpty()) {
+            for (int altPort = 8001; altPort <= 8002 && winner == null; altPort++) {
+                ExecutorService altPool = Executors.newFixedThreadPool(64);
+                List<Future<?>> altFutures = new ArrayList<>();
+                final int p = altPort;
+                for (String prefix : prefixes) {
+                    for (int i = 1; i <= 254; i++) {
+                        final String ip = prefix + i;
+                        altFutures.add(altPool.submit(() -> {
+                            if (foundPairing.get() != null) return;
+                            try (Socket sock = new Socket()) {
+                                sock.connect(new InetSocketAddress(ip, p), 140);
+                            } catch (Exception e) {
+                                return;
+                            }
+                            if (foundPairing.get() != null) return;
+                            String origin = "http://" + ip + ":" + p;
+                            if (checkAmethystHost(origin, true) != null) {
+                                foundPairing.compareAndSet(null, origin);
+                            }
+                        }));
+                    }
+                }
+                long altDeadline = System.currentTimeMillis() + 1400L;
+                while (System.currentTimeMillis() < altDeadline && foundPairing.get() == null) {
+                    boolean allDone = true;
+                    for (Future<?> f : altFutures) {
+                        if (!f.isDone()) { allDone = false; break; }
+                    }
+                    if (allDone) break;
+                    try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
+                }
+                altPool.shutdownNow();
+                winner = foundPairing.get();
+            }
+        }
         result.put("ok", winner != null);
         if (winner != null) result.put("host", winner);
         return result;

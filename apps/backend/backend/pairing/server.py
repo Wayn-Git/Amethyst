@@ -211,14 +211,29 @@ class PairingServer(http.server.ThreadingHTTPServer):
         self.approval_bundle: dict[str, Any] | None = None
         self.on_status_change = on_status_change
 
-        # Wrap socket in TLS
+        # Store TLS context; wrap accepted client sockets in worker thread so a stalled
+        # TLS handshake from a firewalled/rogue client never blocks serve_forever().
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         context.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-        self.socket = context.wrap_socket(self.socket, server_side=True)
+        self._ssl_context = context
 
         self.port = self.server_address[1]
         self._thread: threading.Thread | None = None
         self._timer: threading.Timer | None = None
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            request.settimeout(5.0)
+            tls_sock = self._ssl_context.wrap_socket(request, server_side=True)
+            tls_sock.settimeout(None)
+        except Exception as exc:
+            log.debug("PairingServer TLS handshake failed from %s: %s", client_address, exc)
+            try:
+                request.close()
+            except Exception:
+                pass
+            return
+        super().process_request_thread(tls_sock, client_address)
 
     def start(self) -> None:
         """Start listening in background thread and set expiry timer."""

@@ -1582,9 +1582,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           ...prev,
           connection: { ...prev.connection, status: 'disconnected' },
         }))
-        unpairFromBackend().catch(() => {})
         setOverlay(null)
         showToast(`Unpaired ${pcName}`)
+        unpairFromBackend().catch(() => {}).finally(() => {
+          onUnpair?.()
+        })
       } else if (actionId === 'clear-library-cache') {
         commitPhase5((prev) => ({
           ...prev,

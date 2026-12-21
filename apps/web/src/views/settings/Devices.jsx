@@ -158,13 +158,9 @@ export default function Devices() {
 
   useEffect(() => {
     refresh()
-    let interval = null
-    if (invite || (showAddModal && !v2Pairing)) {
-      interval = setInterval(refresh, 2500)
-    }
-    return () => {
-      if (interval) clearInterval(interval)
-    }
+    const intervalMs = invite || (showAddModal && !v2Pairing) ? 2500 : 5000
+    const interval = setInterval(refresh, intervalMs)
+    return () => clearInterval(interval)
   }, [invite, showAddModal, v2Pairing, refresh])
 
   // Poll v2 pairing status every second while modal is active
@@ -1657,6 +1653,11 @@ export default function Devices() {
                                 <Icon name="copy" size={12} />
                                 <span>Copy Code</span>
                               </motion.button>
+                              {v2Pairing?.hosts?.[0] ? (
+                                <span style={{ fontSize: 11, color: 'var(--text-sub)', fontFamily: 'var(--font-mono, monospace)' }}>
+                                  PC Address: {v2Pairing.hosts[0]}
+                                </span>
+                              ) : null}
                             </div>
 
                             <div className="conn-box-corner-tools">

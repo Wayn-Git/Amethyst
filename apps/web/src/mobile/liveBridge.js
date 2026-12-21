@@ -1,13 +1,14 @@
 import { Capacitor } from '@capacitor/core'
 import { api, appendAuthToken, copyText, getApiOrigin, getAuthHeaders, getBase } from '../api.js'
 import { isNativeMobile, saveIdentity, storedIdentity } from '../lib/credentials.js'
-import { isNativePhone, startRelay } from '../lib/phone/native.js'
+import { isNativePhone, startRelay, stopRelay } from '../lib/phone/native.js'
 import {
   ensureLinkTunnel,
   getCachedTunnelUrl,
   getDeviceLinkEndpointId,
   getSavedPcEndpointId,
   setSavedPcEndpointId,
+  stopLinkTunnel,
 } from '../lib/phone/link.js'
 import { safeStorage } from '../lib/storage.js'
 import { getTransportManager } from '../lib/sync/transportManager.js'
@@ -449,11 +450,25 @@ export async function unpairFromBackend() {
       // Ignore if remote or already gone
     }
   }
+  try {
+    const plugin = getNativePhone()
+    if (plugin && isNativePhone()) {
+      await plugin.configure({ hostUrl: '', hosts: [], tunnelUrl: '', token: '' }).catch(() => {})
+    }
+  } catch {}
+  await stopRelay().catch(() => {})
+  await stopLinkTunnel().catch(() => {})
+  setSavedPcEndpointId('')
+  _linkRegisteredForSession = false
   await clearBundle()
   const { forget } = await import('../lib/sync/client.js')
   await forget()
   safeStorage.removeItem('amethyst.pc_host')
+  safeStorage.removeItem('amethyst.pc_hosts')
+  safeStorage.removeItem('amethyst.last_pc_hosts')
+  safeStorage.removeItem('amethyst.onboarding_seen')
   await removeSecureKey('GEMINI_API_KEY').catch(() => {})
+  await removeSecureKey('COMPOSIO_API_KEY').catch(() => {})
 }
 
 export function buildWsUrl(path = '/api/remote/ws') {
