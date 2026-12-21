@@ -282,9 +282,9 @@ function spawnBackend(port = activePort) {
 
   let args = [];
   if (!app.isPackaged) {
-    args = ['-m', 'backend.cli', 'serve', '--port', port.toString(), '--host', '127.0.0.1'];
+    args = ['-m', 'backend.cli', 'serve', '--port', port.toString(), '--host', '0.0.0.0'];
   } else {
-    args = ['serve', '--port', port.toString(), '--host', '127.0.0.1'];
+    args = ['serve', '--port', port.toString(), '--host', '0.0.0.0'];
   }
 
   const venvBin = process.platform === 'win32'
@@ -309,7 +309,7 @@ function spawnBackend(port = activePort) {
         AMETHYST_PORT: port.toString(),
         AMETHYST_HOST: '127.0.0.1',
         AMETHYST_BIND_PORT: port.toString(),
-        AMETHYST_BIND_HOST: '127.0.0.1',
+        AMETHYST_BIND_HOST: '0.0.0.0',
         AMETHYST_DESKTOP: '1',
         AMETHYST_VERSION: app.getVersion(),
       },

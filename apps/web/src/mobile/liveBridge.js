@@ -226,7 +226,7 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
         resolvedHost = await Promise.any(
           candidates.map(async (origin) => {
             const c = new AbortController()
-            const t = setTimeout(() => c.abort(), 1200)
+            const t = setTimeout(() => c.abort(), 900)
             try {
               const r = await fetch(`${origin}/api/pairing/v2/status`, { signal: c.signal, cache: 'no-store' })
               if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -302,10 +302,13 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
       await ensureNativePhoneRelayRunning()
       return bundle
     }
+    if (status?.status === 'denied') {
+      throw Object.assign(new Error('Pairing was denied on your PC.'), { code: 'DENIED' })
+    }
     if (status?.status === 'expired' || status?.status === 'invalid') {
       throw new Error('Pairing code expired or invalid. Generate a new code on your PC.')
     }
-    await new Promise((resolve) => setTimeout(resolve, 1500))
+    await new Promise((resolve) => setTimeout(resolve, 500))
   }
   throw new Error('Approval timed out on your PC.')
 }

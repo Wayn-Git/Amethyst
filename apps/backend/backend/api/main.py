@@ -911,6 +911,7 @@ async def _lifespan(_: FastAPI):
 _PUBLIC_PATHS = frozenset({
     "/api/ping",
     "/api/pair/claim",
+    "/api/pairing/v2/status",
     "/api/pairing/v2/claim-code",
     "/api/pairing/v2/claim-code-status",
     "/api/pairing/v2/ack",

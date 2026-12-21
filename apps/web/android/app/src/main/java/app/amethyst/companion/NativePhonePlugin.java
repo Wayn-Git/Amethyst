@@ -852,7 +852,7 @@ public class NativePhonePlugin extends Plugin {
         AtomicReference<String> foundPairing = new AtomicReference<>(null);
         AtomicReference<String> foundPing = new AtomicReference<>(null);
         if (!prefixes.isEmpty()) {
-            ExecutorService pool = Executors.newFixedThreadPool(32);
+            ExecutorService pool = Executors.newFixedThreadPool(64);
             List<Future<?>> futures = new ArrayList<>();
             for (String prefix : prefixes) {
                 for (int i = 1; i <= 254; i++) {
@@ -860,21 +860,31 @@ public class NativePhonePlugin extends Plugin {
                     futures.add(pool.submit(() -> {
                         if (foundPairing.get() != null) return;
                         try (Socket sock = new Socket()) {
-                            sock.connect(new InetSocketAddress(ip, port), 260);
+                            sock.connect(new InetSocketAddress(ip, port), 180);
                         } catch (Exception e) {
                             return;
                         }
+                        if (foundPairing.get() != null) return;
                         String origin = "http://" + ip + ":" + port;
                         if (checkAmethystHost(origin, true) != null) {
                             foundPairing.compareAndSet(null, origin);
-                        } else if (checkAmethystHost(origin, false) != null) {
+                        } else if (foundPing.get() == null && checkAmethystHost(origin, false) != null) {
                             foundPing.compareAndSet(null, origin);
                         }
                     }));
                 }
             }
-            for (Future<?> f : futures) {
-                try { f.get(1800, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+            long deadline = System.currentTimeMillis() + 1800L;
+            while (System.currentTimeMillis() < deadline && foundPairing.get() == null) {
+                boolean allDone = true;
+                for (Future<?> f : futures) {
+                    if (!f.isDone()) {
+                        allDone = false;
+                        break;
+                    }
+                }
+                if (allDone) break;
+                try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
             }
             pool.shutdownNow();
         }

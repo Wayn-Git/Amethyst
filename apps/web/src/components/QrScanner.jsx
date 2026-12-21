@@ -6,6 +6,7 @@ export default function QrScanner({
   onError,
   onCancel,
   inline = false,
+  showReticle = true,
   torch = false,
   onTorchSupport,
 }) {
@@ -48,6 +49,15 @@ export default function QrScanner({
     const SCAN_THROTTLE_MS = 35
 
     const run = async () => {
+      if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+        try {
+          await window.Capacitor.Plugins?.NativePhone?.requestFeaturePermissions?.({
+            which: 'camera',
+            reason: 'Camera access is needed to scan the pairing QR code on your PC.',
+          })
+        } catch {}
+      }
+
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         if (!cancelled) {
           const isHttp = typeof window !== 'undefined' && window.isSecureContext === false
@@ -117,12 +127,15 @@ export default function QrScanner({
       if (video) {
         video.srcObject = stream
         video.setAttribute('playsinline', 'true')
-        video.onloadeddata = () => {
+        const markReady = () => {
           if (!cancelled) setCameraReady(true)
         }
+        video.onloadeddata = markReady
+        video.oncanplay = markReady
+        video.onplaying = markReady
         try {
           await video.play()
-          if (!cancelled) setCameraReady(true)
+          markReady()
         } catch {}
       }
 
@@ -140,6 +153,7 @@ export default function QrScanner({
       const ctx = canvas.getContext('2d', { willReadFrequently: true })
       canvasRef.current = canvas
 
+      let frameCount = 0
       const loop = async () => {
         if (cancelled) return
 
@@ -148,7 +162,7 @@ export default function QrScanner({
 
         if (
           !isProcessing &&
-          now - lastScanTime >= SCAN_THROTTLE_MS &&
+          now - lastScanTime >= 16 &&
           videoEl &&
           videoEl.readyState >= 2 &&
           videoEl.videoWidth > 0 &&
@@ -156,6 +170,8 @@ export default function QrScanner({
         ) {
           isProcessing = true
           lastScanTime = now
+          frameCount += 1
+          const inversionMode = frameCount % 3 === 0 ? 'attemptBoth' : 'dontInvert'
           let detectedValue = null
 
           // Pass 1: Hardware-accelerated BarcodeDetector
@@ -171,7 +187,7 @@ export default function QrScanner({
             }
           }
 
-          // Pass 2: Downsampled full frame (detects code anywhere in view, ~10ms decode)
+          // Pass 2: Downsampled full frame (detects code anywhere in view)
           if (!detectedValue && ctx) {
             try {
               const vw = videoEl.videoWidth
@@ -188,17 +204,17 @@ export default function QrScanner({
               ctx.drawImage(videoEl, 0, 0, fw, fh)
               const fullImg = ctx.getImageData(0, 0, fw, fh)
               const fullDecoded = jsQR(fullImg.data, fw, fh, {
-                inversionAttempts: 'attemptBoth',
+                inversionAttempts: inversionMode,
               })
 
               if (fullDecoded?.data) {
                 detectedValue = fullDecoded.data
-              } else if (vw > 700) {
+              } else {
                 // Pass 3: Reticle-aligned high-res crop (for distant or small codes)
                 const cropDim = Math.min(vw, vh) * 0.65
                 const sx = Math.max(0, Math.floor((vw - cropDim) / 2))
                 const sy = Math.max(0, Math.floor((vh - cropDim) * 0.35))
-                const roiSize = Math.min(Math.round(cropDim), 640)
+                const roiSize = Math.min(Math.max(Math.round(cropDim), 320), 640)
 
                 canvas.width = roiSize
                 canvas.height = roiSize
@@ -206,7 +222,7 @@ export default function QrScanner({
 
                 const roiImg = ctx.getImageData(0, 0, roiSize, roiSize)
                 const roiDecoded = jsQR(roiImg.data, roiSize, roiSize, {
-                  inversionAttempts: 'attemptBoth',
+                  inversionAttempts: inversionMode,
                 })
                 if (roiDecoded?.data) {
                   detectedValue = roiDecoded.data
@@ -269,43 +285,45 @@ export default function QrScanner({
           autoPlay
         />
         {/* Reticle brackets matching OnbScan.dc.html */}
-        <div
-          style={{
-            position: 'absolute',
-            top: 'calc(max(48px, env(safe-area-inset-top, 24px)) + 148px)',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            width: 260,
-            height: 260,
-            pointerEvents: 'none',
-            zIndex: 2,
-          }}
-          aria-hidden="true"
-        >
-          <div style={{ position: 'absolute', inset: 0, borderRadius: 28, background: 'rgba(255,255,255,0.06)', overflow: 'hidden' }}>
-            <i className="scanline" />
-          </div>
-          <svg style={{ position: 'absolute', top: -6, left: -6 }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-            <path d="M4 28V12a8 8 0 018-8h16" />
-          </svg>
-          <svg style={{ position: 'absolute', top: -6, right: -6, transform: 'rotate(90deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-            <path d="M4 28V12a8 8 0 018-8h16" />
-          </svg>
-          <svg style={{ position: 'absolute', bottom: -6, right: -6, transform: 'rotate(180deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-            <path d="M4 28V12a8 8 0 018-8h16" />
-          </svg>
-          <svg style={{ position: 'absolute', bottom: -6, left: -6, transform: 'rotate(270deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-            <path d="M4 28V12a8 8 0 018-8h16" />
-          </svg>
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#5E6068', opacity: 0.6 }}>
-            <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="4" y="4" width="6" height="6" rx="1" />
-              <rect x="14" y="4" width="6" height="6" rx="1" />
-              <rect x="4" y="14" width="6" height="6" rx="1" />
-              <path d="M14 14h3v3M20 14v.01M14 20h.01M17 20h3v-3" />
+        {showReticle ? (
+          <div
+            style={{
+              position: 'absolute',
+              top: 'calc(max(48px, env(safe-area-inset-top, 24px)) + 148px)',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: 260,
+              height: 260,
+              pointerEvents: 'none',
+              zIndex: 2,
+            }}
+            aria-hidden="true"
+          >
+            <div style={{ position: 'absolute', inset: 0, borderRadius: 28, background: 'rgba(255,255,255,0.06)', overflow: 'hidden' }}>
+              <i className="scanline" />
+            </div>
+            <svg style={{ position: 'absolute', top: -6, left: -6 }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+              <path d="M4 28V12a8 8 0 018-8h16" />
             </svg>
+            <svg style={{ position: 'absolute', top: -6, right: -6, transform: 'rotate(90deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+              <path d="M4 28V12a8 8 0 018-8h16" />
+            </svg>
+            <svg style={{ position: 'absolute', bottom: -6, right: -6, transform: 'rotate(180deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+              <path d="M4 28V12a8 8 0 018-8h16" />
+            </svg>
+            <svg style={{ position: 'absolute', bottom: -6, left: -6, transform: 'rotate(270deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+              <path d="M4 28V12a8 8 0 018-8h16" />
+            </svg>
+            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#5E6068', opacity: 0.6 }}>
+              <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="4" y="4" width="6" height="6" rx="1" />
+                <rect x="14" y="4" width="6" height="6" rx="1" />
+                <rect x="4" y="14" width="6" height="6" rx="1" />
+                <path d="M14 14h3v3M20 14v.01M14 20h.01M17 20h3v-3" />
+              </svg>
+            </div>
           </div>
-        </div>
+        ) : null}
 
         <div
           style={{

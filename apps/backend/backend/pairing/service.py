@@ -387,7 +387,7 @@ class PairingService:
             qr_svg = ""
             try:
                 buf = io.BytesIO()
-                segno.make(qr_base64url, error="m").save(
+                segno.make(qr_base64url, error="h").save(
                     buf, kind="svg", xmldecl=False, svgns=True, border=2, unit="", omitsize=True
                 )
                 qr_svg = buf.getvalue().decode("utf-8")
@@ -673,6 +673,9 @@ class PairingService:
                     "status": "approved",
                     "bundle": self._last_bundle,
                 }
+
+            if server and server.approval_decision == "deny":
+                return {"status": "denied"}
 
             if not server or server.is_closed or time.time() >= server.exp:
                 return {"status": "expired"}
