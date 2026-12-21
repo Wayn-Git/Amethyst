@@ -301,10 +301,13 @@ def test_sse_events_stream_emits_snapshot_and_sync_hub_pushes(local, phone_token
             headers=_phone(token),
             json={"events": [{"kind": "battery", "payload": {"level": 67, "charging": False}}]},
         )
-        msg = q.get_nowait()
-        assert msg["kind"] == "battery"
-        assert msg["device_id"] == device.id
-        assert msg["payload"]["level"] == 67
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        battery = next((m for m in events if m["kind"] == "battery"), None)
+        assert battery is not None
+        assert battery["device_id"] == device.id
+        assert battery["payload"]["level"] == 67
     finally:
         sync_hub.unsubscribe(q)
 

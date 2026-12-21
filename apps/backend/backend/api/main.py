@@ -8620,20 +8620,27 @@ def update_preferences(body: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/devices")
 def list_devices() -> dict[str, Any]:
     from backend.db.connection import get_connection
+    from backend.phone import sync_hub
     from backend.sync import devices as sync_devices
 
     conn = get_connection()
-    return {
-        "devices": [
+    rows = []
+    for d in sync_devices.live(conn):
+        presence = sync_hub.device_presence(d.id)
+        rows.append(
             {
                 "id": d.id,
                 "name": d.name,
                 "role": d.role,
                 "last_seen_at": d.last_seen_at,
+                "last_seen_ts": presence["last_seen"],
+                "online": presence["online"],
+                "channels": presence["channels"],
                 "permissions": d.permissions,
             }
-            for d in sync_devices.live(conn)
-        ],
+        )
+    return {
+        "devices": rows,
         "app_url": sync_devices.app_url(conn),
         "host_url": sync_devices.host_url(),
     }
@@ -8840,9 +8847,44 @@ def set_app_url(body: dict[str, Any]) -> dict[str, Any]:
     return {"app_url": sync_devices.app_url(conn)}
 
 
+@app.post("/api/devices/{device_id}/reconnect-request")
+async def request_device_reconnect(device_id: str) -> dict[str, Any]:
+    import socket
+    from backend.db.connection import get_connection
+    from backend.phone import sync_hub
+    from backend.sync import devices as sync_devices
+
+    conn = get_connection()
+    dev = sync_devices.get_device(conn, device_id)
+    if not dev or dev.revoked_at is not None:
+        raise HTTPException(404, "no live device has that id")
+    if sync_hub.is_device_online(device_id):
+        return {"ok": True, "already_online": True, "device_id": device_id}
+    req = sync_hub.create_reconnect_request(device_id, pc_name=socket.gethostname() or "Desktop PC")
+    return {"ok": True, "already_online": False, "request": req}
+
+
+@app.post("/api/devices/{device_id}/disconnect")
+async def disconnect_device(device_id: str) -> dict[str, Any]:
+    from backend.db.connection import get_connection
+    from backend.phone import sync_hub
+    from backend.remote.router import close_all_device_sockets
+    from backend.sync import devices as sync_devices
+
+    conn = get_connection()
+    dev = sync_devices.get_device(conn, device_id)
+    if not dev or dev.revoked_at is not None:
+        raise HTTPException(404, "no live device has that id")
+    sync_hub.mark_device_offline(device_id, reason="host_disconnect")
+    await close_all_device_sockets(device_id, reason="host_disconnect")
+    return {"disconnected": device_id}
+
+
 @app.delete("/api/devices/{device_id}")
-def revoke_device(device_id: str) -> dict[str, Any]:
+async def revoke_device(device_id: str) -> dict[str, Any]:
     from backend.db.connection import get_connection, transaction
+    from backend.phone import sync_hub
+    from backend.remote.router import close_all_device_sockets
     from backend.sync import devices as sync_devices
 
     conn = get_connection()
@@ -8850,6 +8892,8 @@ def revoke_device(device_id: str) -> dict[str, Any]:
         gone = sync_devices.revoke(conn, device_id)
     if not gone:
         raise HTTPException(404, "no live device has that id")
+    sync_hub.mark_device_revoked(device_id)
+    await close_all_device_sockets(device_id, reason="revoked")
     return {"revoked": device_id}
 
 

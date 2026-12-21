@@ -172,9 +172,16 @@ def cancel_pairing() -> dict[str, Any]:
 
 
 @router.delete("/devices/{device_id}")
-def revoke_device(device_id: str) -> dict[str, Any]:
+async def revoke_device(device_id: str) -> dict[str, Any]:
     """Revoke and forget a device locally."""
-    return pairing_service.revoke_device(device_id)
+    res = pairing_service.revoke_device(device_id)
+    try:
+        from backend.remote.router import close_all_device_sockets
+
+        await close_all_device_sockets(device_id, reason="revoked")
+    except Exception:
+        pass
+    return res
 
 
 # --- Phone-only LLM Settings Endpoints ---

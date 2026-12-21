@@ -53,7 +53,7 @@ _ALLOWED_OPS: dict[str, dict[str, tuple[str, int, int] | None]] = {
     "apps.list": {"limit": ("int", 1, 1_000)},
     "apps.icons": {"packages": ("str", 1, 4_096)},
     "apps.launch": {"package": ("str", 1, 256)},
-    "photos.list": {"limit": ("int", 1, 120), "album": ("str", 0, 128)},
+    "photos.list": {"limit": ("int", 1, 500), "album": ("str", 0, 128)},
     "photos.thumbnail": {"id": ("str", 1, 128), "size": ("int", 64, 512)},
     "sms.threads": {"limit": ("int", 1, 200), "offset": ("int", 0, 10_000)},
     "sms.messages": {"thread_id": ("str", 1, 128), "limit": ("int", 1, 300), "offset": ("int", 0, 50_000)},
@@ -231,6 +231,26 @@ async def _push_command_over_ws(device_id: str, command: dict[str, Any]) -> bool
         return False
 
 
+async def disconnect_phone_socket(device_id: str, reason: str = "host_disconnect") -> None:
+    """Force-close an active /api/phone/ws socket for a device."""
+    ws = _phone_sockets.pop(device_id, None)
+    if ws is not None:
+        try:
+            await ws.send_text(json.dumps({"type": "host_disconnect", "reason": reason}, separators=(",", ":")))
+        except Exception:
+            pass
+        try:
+            await ws.close(code=1000)
+        except Exception:
+            pass
+    from backend.phone.screen import screen_hub
+
+    try:
+        await screen_hub.phone_disconnected(device_id)
+    except Exception:
+        pass
+
+
 async def _handle_inbound_phone_events(device_id: str, events: list[dict[str, Any]]) -> None:
     if not events:
         return
@@ -238,7 +258,17 @@ async def _handle_inbound_phone_events(device_id: str, events: list[dict[str, An
     for ev in events:
         kind = str(ev.get("kind") or "")
         payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
-        if kind == "clipboard" and payload.get("text"):
+        if kind == "device" and payload.get("name"):
+            real_name = str(payload["name"]).strip()
+            if real_name:
+                def _maybe_rename() -> str | None:
+                    conn = get_connection()
+                    return devices.rename_if_generic(conn, device_id, real_name)
+
+                renamed = await asyncio.to_thread(_maybe_rename)
+                if renamed:
+                    sync_hub.mark_device_renamed(device_id, renamed)
+        elif kind == "clipboard" and payload.get("text"):
             text = str(payload["text"])
             from backend.remote.clipboard import set_clipboard
             from backend.remote.router import broadcast_remote_event
@@ -287,6 +317,7 @@ async def next_command(
     wait: float = Query(default=0.0, ge=0.0, le=15.0),
 ) -> dict[str, Any]:
     device = _device(request)
+    sync_hub.mark_http_heartbeat(device.id)
     command = await asyncio.to_thread(lambda: store.claim_next(store.get_phone_connection(), device.id))
     if command is None and wait > 0:
         evt = asyncio.Event()
@@ -404,6 +435,7 @@ async def phone_websocket(websocket: WebSocket, token: str | None = None, client
 
     await websocket.accept()
     _phone_sockets[device.id] = websocket
+    sync_hub.mark_channel_connected(device.id, "phone_ws")
     from backend.phone.screen import screen_hub
 
     screen_hub.phone_connected(device.id, websocket.send_text)
@@ -442,6 +474,10 @@ async def phone_websocket(websocket: WebSocket, token: str | None = None, client
             msg_type = msg.get("type")
             if isinstance(msg_type, str) and msg_type.startswith("screen_"):
                 await screen_hub.handle_phone_text(device.id, msg)
+            elif msg_type == "client_disconnect":
+                sync_hub.mark_device_offline(device.id, reason="client_disconnect")
+                await websocket.close(code=1000)
+                break
             elif msg_type == "ping":
                 await websocket.send_text(
                     json.dumps({"type": "pong", "time": msg.get("time")}, separators=(",", ":"))
@@ -500,6 +536,7 @@ async def phone_websocket(websocket: WebSocket, token: str | None = None, client
     finally:
         if _phone_sockets.get(device.id) is websocket:
             _phone_sockets.pop(device.id, None)
+            sync_hub.mark_channel_disconnected(device.id, "phone_ws")
             await screen_hub.phone_disconnected(device.id)
 
 
@@ -632,6 +669,7 @@ def phone_status(request: Request) -> dict[str, Any]:
             "name": device.name,
             "role": device.role,
             "revoked_at": device.revoked_at,
+            "online": sync_hub.is_device_online(device.id),
             "permissions": device.permissions,
         }
         for device in devices.live(conn)
