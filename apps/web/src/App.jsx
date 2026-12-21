@@ -40,7 +40,17 @@ import MobileOnboarding from './mobile/views/MobileOnboarding.jsx'
 import MobileSplash from './mobile/views/MobileSplash.jsx'
 import MobileEnterCode from './mobile/views/MobileEnterCode.jsx'
 import MobileSkipConfirm from './mobile/views/MobileSkipConfirm.jsx'
+import { isReducedMotionActive } from './mobile/motionTokens.js'
+import { loadPhase5State } from './mobile/phase5/phase5Data.js'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
+
+function phonePrefersReducedMotion() {
+  let override = 'system'
+  try {
+    override = loadPhase5State().appearance?.reducedMotion || 'system'
+  } catch {}
+  return isReducedMotionActive(override)
+}
 
 /* The workbench.
 
@@ -524,6 +534,7 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
   const [showSplash, setShowSplash] = useState(true)
   const isDeepLink =
     typeof window !== 'undefined' &&
+    Boolean(paired || safeStorage.getItem('amethyst.onboarding_seen') === '1' || window.location.search.includes('share')) &&
     /^\/(home|today|library|ask|tasks|search|confirm|pc|notifications|messages|calls|contacts|recorder|timeline|guide|desk|settings|help|permissions)(\/|$)/.test(
       window.location.pathname
     )
@@ -533,17 +544,14 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
     return 'onboarding'
   })
   const [direction, setDirection] = useState(1)
-  const reduceMotion = typeof window !== 'undefined' &&
-    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  const reduceMotion = phonePrefersReducedMotion()
 
   /* The boot animation is a fixed, short reveal, not a spinner: the flows mount
      underneath it immediately so their data is already moving when it opens. */
   useEffect(() => {
-    const reduced = typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    const timer = setTimeout(() => setBooting(false), reduced ? 500 : 1500)
+    const timer = setTimeout(() => setBooting(false), reduceMotion ? 500 : 1500)
     return () => clearTimeout(timer)
-  }, [])
+  }, [reduceMotion])
 
   useEffect(() => {
     if (booting) return undefined
@@ -770,6 +778,13 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
                 onUnpair={async () => {
                   await clearBundle()
                   await removeIdentity()
+                  safeStorage.removeItem('amethyst.onboarding_seen')
+                  safeStorage.removeItem('amethyst.pc_host')
+                  try {
+                    if (window.location.pathname !== '/') {
+                      window.history.replaceState({}, '', '/')
+                    }
+                  } catch {}
                   setBundle(null)
                   onPaired?.(false)
                   setDirection(-1)
@@ -828,12 +843,12 @@ export default function App() {
     return () => window.removeEventListener('amethyst:auth-expired', handleAuthExpired)
   }, [])
 
-  const prevViewRef = useRef(view)
+  const prevViewRef = useRef(null)
   const prevSidebarExpandedRef = useRef(null)
 
   useEffect(() => {
-    const isIsolatedView = view === 'settings' || view === 'library'
-    const wasIsolatedView = prevViewRef.current === 'settings' || prevViewRef.current === 'library'
+    const isIsolatedView = view === 'settings' || view === 'library' || view === 'today'
+    const wasIsolatedView = prevViewRef.current === 'settings' || prevViewRef.current === 'library' || prevViewRef.current === 'today'
 
     if (isIsolatedView) {
       if (!wasIsolatedView) {

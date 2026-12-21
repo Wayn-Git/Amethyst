@@ -19,8 +19,12 @@ export const DEFAULT_PC = {
   micOn: false,
   volume: 50,
   muted: false,
+  micMuted: false,
   defaultSink: null,
   sinks: [],
+  defaultSource: null,
+  sources: [],
+  sourceOutputs: [],
   playPhoneSoundOnPc: false,
   media: {
     title: 'Nothing playing',

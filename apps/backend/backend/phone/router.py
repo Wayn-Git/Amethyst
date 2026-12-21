@@ -18,11 +18,12 @@ import base64
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 from typing import Any, AsyncGenerator
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -49,28 +50,38 @@ _ALLOWED_OPS: dict[str, dict[str, tuple[str, int, int] | None]] = {
     "control.set": {"name": ("str", 1, 32), "value": ("any", 0, 0)},
     "perm.check": {},
     "perm.ask": {"permission": ("str", 1, 64), "reason": ("str", 0, 256)},
-    "apps.list": {"limit": ("int", 1, 200)},
+    "apps.list": {"limit": ("int", 1, 1_000)},
     "apps.icons": {"packages": ("str", 1, 4_096)},
     "apps.launch": {"package": ("str", 1, 256)},
     "photos.list": {"limit": ("int", 1, 120), "album": ("str", 0, 128)},
     "photos.thumbnail": {"id": ("str", 1, 128), "size": ("int", 64, 512)},
-    "sms.threads": {"limit": ("int", 1, 50)},
-    "sms.messages": {"thread_id": ("str", 1, 128), "limit": ("int", 1, 100)},
+    "sms.threads": {"limit": ("int", 1, 200), "offset": ("int", 0, 10_000)},
+    "sms.messages": {"thread_id": ("str", 1, 128), "limit": ("int", 1, 300), "offset": ("int", 0, 50_000)},
     "sms.send": {"address": ("str", 1, 64), "text": ("str", 1, 2_000)},
     "contacts.list": {"limit": ("int", 1, 200)},
     "calls.recents": {"limit": ("int", 1, 50)},
     "calls.dial": {"number": ("str", 1, 64)},
     "audio.speaker": {"on": ("bool", 0, 1)},
     "audio.mic": {"on": ("bool", 0, 1)},
+    "screen.touch": {
+        "action": ("str", 1, 16),
+        "x": ("any", 0, 0),
+        "y": ("any", 0, 0),
+        "x2": ("any", 0, 0),
+        "y2": ("any", 0, 0),
+        "duration_ms": ("int", 10, 2_000),
+        "key": ("str", 1, 32),
+    },
 }
 
-_CONTROL_NAMES = frozenset({"dnd", "volume", "brightness", "flashlight", "wifi", "bluetooth"})
+_CONTROL_NAMES = frozenset({"dnd", "volume", "brightness", "flashlight", "wifi", "bluetooth", "ringerMode"})
 
 #: Event kinds the phone may post. Anything else is refused, so a compromised
 #: companion cannot stuff the host inbox with arbitrary rows.
 _ALLOWED_EVENTS = frozenset(
     {
         "battery",
+        "controls",
         "notification",
         "notification_removed",
         "notification_sound",
@@ -152,6 +163,18 @@ def _validate(op: str, payload: dict[str, Any]) -> dict[str, Any]:
         elif name in {"dnd", "wifi", "bluetooth"}:
             if not isinstance(cleaned.get("value"), bool):
                 raise HTTPException(status_code=400, detail=f"{name} must be a boolean")
+        elif name == "ringerMode":
+            if cleaned.get("value") not in {"ring", "vibrate", "silent"}:
+                raise HTTPException(status_code=400, detail="ringerMode must be ring, vibrate, or silent")
+    elif op == "screen.touch":
+        action = cleaned.get("action")
+        if action not in {"tap", "swipe", "key"}:
+            raise HTTPException(status_code=400, detail="screen.touch action must be tap, swipe, or key")
+        for coord in ("x", "y", "x2", "y2"):
+            v = cleaned.get(coord)
+            if v is not None:
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0.0 <= float(v) <= 1.0:
+                    raise HTTPException(status_code=400, detail=f"{coord} must be between 0 and 1")
     unknown = set(payload) - set(spec)
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unexpected fields: {', '.join(sorted(unknown))}")
@@ -656,10 +679,26 @@ def download_file(request: Request, filename: str) -> FileResponse:
 
 
 _scrcpy_proc: subprocess.Popen | None = None
+_scrcpy_app_procs: dict[str, subprocess.Popen] = {}
+_adb_size_cache: dict[str, tuple[int, int]] = {}
+_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
+
+
+def _find_adb_bin() -> str | None:
+    found = shutil.which("adb")
+    if found:
+        return found
+    for candidate in (
+        "/opt/android-sdk/platform-tools/adb",
+        os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
+    ):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 
 def _first_adb_serial() -> str | None:
-    adb_bin = shutil.which("adb")
+    adb_bin = _find_adb_bin()
     if not adb_bin:
         return None
     try:
@@ -673,8 +712,25 @@ def _first_adb_serial() -> str | None:
     return None
 
 
+def _adb_display_size(adb_bin: str, serial: str) -> tuple[int, int]:
+    cached = _adb_size_cache.get(serial)
+    if cached:
+        return cached
+    try:
+        out = subprocess.run([adb_bin, "-s", serial, "shell", "wm", "size"], capture_output=True, text=True, timeout=3).stdout
+        matches = re.findall(r"(\d+)x(\d+)", out)
+        if matches:
+            w, h = int(matches[-1][0]), int(matches[-1][1])
+            if w > 0 and h > 0:
+                _adb_size_cache[serial] = (w, h)
+                return (w, h)
+    except Exception:
+        pass
+    return (1080, 2400)
+
+
 def _capture_adb_jpeg(serial: str, max_width: int = 540, quality: int = 72) -> bytes | None:
-    adb_bin = shutil.which("adb")
+    adb_bin = _find_adb_bin()
     if not adb_bin:
         return None
     try:
@@ -737,8 +793,15 @@ def phone_screen_stream(request: Request) -> StreamingResponse:
     return StreamingResponse(_adb_screen_stream(serial), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
+class MirrorBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    package: str | None = Field(default=None, max_length=256)
+    app_name: str | None = Field(default=None, max_length=128)
+    new_display: bool = True
+
+
 @router.post("/mirror")
-def phone_launch_mirror(request: Request) -> dict[str, Any]:
+def phone_launch_mirror(request: Request, body: MirrorBody | None = Body(default=None)) -> dict[str, Any]:
     global _scrcpy_proc
     if not _local(request):
         raise HTTPException(status_code=403, detail="Only this machine may open the mirror window")
@@ -746,9 +809,35 @@ def phone_launch_mirror(request: Request) -> dict[str, Any]:
     scrcpy_bin = shutil.which("scrcpy")
     if not serial or not scrcpy_bin:
         raise HTTPException(status_code=400, detail="USB/ADB connection and scrcpy are required to open a mirror window")
+    env = os.environ.copy()
+    adb_bin = _find_adb_bin()
+    if adb_bin:
+        env["ADB"] = adb_bin
+
+    pkg = body.package.strip() if body and body.package else None
+    if pkg:
+        if not _PKG_NAME_RE.match(pkg):
+            raise HTTPException(status_code=400, detail="Invalid app package name")
+        existing = _scrcpy_app_procs.get(pkg)
+        if existing and existing.poll() is None:
+            return {"ok": True, "already_running": True, "serial": serial, "via": "scrcpy", "package": pkg, "pid": existing.pid}
+        title = (body.app_name or pkg).strip() or pkg
+        cmd = [scrcpy_bin, "-s", serial]
+        if body is None or body.new_display:
+            cmd.append("--new-display")
+        cmd.extend([f"--start-app={pkg}", "--window-title", f"{title} — Phone Window"])
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+        )
+        _scrcpy_app_procs[pkg] = proc
+        return {"ok": True, "serial": serial, "via": "scrcpy", "package": pkg, "new_display": body is None or body.new_display, "pid": proc.pid}
+
     if _scrcpy_proc and _scrcpy_proc.poll() is None:
         return {"ok": True, "already_running": True, "serial": serial, "via": "scrcpy"}
-    env = os.environ.copy()
     _scrcpy_proc = subprocess.Popen(
         [scrcpy_bin, "-s", serial, "--window-title", "Amethyst Phone Mirror"],
         stdout=subprocess.DEVNULL,
@@ -762,6 +851,8 @@ def phone_launch_mirror(request: Request) -> dict[str, Any]:
 _ADB_KEYEVENTS = {
     "back": "4",
     "home": "3",
+    "recents": "187",
+    "power": "26",
     "enter": "66",
     "volume_up": "24",
     "volume_down": "25",
@@ -772,28 +863,83 @@ class PhoneInputBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: str | None = Field(default=None, max_length=32)
     text: str | None = Field(default=None, max_length=500)
+    action: str | None = Field(default=None, max_length=16)
+    x: float | None = Field(default=None, ge=0.0, le=1.0)
+    y: float | None = Field(default=None, ge=0.0, le=1.0)
+    x2: float | None = Field(default=None, ge=0.0, le=1.0)
+    y2: float | None = Field(default=None, ge=0.0, le=1.0)
+    duration_ms: int | None = Field(default=None, ge=10, le=2000)
+    landscape: bool = False
+    device_id: str | None = Field(default=None, max_length=128)
+
+
+def _scale_touch_coords(nx: float, ny: float, size: tuple[int, int], landscape: bool) -> tuple[int, int]:
+    sw, sh = min(size), max(size)
+    if landscape:
+        sw, sh = max(size), min(size)
+    return (max(0, min(sw - 1, round(nx * sw))), max(0, min(sh - 1, round(ny * sh))))
 
 
 @router.post("/input")
 def phone_adb_input(request: Request, body: PhoneInputBody) -> dict[str, Any]:
-    """Send key event or typed text directly to USB-connected ADB phone."""
+    """Send key, text, tap, or swipe directly to USB ADB phone or queued bridge."""
     if not _local(request):
         raise HTTPException(status_code=403, detail="Only this machine may drive phone input")
     serial = _first_adb_serial()
-    adb_bin = shutil.which("adb")
-    if not serial or not adb_bin:
-        raise HTTPException(status_code=404, detail="No USB ADB phone connected")
-    if body.key:
-        code = _ADB_KEYEVENTS.get(body.key.lower())
-        if not code:
-            raise HTTPException(status_code=400, detail=f"Unsupported key: {body.key}")
-        res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "keyevent", code], capture_output=True, text=True, timeout=4)
-        return {"ok": res.returncode == 0, "key": body.key, "via": "adb"}
-    if body.text is not None:
-        safe_txt = body.text.replace(" ", "%s").replace('"', '\\"').replace("'", "\\'")
-        res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "text", safe_txt], capture_output=True, text=True, timeout=5)
-        return {"ok": res.returncode == 0, "via": "adb"}
-    raise HTTPException(status_code=400, detail="Provide key or text")
+    adb_bin = _find_adb_bin()
+    if serial and adb_bin:
+        if body.action == "tap":
+            if body.x is None or body.y is None:
+                raise HTTPException(status_code=400, detail="tap requires x and y coordinates")
+            px, py = _scale_touch_coords(body.x, body.y, _adb_display_size(adb_bin, serial), body.landscape)
+            res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "tap", str(px), str(py)], capture_output=True, text=True, timeout=4)
+            return {"ok": res.returncode == 0, "action": "tap", "x": px, "y": py, "via": "adb"}
+        if body.action == "swipe":
+            if None in (body.x, body.y, body.x2, body.y2):
+                raise HTTPException(status_code=400, detail="swipe requires x, y, x2, and y2")
+            size = _adb_display_size(adb_bin, serial)
+            px1, py1 = _scale_touch_coords(body.x, body.y, size, body.landscape)
+            px2, py2 = _scale_touch_coords(body.x2, body.y2, size, body.landscape)
+            dur = str(body.duration_ms or 240)
+            res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "swipe", str(px1), str(py1), str(px2), str(py2), dur], capture_output=True, text=True, timeout=4)
+            return {"ok": res.returncode == 0, "action": "swipe", "via": "adb"}
+        if body.key:
+            code = _ADB_KEYEVENTS.get(body.key.lower())
+            if not code:
+                raise HTTPException(status_code=400, detail=f"Unsupported key: {body.key}")
+            res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "keyevent", code], capture_output=True, text=True, timeout=4)
+            return {"ok": res.returncode == 0, "key": body.key, "via": "adb"}
+        if body.text is not None:
+            safe_txt = body.text.replace(" ", "%s").replace('"', '\\"').replace("'", "\\'")
+            res = subprocess.run([adb_bin, "-s", serial, "shell", "input", "text", safe_txt], capture_output=True, text=True, timeout=5)
+            return {"ok": res.returncode == 0, "via": "adb"}
+        raise HTTPException(status_code=400, detail="Provide key, text, or touch action")
+
+    if body.device_id and (body.action in {"tap", "swipe"} or body.key):
+        device = devices.get_device(get_connection(), body.device_id)
+        if device is None or device.revoked_at is not None or device.permissions.get("phone") is not True:
+            raise HTTPException(status_code=404, detail="No active paired phone for touch control")
+        action = body.action or "key"
+        payload: dict[str, Any] = {"action": action}
+        if action == "key":
+            if body.key and body.key.lower() not in _ADB_KEYEVENTS:
+                raise HTTPException(status_code=400, detail=f"Unsupported key: {body.key}")
+            payload["key"] = (body.key or "").lower()
+        else:
+            if body.x is None or body.y is None:
+                raise HTTPException(status_code=400, detail="Touch requires x and y coordinates")
+            payload["x"] = body.x
+            payload["y"] = body.y
+            if action == "swipe":
+                if body.x2 is None or body.y2 is None:
+                    raise HTTPException(status_code=400, detail="Swipe requires x2 and y2")
+                payload["x2"] = body.x2
+                payload["y2"] = body.y2
+                payload["duration_ms"] = body.duration_ms or 240
+        cmd = store.enqueue(store.get_phone_connection(), device.id, "screen.touch", payload, ttl=10.0)
+        return {"ok": True, "via": "bridge", "command_id": cmd["id"]}
+
+    raise HTTPException(status_code=404, detail="No USB ADB phone connected")
 
 
 def _resolve_screen_device_id(scope: dict[str, Any], requested: str | None) -> str | None:

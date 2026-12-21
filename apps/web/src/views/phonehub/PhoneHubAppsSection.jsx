@@ -1,21 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { appendAuthToken, api, getBase } from '../../api'
 import { usePhoneHub } from './PhoneHubContext.jsx'
 import { EmptyState } from './PhoneHubChrome.jsx'
+import { AppIconBadge, usePhoneAppIcons } from './AppIconBadge.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
 import { runNativePhoneCommand } from '../phoneHubClient.js'
 import { formatSize } from './phonehubUtils.js'
-
-const ICON_CACHE_KEY = 'amethyst.phone.appicons.v1'
-
-function loadIconCache() {
-  try {
-    const raw = localStorage.getItem(ICON_CACHE_KEY)
-    return raw ? JSON.parse(raw) : {}
-  } catch {
-    return {}
-  }
-}
 
 export default function PhoneHubAppsSection() {
   const ctx = usePhoneHub()
@@ -25,14 +15,13 @@ export default function PhoneHubAppsSection() {
   const canQuery = Boolean(canPhone && online)
 
   const [apps, setApps] = useState([])
-  const [icons, setIcons] = useState(loadIconCache)
   const [search, setSearch] = useState('')
+  const [scopeFilter, setScopeFilter] = useState('all')
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [selectedPkg, setSelectedPkg] = useState('')
+  const [windowBusyPkg, setWindowBusyPkg] = useState('')
   const [updateInfo, setUpdateInfo] = useState(null)
-  const [updateError, setUpdateError] = useState('')
-  const fetchedPkgsRef = useRef(new Set(Object.keys(loadIconCache())))
 
   const loadApps = useCallback(async () => {
     if (!canPhone || !online) {
@@ -43,7 +32,7 @@ export default function PhoneHubAppsSection() {
     setLoading(true)
     setLoadError('')
     try {
-      const res = await runNativePhoneCommand(nativeId, 'apps.list', { limit: 200 }, 10000)
+      const res = await runNativePhoneCommand(nativeId, 'apps.list', { limit: 1000 }, 15000)
       const items = Array.isArray(res?.items) ? res.items : []
       setApps(items)
       setSelectedPkg((cur) => (cur && items.some((a) => a.package === cur) ? cur : items[0]?.package || ''))
@@ -62,52 +51,65 @@ export default function PhoneHubAppsSection() {
   useEffect(() => {
     let active = true
     api.get('/mobile/update')
-      .then((info) => { if (active) { setUpdateInfo(info); setUpdateError('') } })
-      .catch((err) => { if (active) { setUpdateInfo(null); setUpdateError(err?.message || 'No Android build available') } })
+      .then((info) => { if (active) setUpdateInfo(info) })
+      .catch(() => { if (active) setUpdateInfo(null) })
     return () => { active = false }
   }, [])
 
-  useEffect(() => {
-    if (!nativeId || !online || apps.length === 0) return undefined
-    let cancelled = false
-    const missing = apps
-      .map((a) => a.package)
-      .filter((pkg) => pkg && !icons[pkg] && !fetchedPkgsRef.current.has(pkg))
-    if (missing.length === 0) return undefined
-    const run = async () => {
-      for (let i = 0; i < missing.length && !cancelled; i += 20) {
-        const batch = missing.slice(i, i + 20)
-        batch.forEach((p) => fetchedPkgsRef.current.add(p))
-        try {
-          const res = await runNativePhoneCommand(nativeId, 'apps.icons', { packages: batch.join(',') }, 12000)
-          if (!cancelled && res?.icons && typeof res.icons === 'object') {
-            setIcons((prev) => {
-              const next = { ...prev, ...res.icons }
-              try { localStorage.setItem(ICON_CACHE_KEY, JSON.stringify(next)) } catch {}
-              return next
-            })
-          }
-        } catch {
-          // Keep loading the remaining icon batches.
-        }
-      }
+  const allPackages = useMemo(
+    () => apps.map((a) => a.package).filter(Boolean),
+    [apps],
+  )
+  const icons = usePhoneAppIcons(nativeId, online, allPackages)
+
+  const counts = useMemo(() => {
+    let userCount = 0
+    let sysCount = 0
+    for (const a of apps) {
+      if (a.system) sysCount += 1
+      else userCount += 1
     }
-    run()
-    return () => { cancelled = true }
-  }, [apps, nativeId, online, icons])
+    return { all: apps.length, user: userCount, system: sysCount }
+  }, [apps])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return apps
-    return apps.filter((a) => `${a.name || ''} ${a.package || ''}`.toLowerCase().includes(q))
-  }, [apps, search])
+    return apps.filter((a) => {
+      if (scopeFilter === 'user' && a.system) return false
+      if (scopeFilter === 'system' && !a.system) return false
+      if (!q) return true
+      return `${a.name || ''} ${a.package || ''}`.toLowerCase().includes(q)
+    })
+  }, [apps, scopeFilter, search])
 
   const selectedApp = useMemo(
     () => apps.find((a) => a.package === selectedPkg) || null,
     [apps, selectedPkg]
   )
 
-  const handleLaunch = async (appItem) => {
+  const handleOpenWindow = async (appItem) => {
+    if (!appItem?.package || windowBusyPkg) return
+    setSelectedPkg(appItem.package)
+    setWindowBusyPkg(appItem.package)
+    try {
+      const res = await api.post('/phone/mirror', {
+        package: appItem.package,
+        app_name: appItem.name || appItem.package,
+        new_display: true,
+      })
+      setNotice(
+        res?.already_running
+          ? `${appItem.name} window is already open.`
+          : `Opened ${appItem.name} in an isolated phone window.`
+      )
+    } catch (err) {
+      setError(err?.message || `Connect USB ADB with scrcpy to open ${appItem.name} in its own window.`)
+    } finally {
+      setWindowBusyPkg('')
+    }
+  }
+
+  const handleLaunchOnPhone = async (appItem) => {
     if (!nativeId || !appItem?.package) return
     if (!online) {
       setError('Phone is offline. Reconnect from Home to open apps.')
@@ -135,9 +137,9 @@ export default function PhoneHubAppsSection() {
   }
 
   return (
-    <div className="phx-view">
+    <div className="phx-apps-shell">
       {!canPhone && activeDevice?.nativeDevice && (
-        <div className="phx-select-bar" style={{ marginBottom: 10 }}>
+        <div className="phx-select-bar">
           <span>Phone access is not granted for this device.</span>
           <button type="button" className="phx-b phx-btn-sm" onClick={() => navigate('settings', { settingsCategory: 'Devices' })}>
             Open Devices
@@ -145,14 +147,14 @@ export default function PhoneHubAppsSection() {
         </div>
       )}
 
-      <div className="phx-lay phx-lay--wide">
-        <section className="phx-sec phx-col" aria-label="Phone apps">
-          <div className="phx-search-wrap" style={{ marginBottom: 8 }}>
+      <section className="phx-bcard" aria-label="App filter and search">
+        <div className="phx-apps-toolbar">
+          <div className="phx-search-wrap" style={{ flex: '1 1 280px', minWidth: 200 }}>
             <Icon name="search" size={16} />
             <input
               className="phx-srch"
               aria-label="Search phone apps"
-              placeholder="Search apps"
+              placeholder={`Search ${apps.length ? `${apps.length} ` : ''}apps by name or package…`}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -162,140 +164,137 @@ export default function PhoneHubAppsSection() {
               </button>
             )}
           </div>
-          {!canPhone ? (
-            <EmptyState compact icon="apps" title="Phone access needed" text="Enable phone access to list apps installed on your phone." />
-          ) : !online ? (
-            <EmptyState compact icon="wifi_off" title="Phone is offline" text="Reconnect from Home to load the app list." actionLabel="Reconnect" onAction={() => navigate('home')} />
-          ) : filtered.length === 0 ? (
-            <EmptyState
-              compact
-              icon="apps"
-              title={loading ? 'Loading apps…' : loadError ? 'Could not load apps' : search ? 'No matching apps' : 'No launchable apps'}
-              text={loading ? undefined : loadError || (search ? 'Try a different app name or package.' : 'Apps installed on your phone appear here.')}
-              actionLabel={!loading ? 'Refresh' : undefined}
-              onAction={!loading ? loadApps : undefined}
-            />
-          ) : (
-            <div className="phx-tiles" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(126px, 1fr))' }}>
-              {filtered.map((item) => {
-                const iconUrl = icons[item.package]
-                return (
-                  <button
-                    key={item.package}
-                    type="button"
-                    className={`phx-tile${selectedPkg === item.package ? ' is-yes' : ''}`}
-                    title={item.package}
-                    onClick={() => handleLaunch(item)}
-                  >
-                    <span className="phx-chip">
-                      {iconUrl ? (
-                        <img src={iconUrl} alt="" />
-                      ) : (
-                        <b aria-hidden="true">{(item.name || '?')[0].toUpperCase()}</b>
-                      )}
-                    </span>
-                    <span style={{ minWidth: 0, width: '100%' }}>
-                      <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</b>
-                      <span className="phx-mut">Open</span>
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </section>
 
-        <aside className="phx-col" aria-label="App details">
-          <section className="phx-well is-plain">
-            <div className="phx-hd" style={{ marginBottom: 8 }}>
-              <h2>{selectedApp ? selectedApp.name : 'Select an app'}</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="phx-sg" role="group" aria-label="Filter apps">
+              {[
+                { id: 'all', label: `All (${counts.all})` },
+                { id: 'user', label: `Installed (${counts.user})` },
+                { id: 'system', label: `System (${counts.system})` },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={scopeFilter === tab.id ? 'is-sel' : ''}
+                  aria-pressed={scopeFilter === tab.id}
+                  onClick={() => setScopeFilter(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="phx-b phx-btn-sm"
+              disabled={loading || !canQuery}
+              onClick={loadApps}
+              title="Refresh installed apps"
+            >
+              <Icon name={loading ? 'loader' : 'refresh'} size={14} /> Refresh
+            </button>
+            {updateInfo && (
+              <a
+                className="phx-b phx-btn-sm"
+                href={appendAuthToken(`${getBase()}/mobile/update/apk`)}
+                download
+                title={`Amethyst Android ${updateInfo.version} (${formatSize(updateInfo.size)})`}
+              >
+                <Icon name="download" size={14} /> APK
+              </a>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {selectedApp && (
+        <section className="phx-bcard" aria-label="Selected app actions">
+          <div className="phx-app-inspector">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: '1 1 240px' }}>
+              <AppIconBadge
+                app={selectedApp.name}
+                pkg={selectedApp.package}
+                icons={icons}
+                size={44}
+                radius={11}
+              />
+              <div className="phx-t" style={{ minWidth: 0 }}>
+                <b>{selectedApp.name}</b>
+                <span className="phx-mut phx-app-inspector-pkg">{selectedApp.package}</span>
+              </div>
+            </div>
+            <div className="phx-row-actions" style={{ flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="phx-icon-btn"
-                aria-label="Refresh apps"
-                title="Refresh apps"
-                disabled={loading || !canQuery}
-                onClick={loadApps}
+                className="phx-p phx-btn-sm"
+                disabled={windowBusyPkg === selectedApp.package}
+                onClick={() => handleOpenWindow(selectedApp)}
               >
-                <Icon name={loading ? 'loader' : 'refresh'} size={15} />
+                <Icon name="screen" size={14} />
+                {windowBusyPkg === selectedApp.package ? 'Opening window…' : 'Open phone window'}
+              </button>
+              <button
+                type="button"
+                className="phx-b phx-btn-sm"
+                disabled={!online}
+                onClick={() => handleLaunchOnPhone(selectedApp)}
+              >
+                <Icon name="phone" size={14} /> Open on phone
+              </button>
+              <button
+                type="button"
+                className="phx-b phx-btn-sm"
+                onClick={() => copyText(selectedApp.package, 'Copied package name')}
+              >
+                <Icon name="copy" size={14} /> Copy package
               </button>
             </div>
-            {selectedApp ? (
-              <>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, minWidth: 0 }}>
-                  <span className="phx-chip">
-                    {icons[selectedApp.package] ? (
-                      <img src={icons[selectedApp.package]} alt="" />
-                    ) : (
-                      <b aria-hidden="true">{(selectedApp.name || '?')[0].toUpperCase()}</b>
-                    )}
-                  </span>
-                  <div className="phx-t">
-                    <b>{selectedApp.name}</b>
-                    <span className="phx-mut">{selectedApp.package}</span>
-                  </div>
-                </div>
-                <div className="phx-actions-row" style={{ marginTop: 0 }}>
-                  <button type="button" className="phx-p phx-btn-sm" disabled={!online} onClick={() => handleLaunch(selectedApp)}>
-                    Open on phone
-                  </button>
-                  <button
-                    type="button"
-                    className="phx-b phx-btn-sm"
-                    onClick={() => copyText(selectedApp.package, 'Copied package name')}
-                  >
-                    Copy package
-                  </button>
-                </div>
-              </>
-            ) : (
-              <p className="phx-mut">Choose an app to see its package and open it on your phone.</p>
-            )}
-          </section>
+          </div>
+        </section>
+      )}
 
-          <section className="phx-well is-plain">
-            <div className="phx-hd" style={{ marginBottom: 6 }}>
-              <h2>Install over USB</h2>
-            </div>
-            {updateInfo ? (
-              <>
-                <p className="phx-mut" style={{ marginBottom: 8 }}>
-                  Amethyst Android {updateInfo.version}, {formatSize(updateInfo.size)}, SHA-256 verified download.
-                </p>
-                <div className="phx-actions-row" style={{ marginTop: 0 }}>
-                  <a
-                    className="phx-p phx-btn-sm"
-                    href={appendAuthToken(`${getBase()}/mobile/update/apk`)}
-                    download
-                  >
-                    <Icon name="download" size={14} /> Download APK
-                  </a>
-                  <button
-                    type="button"
-                    className="phx-b phx-btn-sm"
-                    onClick={() => navigate('settings', { settingsCategory: 'Install on a phone' })}
-                  >
-                    Install steps
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="phx-mut" style={{ marginBottom: 8 }}>
-                  {updateError || 'No Android build has been published by this desktop yet.'}
-                </p>
-                <button
-                  type="button"
-                  className="phx-b phx-btn-sm"
-                  onClick={() => navigate('settings', { settingsCategory: 'Install on a phone' })}
-                >
-                  Open install settings
-                </button>
-              </>
-            )}
-          </section>
-        </aside>
-      </div>
+      {!canPhone ? (
+        <EmptyState compact icon="apps" title="Phone access needed" text="Enable phone access to list apps installed on your phone." />
+      ) : !online ? (
+        <EmptyState compact icon="wifi_off" title="Phone is offline" text="Reconnect from Home to load the app list." actionLabel="Reconnect" onAction={() => navigate('home')} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          compact
+          icon="apps"
+          title={loading ? 'Loading all installed apps…' : loadError ? 'Could not load apps' : search ? 'No matching apps' : 'No launchable apps'}
+          text={loading ? undefined : loadError || (search ? 'Try a different app name or package.' : 'Apps installed on your phone appear here.')}
+          actionLabel={!loading ? 'Refresh' : undefined}
+          onAction={!loading ? loadApps : undefined}
+        />
+      ) : (
+        <div className="phx-apps-grid" role="list" aria-label="Installed phone apps">
+          {filtered.map((item) => {
+            const isSel = selectedPkg === item.package
+            const isOpening = windowBusyPkg === item.package
+            return (
+              <button
+                key={item.package}
+                type="button"
+                role="listitem"
+                className={`phx-app-card${isSel ? ' is-sel' : ''}`}
+                title={`${item.name} (${item.package}) — Click to open in an isolated phone window`}
+                onClick={() => handleOpenWindow(item)}
+              >
+                <AppIconBadge
+                  app={item.name}
+                  pkg={item.package}
+                  icons={icons}
+                  size={56}
+                  radius={14}
+                />
+                <span className="phx-app-card-name">{item.name}</span>
+                <span className="phx-app-card-pkg">
+                  {isOpening ? 'Opening…' : 'Open window'}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

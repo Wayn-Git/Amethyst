@@ -6,6 +6,7 @@ import { api, onServerState } from '../../api.js'
 import { safeStorage } from '../../lib/storage.js'
 import { storedIdentity } from '../../lib/credentials.js'
 import { getTransportManager } from '../../lib/sync/transportManager.js'
+import { shareContentNative } from '../liveBridge.js'
 import {
   getStoredCollections,
   loadCollectionsFromStore,
@@ -174,7 +175,7 @@ async function pushUnsyncedSavedItemsToServer(toPush, apiClient) {
   return pushedAny
 }
 
-const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange }) {
+const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onOpenCapture, onOverlayChange, onUnpair, onOpenPairing }) {
   // Navigation & View Mode State
   const [mainTab, setMainTab] = useState('library') // 'library' | 'collections'
   const [mainTabDirection, setMainTabDirection] = useState(1)
@@ -266,6 +267,8 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
   })
   const [loading, setLoading] = useState(true)
   const [syncingCount, setSyncingCount] = useState(0)
+  const [manualSyncing, setManualSyncing] = useState(false)
+  const [syncNotice, setSyncNotice] = useState(null)
   const [lastSynced, setLastSynced] = useState(() => formatLastSyncedTime(getLastSyncedTime()))
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '', actionLabel: null, onAction: null })
   const scrollContainerRef = useRef(null)
@@ -311,6 +314,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
 
       if (libRes.status === 'fulfilled' && Array.isArray(libRes.value?.items)) {
         serverSyncedRef.current = true
+        setSyncNotice(null)
         reconcileTombstonesWithServer(libRes.value.items, getPendingDeletes())
         const fresh = libRes.value.items.filter((it) => !isTombstoned(it.id, it.url))
         const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
@@ -355,7 +359,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       } else {
         // Off-LAN fallback: pull structured library-catalog.json via Drive / Composio store
         const synced = await syncCollections({ apiClient: api }).catch(() => null)
-        const fallbackItems = synced?.store?.items || loadCollectionsFromStore()?.items || []
+        const idbCached = await loadCachedLibraryFromDb().catch(() => [])
+        const storeItems = synced?.store?.items || getStoredCollections()?.items || []
+        const fallbackItems = storeItems.length > 0 ? storeItems : idbCached
         if (Array.isArray(fallbackItems) && fallbackItems.length > 0) {
           const fresh = fallbackItems.filter((it) => !isTombstoned(it.id, it.url))
           const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
@@ -376,6 +382,31 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         }
         if (synced?.store?.lists?.length) {
           setCollections(synced.store.lists)
+        }
+        if ((!fallbackItems || fallbackItems.length === 0) && (!serverSyncedRef.current)) {
+          const id = storedIdentity()
+          const hasHost = Boolean(id?.token && (id?.hostUrl || safeStorage.getItem('amethyst.pc_host')))
+          if (synced?.driveError && /reconnect|invalid|key/i.test(synced.driveError)) {
+            setSyncNotice({
+              title: 'Google Drive key needs updating',
+              body: 'Pair with your running PC or update your Google Drive / Composio key in Library Settings to pull your library.',
+              primaryLabel: 'Pair with PC',
+            })
+          } else if (!hasHost) {
+            setSyncNotice({
+              title: 'Not connected to PC',
+              body: 'Start Amethyst on your PC and pair this phone (or connect Google Drive in Settings) to sync your saved items.',
+              primaryLabel: 'Connect PC',
+            })
+          } else {
+            setSyncNotice({
+              title: 'PC unreachable right now',
+              body: 'Your PC backend did not answer. Make sure Amethyst is running on your PC or enable Google Drive sync in Settings.',
+              primaryLabel: 'Reconnect PC',
+            })
+          }
+        } else {
+          setSyncNotice(null)
         }
       }
 
@@ -401,12 +432,47 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     }
   }, [])
 
+  const handleManualSync = useCallback(async () => {
+    if (manualSyncing) return
+    setManualSyncing(true)
+    try {
+      let driveErr = null
+      try {
+        await api.librarySyncStart?.()
+      } catch (err) {
+        driveErr = err?.message || ''
+      }
+      const synced = await syncCollections({ isManual: true, fullPull: true, apiClient: api }).catch(() => null)
+      await loadData()
+      setLastSynced(formatLastSyncedTime(new Date().toISOString()))
+      if (synced?.itemsCount > 0) {
+        showToast(`Synced ${synced.itemsCount} items`)
+      } else if (driveErr && /not connected|re-authentication|settings/i.test(driveErr)) {
+        showToast('Connect Google Drive in Library Settings to sync', 'info', 'Settings', () => setSettingsOpen(true))
+      } else {
+        showToast('Library synced')
+      }
+    } catch (err) {
+      showToast(err?.message || 'Sync failed', 'error')
+    } finally {
+      setManualSyncing(false)
+    }
+  }, [manualSyncing, loadData, showToast])
+
   useEffect(() => {
     loadData()
     const unsubServer = onServerState((st) => {
       if (st?.verified && !serverSyncedRef.current) {
         loadData()
       }
+    })
+    let prevTransportPath = getTransportManager?.()?.getState?.()?.path || ''
+    const unsubTransport = getTransportManager?.()?.subscribe?.((st) => {
+      const nextPath = st?.path || ''
+      if ((nextPath === 'direct' || nextPath === 'relayed') && nextPath !== prevTransportPath) {
+        loadData()
+      }
+      prevTransportPath = nextPath
     })
     const unsub = subscribeCollections((cols) => {
       if (Array.isArray(cols)) {
@@ -423,6 +489,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     })
     return () => {
       unsubServer?.()
+      unsubTransport?.()
       unsub?.()
       unsubPipeline?.()
     }
@@ -1001,7 +1068,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
             <h1 style={{ margin: 0, fontSize: 30, lineHeight: '34px', fontWeight: 700, letterSpacing: '-0.03em', color: '#FFFFFF' }}>
               Library
             </h1>
-            {syncingCount > 0 ? (
+            {syncingCount > 0 || manualSyncing ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 12.5, color: 'rgba(255,255,255,0.92)', fontWeight: 600 }}>
                 <svg
                   width="13"
@@ -1017,15 +1084,32 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
                 >
                   <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
                 </svg>
-                Syncing {syncingCount} save{syncingCount > 1 ? 's' : ''}
+                {syncingCount > 0 ? `Syncing ${syncingCount} save${syncingCount > 1 ? 's' : ''}` : 'Syncing library…'}
               </div>
             ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 12.5, color: 'rgba(255,255,255,0.88)', fontWeight: 500 }}>
+              <button
+                type="button"
+                onClick={handleManualSync}
+                aria-label="Sync library now"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 4,
+                  padding: '2px 0',
+                  border: 0,
+                  background: 'transparent',
+                  fontSize: 12.5,
+                  color: 'rgba(255,255,255,0.92)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M20 12a8 8 0 11-2.6-5.9M20 4v5h-5" />
                 </svg>
                 Synced {lastSynced}
-              </div>
+              </button>
             )}
           </div>
 
@@ -1576,6 +1660,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
                       onOpenItem={onSelectItem}
                       onOpenActions={(it) => setActionItem(it)}
                       onOpenCreate={() => setCreateOpen(true)}
+                      connectionNotice={syncNotice}
+                      onOpenPairing={onOpenPairing}
+                      onOpenSettings={() => setSettingsOpen(true)}
                       selectMode={selectMode}
                       selectedIds={selectedIds}
                       onToggleSelect={handleToggleSelect}
@@ -1667,12 +1754,14 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           isOpen={Boolean(actionItem)}
           item={actionItem}
           onClose={() => setActionItem(null)}
-          onShare={(it) => {
-            if (navigator.share) {
-              navigator.share({ title: it.title, url: it.url }).catch(() => {})
-            } else {
-              showToast('Link copied to clipboard')
-            }
+          onShare={async (it) => {
+            const res = await shareContentNative({
+              title: it.title,
+              text: it.summary || it.notes || '',
+              url: it.url,
+            })
+            if (res === 'copied') showToast('Link copied to clipboard')
+            else if (res === 'empty') showToast('Nothing to share', 'error')
           }}
           onAddToCollection={(it) => setCollectionSheetItem(it)}
           onToggleFavorite={handleToggleFavorite}
@@ -1752,7 +1841,18 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
             showToast('Add to collection ready')
           }}
           onTag={() => setTagManagerOpen(true)}
-          onShare={() => showToast('Sharing selected items')}
+          onShare={async () => {
+            const chosen = items.filter((it) => selectedIds.has(it.id))
+            const lines = chosen.map((it) => [it.title, it.url].filter(Boolean).join(' — ')).filter(Boolean)
+            const res = await shareContentNative({
+              title: `${chosen.length} saved items`,
+              text: lines.join('\n'),
+              url: chosen.length === 1 ? chosen[0]?.url || '' : '',
+            })
+            if (res === 'copied') showToast(`Copied ${chosen.length} item${chosen.length === 1 ? '' : 's'}`)
+            setSelectMode(false)
+            setSelectedIds(new Set())
+          }}
           onDelete={() => setDeleteModal({ open: true, item: null, count: selectedIds.size })}
         />
       )}
@@ -1792,6 +1892,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
               setSettingsOpen(false)
               setTagManagerOpen(true)
             }}
+            onSyncNow={handleManualSync}
+            syncing={manualSyncing}
+            onSignOut={onUnpair}
             showToast={showToast}
           />
         )}

@@ -141,6 +141,9 @@ class HostTelemetryHub:
                     state.get("muted"),
                     state.get("mic_muted"),
                     (state.get("default_sink") or {}).get("name"),
+                    (state.get("default_source") or {}).get("name"),
+                    tuple((s.get("name"), s.get("is_default"), s.get("muted")) for s in (state.get("sources") or [])),
+                    tuple((o.get("id"), o.get("app_name"), o.get("source_name")) for o in (state.get("source_outputs") or [])),
                     state.get("player_id"),
                     state.get("status"),
                     state.get("title"),
@@ -221,9 +224,11 @@ class HostTelemetryHub:
                         or line.endswith(" on sink-input")
                         or " on source " in line
                         or line.endswith(" on source")
+                        or " on source-output " in line
+                        or line.endswith(" on source-output")
                         or " on server " in line
                         or line.endswith(" on server")
-                    ) and "source-output" not in line:
+                    ):
                         await asyncio.sleep(_COALESCE_SEC)
                         # Drain buffered lines so rapid key repeats coalesce into one read.
                         while True:

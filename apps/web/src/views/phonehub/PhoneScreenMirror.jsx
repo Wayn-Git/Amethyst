@@ -18,7 +18,7 @@ function readU32(bytes, offset) {
 export default function PhoneMirrorPanel() {
   const ctx = usePhoneHub()
   const {
-    activeDevice, uiPrefs, updateUiPrefs, mirrorStartNonce, sendTextToPhone,
+    activeDevice, uiPrefs, updateUiPrefs, mirrorStartNonce, sendTextToPhone, sendPhoneKey,
     uploadFiles, setNotice, setError, navigate,
   } = ctx
   const deviceId = activeDevice?.nativeDevice?.id || ''
@@ -34,10 +34,15 @@ export default function PhoneMirrorPanel() {
   const [recording, setRecording] = useState(false)
   const [snapshotBusy, setSnapshotBusy] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
+  const [tapRipple, setTapRipple] = useState(null)
+  const [navBusy, setNavBusy] = useState('')
   const canvasRef = useRef(null)
   const stageRef = useRef(null)
   const wsRef = useRef(null)
   const recorderRef = useRef(null)
+  const dragRef = useRef(null)
+  const lastWheelRef = useRef(0)
+  const touchWarnedRef = useRef(false)
   const [recordMs, setRecordMs] = useState(0)
 
   const start = useCallback(() => {
@@ -347,6 +352,91 @@ export default function PhoneMirrorPanel() {
     }
   }
 
+  const sendTouchInput = useCallback(async (payload) => {
+    try {
+      await api.post('/phone/input', payload)
+    } catch (err) {
+      if (!touchWarnedRef.current) {
+        touchWarnedRef.current = true
+        setNotice?.(err?.message || 'Connect USB ADB to control taps and swipes directly.')
+      }
+    }
+  }, [setNotice])
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v))
+
+  const handleCanvasPointerDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    const canvas = canvasRef.current
+    const stage = stageRef.current
+    if (!canvas || !stage) return
+    const rect = canvas.getBoundingClientRect()
+    const stageRect = stage.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    dragRef.current = {
+      pointerId: e.pointerId,
+      x: clamp01((e.clientX - rect.left) / rect.width),
+      y: clamp01((e.clientY - rect.top) / rect.height),
+      px: e.clientX,
+      py: e.clientY,
+      stageX: e.clientX - stageRect.left,
+      stageY: e.clientY - stageRect.top,
+      downAt: performance.now(),
+    }
+  }
+
+  const handleCanvasPointerUp = (e) => {
+    const d = dragRef.current
+    dragRef.current = null
+    if (!d) return
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const rect = canvas.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const nx2 = clamp01((e.clientX - rect.left) / rect.width)
+    const ny2 = clamp01((e.clientY - rect.top) / rect.height)
+    const dist = Math.hypot(e.clientX - d.px, e.clientY - d.py)
+    const landscape = canvas.width > canvas.height
+    setTapRipple({ x: d.stageX, y: d.stageY, id: Date.now() })
+    if (dist < 10) {
+      sendTouchInput({ action: 'tap', x: d.x, y: d.y, landscape, device_id: deviceId || undefined })
+    } else {
+      const durationMs = Math.max(80, Math.min(900, Math.round(performance.now() - d.downAt)))
+      sendTouchInput({ action: 'swipe', x: d.x, y: d.y, x2: nx2, y2: ny2, duration_ms: durationMs, landscape, device_id: deviceId || undefined })
+    }
+  }
+
+  const handleCanvasWheel = (e) => {
+    const canvas = canvasRef.current
+    if (!canvas || mirrorState !== 'streaming') return
+    const now = performance.now()
+    if (now - lastWheelRef.current < 220) return
+    lastWheelRef.current = now
+    const rect = canvas.getBoundingClientRect()
+    const nx = rect.width ? clamp01((e.clientX - rect.left) / rect.width) : 0.5
+    const up = e.deltaY < 0
+    sendTouchInput({
+      action: 'swipe',
+      x: nx,
+      y: up ? 0.35 : 0.65,
+      x2: nx,
+      y2: up ? 0.68 : 0.32,
+      duration_ms: 200,
+      landscape: canvas.width > canvas.height,
+      device_id: deviceId || undefined,
+    })
+  }
+
+  const handleNavKey = async (key) => {
+    setNavBusy(key)
+    try {
+      await sendPhoneKey(key)
+    } finally {
+      setNavBusy('')
+    }
+  }
+
   if (!activeDevice) {
     return (
       <EmptyState
@@ -361,17 +451,32 @@ export default function PhoneMirrorPanel() {
 
   return (
     <div className="phx-lay phx-lay--340">
-      <section className="phx-sec" aria-label="Phone screen">
-        <div className="phx-hd"><h2>Phone screen</h2></div>
-        <div className="phx-screen-stage" ref={stageRef}>
+      <section className="phx-bcard" aria-label="Phone screen">
+        <div className="phx-bcard-head">
+          <h2>Phone screen</h2>
+          <span className="phx-bcard-meta">
+            {mirrorState === 'streaming'
+              ? [stats.res, stats.fps ? `${stats.fps} fps` : '', stats.dropped ? `${stats.dropped} dropped` : ''].filter(Boolean).join(' · ') || 'Live'
+              : mirrorState === 'starting' || mirrorState === 'connecting'
+                ? 'Connecting…'
+                : 'Ready'}
+          </span>
+        </div>
+
+        <div className={`phx-screen-stage${fullscreen ? ' is-fullscreen' : ''}`} ref={stageRef}>
           <canvas
             ref={canvasRef}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={() => { dragRef.current = null }}
+            onWheel={handleCanvasWheel}
             style={{
               display: mirrorState === 'streaming' ? 'block' : 'none',
-              maxWidth: '100%',
-              maxHeight: '100%',
             }}
           />
+          {tapRipple && mirrorState === 'streaming' && (
+            <span key={tapRipple.id} className="phx-tap-ripple" style={{ left: tapRipple.x, top: tapRipple.y }} aria-hidden="true" />
+          )}
           {mirrorState !== 'streaming' && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
               <div className="phx-phone-mock" aria-hidden="true">
@@ -379,31 +484,54 @@ export default function PhoneMirrorPanel() {
                 <div className="phx-date">{new Date().toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</div>
                 <div className="phx-notch" />
               </div>
-              <p className="phx-mut" style={{ textAlign: 'center', maxWidth: 320 }}>
+              <p className="phx-mut" style={{ textAlign: 'center', maxWidth: 340 }}>
                 {!canMirror
                   ? 'Screen mirroring needs the paired Amethyst Android app.'
                   : mirrorState === 'starting' || mirrorState === 'connecting'
-                    ? 'Waiting for the phone stream. Approve screen capture on your phone.'
+                    ? 'Waiting for permission approval on your phone…'
                     : mirrorState === 'unsupported'
                       ? errorMsg
                       : mirrorState === 'ended' && errorMsg
                         ? errorMsg
-                        : 'Open the phone window to mirror this screen live.'}
+                        : 'Click Start mirroring and allow screen capture once on your phone.'}
               </p>
-              {!canMirror && (
+              <div className="phx-row-actions">
+                {canMirror && !running && (
+                  <button type="button" className="phx-p phx-btn-sm" onClick={start}>
+                    Start mirroring
+                  </button>
+                )}
                 <button type="button" className="phx-b phx-btn-sm" onClick={tryUsbMirror}>
-                  Try USB mirror
+                  Open USB window
                 </button>
-              )}
+              </div>
             </div>
           )}
         </div>
-        {mirrorState === 'streaming' && (
-          <div className="phx-row-actions" style={{ marginTop: 8, justifyContent: 'space-between' }}>
-            <span className="phx-mut">
-              {[mirrorState, stats.res, stats.fps ? `${stats.fps} fps` : '', stats.dropped ? `${stats.dropped} dropped` : ''].filter(Boolean).join(', ')}
-            </span>
-            <span className="phx-row-actions">
+
+        <div className="phx-mirror-bar">
+          <div className="phx-mirror-nav" role="group" aria-label="Phone navigation keys">
+            {[
+              { key: 'back', label: 'Back', icon: 'back' },
+              { key: 'home', label: 'Home', icon: 'home' },
+              { key: 'recents', label: 'Recents', icon: 'apps' },
+              { key: 'power', label: 'Power', icon: 'lock' },
+            ].map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className="phx-b phx-btn-sm"
+                disabled={navBusy === item.key}
+                onClick={() => handleNavKey(item.key)}
+                title={item.label}
+              >
+                <Icon name={item.icon} size={13} /> {item.label}
+              </button>
+            ))}
+          </div>
+
+          {mirrorState === 'streaming' && (
+            <div className="phx-row-actions">
               <button type="button" className="phx-b phx-btn-sm" onClick={handleSnapshot} disabled={snapshotBusy}>
                 <Icon name="camera" size={14} /> {snapshotBusy ? 'Saving…' : 'Snapshot'}
               </button>
@@ -416,24 +544,30 @@ export default function PhoneMirrorPanel() {
                 {recording ? `Stop ${Math.floor(recordMs / 1000)}s` : 'Record'}
               </button>
               <button type="button" className="phx-b phx-btn-sm" onClick={toggleFullscreen}>
-                <Icon name="fullscreen" size={14} /> {fullscreen ? 'Exit full screen' : 'Full screen'}
+                <Icon name="fullscreen" size={14} /> {fullscreen ? 'Exit' : 'Full screen'}
               </button>
-              <button type="button" className="phx-icon-btn" aria-label="Request keyframe" title="Refresh stream" onClick={() => {
-                try { if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type: 'screen_keyframe' })) } catch {}
-              }}>
+              <button
+                type="button"
+                className="phx-icon-btn"
+                aria-label="Request keyframe"
+                title="Refresh stream"
+                onClick={() => {
+                  try { if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type: 'screen_keyframe' })) } catch {}
+                }}
+              >
                 <Icon name="refresh" size={15} />
               </button>
-            </span>
-          </div>
-        )}
+            </div>
+          )}
+        </div>
         {mirrorState !== 'streaming' && running && errorMsg && (
           <p className="phx-mut phx-bad" style={{ marginTop: 8 }}>{errorMsg}</p>
         )}
       </section>
 
       <aside className="phx-col" aria-label="Mirror settings">
-        <section className="phx-well" style={{ padding: 14 }}>
-          <div className="phx-hd" style={{ marginBottom: 8 }}>
+        <section className="phx-bcard">
+          <div className="phx-bcard-head">
             <h2>Mirroring</h2>
             <button
               type="button"
@@ -491,8 +625,11 @@ export default function PhoneMirrorPanel() {
           </div>
         </section>
 
-        <section className="phx-well" style={{ padding: 14 }}>
-          <h2 style={{ marginBottom: 8 }}>While mirroring</h2>
+        <section className="phx-bcard">
+          <div className="phx-bcard-head">
+            <h2>While mirroring</h2>
+            <span className="phx-bcard-meta">Click or swipe screen</span>
+          </div>
           <form onSubmit={submitType} style={{ marginBottom: 8 }}>
             <label className="phx-field">
               <span className="phx-field-label">Type on the phone</span>

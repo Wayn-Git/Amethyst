@@ -60,13 +60,38 @@
   gap: 20px;
 }
 
+.m-splash-crystal-wrap {
+  position: relative;
+  width: 84px;
+  height: 96px;
+  display: grid;
+  place-items: center;
+}
+
+.m-splash-halo {
+  position: absolute;
+  left: 50%;
+  top: 47%;
+  width: 128px;
+  height: 128px;
+  margin: -64px 0 0 -64px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 68%);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
 .m-splash-crystal {
+  position: relative;
   display: block;
   flex: none;
 }
 
 .m-splash-word {
   margin: 0;
+  display: flex;
+  justify-content: center;
   font-family: inherit;
   font-size: 36px;
   line-height: 1.05;
@@ -75,9 +100,25 @@
   color: #fff;
 }
 
+.m-splash-char-mask {
+  display: inline-block;
+  overflow: hidden;
+  padding-bottom: 0.12em;
+  margin-bottom: -0.12em;
+}
+
+.m-splash-char {
+  display: inline-block;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   /* No staggered spring: show the finished lockup for the short hold. */
-  .m-splash-word {
+  .m-splash-halo {
+    display: none;
+  }
+  .m-splash-word,
+  .m-splash-char {
     opacity: 1 !important;
     transform: none !important;
   }
@@ -87,14 +128,41 @@
   .m-splash-crystal path:nth-of-type(1) {
     opacity: 1 !important;
   }
-  .m-splash-crystal path:nth-of-type(2) {
+  .m-splash-crystal path:nth-of-type(2),
+  .m-splash-crystal path:nth-of-type(3) {
     opacity: 0.78 !important;
   }
-  .m-splash-crystal path:nth-of-type(3) {
+  .m-splash-crystal path:nth-of-type(4) {
     opacity: 0.55 !important;
   }
   .m-splash.is-blooming {
     animation: none;
     will-change: auto;
   }
+}
+
+[data-mobile-reduced-motion='on'] .m-splash-halo {
+  display: none;
+}
+[data-mobile-reduced-motion='on'] .m-splash-word,
+[data-mobile-reduced-motion='on'] .m-splash-char {
+  opacity: 1 !important;
+  transform: none !important;
+}
+[data-mobile-reduced-motion='on'] .m-splash-crystal path {
+  transform: none !important;
+}
+[data-mobile-reduced-motion='on'] .m-splash-crystal path:nth-of-type(1) {
+  opacity: 1 !important;
+}
+[data-mobile-reduced-motion='on'] .m-splash-crystal path:nth-of-type(2),
+[data-mobile-reduced-motion='on'] .m-splash-crystal path:nth-of-type(3) {
+  opacity: 0.78 !important;
+}
+[data-mobile-reduced-motion='on'] .m-splash-crystal path:nth-of-type(4) {
+  opacity: 0.55 !important;
+}
+[data-mobile-reduced-motion='on'] .m-splash.is-blooming {
+  animation: none;
+  will-change: auto;
 }

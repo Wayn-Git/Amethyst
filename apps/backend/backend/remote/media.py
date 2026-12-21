@@ -336,6 +336,222 @@ def set_default_sink(sink_name: str) -> dict[str, Any]:
         return {"ok": False, "error": str(e)}
 
 
+def _pactl_bin() -> str | None:
+    """Return pactl path only when `which` resolved an actual pactl binary."""
+    found = shutil.which("pactl")
+    if found and Path(found).name == "pactl":
+        return found
+    return None
+
+
+def get_default_source_name() -> str:
+    if _pactl_bin():
+        try:
+            res = subprocess.run(
+                ["pactl", "get-default-source"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            if res.returncode == 0:
+                return res.stdout.strip()
+        except Exception:
+            pass
+    return ""
+
+
+def parse_pactl_sources(list_out: str, default_source: str = "") -> list[dict[str, Any]]:
+    """Parse `pactl list sources` into real microphone inputs, excluding monitor sinks."""
+    sources: list[dict[str, Any]] = []
+    cur_id = ""
+    cur_name = ""
+    cur_desc = ""
+    cur_driver = "PipeWire"
+    cur_muted = False
+    cur_monitor = False
+
+    def _flush() -> None:
+        if not cur_name or cur_monitor:
+            return
+        display = cur_desc or cur_name
+        sources.append(
+            {
+                "id": cur_id or cur_name,
+                "name": cur_name,
+                "display_name": display,
+                "description": display,
+                "driver": cur_driver,
+                "muted": cur_muted,
+                "is_default": bool(default_source and cur_name == default_source),
+            }
+        )
+
+    for raw_line in list_out.splitlines():
+        line = raw_line.strip()
+        if line.startswith("Source #"):
+            _flush()
+            cur_id = line.split("#", 1)[1].strip()
+            cur_name = ""
+            cur_desc = ""
+            cur_driver = "PipeWire"
+            cur_muted = False
+            cur_monitor = False
+        elif line.startswith("Name:") and not cur_name:
+            cur_name = line.split(":", 1)[1].strip()
+        elif line.startswith("Description:") and not cur_desc:
+            cur_desc = line.split(":", 1)[1].strip()
+        elif line.startswith("Driver:"):
+            cur_driver = line.split(":", 1)[1].strip()
+        elif line.startswith("Mute:"):
+            cur_muted = line.split(":", 1)[1].strip().lower() == "yes"
+        elif line.startswith("Monitor of Sink:"):
+            monitor_value = line.split(":", 1)[1].strip().lower()
+            if monitor_value and monitor_value != "n/a":
+                cur_monitor = True
+    _flush()
+
+    filtered = [s for s in sources if not s["name"].endswith(".monitor")]
+    filtered.sort(key=lambda s: (not s["is_default"], s["display_name"].lower()))
+    return filtered
+
+
+def list_sources() -> list[dict[str, Any]]:
+    """List available microphone sources with human-readable descriptions."""
+    default_source = get_default_source_name()
+    if _pactl_bin():
+        try:
+            res = subprocess.run(
+                ["pactl", "list", "sources"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                sources = parse_pactl_sources(res.stdout, default_source)
+                if sources:
+                    return sources
+        except Exception:
+            pass
+    return []
+
+
+def set_default_source(source_name: str) -> dict[str, Any]:
+    """Set the default microphone source."""
+    try:
+        res = subprocess.run(
+            ["pactl", "set-default-source", source_name],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        return {"ok": res.returncode == 0, "source": source_name}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def parse_pactl_source_outputs(
+    list_out: str, sources: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Parse microphone consumers, dropping monitor captures and internal apps."""
+    by_id = {str(s.get("id")): s for s in sources if s.get("id") is not None}
+    raw_entries: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+
+    def _flush() -> None:
+        if cur is not None:
+            raw_entries.append(dict(cur))
+
+    for raw_line in list_out.splitlines():
+        line = raw_line.strip()
+        if line.startswith("Source Output #"):
+            _flush()
+            cur = {
+                "id": line.split("#", 1)[1].strip(),
+                "source_id": "",
+                "app": "",
+                "binary": "",
+                "title": "",
+                "muted": False,
+                "corked": False,
+                "volume": None,
+                "monitor_capture": False,
+            }
+            continue
+        if cur is None:
+            continue
+        if line.startswith("Source:"):
+            cur["source_id"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Mute:"):
+            cur["muted"] = line.split(":", 1)[1].strip().lower() == "yes"
+        elif line.startswith("Corked:"):
+            cur["corked"] = line.split(":", 1)[1].strip().lower() == "yes"
+        elif line.startswith("Volume:"):
+            match = re.search(r"(\d+)%", line)
+            if match:
+                cur["volume"] = int(match.group(1))
+        elif line.startswith("application.name ="):
+            cur["app"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("application.process.binary ="):
+            cur["binary"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("media.name ="):
+            cur["title"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("stream.capture.sink ="):
+            cur["monitor_capture"] = line.split("=", 1)[1].strip().strip('"').lower() == "true"
+    _flush()
+
+    out: list[dict[str, Any]] = []
+    for entry in raw_entries:
+        if entry["monitor_capture"]:
+            continue
+        source = by_id.get(str(entry["source_id"]))
+        if source is None:
+            continue
+        app_raw = entry["app"]
+        binary_raw = entry.get("binary", "")
+        identity_low = f"{app_raw} {binary_raw}".lower()
+        if not app_raw or "amethyst" in identity_low or "nectarlink" in identity_low:
+            continue
+        title_raw = entry["title"].strip().lower()
+        if "peak detect" in title_raw:
+            continue
+        app_name, app_icon = _normalize_app_and_icon(app_raw, binary_raw)
+        out.append(
+            {
+                "id": entry["id"],
+                "source_id": entry["source_id"],
+                "source_name": source["name"],
+                "source_display_name": source["display_name"],
+                "app_name": app_name,
+                "app_icon": app_icon,
+                "title": entry["title"],
+                "muted": entry["muted"],
+                "corked": entry["corked"],
+                "volume": entry["volume"],
+            }
+        )
+    out.sort(key=lambda item: (item["app_name"].lower(), item["title"].lower()))
+    return out
+
+
+def list_source_outputs(sources: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """List apps currently capturing a real microphone source."""
+    if not sys.platform.startswith("linux") or not _pactl_bin():
+        return []
+    try:
+        res = subprocess.run(
+            ["pactl", "list", "source-outputs"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return []
+    except (OSError, subprocess.SubprocessError):
+        return []
+    source_list = sources if sources is not None else list_sources()
+    return parse_pactl_source_outputs(res.stdout, source_list)
+
+
 def _busctl(*arguments):
     env = os.environ.copy()
     if not env.get("DBUS_SESSION_BUS_ADDRESS") and sys.platform.startswith("linux"):
@@ -376,54 +592,89 @@ def _dbus_value(value):
     return value
 
 
-def _friendly_app_name(player_id: str) -> str:
+def _probe_player_identity(player_id: str) -> tuple[str, str]:
+    """Read optional MPRIS Identity/DesktopEntry; tolerate test/non-identity responses."""
+    try:
+        raw = _busctl(
+            "--json=short",
+            "call",
+            player_id,
+            "/org/mpris/MediaPlayer2",
+            "org.freedesktop.DBus.Properties",
+            "GetAll",
+            "s",
+            "org.mpris.MediaPlayer2",
+        )
+        values = _dbus_value(json.loads(raw))[0]
+        if not isinstance(values, dict):
+            return "", ""
+        identity = values.get("Identity")
+        desktop = values.get("DesktopEntry")
+        return (
+            identity.strip() if isinstance(identity, str) else "",
+            desktop.strip() if isinstance(desktop, str) else "",
+        )
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        AttributeError,
+    ):
+        return "", ""
+
+
+def _friendly_app_name(player_id: str, identity: str = "", desktop_entry: str = "") -> str:
     short = player_id.removeprefix("org.mpris.MediaPlayer2.").split(".instance")[0]
-    lower = short.lower()
-    mapping = {
-        "zen": "Mozilla Zen",
-        "firefox": "Firefox",
-        "chromium": "Chromium",
-        "chrome": "Google Chrome",
-        "brave": "Brave",
-        "vivaldi": "Vivaldi",
-        "spotify": "Spotify",
-        "vlc": "VLC",
-        "mpv": "mpv",
-        "celluloid": "Celluloid",
-        "rhythmbox": "Rhythmbox",
-        "elisa": "Elisa",
-    }
-    for key, label in mapping.items():
-        if key in lower:
+    probe = f"{identity} {desktop_entry} {short}".lower()
+    mapping = [
+        (("zen",), "Mozilla Zen"),
+        (("firefox",), "Firefox"),
+        (("chromium",), "Chromium"),
+        (("chrome",), "Google Chrome"),
+        (("brave",), "Brave"),
+        (("vivaldi",), "Vivaldi"),
+        (("spotify",), "Spotify"),
+        (("vlc",), "VLC"),
+        (("mpv",), "mpv"),
+        (("celluloid",), "Celluloid"),
+        (("rhythmbox",), "Rhythmbox"),
+        (("elisa",), "Elisa"),
+    ]
+    for keys, label in mapping:
+        if any(key in probe for key in keys):
             return label
     return short.replace("_", " ").replace("-", " ").title()
 
 
-def _player_icon_name(player_id: str) -> str:
+def _player_icon_name(player_id: str, identity: str = "", desktop_entry: str = "") -> str:
     short = player_id.removeprefix("org.mpris.MediaPlayer2.").split(".instance")[0]
-    lower = short.lower()
-    icon_map = {
-        "zen": "zen-browser",
-        "firefox": "firefox",
-        "chromium": "chromium",
-        "chrome": "google-chrome",
-        "brave": "brave-browser",
-        "vivaldi": "vivaldi",
-        "spotify": "spotify-client",
-        "vlc": "vlc",
-        "mpv": "mpv",
-        "celluloid": "io.github.celluloid_player.Celluloid",
-        "rhythmbox": "rhythmbox",
-        "elisa": "elisa",
-    }
-    for key, icon_name in icon_map.items():
-        if key in lower:
+    probe = f"{identity} {desktop_entry} {short}".lower()
+    icon_map = [
+        (("zen",), "zen-browser"),
+        (("firefox",), "firefox"),
+        (("chromium",), "chromium"),
+        (("chrome",), "google-chrome"),
+        (("brave",), "brave-browser"),
+        (("vivaldi",), "vivaldi"),
+        (("spotify",), "spotify-client"),
+        (("vlc",), "vlc"),
+        (("mpv",), "mpv"),
+        (("celluloid",), "io.github.celluloid_player.Celluloid"),
+        (("rhythmbox",), "rhythmbox"),
+        (("elisa",), "elisa"),
+    ]
+    for keys, icon_name in icon_map:
+        if any(key in probe for key in keys):
             return icon_name
     return short
 
 
-def _normalize_app_and_icon(app_name: str) -> tuple[str, str]:
-    low = (app_name or "").strip().lower()
+def _normalize_app_and_icon(app_name: str, binary: str = "") -> tuple[str, str]:
+    probe = f"{app_name or ''} {binary or ''}".strip()
+    low = probe.lower()
     if "zen" in low:
         return "Mozilla Zen", "zen-browser"
     if "firefox" in low:
@@ -442,12 +693,12 @@ def _normalize_app_and_icon(app_name: str) -> tuple[str, str]:
         return "mpv", "mpv"
     if "discord" in low:
         return "Discord", "discord"
-    return (app_name or "Audio").strip(), low
+    return (app_name or binary or "Audio").strip(), (binary or app_name or "audio").strip().lower()
 
 
 def _list_sink_inputs() -> list[dict[str, Any]]:
     """Parse active PulseAudio/PipeWire sink-inputs for per-tab/per-stream control."""
-    if not sys.platform.startswith("linux") or not shutil.which("pactl"):
+    if not sys.platform.startswith("linux") or not _pactl_bin():
         return []
     try:
         res = subprocess.run(
@@ -469,7 +720,7 @@ def _list_sink_inputs() -> list[dict[str, Any]]:
             if cur is not None:
                 streams.append(cur)
             sid = line.removeprefix("Sink Input #").strip()
-            cur = {"id": sid, "corked": False, "muted": False, "volume": None, "app": "", "title": ""}
+            cur = {"id": sid, "corked": False, "muted": False, "volume": None, "app": "", "binary": "", "title": ""}
             continue
         if cur is None:
             continue
@@ -483,6 +734,8 @@ def _list_sink_inputs() -> list[dict[str, Any]]:
                 cur["volume"] = int(m.group(1))
         elif line.startswith("application.name ="):
             cur["app"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("application.process.binary ="):
+            cur["binary"] = line.split("=", 1)[1].strip().strip('"')
         elif line.startswith("media.name ="):
             cur["title"] = line.split("=", 1)[1].strip().strip('"')
     if cur is not None:
@@ -491,12 +744,18 @@ def _list_sink_inputs() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for st in streams:
         app_raw = st["app"]
+        binary_raw = st.get("binary", "")
+        identity_low = f"{app_raw} {binary_raw}".lower()
         title = st["title"]
-        if not app_raw or "amethyst" in app_raw.lower() or "nectarlink" in app_raw.lower():
+        if not app_raw or "amethyst" in identity_low or "nectarlink" in identity_low:
             continue
-        if not title or title.lower() in {"audiocallbackdriver", "playback"}:
+        if title.lower() in {"audiocallbackdriver", "playback", "playstream", "recstream"}:
             continue
-        app_name, app_icon = _normalize_app_and_icon(app_raw)
+        if app_raw.strip().lower() == "webrtc voiceengine":
+            continue
+        if not title:
+            continue
+        app_name, app_icon = _normalize_app_and_icon(app_raw, binary_raw)
         out.append({**st, "app_name": app_name, "app_icon": app_icon})
     return out
 
@@ -690,8 +949,9 @@ def get_playback_status(player: str | None = None) -> dict[str, Any]:
             raw_art = metadata.get("mpris:artUrl")
             local_art = artwork_url(raw_art)
             art_key, remote_art = cache_artwork(raw_art)
-            app_name = _friendly_app_name(player_id)
-            app_icon = _player_icon_name(player_id)
+            identity, desktop_entry = _probe_player_identity(player_id)
+            app_name = _friendly_app_name(player_id, identity, desktop_entry)
+            app_icon = _player_icon_name(player_id, identity, desktop_entry)
             sessions.append(
                 {
                     "supported": True,
@@ -832,7 +1092,7 @@ def media_control(action: str, player: str | None = None) -> dict[str, Any]:
             except (OSError, subprocess.SubprocessError):
                 continue
         for si in _list_sink_inputs():
-            if not si["corked"] and not si["muted"] and shutil.which("pactl"):
+            if not si["corked"] and not si["muted"] and _pactl_bin():
                 try:
                     subprocess.run(["pactl", "set-sink-input-mute", si["id"], "1"], check=False, timeout=1.5)
                     paused.append(f"sink-input:{si['id']}")
@@ -841,7 +1101,7 @@ def media_control(action: str, player: str | None = None) -> dict[str, Any]:
         return {"ok": True, "action": "pause-all", "players": paused}
     if player and player.startswith("sink-input:"):
         sid = player.split(":", 1)[1]
-        if not sid.isdigit() or not shutil.which("pactl"):
+        if not sid.isdigit() or not _pactl_bin():
             return {"ok": False, "error": "Invalid audio stream"}
         arg = {"play": "0", "pause": "1", "play-pause": "toggle"}.get(norm)
         if arg is None:
@@ -917,6 +1177,9 @@ def get_media_status(player: str | None = None) -> dict[str, Any]:
     mic_muted = get_mic_mute()
     sinks = list_sinks()
     default_sink = next((s for s in sinks if s.get("is_default")), sinks[0] if sinks else None)
+    sources = list_sources()
+    default_source = next((s for s in sources if s.get("is_default")), sources[0] if sources else None)
+    source_outputs = list_source_outputs(sources)
     playback = get_playback_status(player=player)
     return {
         **playback,
@@ -925,6 +1188,9 @@ def get_media_status(player: str | None = None) -> dict[str, Any]:
         "mic_muted": mic_muted,
         "sinks": sinks,
         "default_sink": default_sink,
+        "sources": sources,
+        "default_source": default_source,
+        "source_outputs": source_outputs,
         "artwork_url": playback.get("remote_artwork_url") or playback.get("artwork_url"),
         "artist": ", ".join(playback.get("artists", [])),
         "now_playing": {

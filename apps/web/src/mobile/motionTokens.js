@@ -151,6 +151,112 @@ export function getPushPageVariants(reduced = false) {
   }
 }
 
+/* Overlay navigation has distinct jobs, so each surface gets the motion its
+   role calls for instead of one right-slide for everything:
+   - stack: hierarchical push/pop (dir 1 forward, -1 back) with covered
+     parallax so opening and closing are true reverses of each other
+   - mode: sibling mode switch (Remote / Air mouse / Present / Screen) that
+     shifts a few pixels in the tab order instead of re-pushing the screen
+   - lift: short modal forms that rise and fade out of the current context
+   - soft/swap: sibling tabs and same-depth replacements that cross through
+
+   Entering and exiting descriptors are resolved independently via custom:
+   child `custom` drives initial/animate, AnimatePresence `custom` drives exit. */
+export function getOverlayVariants(reduced = false) {
+  if (reduced) {
+    return {
+      initial: { opacity: 0, zIndex: 82 },
+      animate: { opacity: 1, transition: { duration: 0.12 } },
+      exit: { opacity: 0, zIndex: 84, pointerEvents: 'none', transition: { duration: 0.08 } },
+    }
+  }
+  const resolve = (motion) => {
+    const kind = motion?.kind || 'stack'
+    const dir = (motion?.dir ?? 1) >= 0 ? 1 : -1
+    return { kind, dir }
+  }
+  return {
+    initial: (motion) => {
+      const { kind, dir } = resolve(motion)
+      if (kind === 'mode') return { opacity: 0, x: dir * 20, scale: 0.992, zIndex: 81 }
+      if (kind === 'lift') return { opacity: 0, y: 24, scale: 0.985, zIndex: 81 }
+      if (kind === 'soft') return { opacity: 0, x: dir * 14, zIndex: 81 }
+      if (kind === 'swap') return { opacity: 0, scale: 0.988, zIndex: 81 }
+      return dir > 0
+        ? { x: '100%', opacity: 1, zIndex: 82 }
+        : { x: '-22%', opacity: 0.9, zIndex: 80 }
+    },
+    animate: (motion) => {
+      const { kind } = resolve(motion)
+      const duration = kind === 'soft' ? 0.18 : kind === 'mode' || kind === 'swap' ? 0.2 : 0.3
+      return {
+        x: 0,
+        y: 0,
+        scale: 1,
+        opacity: 1,
+        zIndex: 80,
+        transition: { duration, ease: M_EASE_CUSTOM },
+      }
+    },
+    exit: (motion) => {
+      const { kind, dir } = resolve(motion)
+      if (kind === 'mode') {
+        return {
+          opacity: 0,
+          x: dir * -14,
+          scale: 0.994,
+          zIndex: 80,
+          pointerEvents: 'none',
+          transition: { duration: 0.13, ease: M_EASE_OUT },
+        }
+      }
+      if (kind === 'lift') {
+        return {
+          opacity: 0,
+          y: 12,
+          scale: 0.992,
+          zIndex: 80,
+          pointerEvents: 'none',
+          transition: { duration: 0.15, ease: M_EASE_OUT },
+        }
+      }
+      if (kind === 'soft') {
+        return {
+          opacity: 0,
+          x: dir * -10,
+          zIndex: 80,
+          pointerEvents: 'none',
+          transition: { duration: 0.12, ease: M_EASE_OUT },
+        }
+      }
+      if (kind === 'swap') {
+        return {
+          opacity: 0,
+          scale: 0.992,
+          zIndex: 80,
+          pointerEvents: 'none',
+          transition: { duration: 0.12, ease: M_EASE_OUT },
+        }
+      }
+      return dir > 0
+        ? {
+            x: '-22%',
+            opacity: 0.9,
+            zIndex: 79,
+            pointerEvents: 'none',
+            transition: { duration: 0.26, ease: M_EASE_CUSTOM },
+          }
+        : {
+            x: '100%',
+            opacity: 0.96,
+            zIndex: 84,
+            pointerEvents: 'none',
+            transition: { duration: 0.25, ease: M_EASE_SHEET },
+          }
+    },
+  }
+}
+
 export function getSubTabVariants(reduced = false) {
   if (reduced) {
     return {

@@ -27,6 +27,7 @@ from backend.remote.power import (
 )
 from backend.remote.input import (
     mouse_move,
+    mouse_button,
     mouse_click,
     mouse_scroll,
     keyboard_type,
@@ -82,6 +83,7 @@ __all__ = [
     "poweroff_pc",
     "get_wake_info",
     "mouse_move",
+    "mouse_button",
     "mouse_click",
     "mouse_scroll",
     "keyboard_type",

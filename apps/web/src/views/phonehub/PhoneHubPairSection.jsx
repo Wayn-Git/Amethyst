@@ -20,7 +20,7 @@ export default function PhoneHubPairSection() {
     refreshAll?.()
   }
   const pairing = usePhonePairing({ onPaired: handlePaired })
-  const { pair, qr, error, starting, startPairing, approve, deny, code, host, pending, approved } = pairing
+  const { pair, qr, error, starting, startPairing, approve, deny, code, host, pending, approved, status } = pairing
 
   useEffect(() => {
     api.get('/mobile/update')
@@ -53,70 +53,79 @@ export default function PhoneHubPairSection() {
 
   return (
     <div className="phx-view">
-      <div className="phx-lay phx-lay--300">
-        <section className="phx-sec" aria-label="Pair with QR code">
-          <div className="phx-well is-outline is-plain">
-            <div className="phx-hd" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
-              <h2>Scan with your phone</h2>
-              <button type="button" className="phx-b phx-btn-sm" disabled={starting} onClick={startPairing}>
-                <Icon name="refresh" size={14} /> {starting ? 'Starting…' : 'Refresh code'}
-              </button>
+      <div className="phx-lay" style={{ gridTemplateColumns: 'minmax(0, 380px) minmax(0, 1fr)', gap: 16, alignItems: 'stretch' }}>
+        <section className="phx-bcard phx-anim" aria-label="Pair with QR code" style={{ alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 24, gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+            <div style={{ width: 44, height: 44, borderRadius: 'var(--phx-r-ctl)', background: 'var(--phx-card-low)', display: 'grid', placeItems: 'center', marginBottom: 6, color: 'var(--phx-accent-ink)' }}>
+              <Icon name={online ? 'phone' : 'phone_off'} size={22} />
             </div>
+            <h1 style={{ fontSize: 'var(--phx-fs-h1)' }}>
+              {activeDevice && !online ? `${activeDevice.name} offline` : activeDevice ? 'Pair another phone' : 'No phone connected'}
+            </h1>
+            <p className="phx-mut" style={{ maxWidth: 300 }}>
+              Open Amethyst on Android and tap Pair PC, or enter the code below.
+            </p>
+          </div>
 
-            {error && (
-              <div className="phx-select-bar" style={{ marginBottom: 12 }}>
-                <span>{error}</span>
-                <button type="button" className="phx-b phx-btn-sm" onClick={startPairing}>Retry</button>
-              </div>
-            )}
-
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '6px 0 4px' }}>
-              <div className="phx-qr-wrap">
-                {qr ? (
-                  <img src={qr} alt="Amethyst pairing QR code" />
-                ) : pair?.qr_svg ? (
-                  <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: pair.qr_svg }} />
-                ) : (
-                  <span className="phx-mut" style={{ textAlign: 'center', fontSize: 12 }}>
-                    {starting ? 'Generating code…' : 'No QR code yet'}
-                  </span>
-                )}
-              </div>
-              <p className="phx-pair-code" aria-label={code ? `Pairing code ${code}` : undefined}>
-                {code || '--- ---'}
-              </p>
-              <p className="phx-mut" style={{ textAlign: 'center', maxWidth: 320 }}>
-                {pending
-                  ? `Waiting to approve “${status?.device_label || 'Phone'}”`
-                  : approved
-                    ? 'Phone paired. You can close this screen or pair another device.'
-                    : host
-                      ? `Open Amethyst on your phone and scan this code, or enter the 6-digit code. Host: ${host}`
-                      : 'Open Amethyst on your phone and scan this code, or enter the 6-digit code.'}
-              </p>
+          {error && (
+            <div className="phx-select-bar" style={{ width: '100%' }}>
+              <span>{error}</span>
+              <button type="button" className="phx-b phx-btn-sm" onClick={startPairing}>Retry</button>
             </div>
+          )}
 
-            {pending && (
-              <div className="phx-actions-row" style={{ justifyContent: 'center', marginTop: 10 }}>
-                <button type="button" className="phx-p phx-btn-sm" disabled={busyAction === 'approve'} onClick={approvePairing}>
-                  {busyAction === 'approve' ? 'Approving…' : 'Approve pairing'}
-                </button>
-                <button type="button" className="phx-b phx-btn-sm" disabled={busyAction === 'deny'} onClick={denyPairing}>
-                  Deny
-                </button>
-              </div>
-            )}
-            {approved && (
-              <div className="phx-actions-row" style={{ justifyContent: 'center', marginTop: 10 }}>
-                <button type="button" className="phx-p phx-btn-sm" onClick={() => navigate('home')}>Open Home</button>
-              </div>
+          <div className="phx-qr-wrap" style={{ padding: 12, borderRadius: 'var(--phx-r-sm)', background: '#FFFFFF', border: '1px solid var(--phx-line)' }}>
+            {qr ? (
+              <img src={qr} alt="Amethyst pairing QR code" />
+            ) : pair?.qr_svg ? (
+              <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: pair.qr_svg }} />
+            ) : (
+              <span style={{ color: '#434655', fontSize: 'var(--phx-fs-xs)' }}>
+                {starting ? 'Generating code…' : 'No QR code yet'}
+              </span>
             )}
           </div>
+
+          <div style={{ width: '100%', padding: '12px 14px', borderRadius: 'var(--phx-r-sm)', background: 'var(--phx-card-low)', border: '1px solid var(--phx-line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ textAlign: 'left' }}>
+              <div style={{ fontSize: 'var(--phx-fs-xs)', color: 'var(--phx-text-faint)' }}>Pairing code</div>
+              <div style={{ fontFamily: 'var(--phx-mono)', fontSize: 'calc(18px * var(--phx-text-scale))', fontWeight: 600, letterSpacing: '0.08em', fontVariantNumeric: 'tabular-nums', color: 'var(--phx-text)' }}>
+                {code || '--- ---'}
+              </div>
+            </div>
+            <button type="button" className="phx-b phx-btn-sm" disabled={starting} onClick={startPairing}>
+              <Icon name="refresh" size={14} /> {starting ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+
+          <p className="phx-mut" style={{ fontSize: 'var(--phx-fs-xs)', maxWidth: 320 }}>
+            {pending
+              ? `Waiting to approve “${status?.device_label || 'Phone'}”`
+              : approved
+                ? 'Phone paired successfully.'
+                : host
+                  ? `Waiting on ${host}`
+                  : 'Phone and PC must share the same local network.'}
+          </p>
+
+          {pending && (
+            <div className="phx-actions-row" style={{ justifyContent: 'center' }}>
+              <button type="button" className="phx-p phx-btn-sm" disabled={busyAction === 'approve'} onClick={approvePairing}>
+                {busyAction === 'approve' ? 'Approving…' : 'Approve pairing'}
+              </button>
+              <button type="button" className="phx-b phx-btn-sm" disabled={busyAction === 'deny'} onClick={denyPairing}>
+                Deny
+              </button>
+            </div>
+          )}
+          {approved && (
+            <button type="button" className="phx-p phx-btn-sm" onClick={() => navigate('home')}>Open Home</button>
+          )}
         </section>
 
-        <div className="phx-col">
-          <section className="phx-sec" aria-label="Paired devices">
-            <div className="phx-hd">
+        <div className="phx-col" style={{ gap: 16 }}>
+          <section className="phx-bcard phx-anim phx-anim-d1" aria-label="Paired devices">
+            <div className="phx-bcard-head">
               <h2>Paired devices</h2>
               <button type="button" className="phx-b phx-btn-sm" onClick={() => refreshAll?.()}>Refresh</button>
             </div>

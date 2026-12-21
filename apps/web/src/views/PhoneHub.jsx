@@ -3,7 +3,7 @@ import { api, appendAuthToken, copyText as copyClipboardText, getAuthHeaders, ge
 import NativePhonePanel from './NativePhonePanel.jsx'
 import PhoneFeatures from './PhoneFeatures.jsx'
 import { PhoneHubContext } from './phonehub/PhoneHubContext.jsx'
-import { DevicePane, SheetHeader, Pivot, TopBar } from './phonehub/PhoneHubChrome.jsx'
+import { Pivot, SheetHeader, TopBar } from './phonehub/PhoneHubChrome.jsx'
 import { Icon } from './phonehub/PhoneHubIcons.jsx'
 import PhoneHubHomeSection from './phonehub/PhoneHubHomeSection.jsx'
 import PhoneHubMessagesSection from './phonehub/PhoneHubMessagesSection.jsx'
@@ -120,6 +120,8 @@ function normalizeMediaSnapshot(raw) {
       playing: String(p.status || '').toLowerCase() === 'playing',
       duration: Number(p.duration) || 0,
       position: Number(p.position) || 0,
+      position_ts: Number(p.position_ts || r.position_ts || Date.now() / 1000),
+      can_seek: p.can_seek !== false,
       artwork_url: String(p.remote_artwork_url || p.artwork_url || ''),
       controls: p.controls && typeof p.controls === 'object' ? p.controls : null,
       session_label: String(p.session_label || ''),
@@ -134,6 +136,8 @@ function normalizeMediaSnapshot(raw) {
       playing: String(r.status || now.status || '').toLowerCase() === 'playing',
       duration: Number(r.duration ?? now.duration ?? 0) || 0,
       position: Number(r.position ?? now.position ?? 0) || 0,
+      position_ts: Number(r.position_ts || Date.now() / 1000),
+      can_seek: r.can_seek !== false,
       artwork_url: String(r.remote_artwork_url || r.artwork_url || ''),
       controls: r.controls && typeof r.controls === 'object' ? r.controls : null,
       session_label: String(r.session_label || ''),
@@ -234,6 +238,7 @@ export default function PhoneHub() {
   const viewRef = useRef(view)
   viewRef.current = view
   const lastHydratedKeyRef = useRef('')
+  const lastFocusSyncRef = useRef(0)
   const seenNotifsRef = useRef(new Set())
   const notifPrimedRef = useRef(false)
   const autoCopiedRef = useRef(new Set())
@@ -641,6 +646,37 @@ export default function PhoneHub() {
     lastHydratedKeyRef.current = activeDevice.key
     Promise.resolve().then(() => hydrateDeviceLiveData(activeDevice))
   }, [activeDevice, hydrateDeviceLiveData])
+
+  // Keep phone controls (volume, brightness, ringer, DND, torch) in tight sync on Home/Screen
+  useEffect(() => {
+    const devId = activeDevice?.nativeDevice?.id
+    const canSync = Boolean(devId && activeDevice?.online && activeDevice?.nativeDevice?.permissions?.phone)
+    if (!canSync) return
+    const syncControls = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastFocusSyncRef.current < 3000) return
+      lastFocusSyncRef.current = now
+      runNativePhoneCommand(devId, 'control.get', {}, 6000)
+        .then((res) => {
+          if (res && typeof res === 'object') {
+            setPhoneControls((prev) => ({ ...(prev || {}), ...res }))
+          }
+        })
+        .catch(() => {})
+    }
+    const onFocusOrVis = () => {
+      if (document.visibilityState === 'visible') syncControls()
+    }
+    window.addEventListener('focus', onFocusOrVis)
+    document.addEventListener('visibilitychange', onFocusOrVis)
+    const timer = (view === 'home' || view === 'screen') ? window.setInterval(syncControls, 5000) : null
+    return () => {
+      window.removeEventListener('focus', onFocusOrVis)
+      document.removeEventListener('visibilitychange', onFocusOrVis)
+      if (timer) window.clearInterval(timer)
+    }
+  }, [activeDevice, view])
 
   // Real-time phone bridge SSE (/api/phone/events/stream)
   useEffect(() => {
@@ -1123,9 +1159,10 @@ export default function PhoneHub() {
 
   const mediaSeek = useCallback(async (posSec, playerId) => {
     const pos = Math.max(0, Math.round(posSec))
+    const tsNow = Date.now() / 1000
     setMedia((prev) => ({
       ...prev,
-      players: (prev.players || []).map((p) => (p.id === playerId ? { ...p, position: pos } : p)),
+      players: (prev.players || []).map((p) => (p.id === playerId ? { ...p, position: pos, position_ts: tsNow } : p)),
       position: pos,
     }))
     if (remoteWsRef.current?.send({ type: 'media_seek', position: pos, player: playerId || null })) return
@@ -1512,8 +1549,10 @@ export default function PhoneHub() {
     sub = 'Phone or another PC'
   }
 
-  const showPane = view !== 'settings' && view !== 'pair'
+  const isCanvasView = view === 'home' || view === 'share' || view === 'screen' || view === 'apps' || view === 'tools' || view === 'pair'
+  const hideSheetHeader = view === 'home' || view === 'pair'
   const fillSheet = view === 'messages' || view === 'calls' || (view === 'share' && shareTab === 'chat')
+  const appsFull = view === 'apps'
 
   let content = null
   if (view === 'home') content = homeNeedsConnection ? <PhoneHubConnectSection /> : <PhoneHubHomeSection />
@@ -1585,12 +1624,13 @@ export default function PhoneHub() {
 
         <TopBar />
 
-        <div className="phx-body">
-          {showPane && <DevicePane />}
-          <main className={`phx-sheet${fillSheet ? ' is-fill' : ''}`}>
-            <SheetHeader title={title} sub={sub} actions={actions} />
+        <div className={`phx-body is-wide${fillSheet ? ' is-fill' : ''}${appsFull ? ' is-apps-full' : ''}`}>
+          <main className={`phx-sheet ${isCanvasView ? 'is-canvas' : 'is-card-full'}${fillSheet ? ' is-fill' : ''}${appsFull ? ' is-apps-full' : ''}`}>
+            {!hideSheetHeader && <SheetHeader title={title} sub={sub} actions={actions} />}
             {pivot && <Pivot items={pivot.items} active={pivot.active} onChange={pivot.onChange} label={`${title} sections`} />}
-            {content}
+            <div key={view} className="phx-view">
+              {content}
+            </div>
           </main>
         </div>
 

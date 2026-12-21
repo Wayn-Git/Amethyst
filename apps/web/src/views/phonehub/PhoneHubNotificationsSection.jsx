@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { usePhoneHub } from './PhoneHubContext.jsx'
 import { EmptyState, Segmented, Switch } from './PhoneHubChrome.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
-import { appColor, formatNotifyTime } from './phonehubUtils.js'
+import { AppIconBadge, usePhoneAppIcons } from './AppIconBadge.jsx'
+import { formatNotifyTime } from './phonehubUtils.js'
 import { DEFAULT_RULES } from './PhoneHubToolsSection.jsx'
 
 function syncLabel(ts) {
@@ -26,6 +27,13 @@ export default function PhoneHubNotificationsSection() {
     markAllNotificationsRead, setNotificationsArchived, dismissNotification, replyNotification,
     copyText, refreshAll, latestOtp, loading,
   } = ctx
+
+  const nativeId = activeDevice?.nativeDevice?.id
+  const notifPackages = useMemo(
+    () => ruleNotifications.map((n) => n.package).filter(Boolean),
+    [ruleNotifications],
+  )
+  const appIcons = usePhoneAppIcons(nativeId, online, notifPackages)
 
   const [tab, setTab] = useState('inbox')
   const [channel, setChannel] = useState('all')
@@ -326,12 +334,12 @@ export default function PhoneHubNotificationsSection() {
               text={search || channel !== 'all' ? 'Try another search or app filter.' : tab === 'archived' ? 'Notifications you archive appear here.' : 'New notifications from your phone appear here.'}
             />
           ) : (
-            <div className="phx-well" style={{ padding: '2px 10px' }}>
+            <div className="phx-notif-grid">
               {visible.map((n) => {
                 const read = n._read
                 const selected = selectedSet.has(n.id)
                 return (
-                  <div className={`phx-notif-row${read ? ' is-read' : ''}`} key={n.id}>
+                  <article className={`phx-bcard is-interactive phx-notif-row${read ? ' is-read' : ''}`} key={n.id} style={{ padding: 14, borderRadius: 'var(--phx-r-md)' }}>
                     {selectMode && (
                       <button
                         type="button"
@@ -344,9 +352,13 @@ export default function PhoneHubNotificationsSection() {
                         <Icon name="check" size={14} strokeWidth={2.2} />
                       </button>
                     )}
-                    <span className="phx-ava" aria-hidden="true" style={{ borderColor: appColor(n.app, n.package) }}>
-                      {appLabel(n).slice(0, 1).toUpperCase()}
-                    </span>
+                    <AppIconBadge
+                      app={appLabel(n)}
+                      pkg={n.package}
+                      icons={appIcons}
+                      size={34}
+                      radius={9}
+                    />
                     <div className="phx-notif-main">
                       <div className="phx-notif-title-line">
                         {!read && <i className="phx-ud" aria-label="Unread" />}
@@ -426,7 +438,7 @@ export default function PhoneHubNotificationsSection() {
                         <Icon name="trash" size={15} />
                       </button>
                     </div>
-                  </div>
+                  </article>
                 )
               })}
             </div>

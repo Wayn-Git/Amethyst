@@ -45,8 +45,11 @@ _UI_SET_EVBIT = 0x40045564
 _UI_SET_KEYBIT = 0x40045565
 _UI_SET_RELBIT = 0x40045566
 _UI_SET_ABSBIT = 0x40045567
+_UI_SET_PROPBIT = 0x4004556E
 _UI_DEV_SETUP = 0x405C5503
 _UI_ABS_SETUP = 0x401C5504
+_INPUT_PROP_DIRECT = 0x01
+_BTN_TOUCH = 0x14A
 
 # Event types (<linux/input-event-codes.h>)
 _EV_SYN = 0x00
@@ -369,6 +372,11 @@ class _UInputInputDevice:
                 if double:
                     time.sleep(0.04)
 
+    def button_state(self, button: str = "left", pressed: bool = True) -> None:
+        code = {"left": _BTN_LEFT, "right": _BTN_RIGHT, "middle": _BTN_MIDDLE}.get(button.lower(), _BTN_LEFT)
+        with self._lock:
+            self._emit([(_EV_KEY, code, 1 if pressed else 0)])
+
     def scroll(self, dx: int = 0, dy: int = 0) -> None:
         with self._lock:
             evs: list[tuple[int, int, int]] = []
@@ -477,7 +485,62 @@ class _UInputGamepadDevice:
 
 
 _input_dev: _UInputInputDevice | None = None
+_touch_dev: "_UInputTouchDevice | None" = None
 _gamepad_dev: _UInputGamepadDevice | None = None
+
+
+class _UInputTouchDevice:
+    """Persistent virtual OS touchscreen via /dev/uinput (INPUT_PROP_DIRECT)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fd: int | None = None
+
+    def _ensure_open(self) -> int:
+        if self._fd is not None:
+            return self._fd
+        fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            fcntl.ioctl(fd, _UI_SET_EVBIT, _EV_KEY)
+            fcntl.ioctl(fd, _UI_SET_EVBIT, _EV_ABS)
+            fcntl.ioctl(fd, _UI_SET_KEYBIT, _BTN_TOUCH)
+            fcntl.ioctl(fd, _UI_SET_ABSBIT, 0x00)  # ABS_X
+            fcntl.ioctl(fd, _UI_SET_ABSBIT, 0x01)  # ABS_Y
+            fcntl.ioctl(fd, _UI_SET_PROPBIT, _INPUT_PROP_DIRECT)
+            _abs_setup(fd, 0x00, 0, 32767)
+            _abs_setup(fd, 0x01, 0, 32767)
+            _uinput_setup(fd, b"Amethyst Virtual Touchscreen", 0x1D6B, 0x0103)
+            fcntl.ioctl(fd, _UI_DEV_CREATE)
+            time.sleep(0.08)
+            self._fd = fd
+            log.info("Initialized native /dev/uinput virtual touchscreen")
+            return fd
+        except Exception:
+            os.close(fd)
+            raise
+
+    def send(self, action: str, abs_x: int, abs_y: int) -> None:
+        ax = max(0, min(32767, int(abs_x)))
+        ay = max(0, min(32767, int(abs_y)))
+        evs: list[tuple[int, int, int]] = [(_EV_ABS, 0x00, ax), (_EV_ABS, 0x01, ay)]
+        if action == "down":
+            evs.append((_EV_KEY, _BTN_TOUCH, 1))
+        elif action == "up":
+            evs.append((_EV_KEY, _BTN_TOUCH, 0))
+        buf = b"".join(_pack_event(t, c, v) for t, c, v in evs)
+        buf += _pack_event(_EV_SYN, _SYN_REPORT, 0)
+        with self._lock:
+            fd = self._ensure_open()
+            os.write(fd, buf)
+
+
+def get_uinput_touch() -> _UInputTouchDevice | None:
+    global _touch_dev
+    if not is_uinput_available():
+        return None
+    if _touch_dev is None:
+        _touch_dev = _UInputTouchDevice()
+    return _touch_dev
 
 
 def is_uinput_available() -> bool:

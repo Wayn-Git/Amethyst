@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { usePhoneHub } from './PhoneHubContext.jsx'
 import { EmptyState, Segmented } from './PhoneHubChrome.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
+import { AppIconBadge } from './AppIconBadge.jsx'
 import { runNativePhoneCommand } from '../phoneHubClient.js'
 import { formatClockTime, formatDateLabel, formatSecs } from './phonehubUtils.js'
 
@@ -223,13 +224,14 @@ export default function PhoneHubCallsSection() {
                         const who = c.name || c.number || 'Unknown'
                         const dur = Number(c.duration) > 0 ? formatSecs(Number(c.duration)) : ''
                         const dirLabel = c.missed ? 'Missed' : c.direction === 'outgoing' ? 'Outgoing' : 'Incoming'
+                        const dirKind = c.missed ? 'call_missed' : c.direction === 'outgoing' ? 'call_outgoing' : 'call_incoming'
                         return (
                           <div className="phx-row" key={c.id || `${c.number}-${c.date}`}>
-                            <span className="phx-ava" aria-hidden="true">{who[0]?.toUpperCase() || '?'}</span>
+                            <AppIconBadge app="Phone" kind={dirKind} size={32} radius={9} />
                             <div className="phx-t">
                               <b>{who}</b>
                               <span className={`phx-mut${c.missed ? ' phx-bad' : ''}`}>
-                                {[dirLabel, dur, c.date ? formatClockTime(c.date) : ''].filter(Boolean).join(', ')}
+                                {[dirLabel, dur, c.date ? formatClockTime(c.date) : ''].filter(Boolean).join(' · ')}
                               </span>
                             </div>
                             <div className="phx-row-actions">
@@ -279,7 +281,7 @@ export default function PhoneHubCallsSection() {
                   const who = ct.name || ct.number || 'Unknown'
                   return (
                     <div className="phx-row" key={`${ct.id}-${idx}`}>
-                      <span className="phx-ava" aria-hidden="true">{who[0]?.toUpperCase() || '?'}</span>
+                      <AppIconBadge app={who} kind="call" size={32} radius={9} />
                       <div className="phx-t">
                         <b>{who}</b>
                         <span className="phx-mut">{ct.number}</span>
@@ -317,8 +319,8 @@ export default function PhoneHubCallsSection() {
           </div>
         </aside>
 
-        <aside className="phx-col phx-detail-col" aria-label="Dial pad">
-          <div className="phx-well is-outline is-plain">
+        <aside className="phx-col phx-detail-col" aria-label="Dial pad" style={{ alignItems: 'center', justifyContent: 'center', gap: 14 }}>
+          <div className="phx-bcard" style={{ width: '100%', maxWidth: 380, background: 'var(--phx-card-low)' }}>
             <div className="phx-numrow">
               <input
                 className="phx-numin"
@@ -336,7 +338,7 @@ export default function PhoneHubCallsSection() {
                 disabled={!dialValue}
                 onClick={() => setDialValue((v) => v.slice(0, -1))}
               >
-                <Icon name="x" size={16} />
+                <Icon name="backspace" size={16} />
               </button>
             </div>
             <div className="phx-kp">
@@ -352,32 +354,33 @@ export default function PhoneHubCallsSection() {
                 </button>
               ))}
             </div>
-            <div style={{ display: 'grid', placeItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, paddingTop: 4 }}>
               <button
                 type="button"
-                className="phx-rnd"
-                aria-label="Call"
-                title="Call"
+                className="phx-b"
+                disabled={!dialValue.trim()}
+                onClick={() => handleText(dialValue.trim())}
+              >
+                <Icon name="messages" size={15} /> Text
+              </button>
+              <button
+                type="button"
+                className="phx-p"
                 disabled={!dialValue.trim() || !nativeId || !online || dialing}
                 onClick={() => handleDial()}
               >
-                <Icon name="calls" size={17} />
+                <Icon name="calls" size={15} /> {dialing ? 'Calling…' : 'Call'}
               </button>
-              {dialValue.trim() && (
-                <button type="button" className="phx-b phx-btn-sm" onClick={() => handleText(dialValue.trim())}>
-                  <Icon name="messages" size={14} /> Text this number
-                </button>
-              )}
             </div>
           </div>
 
-          <div className="phx-well is-outline is-plain">
-            <div className="phx-hd" style={{ marginBottom: 4 }}>
-              <b style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--phx-fs-base)' }}>
-                <Icon name="bluetooth" size={15} /> Call audio on this PC
-              </b>
+          <div className="phx-bcard" style={{ width: '100%', maxWidth: 380, background: 'var(--phx-card-low)' }}>
+            <div className="phx-bcard-head">
+              <h3 style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--phx-fs-base)' }}>
+                <Icon name="bluetooth" size={15} /> PC call audio (Bluetooth)
+              </h3>
             </div>
-            <p className="phx-mut" style={{ marginBottom: 8 }}>
+            <p className="phx-mut">
               {pcRadios?.bluetooth
                 ? 'Host Bluetooth is on. Pair your phone with this PC in system Bluetooth settings to route call audio here.'
                 : 'Host Bluetooth is off. Turn Bluetooth on to use PC speakers and microphone during phone calls.'}
@@ -385,6 +388,7 @@ export default function PhoneHubCallsSection() {
             <button
               type="button"
               className="phx-b phx-btn-sm"
+              style={{ alignSelf: 'flex-start' }}
               disabled={busy || !pcRadios?.bluetooth_available}
               title={pcRadios?.bluetooth_available === false ? 'No Bluetooth adapter detected' : undefined}
               onClick={() => togglePcRadio({ bluetooth: !pcRadios?.bluetooth })}

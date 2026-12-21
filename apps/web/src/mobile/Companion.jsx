@@ -50,7 +50,6 @@ import {
   subscribeRemoteSyncEvents,
   syncAppearanceToBackend,
   syncPcControl,
-  togglePcMicMute,
   triggerLiveLibrarySync,
   triggerLiveTasksSync,
   triggerPowerAction,
@@ -93,7 +92,7 @@ import './phase5/phase5.css'
 import './phase5/mobileMotion.css'
 import {
   getBackdropRecessVariants,
-  getPushPageVariants,
+  getOverlayVariants,
   getTabSlideVariants,
   isReducedMotionActive,
   M_EASE_CUSTOM,
@@ -291,9 +290,9 @@ function resolveInitialRoute() {
   if (path === '/pc/camera') return { tab: 'home', stack: [{ type: 'camera' }] }
   if (path === '/pc/scanner') return { tab: 'home', stack: [{ type: 'camera' }, { type: 'scanner' }] }
   if (path === '/pc/mirror') return { tab: 'home', stack: [{ type: 'mirror' }] }
-  if (path === '/pc/remote/air-mouse') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'air-mouse' }] }
-  if (path === '/pc/remote/present') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'present' }] }
-  if (path === '/pc/remote/screen') return { tab: 'home', stack: [{ type: 'remote' }, { type: 'remote-screen' }] }
+  if (path === '/pc/remote/air-mouse') return { tab: 'home', stack: [{ type: 'air-mouse' }] }
+  if (path === '/pc/remote/present') return { tab: 'home', stack: [{ type: 'present' }] }
+  if (path === '/pc/remote/screen') return { tab: 'home', stack: [{ type: 'remote-screen' }] }
   if (path === '/pc/remote') return { tab: 'home', stack: [{ type: 'remote' }] }
   if (path === '/pc/screen') return { tab: 'home', stack: [{ type: 'pc-screen' }] }
   if (path === '/pc/deck/edit') return { tab: 'home', stack: [{ type: 'deck' }, { type: 'edit-deck', group: 'main' }] }
@@ -341,12 +340,97 @@ function mapLegacyTab(raw) {
   return null
 }
 
+const REMOTE_MODE_ORDER = { remote: 0, 'air-mouse': 1, present: 2, 'remote-screen': 3 }
+const FILE_SIBLING_ORDER = { files: 0, shared: 1, 'files-pc': 2, nearby: 3 }
+const DECK_OVERLAY_TYPES = new Set(['deck', 'deck-apps', 'deck-stream', 'deck-system'])
+const LIFT_OVERLAYS = new Set(['confirm', 'add-task', 'new-collection', 'gemini'])
+
+function overlayRenderKey(overlay) {
+  if (!overlay) return ''
+  if (DECK_OVERLAY_TYPES.has(overlay.type)) return 'deck'
+  return `${overlay.type}:${overlay.itemId || overlay.conversationId || overlay.action || ''}`
+}
+
+function siblingOverlayMotion(prev, next) {
+  if (!prev || !next || prev.type === next.type) return null
+  if (
+    REMOTE_MODE_ORDER[prev.type] !== undefined &&
+    REMOTE_MODE_ORDER[next.type] !== undefined
+  ) {
+    return {
+      kind: 'mode',
+      dir: Math.sign(REMOTE_MODE_ORDER[next.type] - REMOTE_MODE_ORDER[prev.type]) || 1,
+    }
+  }
+  if (
+    FILE_SIBLING_ORDER[prev.type] !== undefined &&
+    FILE_SIBLING_ORDER[next.type] !== undefined
+  ) {
+    return {
+      kind: 'soft',
+      dir: Math.sign(FILE_SIBLING_ORDER[next.type] - FILE_SIBLING_ORDER[prev.type]) || 1,
+    }
+  }
+  return null
+}
+
+/* Compare the previous and next overlay stacks so entering and exiting
+   surfaces each get the motion their role calls for:
+   - Remote modes cross laterally in segmented-control order, never a push.
+   - File siblings cross through in tab order.
+   - Hierarchical push/pop slides with covered parallax (true reverses).
+   - Modals and forms lift from context, and the context swaps beneath them. */
+function describeOverlayMotion(prevStack, nextStack) {
+  const prev = prevStack[prevStack.length - 1] || null
+  const next = nextStack[nextStack.length - 1] || null
+  if (!prev && !next) return { enter: null, exit: null }
+  if (!next) {
+    return {
+      enter: null,
+      exit: { kind: LIFT_OVERLAYS.has(prev.type) ? 'lift' : 'stack', dir: -1 },
+    }
+  }
+  if (!prev) {
+    return {
+      enter: { kind: LIFT_OVERLAYS.has(next.type) ? 'lift' : 'stack', dir: 1 },
+      exit: null,
+    }
+  }
+  const sibling = siblingOverlayMotion(prev, next)
+  if (sibling) return { enter: sibling, exit: sibling }
+  if (nextStack.length > prevStack.length) {
+    return {
+      enter: { kind: LIFT_OVERLAYS.has(next.type) ? 'lift' : 'stack', dir: 1 },
+      exit: LIFT_OVERLAYS.has(next.type)
+        ? { kind: 'swap', dir: 1 }
+        : { kind: 'stack', dir: 1 },
+    }
+  }
+  if (nextStack.length < prevStack.length) {
+    if (LIFT_OVERLAYS.has(prev.type)) {
+      return { enter: { kind: 'swap', dir: 1 }, exit: { kind: 'lift', dir: -1 } }
+    }
+    return {
+      enter: { kind: 'stack', dir: -1 },
+      exit: { kind: 'stack', dir: -1 },
+    }
+  }
+  return {
+    enter: { kind: 'swap', dir: 1 },
+    exit: { kind: 'swap', dir: 1 },
+  }
+}
+
 export default function Companion({ onUnpair, onOpenPairing }) {
   const initialRoute = useMemo(() => resolveInitialRoute(), [])
   const [tab, setTab] = useState(initialRoute.tab)
   const [tabDir, setTabDir] = useState(1)
   const [noPcPreview, setNoPcPreview] = useState(Boolean(initialRoute.forceNoPc))
   const [overlayStack, setOverlayStack] = useState(initialRoute.stack)
+  const overlayStackRef = useRef(initialRoute.stack)
+  const [overlayMotion, setOverlayMotion] = useState(() =>
+    describeOverlayMotion([], initialRoute.stack)
+  )
   const overlay = overlayStack[overlayStack.length - 1] || null
   const [state, setState] = useState(() => loadLivePhase2State())
   const [phase3, setPhase3] = useState(() => loadLivePhase3State(state.pc?.name || 'Desktop PC'))
@@ -398,47 +482,71 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     }
   }, [])
 
-  const setOverlay = useCallback(
-    (next) => {
-      setOverlayStack((prev) => {
-        const resolved = typeof next === 'function' ? next(prev[prev.length - 1] || null) : next
-        const nextStack = resolved ? [resolved] : []
-        syncRoutePath(resolved || null, tab)
-        return nextStack
-      })
+  const commitOverlayStack = useCallback(
+    (nextStack, routeOverlay = nextStack[nextStack.length - 1] || null) => {
+      const prevStack = overlayStackRef.current
+      overlayStackRef.current = nextStack
+      setOverlayMotion(describeOverlayMotion(prevStack, nextStack))
+      setOverlayStack(nextStack)
+      syncRoutePath(routeOverlay || null, tab)
     },
     [syncRoutePath, tab]
+  )
+
+  const setOverlay = useCallback(
+    (next) => {
+      const prev = overlayStackRef.current
+      const resolved = typeof next === 'function' ? next(prev[prev.length - 1] || null) : next
+      const nextStack = resolved ? [resolved] : []
+      commitOverlayStack(nextStack, resolved || null)
+    },
+    [commitOverlayStack]
   )
 
   const pushOverlay = useCallback(
     (next) => {
-      setOverlayStack((prev) => {
-        const nextStack = [...prev, next]
-        syncRoutePath(next, tab)
-        return nextStack
-      })
+      const nextStack = [...overlayStackRef.current, next]
+      commitOverlayStack(nextStack, next)
     },
-    [syncRoutePath, tab]
+    [commitOverlayStack]
   )
 
   const replaceOverlay = useCallback(
     (next) => {
-      setOverlayStack((prev) => {
-        const nextStack = prev.length > 0 ? [...prev.slice(0, -1), next] : [next]
-        syncRoutePath(next, tab)
-        return nextStack
-      })
+      const prev = overlayStackRef.current
+      const nextStack = prev.length > 0 ? [...prev.slice(0, -1), next] : [next]
+      commitOverlayStack(nextStack, next)
     },
-    [syncRoutePath, tab]
+    [commitOverlayStack]
   )
 
   const popOverlay = useCallback(() => {
-    setOverlayStack((prev) => {
-      const nextStack = prev.slice(0, -1)
-      syncRoutePath(nextStack[nextStack.length - 1] || null, tab)
-      return nextStack
-    })
-  }, [syncRoutePath, tab])
+    const prev = overlayStackRef.current
+    const nextStack = prev.slice(0, -1)
+    commitOverlayStack(nextStack)
+  }, [commitOverlayStack])
+
+  /* Remote modes (Touchpad / Air mouse / Present / Screen) are siblings, not
+     hierarchy: switching replaces the current mode and closing returns to the
+     screen that opened the remote session. */
+  const selectRemoteMode = useCallback(
+    (mode) => {
+      const targetType =
+        mode === 'touchpad' ? 'remote' : mode === 'screen' ? 'remote-screen' : mode
+      if (REMOTE_MODE_ORDER[targetType] === undefined) return
+      const prev = overlayStackRef.current
+      const top = prev[prev.length - 1]
+      if (!top || top.type === targetType) return
+      const below = prev[prev.length - 2]
+      if (below && REMOTE_MODE_ORDER[below.type] !== undefined) {
+        const nextOverlay = { type: targetType }
+        commitOverlayStack([...prev.slice(0, -2), nextOverlay], nextOverlay)
+        return
+      }
+      replaceOverlay({ type: targetType })
+    },
+    [commitOverlayStack, replaceOverlay]
+  )
 
   const lastToastRef = useRef({ eventId: null, ts: 0 })
   const shellRef = useRef(null)
@@ -1331,12 +1439,27 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       if (typeof patch?.playPhoneSoundOnPc === 'boolean') {
         setPlayPhoneSoundOnPc(patch.playPhoneSoundOnPc)
       }
+      if (patch) {
+        const metricPatch = {}
+        if (typeof patch.volume === 'number') metricPatch.volume = patch.volume
+        if (typeof patch.muted === 'boolean') metricPatch.pcMuted = patch.muted
+        if (typeof patch.micMuted === 'boolean') metricPatch.pcMicMuted = patch.micMuted
+        if (typeof patch.media?.playing === 'boolean') metricPatch.pcPlaying = patch.media.playing
+        if (Object.keys(metricPatch).length > 0) {
+          commitPhase4((prev) => ({
+            ...prev,
+            metrics: { ...prev.metrics, ...metricPatch },
+          }))
+        }
+      }
       if (
         patch &&
         (patch.media !== undefined ||
           typeof patch.volume === 'number' ||
           typeof patch.muted === 'boolean' ||
+          typeof patch.micMuted === 'boolean' ||
           typeof patch.sink === 'string' ||
+          typeof patch.source === 'string' ||
           typeof patch.wifi === 'boolean' ||
           typeof patch.bluetooth === 'boolean' ||
           typeof patch.clipboardText === 'string')
@@ -1344,7 +1467,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         syncPcControl(patch)
       }
     },
-    [commitState]
+    [commitState, commitPhase4]
   )
 
   const handleToggleGroup = useCallback(
@@ -1572,23 +1695,18 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const handleOpenPhase3 = useCallback(
     (type, extra = {}) => {
       if (type === 'files-pc' || type === 'nearby') {
-        setOverlayStack([{ type: 'files' }, { type, ...extra }])
-        syncRoutePath({ type, ...extra }, tab)
+        const nextOverlay = { type, ...extra }
+        commitOverlayStack([{ type: 'files' }, nextOverlay], nextOverlay)
         return
       }
       if (type === 'dial') {
-        setOverlayStack([{ type: 'calls' }, { type: 'dial', ...extra }])
-        syncRoutePath({ type: 'dial', ...extra }, tab)
+        const nextOverlay = { type: 'dial', ...extra }
+        commitOverlayStack([{ type: 'calls' }, nextOverlay], nextOverlay)
         return
       }
       if (type === 'scanner') {
-        setOverlayStack([{ type: 'camera' }, { type: 'scanner', ...extra }])
-        syncRoutePath({ type: 'scanner', ...extra }, tab)
-        return
-      }
-      if (type === 'air-mouse' || type === 'present') {
-        setOverlayStack([{ type: 'remote' }, { type, ...extra }])
-        syncRoutePath({ type, ...extra }, tab)
+        const nextOverlay = { type: 'scanner', ...extra }
+        commitOverlayStack([{ type: 'camera' }, nextOverlay], nextOverlay)
         return
       }
       if (type === 'edit-deck') {
@@ -1614,7 +1732,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       }
       setOverlay({ type, ...extra })
     },
-    [setOverlay, pushOverlay, syncRoutePath, tab]
+    [setOverlay, pushOverlay, commitOverlayStack]
   )
 
   const handleToggleTask = useCallback(
@@ -1994,11 +2112,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     }
     if (tile.cmd === 'media.mic') {
       const next = !phase4.metrics.pcMicMuted
-      commitPhase4((prev) => ({
-        ...prev,
-        metrics: { ...prev.metrics, pcMicMuted: next },
-      }))
-      togglePcMicMute(next)
+      handleUpdatePc({ micMuted: next })
       return
     }
     if (tile.cmd === 'media.volUp' || tile.cmd === 'media.volDown') {
@@ -2046,7 +2160,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       return
     }
     if (tile.cmd === 'capture.clip') {
-      handleOpenPhase3('clipboard')
+      pushOverlay({ type: 'clipboard' })
       return
     }
     if (tile.cmd === 'sys.lock' || tile.cmd === 'sys.ring') {
@@ -2113,7 +2227,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   }
 
   const tabSlideVariants = useMemo(() => getTabSlideVariants(reducedMotion), [reducedMotion])
-  const pushPageVariants = useMemo(() => getPushPageVariants(reducedMotion), [reducedMotion])
+  const overlayVariants = useMemo(() => getOverlayVariants(reducedMotion), [reducedMotion])
   const backdropRecessVariants = useMemo(() => getBackdropRecessVariants(reducedMotion), [reducedMotion])
   const hasDepthOverlay = Boolean(overlay && overlay.type !== 'search') || Boolean(tab === 'library' && libraryOverlayOpen)
 
@@ -2162,6 +2276,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
             {tab === 'home' && (
               <HomeTab
                 state={effectiveState}
+                reducedMotion={reducedMotion}
                 permsSummary={permsSummary}
                 transferQueue={transferQueue}
                 pinnedFolders={phase3.pinnedFolders}
@@ -2212,6 +2327,8 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 onOpenAsk={(ctx) => pushOverlay({ type: 'ask-library', context: ctx || null })}
                 onOpenCapture={() => window.dispatchEvent(new CustomEvent('amethyst:library:create'))}
                 onOverlayChange={setLibraryOverlayOpen}
+                onUnpair={onUnpair}
+                onOpenPairing={onOpenPairing}
               />
             )}
 
@@ -2323,21 +2440,15 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           />
         )}
 
-        {/* Animated right-push detail & form sheets */}
-        <AnimatePresence mode="wait" initial={false}>
+        {/* Direction-, depth- and role-aware overlays: pushes reverse on back,
+            remote modes cross in tab order, forms lift from context */}
+        <AnimatePresence mode="sync" custom={overlayMotion.exit} initial={false}>
           {overlay && overlay.type !== 'search' && (
             <motion.div
-              key={`${overlay.type}:${overlay.itemId || overlay.conversationId || overlay.action || ''}`}
+              key={overlayRenderKey(overlay)}
+              custom={overlayMotion.enter}
               className="m-push-sheet"
-              variants={
-                ['files', 'shared', 'files-pc', 'nearby'].includes(overlay.type)
-                  ? {
-                      initial: { opacity: 0, x: 10 },
-                      animate: { opacity: 1, x: 0, transition: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } },
-                      exit: { opacity: 0, transition: { duration: 0.08, ease: 'easeOut' } },
-                    }
-                  : pushPageVariants
-              }
+              variants={overlayVariants}
               initial="initial"
               animate="animate"
               exit="exit"
@@ -3707,11 +3818,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   remote={phase4.remote}
                   permissions={phase4Perms}
                   onGrantPermission={(k) => handleUpdatePermission(k, 'allowed')}
-                  onSelectMode={(mode) => {
-                    if (mode === 'touchpad') return
-                    if (mode === 'screen') pushOverlay({ type: 'remote-screen' })
-                    else pushOverlay({ type: mode })
-                  }}
+                  onSelectMode={selectRemoteMode}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
                   }
@@ -3744,11 +3851,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
                   remote={phase4.remote}
-                  onSelectMode={(mode) => {
-                    if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
-                    else if (mode === 'present') replaceOverlay({ type: 'present' })
-                    else if (mode === 'screen') replaceOverlay({ type: 'remote-screen' })
-                  }}
+                  onSelectMode={selectRemoteMode}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
                   }
@@ -3773,11 +3876,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcConnected={state.pc.connected}
                   session={phase4.session}
                   remote={phase4.remote}
-                  onSelectMode={(mode) => {
-                    if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
-                    else if (mode === 'air-mouse') replaceOverlay({ type: 'air-mouse' })
-                    else if (mode === 'screen') replaceOverlay({ type: 'remote-screen' })
-                  }}
+                  onSelectMode={selectRemoteMode}
                   onUpdateRemote={(patch) =>
                     commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
                   }
@@ -3799,11 +3898,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcName={state.pc.name}
                   pcConnected={state.pc.connected}
                   remote={phase4.remote}
-                  onSelectMode={(mode) => {
-                    if (mode === 'touchpad') replaceOverlay({ type: 'remote' })
-                    else if (mode === 'air-mouse') replaceOverlay({ type: 'air-mouse' })
-                    else if (mode === 'present') replaceOverlay({ type: 'present' })
-                  }}
+                  onUpdateRemote={(patch) =>
+                    commitPhase4((prev) => ({ ...prev, remote: { ...prev.remote, ...patch } }))
+                  }
+                  onSelectMode={selectRemoteMode}
                   onSendCommand={(cmd, label) => {
                     dispatchRemoteCommand(cmd, label)
                   }}
@@ -3905,6 +4003,30 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   mirror={phase4.mirror}
                   deckGroups={currentDeckGroups}
                   appWindows={phase4.appWindows}
+                  micMuted={Boolean(phase4.metrics.pcMicMuted ?? state.pc.micMuted)}
+                  defaultSource={state.pc.defaultSource}
+                  sources={state.pc.sources}
+                  sourceOutputs={state.pc.sourceOutputs}
+                  onSelectSource={(source) => {
+                    if (!source) return
+                    const nextSource = (state.pc.sources || []).find((s) => s.name === source) || null
+                    handleUpdatePc({
+                      source,
+                      ...(nextSource ? { defaultSource: nextSource } : {}),
+                    })
+                  }}
+                  onSeek={(position, playerId) => {
+                    const nextPos = Math.max(0, Math.round(position))
+                    handleUpdatePc({
+                      media: {
+                        ...state.pc.media,
+                        position: nextPos,
+                        positionTs: Date.now() / 1000,
+                        seekPosition: nextPos,
+                        playerId: playerId || state.pc?.media?.playerId || null,
+                      },
+                    })
+                  }}
                   onSelectGroup={(nextGroup) => {
                     const targetType = nextGroup === 'main' ? 'deck' : `deck-${nextGroup}`
                     replaceOverlay({ type: targetType })

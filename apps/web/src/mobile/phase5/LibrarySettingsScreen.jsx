@@ -1,6 +1,8 @@
-import { useState } from 'react'
-import { FolderOpen, HardDrive, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Cloud, FolderOpen, HardDrive, LayoutGrid, RefreshCw, Trash2 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
+import { api, openUrl } from '../../api.js'
+import { getConnectionStatus } from '../connectionStatus.js'
 import { Phase2Switch } from '../phase2/Phase2Primitives.jsx'
 import { Phase3Segmented, Phase3SkyShell } from '../phase3/Phase3Chrome.jsx'
 import { computeLocalStorageBytes, formatByteSize } from './phase5Data.js'
@@ -19,6 +21,36 @@ export default function LibrarySettingsScreen({
 }) {
   const [syncing, setSyncing] = useState(false)
   const [syncProgress, setSyncProgress] = useState(0)
+  const [driveConnected, setDriveConnected] = useState(() => getConnectionStatus().googleDrive === 'connected')
+  const [connectingDrive, setConnectingDrive] = useState(false)
+
+  useEffect(() => {
+    api.connectorsConnected?.()
+      .then((res) => {
+        const gd = (res?.services || []).find((s) => s.id === 'googledrive' || s.name === 'googledrive')
+        if (gd && (gd.connected || gd.status === 'ACTIVE')) setDriveConnected(true)
+      })
+      .catch(() => {})
+  }, [])
+
+  const handleConnectDrive = async () => {
+    if (connectingDrive) return
+    setConnectingDrive(true)
+    try {
+      const res = await api.connectorsAuthorize?.('googledrive')
+      if (res?.already_connected) {
+        setDriveConnected(true)
+        onToast?.({ message: 'Google Drive connected', tone: 'success' })
+      } else if (res?.url) {
+        openUrl(res.url)
+        onToast?.({ message: 'Complete Google Drive sign-in, then return', tone: 'neutral' })
+      }
+    } catch (err) {
+      onToast?.({ message: err?.message || 'Could not connect Google Drive', tone: 'error' })
+    } finally {
+      setConnectingDrive(false)
+    }
+  }
 
   const usedBytes = computeLocalStorageBytes(libraryPrefs)
   const isLargeCache = usedBytes > 2 * 1024 * 1024
@@ -93,6 +125,24 @@ export default function LibrarySettingsScreen({
           </span>
           <span className="m5-row-trail" aria-hidden="true">
             {!networkOnline ? 'Offline' : syncing ? 'Syncing' : 'Run'}
+          </span>
+        </AppButton>
+
+        <AppButton
+          variant="plain"
+          className="m5-row-link"
+          disabled={connectingDrive || !networkOnline}
+          onClick={handleConnectDrive}
+        >
+          <span className="m2-row-ic" aria-hidden="true">
+            <Cloud size={18} strokeWidth={1.8} />
+          </span>
+          <span className="m2-row-copy">
+            <b>Google Drive</b>
+            <span>{driveConnected ? 'Connected for two-way sync' : 'Not connected'}</span>
+          </span>
+          <span className="m5-row-trail" aria-hidden="true">
+            {connectingDrive ? 'Opening…' : driveConnected ? 'Reconnect' : 'Connect'}
           </span>
         </AppButton>
 

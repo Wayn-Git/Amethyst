@@ -1,18 +1,25 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { HeaderCircleButton, SectionLabel } from '../libraryUi.jsx'
 import { INK, MUTED, BLUE, DANGER_RED, CARD_SHADOW, LINE } from './tokens.js'
-import { api } from '../../../api.js'
+import { api, openUrl } from '../../../api.js'
 import { storedIdentity, removeIdentity } from '../../../lib/credentials.js'
 import { safeStorage } from '../../../lib/storage.js'
 import { loadSavedItems } from '../../capturePipeline.js'
 import { getSecureKey, setSecureKey, removeSecureKey } from '../../secureStorage.js'
+import { clearBundle } from '../../bundle.js'
+import { syncProviderToBackend } from '../../liveBridge.js'
+import { syncCollections } from '../../collectionsSync.js'
+import { getConnectionStatus, updateServiceConnection } from '../../connectionStatus.js'
 
 export default function LibrarySettingsScreen({
   open = true,
   onClose,
   onBack,
   onOpenTags,
+  onSyncNow,
+  syncing = false,
+  onSignOut,
   showToast,
 }) {
   const handleClose = onBack || onClose
@@ -32,6 +39,18 @@ export default function LibrarySettingsScreen({
   const [savingKey, setSavingKey] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [purging, setPurging] = useState(false)
+  const [driveConnected, setDriveConnected] = useState(() => getConnectionStatus().googleDrive === 'connected')
+  const [connectingDrive, setConnectingDrive] = useState(false)
+  const [syncingNow, setSyncingNow] = useState(false)
+  const [showComposioInput, setShowComposioInput] = useState(false)
+  const [composioKeyInput, setComposioKeyInput] = useState('')
+  const [gdriveRoot, setGdriveRoot] = useState('Amethyst/library')
+  const [connectedApps, setConnectedApps] = useState([])
+  const drivePollRef = useRef(null)
+
+  useEffect(() => () => {
+    if (drivePollRef.current) clearInterval(drivePollRef.current)
+  }, [])
 
   // Load real settings and keys on open
   useEffect(() => {
@@ -86,6 +105,32 @@ export default function LibrarySettingsScreen({
         } else if (!localKey) {
           setGeminiKeyConfigured(false)
         }
+      })
+      .catch(() => {})
+
+    // 4. Google Drive & connected platforms status
+    api
+      .connectorsConnected?.()
+      .then((res) => {
+        const services = res?.services || []
+        setConnectedApps(services)
+        const gd = services.find((s) => s.id === 'googledrive' || s.name === 'googledrive')
+        if (gd && (gd.connected || gd.status === 'ACTIVE')) {
+          setDriveConnected(true)
+        }
+      })
+      .catch(() => {})
+
+    api
+      .storageConfig?.()
+      .then((cfg) => {
+        if (cfg?.gdrive_root_name) setGdriveRoot(cfg.gdrive_root_name)
+      })
+      .catch(() => {})
+
+    getSecureKey?.('COMPOSIO_API_KEY')
+      .then((k) => {
+        if (k) setDriveConnected(true)
       })
       .catch(() => {})
   }, [open])
@@ -222,13 +267,105 @@ export default function LibrarySettingsScreen({
     }
   }
 
+  const handleConnectDrive = async () => {
+    if (connectingDrive) return
+    setConnectingDrive(true)
+    try {
+      const res = await api.connectorsAuthorize?.('googledrive')
+      if (res?.already_connected) {
+        setDriveConnected(true)
+        await updateServiceConnection?.('googleDrive', { expired: false }).catch(() => {})
+        showToast?.('Google Drive connected')
+        setConnectingDrive(false)
+        return
+      }
+      if (res?.url) {
+        openUrl(res.url)
+        showToast?.('Complete Google Drive sign-in, then return here')
+        if (drivePollRef.current) clearInterval(drivePollRef.current)
+        let polls = 0
+        drivePollRef.current = setInterval(async () => {
+          polls += 1
+          try {
+            const st = await api.connectorsStatus?.('googledrive').catch(() => null)
+            const services = st?.services || (await api.connectorsConnected?.().catch(() => null))?.services || []
+            const gd = services.find((s) => s.id === 'googledrive' || s.name === 'googledrive')
+            if (gd && (gd.connected || gd.status === 'ACTIVE')) {
+              clearInterval(drivePollRef.current)
+              drivePollRef.current = null
+              setDriveConnected(true)
+              setConnectingDrive(false)
+              await updateServiceConnection?.('googleDrive', { expired: false }).catch(() => {})
+              showToast?.('Google Drive connected')
+              onSyncNow?.()
+              return
+            }
+          } catch {}
+          if (polls >= 30) {
+            clearInterval(drivePollRef.current)
+            drivePollRef.current = null
+            setConnectingDrive(false)
+          }
+        }, 2000)
+        return
+      }
+      setShowComposioInput(true)
+    } catch {
+      setShowComposioInput(true)
+      showToast?.('Enter Composio key or connect when PC is online')
+    } finally {
+      if (!drivePollRef.current) setConnectingDrive(false)
+    }
+  }
+
+  const handleSaveComposioKey = async () => {
+    const clean = composioKeyInput.trim()
+    if (clean.length < 8) {
+      showToast?.('Enter a valid Composio API key')
+      return
+    }
+    try {
+      await setSecureKey('COMPOSIO_API_KEY', clean)
+      await updateServiceConnection?.('composio', { apiKey: clean, userId: 'default', expired: false })
+      await syncProviderToBackend({ provider: 'composio', apiKey: clean, userId: 'default' }).catch(() => {})
+      setDriveConnected(true)
+      setComposioKeyInput('')
+      setShowComposioInput(false)
+      showToast?.('Google Drive key saved')
+    } catch (err) {
+      showToast?.(err?.message || 'Could not save key')
+    }
+  }
+
+  const handleSyncDriveNow = async () => {
+    if (syncingNow || syncing) return
+    setSyncingNow(true)
+    try {
+      if (onSyncNow) {
+        await onSyncNow()
+      } else {
+        await api.updateStorageConfig?.({ gdrive_root_name: gdriveRoot.trim() || 'Amethyst/library' }).catch(() => {})
+        await api.librarySyncStart?.({ root_path: gdriveRoot.trim() || 'Amethyst/library' }).catch(() => {})
+        await syncCollections({ isManual: true, fullPull: true, apiClient: api }).catch(() => null)
+        showToast?.('Library sync triggered')
+      }
+    } catch (err) {
+      showToast?.(err?.message || 'Sync failed')
+    } finally {
+      setSyncingNow(false)
+    }
+  }
+
   // Sign out
   const handleSignOut = async () => {
     try {
+      await clearBundle?.().catch(() => {})
       await removeIdentity?.()
-      showToast?.('Signed out')
-      handleClose?.()
-    } catch {
+    } catch {}
+    showToast?.('Signed out')
+    if (onSignOut) {
+      await onSignOut()
+    } else {
       handleClose?.()
     }
   }
@@ -345,6 +482,125 @@ export default function LibrarySettingsScreen({
               {user?.email || 'Connected device'}
             </div>
           </div>
+        </div>
+
+        {/* Group: Google Drive & Sync */}
+        <SectionLabel text="Google Drive & Sync" style={{ margin: '14px 4px 10px' }} />
+        <div style={{ borderRadius: 22, background: '#FFFFFF', boxShadow: CARD_SHADOW, overflow: 'hidden', marginBottom: 24 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '14px 16px', borderBottom: `1px solid ${LINE}` }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 16, fontWeight: 550, color: INK }}>Google Drive</div>
+              <div style={{ fontSize: 13, color: driveConnected ? '#34C759' : MUTED }}>
+                {driveConnected ? `Connected · ${gdriveRoot}` : 'Not connected'}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={connectingDrive}
+              onClick={handleConnectDrive}
+              style={{
+                padding: '7px 14px',
+                borderRadius: 10,
+                border: driveConnected ? '1px solid #D1D1D6' : 0,
+                background: driveConnected ? '#FFFFFF' : BLUE,
+                fontSize: 13,
+                fontWeight: 700,
+                color: driveConnected ? INK : '#FFFFFF',
+                cursor: 'pointer',
+                flex: 'none',
+              }}
+            >
+              {connectingDrive ? 'Opening…' : driveConnected ? 'Reconnect' : 'Connect'}
+            </button>
+          </div>
+
+          {showComposioInput && (
+            <div style={{ padding: '12px 16px', borderBottom: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <input
+                type="password"
+                placeholder="Paste Composio API key (ck_...)"
+                value={composioKeyInput}
+                onChange={(e) => setComposioKeyInput(e.target.value)}
+                style={{
+                  width: '100%',
+                  height: 40,
+                  padding: '0 12px',
+                  borderRadius: 10,
+                  border: '1.5px solid #D1D1D6',
+                  fontSize: 13.5,
+                  fontFamily: 'monospace',
+                  boxSizing: 'border-box',
+                }}
+              />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => setShowComposioInput(false)}
+                  style={{ flex: 1, height: 36, borderRadius: 10, border: '1px solid #D1D1D6', background: '#FFFFFF', color: INK, fontSize: 13, fontWeight: 600 }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveComposioKey}
+                  style={{ flex: 1, height: 36, borderRadius: 10, border: 0, background: BLUE, color: '#FFFFFF', fontSize: 13, fontWeight: 700 }}
+                >
+                  Save Key
+                </button>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={syncingNow || syncing}
+            onClick={handleSyncDriveNow}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              minHeight: 52,
+              padding: '0 16px',
+              border: 0,
+              borderBottom: connectedApps.length ? `1px solid ${LINE}` : 0,
+              background: 'transparent',
+              fontSize: 16,
+              fontWeight: 550,
+              color: INK,
+              cursor: 'pointer',
+            }}
+          >
+            <span>{syncingNow || syncing ? 'Syncing library…' : 'Sync library now'}</span>
+            <span style={{ fontSize: 13, fontWeight: 650, color: BLUE }}>
+              {syncingNow || syncing ? 'Running' : 'Sync'}
+            </span>
+          </button>
+
+          {connectedApps.length > 0 && (
+            <div style={{ padding: '12px 16px' }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: MUTED, marginBottom: 6 }}>
+                Connected platforms ({connectedApps.filter((a) => a.connected || a.status === 'ACTIVE').length})
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {connectedApps.filter((a) => a.connected || a.status === 'ACTIVE').map((app) => (
+                  <span
+                    key={app.id || app.name}
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 650,
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      background: '#E4EDFC',
+                      color: '#0A55C4',
+                    }}
+                  >
+                    {app.name || app.id}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Group: AI Enrichment (Strictly Gemini 3.5 Flash Lite default for Library) */}

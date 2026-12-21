@@ -352,3 +352,47 @@ def test_phone_sound_prefs_gate_notification_chime(local, phone_token, monkeypat
 
     # Restore default state for other tests
     local.post("/api/phone/sound", json={"enabled": True, "volume": 100})
+
+
+def test_controls_event_syncs_state_and_ringer_mode_validates(local, phone_token):
+    device, token = phone_token
+    resp = local.post(
+        "/api/phone/events",
+        headers=_phone(token),
+        json={"events": [{"kind": "controls", "payload": {"volumePercent": 42, "brightness": 180, "ringerMode": "vibrate"}}]},
+    )
+    assert resp.status_code == 200
+    snap = local.get(f"/api/phone/state?device_id={device.id}").json()
+    assert snap["device"]["controls"]["volumePercent"] == 42
+    assert snap["device"]["controls"]["ringerMode"] == "vibrate"
+
+    ok_ringer = local.post(
+        "/api/phone/commands",
+        json={"device_id": device.id, "op": "control.set", "payload": {"name": "ringerMode", "value": "silent"}},
+    )
+    assert ok_ringer.status_code == 200
+    bad_ringer = local.post(
+        "/api/phone/commands",
+        json={"device_id": device.id, "op": "control.set", "payload": {"name": "ringerMode", "value": "loud"}},
+    )
+    assert bad_ringer.status_code == 400
+
+
+def test_apps_limit_and_touch_input_routes(local, phone_token, monkeypatch):
+    device, _ = phone_token
+    ok_apps = local.post("/api/phone/commands", json={"device_id": device.id, "op": "apps.list", "payload": {"limit": 1000}})
+    assert ok_apps.status_code == 200
+
+    monkeypatch.setattr("backend.phone.router._first_adb_serial", lambda: None)
+    queued = local.post(
+        "/api/phone/input",
+        json={"action": "tap", "x": 0.5, "y": 0.5, "device_id": device.id},
+    )
+    assert queued.status_code == 200
+    assert queued.json()["via"] == "bridge"
+
+    monkeypatch.setattr("backend.phone.router._first_adb_serial", lambda: "TESTSERIAL")
+    monkeypatch.setattr("backend.phone.router.shutil.which", lambda name: "/usr/bin/scrcpy" if name == "scrcpy" else None)
+    bad_pkg = local.post("/api/phone/mirror", json={"package": "bad package; rm -rf"})
+    assert bad_pkg.status_code == 400
+

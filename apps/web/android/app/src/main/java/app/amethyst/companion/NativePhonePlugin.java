@@ -15,8 +15,11 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -79,10 +82,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -90,6 +99,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Native phone operations for the Amethyst companion.
@@ -132,8 +144,13 @@ public class NativePhonePlugin extends Plugin {
     private volatile String lastPcClipboardText = "";
     private volatile String lastObservedClipboardText = "";
     private volatile String lastPermissionSnapshot = "";
+    private volatile String lastControlsSnapshot = "";
+    private volatile boolean flashEnabled = false;
+    private final Map<String, Long> lastPermNotifyMs = new HashMap<>();
     private ClipboardManager.OnPrimaryClipChangedListener clipListener;
     private BroadcastReceiver stateReceiver;
+    private ContentObserver brightnessObserver;
+    private CameraManager.TorchCallback torchCallback;
 
     // Native low-latency audio streaming over /api/remote/ws
     private volatile AmethystPhoneSocket audioWs;
@@ -645,6 +662,16 @@ public class NativePhonePlugin extends Plugin {
                 events.add(new JSONObject().put("kind", "permissions").put("payload", perms));
             }
         }
+        try {
+            JSONObject ctrl = new JSONObject(controls().toString());
+            String encodedCtrl = ctrl.toString();
+            if (!encodedCtrl.equals(lastControlsSnapshot)) {
+                lastControlsSnapshot = encodedCtrl;
+                events.add(new JSONObject().put("kind", "controls").put("payload", ctrl));
+            }
+        } catch (Exception ignored) {
+            // Keep event flushing resilient if a platform sensor read throws.
+        }
         if (events.isEmpty()) return;
         JSONArray batch = new JSONArray();
         for (JSONObject event : events) {
@@ -718,7 +745,7 @@ public class NativePhonePlugin extends Plugin {
             case "perm.ask":
                 return requestPermissionOrNotify(payload.getString("permission", "all"), payload.getString("reason", ""));
             case "apps.list":
-                return listApps(payload.getInteger("limit", 150));
+                return listApps(payload.getInteger("limit", 600));
             case "apps.icons":
                 return listAppIcons(payload.getString("packages", ""));
             case "apps.launch":
@@ -728,9 +755,9 @@ public class NativePhonePlugin extends Plugin {
             case "photos.thumbnail":
                 return photoThumbnail(payload.getString("id", ""), payload.getInteger("size", 240));
             case "sms.threads":
-                return listSmsThreads(payload.getInteger("limit", 25));
+                return listSmsThreads(payload.getInteger("limit", 100), payload.getInteger("offset", 0));
             case "sms.messages":
-                return listSmsMessages(payload.getString("thread_id", ""), payload.getInteger("limit", 40));
+                return listSmsMessages(payload.getString("thread_id", ""), payload.getInteger("limit", 150), payload.getInteger("offset", 0));
             case "sms.send":
                 return sendSmsMessage(payload.getString("address", ""), payload.getString("text", ""));
             case "contacts.list":
@@ -743,9 +770,169 @@ public class NativePhonePlugin extends Plugin {
                 return setSpeakerRemote(toBool(payload.get("on")));
             case "audio.mic":
                 return setMicRemote(toBool(payload.get("on")));
+            case "system.share":
+                return shareContent(payload);
+            case "network.discoverPc": {
+                Integer p = payload.getInteger("port", 8000);
+                return discoverPc(p == null ? 8000 : p);
+            }
+            case "screen.orientation":
+                return setScreenOrientation(payload.getString("mode", "auto"));
+            case "screen.touch": {
+                JSObject touchRes = new JSObject();
+                touchRes.put("ok", false);
+                touchRes.put("requiresUsb", true);
+                touchRes.put("message", "Connect USB ADB for remote touch control");
+                return touchRes;
+            }
             default:
                 throw new Exception("Unknown phone operation: " + op);
         }
+    }
+
+    private String checkAmethystHost(String origin, boolean requireActivePairing) {
+        HttpURLConnection conn = null;
+        try {
+            String path = requireActivePairing ? "/api/pairing/v2/status" : "/api/ping";
+            conn = (HttpURLConnection) new URL(origin + path).openConnection();
+            conn.setConnectTimeout(450);
+            conn.setReadTimeout(500);
+            conn.setRequestMethod("GET");
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                String body = out.toString(StandardCharsets.UTF_8);
+                if (requireActivePairing) {
+                    if (body.contains("waiting_for_phone") || body.contains("pending_approval")) {
+                        return origin;
+                    }
+                    return null;
+                }
+                if (body.contains("\"ok\"") || body.contains("amethyst")) {
+                    return origin;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    private JSObject discoverPc(int port) {
+        JSObject result = new JSObject();
+        String loopback = "http://127.0.0.1:" + port;
+        if (checkAmethystHost(loopback, true) != null) {
+            result.put("ok", true);
+            result.put("host", loopback);
+            return result;
+        }
+        List<String> prefixes = new ArrayList<>();
+        try {
+            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) {
+                        String hostAddr = addr.getHostAddress();
+                        int lastDot = hostAddr.lastIndexOf('.');
+                        if (lastDot > 0) {
+                            String prefix = hostAddr.substring(0, lastDot + 1);
+                            if (!prefixes.contains(prefix)) prefixes.add(prefix);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        AtomicReference<String> foundPairing = new AtomicReference<>(null);
+        AtomicReference<String> foundPing = new AtomicReference<>(null);
+        if (!prefixes.isEmpty()) {
+            ExecutorService pool = Executors.newFixedThreadPool(32);
+            List<Future<?>> futures = new ArrayList<>();
+            for (String prefix : prefixes) {
+                for (int i = 1; i <= 254; i++) {
+                    final String ip = prefix + i;
+                    futures.add(pool.submit(() -> {
+                        if (foundPairing.get() != null) return;
+                        try (Socket sock = new Socket()) {
+                            sock.connect(new InetSocketAddress(ip, port), 260);
+                        } catch (Exception e) {
+                            return;
+                        }
+                        String origin = "http://" + ip + ":" + port;
+                        if (checkAmethystHost(origin, true) != null) {
+                            foundPairing.compareAndSet(null, origin);
+                        } else if (checkAmethystHost(origin, false) != null) {
+                            foundPing.compareAndSet(null, origin);
+                        }
+                    }));
+                }
+            }
+            for (Future<?> f : futures) {
+                try { f.get(1800, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+            }
+            pool.shutdownNow();
+        }
+        if (foundPairing.get() == null && checkAmethystHost(loopback, false) != null) {
+            foundPing.compareAndSet(null, loopback);
+        }
+        String winner = foundPairing.get() != null ? foundPairing.get() : foundPing.get();
+        result.put("ok", winner != null);
+        if (winner != null) result.put("host", winner);
+        return result;
+    }
+
+    private JSObject shareContent(JSObject payload) {
+        String title = payload.getString("title", "");
+        String text = payload.getString("text", "");
+        String url = payload.getString("url", "");
+        StringBuilder body = new StringBuilder();
+        if (text != null && !text.trim().isEmpty()) {
+            body.append(text.trim());
+        }
+        if (url != null && !url.trim().isEmpty() && body.indexOf(url.trim()) < 0) {
+            if (body.length() > 0) body.append("\n");
+            body.append(url.trim());
+        }
+        String shareText = body.length() > 0 ? body.toString() : (title != null ? title : "");
+        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+        sendIntent.setType("text/plain");
+        if (title != null && !title.trim().isEmpty()) {
+            sendIntent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+        }
+        sendIntent.putExtra(Intent.EXTRA_TEXT, shareText);
+        Intent chooser = Intent.createChooser(sendIntent, title != null && !title.trim().isEmpty() ? title.trim() : "Share");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(chooser);
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        return result;
+    }
+
+    private JSObject setScreenOrientation(String mode) {
+        Activity activity = getActivity();
+        JSObject result = new JSObject();
+        if (activity == null) {
+            result.put("ok", false);
+            return result;
+        }
+        String m = mode == null ? "auto" : mode.trim().toLowerCase();
+        int orient = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        if ("landscape".equals(m)) {
+            orient = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        } else if ("portrait".equals(m)) {
+            orient = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        }
+        final int target = orient;
+        activity.runOnUiThread(() -> activity.setRequestedOrientation(target));
+        result.put("ok", true);
+        result.put("mode", m);
+        return result;
     }
 
     private JSObject status() throws Exception {
@@ -1178,9 +1365,13 @@ public class NativePhonePlugin extends Plugin {
         AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         int volume = -1;
         int maxVolume = 15;
+        String ringerMode = "ring";
         if (audio != null) {
             volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
             maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int mode = audio.getRingerMode();
+            if (mode == AudioManager.RINGER_MODE_VIBRATE) ringerMode = "vibrate";
+            else if (mode == AudioManager.RINGER_MODE_SILENT) ringerMode = "silent";
         }
         result.put("volume", volume);
         result.put("volumeMax", maxVolume);
@@ -1191,6 +1382,7 @@ public class NativePhonePlugin extends Plugin {
         result.put("flashlight", isFlashOn());
         result.put("wifi", isWifiEnabled());
         result.put("bluetooth", isBluetoothEnabled());
+        result.put("ringerMode", ringerMode);
         result.put("location", isLocationEnabled());
         result.put("speakerOn", speakerStreamActive);
         result.put("micOn", micStreamActive);
@@ -1228,8 +1420,27 @@ public class NativePhonePlugin extends Plugin {
                 manager.setInterruptionFilter(on ? NotificationManager.INTERRUPTION_FILTER_NONE : NotificationManager.INTERRUPTION_FILTER_ALL);
                 break;
             }
+            case "ringerMode": {
+                AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+                if (audio == null) throw new Exception("No audio service");
+                String mode = String.valueOf(value == null ? "ring" : value).toLowerCase();
+                if ("silent".equals(mode)) {
+                    if (!hasDndAccess()) {
+                        postPermissionNotification("dnd", "Grant Do Not Disturb access to switch ringer to Silent mode.");
+                        throw new Exception("Do Not Disturb access is required for Silent mode");
+                    }
+                    audio.setRingerMode(AudioManager.RINGER_MODE_SILENT);
+                } else if ("vibrate".equals(mode)) {
+                    audio.setRingerMode(AudioManager.RINGER_MODE_VIBRATE);
+                } else {
+                    audio.setRingerMode(AudioManager.RINGER_MODE_NORMAL);
+                }
+                break;
+            }
             case "flashlight": {
-                setFlash(toBool(value));
+                boolean flashOn = toBool(value);
+                setFlash(flashOn);
+                flashEnabled = flashOn;
                 break;
             }
             case "wifi": {
@@ -1243,7 +1454,8 @@ public class NativePhonePlugin extends Plugin {
             default:
                 throw new Exception("Unknown phone control: " + name);
         }
-        JSObject result = new JSObject();
+        notifyEventsAvailable();
+        JSObject result = controls();
         result.put("ok", true);
         return result;
     }
@@ -1560,6 +1772,12 @@ public class NativePhonePlugin extends Plugin {
 
     private void postPermissionNotification(String permission, String reason) {
         try {
+            long now = SystemClock.elapsedRealtime();
+            synchronized (lastPermNotifyMs) {
+                Long prev = lastPermNotifyMs.get(permission);
+                if (prev != null && (now - prev) < 60_000L) return;
+                lastPermNotifyMs.put(permission, now);
+            }
             ensurePermissionNotificationChannel();
             NotificationManager manager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null) return;
@@ -1697,18 +1915,46 @@ public class NativePhonePlugin extends Plugin {
     }
 
     private JSObject listApps(Integer limit) {
-        int cap = limit == null ? 150 : Math.max(1, Math.min(limit, 200));
+        int cap = limit == null ? 600 : Math.max(1, Math.min(limit, 1000));
         JSArray items = new JSArray();
         try {
             PackageManager pm = getContext().getPackageManager();
-            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
-            apps.sort((a, b) -> String.valueOf(pm.getApplicationLabel(a)).compareToIgnoreCase(String.valueOf(pm.getApplicationLabel(b))));
+            Map<String, JSObject> byPkg = new LinkedHashMap<>();
+
+            Intent mainIntent = new Intent(Intent.ACTION_MAIN);
+            mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL);
+            for (ResolveInfo ri : resolved) {
+                if (ri == null || ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                if (byPkg.containsKey(pkg)) continue;
+                ApplicationInfo ai = ri.activityInfo.applicationInfo;
+                CharSequence label = ri.loadLabel(pm);
+                if ((label == null || label.length() == 0) && ai != null) {
+                    label = pm.getApplicationLabel(ai);
+                }
+                JSObject item = new JSObject();
+                item.put("name", String.valueOf(label != null ? label : pkg));
+                item.put("package", pkg);
+                item.put("system", ai != null && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
+                byPkg.put(pkg, item);
+            }
+
+            List<ApplicationInfo> apps = pm.getInstalledApplications(PackageManager.MATCH_ALL);
             for (ApplicationInfo app : apps) {
-                if (items.length() >= cap) break;
+                if (byPkg.containsKey(app.packageName)) continue;
                 if (pm.getLaunchIntentForPackage(app.packageName) == null) continue;
                 JSObject item = new JSObject();
                 item.put("name", String.valueOf(pm.getApplicationLabel(app)));
                 item.put("package", app.packageName);
+                item.put("system", (app.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
+                byPkg.put(app.packageName, item);
+            }
+
+            List<JSObject> sorted = new ArrayList<>(byPkg.values());
+            sorted.sort((a, b) -> String.valueOf(a.optString("name", "")).compareToIgnoreCase(String.valueOf(b.optString("name", ""))));
+            for (JSObject item : sorted) {
+                if (items.length() >= cap) break;
                 items.put(item);
             }
         } catch (Exception error) {
@@ -1726,17 +1972,17 @@ public class NativePhonePlugin extends Plugin {
             String[] pkgs = packagesCsv.split(",");
             int count = 0;
             for (String raw : pkgs) {
-                if (count >= 24) break;
+                if (count >= 48) break;
                 String pkg = raw.trim();
                 if (pkg.isEmpty()) continue;
                 try {
                     Drawable dr = pm.getApplicationIcon(pkg);
-                    Bitmap bmp = Bitmap.createBitmap(44, 44, Bitmap.Config.ARGB_8888);
+                    Bitmap bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
                     Canvas canvas = new Canvas(bmp);
-                    dr.setBounds(0, 0, 44, 44);
+                    dr.setBounds(0, 0, 96, 96);
                     dr.draw(canvas);
                     ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
+                    bmp.compress(Bitmap.CompressFormat.PNG, 92, baos);
                     bmp.recycle();
                     icons.put(pkg, "data:image/png;base64," + android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP));
                     count++;
@@ -1941,15 +2187,18 @@ public class NativePhonePlugin extends Plugin {
         return out;
     }
 
-    private JSObject listSmsThreads(Integer limit) {
+    private JSObject listSmsThreads(Integer limit, Integer offset) {
         JSObject out = new JSObject();
         JSArray items = new JSArray();
         if (!hasRuntimePermission(Manifest.permission.READ_SMS)) {
             out.put("items", items);
+            out.put("hasMore", false);
             out.put("requiresPermission", "sms");
             return out;
         }
-        int cap = limit == null ? 25 : Math.max(1, Math.min(limit, 50));
+        int cap = limit == null ? 100 : Math.max(1, Math.min(limit, 200));
+        int skip = offset == null ? 0 : Math.max(0, offset);
+        boolean hasMore = false;
         Map<String, JSONObject> threads = new LinkedHashMap<>();
         try (Cursor cursor = getContext().getContentResolver().query(
             Telephony.Sms.CONTENT_URI,
@@ -1964,9 +2213,19 @@ public class NativePhonePlugin extends Plugin {
                 int bodyCol = cursor.getColumnIndex(Telephony.Sms.BODY);
                 int dateCol = cursor.getColumnIndex(Telephony.Sms.DATE);
                 int readCol = cursor.getColumnIndex(Telephony.Sms.READ);
-                while (cursor.moveToNext() && threads.size() < cap) {
+                int distinctSeen = 0;
+                java.util.HashSet<String> seenTids = new java.util.HashSet<>();
+                while (cursor.moveToNext()) {
                     String tid = thCol >= 0 ? String.valueOf(cursor.getLong(thCol)) : "";
-                    if (tid.isEmpty() || threads.containsKey(tid)) continue;
+                    if (tid.isEmpty() || !seenTids.add(tid)) continue;
+                    if (distinctSeen < skip) {
+                        distinctSeen++;
+                        continue;
+                    }
+                    if (threads.size() >= cap) {
+                        hasMore = true;
+                        break;
+                    }
                     JSONObject row = new JSONObject();
                     row.put("threadId", tid);
                     row.put("address", addrCol >= 0 ? cursor.getString(addrCol) : "");
@@ -1974,6 +2233,7 @@ public class NativePhonePlugin extends Plugin {
                     row.put("date", dateCol >= 0 ? cursor.getLong(dateCol) : 0L);
                     row.put("unread", readCol >= 0 && cursor.getInt(readCol) == 0);
                     threads.put(tid, row);
+                    distinctSeen++;
                 }
             }
         } catch (Exception err) {
@@ -1983,17 +2243,21 @@ public class NativePhonePlugin extends Plugin {
             items.put(jsonToJs(row));
         }
         out.put("items", items);
+        out.put("hasMore", hasMore);
         return out;
     }
 
-    private JSObject listSmsMessages(String threadId, Integer limit) {
+    private JSObject listSmsMessages(String threadId, Integer limit, Integer offset) {
         JSObject out = new JSObject();
         JSArray items = new JSArray();
         if (!hasRuntimePermission(Manifest.permission.READ_SMS) || threadId == null || threadId.isEmpty()) {
             out.put("items", items);
+            out.put("hasMore", false);
             return out;
         }
-        int cap = limit == null ? 40 : Math.max(1, Math.min(limit, 100));
+        int cap = limit == null ? 150 : Math.max(1, Math.min(limit, 300));
+        int skip = offset == null ? 0 : Math.max(0, offset);
+        boolean hasMore = false;
         try (Cursor cursor = getContext().getContentResolver().query(
             Telephony.Sms.CONTENT_URI,
             new String[]{Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE},
@@ -2006,7 +2270,16 @@ public class NativePhonePlugin extends Plugin {
                 int bodyCol = cursor.getColumnIndex(Telephony.Sms.BODY);
                 int dateCol = cursor.getColumnIndex(Telephony.Sms.DATE);
                 int typeCol = cursor.getColumnIndex(Telephony.Sms.TYPE);
-                while (cursor.moveToNext() && items.length() < cap) {
+                int skipped = 0;
+                while (cursor.moveToNext()) {
+                    if (skipped < skip) {
+                        skipped++;
+                        continue;
+                    }
+                    if (items.length() >= cap) {
+                        hasMore = true;
+                        break;
+                    }
                     JSObject row = new JSObject();
                     row.put("id", idCol >= 0 ? String.valueOf(cursor.getLong(idCol)) : "");
                     row.put("body", trim(bodyCol >= 0 ? cursor.getString(bodyCol) : "", 2000));
@@ -2020,6 +2293,7 @@ public class NativePhonePlugin extends Plugin {
             Log.w(TAG, "sms.messages failed: " + err.getMessage());
         }
         out.put("items", items);
+        out.put("hasMore", hasMore);
         return out;
     }
 
@@ -2141,26 +2415,64 @@ public class NativePhonePlugin extends Plugin {
     }
 
     private void registerStateBroadcastReceiver() {
-        if (stateReceiver != null) return;
-        stateReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                notifyEventsAvailable();
+        if (stateReceiver == null) {
+            stateReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    notifyEventsAvailable();
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+            filter.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
+            filter.addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
+            filter.addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION);
+            filter.addAction("android.media.VOLUME_CHANGED_ACTION");
+            filter.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
+            filter.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    getContext().registerReceiver(stateReceiver, filter, Context.RECEIVER_EXPORTED);
+                } else {
+                    getContext().registerReceiver(stateReceiver, filter);
+                }
+            } catch (Exception ignored) {
+                stateReceiver = null;
             }
-        };
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(Intent.ACTION_BATTERY_CHANGED);
-        filter.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
-        filter.addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
-        filter.addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION);
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                getContext().registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                getContext().registerReceiver(stateReceiver, filter);
+        }
+        if (brightnessObserver == null) {
+            try {
+                brightnessObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        notifyEventsAvailable();
+                    }
+                };
+                getContext().getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
+                    false,
+                    brightnessObserver
+                );
+            } catch (Exception ignored) {
+                brightnessObserver = null;
             }
-        } catch (Exception ignored) {
-            stateReceiver = null;
+        }
+        if (torchCallback == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                CameraManager cam = (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+                if (cam != null) {
+                    torchCallback = new CameraManager.TorchCallback() {
+                        @Override
+                        public void onTorchModeChanged(String cameraId, boolean enabled) {
+                            flashEnabled = enabled;
+                            notifyEventsAvailable();
+                        }
+                    };
+                    cam.registerTorchCallback(torchCallback, new Handler(Looper.getMainLooper()));
+                }
+            } catch (Exception ignored) {
+                torchCallback = null;
+            }
         }
     }
 
@@ -2172,6 +2484,23 @@ public class NativePhonePlugin extends Plugin {
                 // Already unregistered.
             }
             stateReceiver = null;
+        }
+        if (brightnessObserver != null) {
+            try {
+                getContext().getContentResolver().unregisterContentObserver(brightnessObserver);
+            } catch (Exception ignored) {
+                // Already unregistered.
+            }
+            brightnessObserver = null;
+        }
+        if (torchCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                CameraManager cam = (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+                if (cam != null) cam.unregisterTorchCallback(torchCallback);
+            } catch (Exception ignored) {
+                // Already unregistered.
+            }
+            torchCallback = null;
         }
     }
 
@@ -2461,8 +2790,7 @@ public class NativePhonePlugin extends Plugin {
     }
 
     private boolean isFlashOn() {
-        // There is no getter; the desktop keeps the last value it set.
-        return false;
+        return flashEnabled;
     }
 
     private void setFlash(boolean on) throws Exception {
@@ -2975,6 +3303,8 @@ public class NativePhonePlugin extends Plugin {
     private volatile int pendingScreenFps = 60;
     private volatile int pendingScreenBitrate = 8_000_000;
     private volatile PluginCall pendingScreenCall = null;
+    private volatile boolean screenConsentPending = false;
+    private volatile long screenConsentStartedAt = 0L;
 
     @Override
     public void load() {
@@ -2994,6 +3324,7 @@ public class NativePhonePlugin extends Plugin {
             screenCaptureLauncher = getActivity().registerForActivityResult(
                     new ActivityResultContracts.StartActivityForResult(),
                     result -> {
+                        screenConsentPending = false;
                         PluginCall call = pendingScreenCall;
                         pendingScreenCall = null;
                         if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
@@ -3039,12 +3370,19 @@ public class NativePhonePlugin extends Plugin {
             if (call != null) call.reject("Activity unavailable for screen capture");
             return;
         }
+        long now = SystemClock.elapsedRealtime();
+        if (screenConsentPending && (now - screenConsentStartedAt) < 20_000L) {
+            if (call != null) pendingScreenCall = call;
+            return;
+        }
         MediaProjectionManager mpm = (MediaProjectionManager) act.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (mpm == null) {
             sendScreenStateWs("ended", "capture_failed");
             if (call != null) call.reject("MediaProjectionManager unavailable");
             return;
         }
+        screenConsentPending = true;
+        screenConsentStartedAt = now;
         pendingScreenCall = call;
         act.runOnUiThread(() -> screenCaptureLauncher.launch(mpm.createScreenCaptureIntent()));
     }

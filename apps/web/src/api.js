@@ -80,7 +80,7 @@ export function getApiOrigin() {
       const id = storedIdentity()
       if (id?.hostUrl) return id.hostUrl.replace(/\/+$/, '')
     } catch {}
-    return 'http://127.0.0.1:8000'
+    return ''
   }
   return ''
 }
@@ -215,9 +215,6 @@ async function _probeMobileFallbackOrigin(currentBase, auth) {
         cache: 'no-store',
       })
       if (res && res.ok && (res.headers.get('content-type') || '').includes('json')) {
-        if (origin === 'http://127.0.0.1:8000') {
-          safeStorage.setItem('amethyst.pc_host', origin)
-        }
         return origin
       }
     } catch {
@@ -238,8 +235,13 @@ async function ping(timeout) {
   if (isNativeMobile()) {
     await getTransportManager?.()?.waitForInitialProbe?.(1800)
   }
-  const base = getBase()
+  const origin = getApiOrigin()
   const auth = getAuthHeaders()
+  if (isNativeMobile() && !origin) {
+    const recoveredOrigin = await _probeMobileFallbackOrigin('', auth)
+    return Boolean(recoveredOrigin)
+  }
+  const base = getBase()
   const stop = new AbortController()
   const timer = setTimeout(() => stop.abort(), timeout)
   try {
@@ -367,8 +369,15 @@ async function j(url, opts) {
   if (isNativeMobile()) {
     try { await getTransportManager?.()?.waitForInitialProbe?.(1800) } catch {}
   }
-  let base = getBase()
+  let origin = getApiOrigin()
   const auth = getAuthHeaders()
+  if (isNativeMobile() && !origin) {
+    origin = await _probeMobileFallbackOrigin('', auth)
+    if (!origin) {
+      throw new Error('Not connected to PC')
+    }
+  }
+  let base = origin ? `${origin}/api` : getBase()
   const cleanUrl = url.startsWith('/api/') ? url.slice(4) : (url.startsWith('/') ? url : `/${url}`)
   const requestHeaders = {
     'Content-Type': 'application/json',
@@ -381,7 +390,8 @@ async function j(url, opts) {
   let fallbackTimer = null
   if (!hasCallerSignal && isRemoteMobileHost) {
     fallbackController = new AbortController()
-    fallbackTimer = setTimeout(() => fallbackController.abort(), 2500)
+    const timeoutMs = Number(opts?.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000
+    fallbackTimer = setTimeout(() => fallbackController.abort(), timeoutMs)
   }
   try {
     res = await fetch(base + cleanUrl, {
@@ -624,8 +634,13 @@ export const api = {
   remoteMedia: (command) => j('/remote/media', json('POST', { command })),
   remoteVolume: (volume) => j('/remote/media/volume', json('POST', { volume })),
   remoteMute: (mute) => j('/remote/media/mute', json('POST', { mute })),
-  remoteMediaAction: (action) => j('/remote/media/action', json('POST', { action })),
+  remoteMediaAction: (action, player = null) =>
+    j('/remote/media/action', json('POST', { action, ...(player ? { player } : {}) })),
   remoteSink: (sink) => j('/remote/media/sink', json('POST', { sink })),
+  remoteSource: (source) => j('/remote/media/source', json('POST', { source })),
+  remoteMicMute: (muted) => j('/remote/media/mic', json('POST', { muted })),
+  remoteSeek: (position, player = null) =>
+    j('/remote/media/seek', json('POST', { position, ...(player ? { player } : {}) })),
 
   // Remote Power
   remotePower: (action) => reviewedRemoteAction(`/remote/power/${encodeURIComponent(action)}`, {}),
