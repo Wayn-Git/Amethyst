@@ -74,8 +74,8 @@ export default function OnbConnecting({
 
   return (
     <SkyShell
-      title="Connecting"
-      subtitle="Keep both devices awake"
+      title={libraryDone ? 'Connected' : 'Connecting'}
+      subtitle={libraryDone ? `${pcName} ready` : 'Keep both devices awake'}
       onBack={onBack}
       footer={(
         <>

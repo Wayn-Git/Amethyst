@@ -136,3 +136,38 @@ test('Companion & ConfirmScreen wire all 16 Phase 04 routes, landscape shell, an
     assert.ok(confirmSrc.includes(act), `ConfirmScreen missing confirmation ${act}`)
   }
 })
+
+test('Fullscreen media player prefers site icon in tabs, exposes in-place phone video player, and keeps top safe-area clearance', () => {
+  const mediaSrc = readFileSync(new URL('../src/mobile/phase4/MediaConsoleCard.jsx', import.meta.url), 'utf8')
+  const phase4Css = readFileSync(new URL('../src/mobile/phase4/phase4.css', import.meta.url), 'utf8')
+  const homeSrc = readFileSync(new URL('../src/mobile/phase2/HomeTab.jsx', import.meta.url), 'utf8')
+  const photosScreenSrc = readFileSync(new URL('../src/mobile/phase3/PhotosScreen.jsx', import.meta.url), 'utf8')
+  const desktopPhotosSrc = readFileSync(new URL('../src/views/phonehub/PhoneHubPhotosSection.jsx', import.meta.url), 'utf8')
+  const manifestSrc = readFileSync(new URL('../android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8')
+  const liveBridgeSrc = readFileSync(new URL('../src/mobile/liveBridge.js', import.meta.url), 'utf8')
+  const nativePluginSrc = readFileSync(
+    new URL('../android/app/src/main/java/app/amethyst/companion/NativePhonePlugin.java', import.meta.url),
+    'utf8'
+  )
+
+  assert.ok(mediaSrc.includes('const tabThumbUrl = sess.siteIconUrl || activeAppIconUrl || sess.artworkUrl'))
+  assert.ok(mediaSrc.includes('Play on this phone'))
+  assert.ok(mediaSrc.includes('Play audio on phone'))
+  assert.ok(mediaSrc.includes('m4-phone-player-shell'))
+  assert.ok(mediaSrc.includes('fetchPlayableMediaStream'))
+  assert.ok(liveBridgeSrc.includes('sendNativePhotoToPc'))
+  assert.ok(nativePluginSrc.includes('case "photos.read":'))
+  assert.ok(phase4Css.includes('padding: max(46px, calc(env(safe-area-inset-top, 16px) + 12px))'))
+  assert.ok(homeSrc.includes('Sending photo to your PC…'))
+  assert.ok(homeSrc.includes('Sent ✓'))
+  assert.ok(homeSrc.includes('startPhotoCountdown'))
+  assert.ok(homeSrc.includes('PC files, messages and calls'))
+  assert.ok(homeSrc.includes('DEFAULT_HOME_SECTIONS'))
+  assert.ok(!homeSrc.includes('m2-pc-link'))
+  assert.ok(!homeSrc.includes('m2-dial-aura'))
+  assert.ok(!homeSrc.includes('m2-dial-rim'))
+  assert.ok(manifestSrc.includes('READ_MEDIA_VISUAL_USER_SELECTED'))
+  assert.ok(nativePluginSrc.includes('mediaLimited'))
+  assert.ok(photosScreenSrc.includes('Always allow all'))
+  assert.ok(desktopPhotosSrc.includes('Always allow all'))
+})

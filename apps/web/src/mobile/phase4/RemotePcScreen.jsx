@@ -371,39 +371,42 @@ export function RemotePcScreen({
             </span>
           </div>
 
-          <div
-            style={{
-              width: 34,
-              borderRadius: 16,
-              background: 'rgba(15,18,26,0.06)',
-              border: '1px solid rgba(15,18,26,0.1)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '10px 0',
-            }}
-          >
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={scrollVal}
-              aria-label="Scroll wheel"
-              onChange={(e) => {
-                const next = Number(e.target.value)
-                const delta = next - scrollVal
-                setScrollVal(next)
-                if (delta !== 0 && pcConnected) {
-                  onSendCommand?.('remote.scroll', String(delta > 0 ? 1 : -1))
-                }
-              }}
-              style={{
-                writingMode: 'vertical-lr',
-                width: 24,
-                height: '100%',
-                accentColor: 'var(--ui-accent, #3b82f6)',
-              }}
-            />
+          <div className="m4-remote-scroll-rail">
+            <div className="m-nslider-vtrack">
+              <div
+                className="m-nslider-vfill"
+                style={{ transform: `scaleY(${scrollVal / 100})` }}
+                aria-hidden="true"
+              />
+              <div className="m-nslider-vticks" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </div>
+              {scrollVal > 4 && (
+                <div
+                  className="m-nslider-vthumb"
+                  style={{ transform: `translateY(${100 - scrollVal}%)` }}
+                  aria-hidden="true"
+                />
+              )}
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={scrollVal}
+                aria-label="Scroll wheel"
+                className="m-nslider-vinput"
+                onChange={(e) => {
+                  const next = Number(e.target.value)
+                  const delta = next - scrollVal
+                  setScrollVal(next)
+                  if (delta !== 0 && pcConnected) {
+                    onSendCommand?.('remote.scroll', String(delta > 0 ? 1 : -1))
+                  }
+                }}
+              />
+            </div>
           </div>
         </div>
       </Phase3SkyShell>

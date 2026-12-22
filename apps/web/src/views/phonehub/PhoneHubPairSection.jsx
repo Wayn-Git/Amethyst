@@ -8,16 +8,17 @@ import { formatSize } from './phonehubUtils.js'
 export default function PhoneHubPairSection() {
   const ctx = usePhoneHub()
   const {
-    devices, refreshAll, disconnectDevice, openAdvanced, navigate, setNotice, setError, phonePerms,
+    devices, refreshAll, disconnectDevice, unpairDevice, openAdvanced, navigate, setNotice, setError, phonePerms,
     askPermission, activeDevice, online,
   } = ctx
   const [updateInfo, setUpdateInfo] = useState(null)
   const [updateError, setUpdateError] = useState('')
   const [busyAction, setBusyAction] = useState('')
 
-  const handlePaired = () => {
+  const handlePaired = async () => {
     setNotice('Phone paired')
-    refreshAll?.()
+    await refreshAll?.()
+    navigate('home')
   }
   const pairing = usePhonePairing({ onPaired: handlePaired })
   const { pair, qr, error, starting, startPairing, approve, deny, code, host, pending, approved, status } = pairing
@@ -43,7 +44,7 @@ export default function PhoneHubPairSection() {
   const denyPairing = () => runAction('deny', deny)
 
   const unpair = (device) => runAction(device.key, async () => {
-    if (device.nativeDevice) await disconnectDevice?.(device)
+    if (device.nativeDevice) await (unpairDevice || disconnectDevice)?.(device)
     else await api.revokeDevice(device.id).catch(() => {})
     setNotice(`Unpaired ${device.name}`)
     refreshAll?.()
@@ -53,8 +54,8 @@ export default function PhoneHubPairSection() {
 
   return (
     <div className="phx-view">
-      <div className="phx-lay" style={{ gridTemplateColumns: 'minmax(0, 380px) minmax(0, 1fr)', gap: 16, alignItems: 'stretch' }}>
-        <section className="phx-bcard phx-anim" aria-label="Pair with QR code" style={{ alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 24, gap: 16 }}>
+      <div className="phx-lay" style={{ gridTemplateColumns: 'minmax(0, 440px) minmax(0, 1fr)', gap: 16, alignItems: 'stretch' }}>
+        <section className="phx-bcard phx-anim" aria-label="Pair with QR code" style={{ alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 28, gap: 18 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
             <div style={{ width: 44, height: 44, borderRadius: 'var(--phx-r-ctl)', background: 'var(--phx-card-low)', display: 'grid', placeItems: 'center', marginBottom: 6, color: 'var(--phx-accent-ink)' }}>
               <Icon name={online ? 'phone' : 'phone_off'} size={22} />
@@ -74,52 +75,80 @@ export default function PhoneHubPairSection() {
             </div>
           )}
 
-          <div className="phx-qr-wrap" style={{ padding: 12, borderRadius: 'var(--phx-r-sm)', background: '#FFFFFF', border: '1px solid var(--phx-line)' }}>
-            {qr ? (
-              <img src={qr} alt="Amethyst pairing QR code" />
-            ) : pair?.qr_svg ? (
-              <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: pair.qr_svg }} />
-            ) : (
-              <span style={{ color: '#434655', fontSize: 'var(--phx-fs-xs)' }}>
-                {starting ? 'Generating code…' : 'No QR code yet'}
-              </span>
-            )}
-          </div>
-
-          <div style={{ width: '100%', padding: '12px 14px', borderRadius: 'var(--phx-r-sm)', background: 'var(--phx-card-low)', border: '1px solid var(--phx-line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <div style={{ textAlign: 'left' }}>
-              <div style={{ fontSize: 'var(--phx-fs-xs)', color: 'var(--phx-text-faint)' }}>Pairing code</div>
-              <div style={{ fontFamily: 'var(--phx-mono)', fontSize: 'calc(18px * var(--phx-text-scale))', fontWeight: 600, letterSpacing: '0.08em', fontVariantNumeric: 'tabular-nums', color: 'var(--phx-text)' }}>
-                {code || '--- ---'}
+          {pending ? (
+            <div
+              role="alert"
+              style={{
+                width: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                textAlign: 'center',
+                gap: 14,
+                padding: '22px 18px',
+                borderRadius: 'var(--phx-r-md, 14px)',
+                background: 'color-mix(in srgb, var(--phx-accent, #3b82f6) 12%, var(--phx-card-low))',
+                border: '1.5px solid var(--phx-accent, #3b82f6)',
+              }}
+            >
+              <div style={{ width: 52, height: 52, borderRadius: '50%', background: 'var(--phx-accent, #3b82f6)', color: '#fff', display: 'grid', placeItems: 'center' }}>
+                <Icon name="phone" size={24} />
+              </div>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 'calc(18px * var(--phx-text-scale))', fontWeight: 700, color: 'var(--phx-text)' }}>
+                  Allow “{status?.device_label || 'Phone'}” to pair?
+                </h2>
+                <p className="phx-mut" style={{ margin: '6px 0 0', maxWidth: 320 }}>
+                  This phone scanned your pairing code on local Wi-Fi.
+                </p>
+              </div>
+              <div className="phx-actions-row" style={{ justifyContent: 'center', gap: 10 }}>
+                <button type="button" className="phx-p" style={{ padding: '10px 22px', fontSize: 14, fontWeight: 600 }} disabled={busyAction === 'approve'} onClick={approvePairing}>
+                  {busyAction === 'approve' ? 'Approving…' : 'Allow pairing'}
+                </button>
+                <button type="button" className="phx-b" style={{ padding: '10px 18px', fontSize: 14 }} disabled={busyAction === 'deny'} onClick={denyPairing}>
+                  Deny
+                </button>
               </div>
             </div>
-            <button type="button" className="phx-b phx-btn-sm" disabled={starting} onClick={startPairing}>
-              <Icon name="refresh" size={14} /> {starting ? 'Refreshing…' : 'Refresh'}
-            </button>
-          </div>
+          ) : (
+            <>
+              <div className="phx-qr-wrap" style={{ width: 256, height: 256, maxWidth: '100%', padding: 14, borderRadius: 'var(--phx-r-md, 14px)', background: '#FFFFFF', border: '1px solid var(--phx-line)' }}>
+                {qr ? (
+                  <img src={qr} alt="Amethyst pairing QR code" />
+                ) : pair?.qr_svg ? (
+                  <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: pair.qr_svg }} />
+                ) : (
+                  <span style={{ color: '#434655', fontSize: 'var(--phx-fs-xs)' }}>
+                    {starting ? 'Generating code…' : 'No QR code yet'}
+                  </span>
+                )}
+              </div>
 
-          <p className="phx-mut" style={{ fontSize: 'var(--phx-fs-xs)', maxWidth: 320 }}>
-            {pending
-              ? `Waiting to approve “${status?.device_label || 'Phone'}”`
-              : approved
-                ? 'Phone paired successfully.'
-                : host
-                  ? `Waiting on ${host}`
-                  : 'Phone and PC must share the same local network.'}
-          </p>
+              <div style={{ width: '100%', padding: '12px 14px', borderRadius: 'var(--phx-r-sm)', background: 'var(--phx-card-low)', border: '1px solid var(--phx-line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ textAlign: 'left' }}>
+                  <div style={{ fontSize: 'var(--phx-fs-xs)', color: 'var(--phx-text-faint)' }}>Pairing code</div>
+                  <div style={{ fontFamily: 'var(--phx-mono)', fontSize: 'calc(22px * var(--phx-text-scale))', fontWeight: 600, letterSpacing: '0.12em', fontVariantNumeric: 'tabular-nums', color: 'var(--phx-text)' }}>
+                    {code || '--- ---'}
+                  </div>
+                </div>
+                <button type="button" className="phx-b phx-btn-sm" disabled={starting} onClick={startPairing}>
+                  <Icon name="refresh" size={14} /> {starting ? 'Refreshing…' : 'Refresh'}
+                </button>
+              </div>
 
-          {pending && (
-            <div className="phx-actions-row" style={{ justifyContent: 'center' }}>
-              <button type="button" className="phx-p phx-btn-sm" disabled={busyAction === 'approve'} onClick={approvePairing}>
-                {busyAction === 'approve' ? 'Approving…' : 'Approve pairing'}
-              </button>
-              <button type="button" className="phx-b phx-btn-sm" disabled={busyAction === 'deny'} onClick={denyPairing}>
-                Deny
-              </button>
-            </div>
-          )}
-          {approved && (
-            <button type="button" className="phx-p phx-btn-sm" onClick={() => navigate('home')}>Open Home</button>
+              <p className="phx-mut" style={{ fontSize: 'var(--phx-fs-xs)', maxWidth: 320 }}>
+                {approved
+                  ? 'Phone paired successfully.'
+                  : host
+                    ? `Waiting on ${host}`
+                    : 'Phone and PC must share the same local network.'}
+              </p>
+
+              {approved && (
+                <button type="button" className="phx-p phx-btn-sm" onClick={() => navigate('home')}>Open Home</button>
+              )}
+            </>
           )}
         </section>
 

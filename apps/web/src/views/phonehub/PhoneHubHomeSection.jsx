@@ -1,10 +1,109 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { appendAuthToken } from '../../api'
+import { appendAuthToken, getBase } from '../../api'
 import { usePhoneHub } from './PhoneHubContext.jsx'
 import { EmptyState, NotchSlider } from './PhoneHubChrome.jsx'
 import { AppIconBadge, usePhoneAppIcons } from './AppIconBadge.jsx'
 import { Icon, hueFor } from './PhoneHubIcons.jsx'
 import { clipKind, formatNotifyTime, formatSecs } from './phonehubUtils.js'
+
+const CLIP_KIND_ICON = {
+  Link: 'link',
+  OTP: 'shield',
+  Code: 'terminal',
+  Path: 'folder',
+  Text: 'file_text',
+}
+
+function mediaAppIconUrl(appIcon) {
+  const icon = String(appIcon || '').trim()
+  if (!icon) return ''
+  return appendAuthToken(`${getBase()}/remote/applications/icon?name=${encodeURIComponent(icon)}`)
+}
+
+function mediaSiteIconUrl(siteIconUrl) {
+  const raw = String(siteIconUrl || '').trim()
+  if (!raw) return ''
+  return raw.startsWith('/api/')
+    ? appendAuthToken(`${getBase()}${raw.replace(/^\/api/, '')}`)
+    : raw
+}
+
+function MediaAppIcon({ app = '', appIcon = '', siteIconUrl = '', siteName = '', size = 18, radius = 5, className = '' }) {
+  const [failedUrls, setFailedUrls] = useState({})
+  const siteUrl = useMemo(() => mediaSiteIconUrl(siteIconUrl), [siteIconUrl])
+  const appUrl = useMemo(() => mediaAppIconUrl(appIcon), [appIcon])
+  const activeUrl = (siteUrl && !failedUrls[siteUrl])
+    ? siteUrl
+    : (appUrl && !failedUrls[appUrl] ? appUrl : '')
+  if (activeUrl) {
+    return (
+      <img
+        src={activeUrl}
+        alt={siteName || app || ''}
+        width={size}
+        height={size}
+        className={className || undefined}
+        onError={() => setFailedUrls((prev) => ({ ...prev, [activeUrl]: true }))}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: radius,
+          objectFit: 'contain',
+          flexShrink: 0,
+          display: 'block',
+        }}
+      />
+    )
+  }
+  return <AppIconBadge app={siteName || app} size={size} radius={radius} className={className} />
+}
+
+function NowPlayingArt({ player }) {
+  const [failedSrc, setFailedSrc] = useState('')
+  const rawArt = String(player?.artwork_url || '').trim()
+  const artSrc = rawArt.startsWith('/api/')
+    ? appendAuthToken(`${getBase()}${rawArt.replace(/^\/api/, '')}`)
+    : rawArt
+  const hasArt = Boolean(artSrc && failedSrc !== artSrc)
+  const hasSite = Boolean(player?.site_icon_url)
+  return (
+    <div className={`phx-art${hasArt ? ' is-thumb' : ''}`} style={{ '--h': hueFor(player?.site_name || player?.app || player?.title) }}>
+      {hasArt ? (
+        <>
+          <img
+            src={artSrc}
+            alt=""
+            className="phx-art-img"
+            onError={() => setFailedSrc(artSrc)}
+          />
+          {hasSite && (
+            <span className="phx-art-badge" aria-hidden="true">
+              <MediaAppIcon
+                app={player?.app}
+                appIcon={player?.app_icon}
+                siteIconUrl={player?.site_icon_url}
+                siteName={player?.site_name}
+                size={14}
+                radius={3}
+              />
+            </span>
+          )}
+        </>
+      ) : hasSite ? (
+        <MediaAppIcon
+          app={player?.app}
+          appIcon={player?.app_icon}
+          siteIconUrl={player?.site_icon_url}
+          siteName={player?.site_name}
+          size={30}
+          radius={6}
+        />
+      ) : (
+        <MediaAppIcon app={player?.app} appIcon={player?.app_icon} size={30} radius={7} />
+      )}
+    </div>
+  )
+}
 
 function ControlSlider({ icon, title, value, onCommit, min = 0, max = 100, label, disabled, ticks = true }) {
   const [draft, setDraft] = useState(value)
@@ -78,12 +177,12 @@ export default function PhoneHubHomeSection() {
 
   const nativeId = activeDevice?.nativeDevice?.id
   const [activeApp, setActiveApp] = useState('')
+  const [activePlayerId, setActivePlayerId] = useState('')
+  const [clipsExpanded, setClipsExpanded] = useState(false)
   const [mediaSource, setMediaSource] = useState('pc')
   const [typeOpen, setTypeOpen] = useState(false)
   const [typeDraft, setTypeDraft] = useState('')
   const [typing, setTyping] = useState(false)
-  const [clipsExpanded, setClipsExpanded] = useState(false)
-  const [photosExpanded, setPhotosExpanded] = useState(false)
   const [copiedId, setCopiedId] = useState('')
   const [mediaVolDraft, setMediaVolDraft] = useState(null)
   const [seekDraft, setSeekDraft] = useState(null)
@@ -92,9 +191,10 @@ export default function PhoneHubHomeSection() {
   const mediaStripRef = useRef(null)
   const typeInputRef = useRef(null)
   const seekReleaseTimerRef = useRef(null)
+  const volReleaseTimerRef = useRef(null)
 
   const previewNotifs = useMemo(
-    () => (Array.isArray(visibleNotifications) ? visibleNotifications.slice(0, 3) : []),
+    () => (Array.isArray(visibleNotifications) ? visibleNotifications.slice(0, 25) : []),
     [visibleNotifications],
   )
   const notifPackages = useMemo(
@@ -115,7 +215,7 @@ export default function PhoneHubHomeSection() {
     return Array.from(map.entries()).map(([app, items]) => ({ app, items }))
   }, [players])
   const activeGroup = groups.find((g) => g.app === activeApp) || groups[0] || null
-  const primaryPlayer = activeGroup?.items?.[0] || players[0] || null
+  const primaryPlayer = activeGroup?.items?.find((p) => p.id === activePlayerId) || activeGroup?.items?.[0] || players[0] || null
   const isPlaying = Boolean(primaryPlayer?.playing)
 
   useEffect(() => {
@@ -126,6 +226,7 @@ export default function PhoneHubHomeSection() {
 
   useEffect(() => () => {
     if (seekReleaseTimerRef.current) window.clearTimeout(seekReleaseTimerRef.current)
+    if (volReleaseTimerRef.current) window.clearTimeout(volReleaseTimerRef.current)
   }, [])
 
   const latestShared = useMemo(() => {
@@ -216,27 +317,26 @@ export default function PhoneHubHomeSection() {
   const effectivePcVolume = mediaVolDraft ?? (media?.muted ? 0 : pcVolume)
   const muted = Boolean(media?.muted)
   const sinkLabel = media?.default_sink?.description || media?.sink || 'PC Speakers'
-  const shownPhotos = Array.isArray(photos) ? photos.slice(0, photosExpanded ? 6 : 3) : []
-  const shownClips = Array.isArray(clips) ? clips.slice(0, clipsExpanded ? 4 : 2) : []
+  const shownPhotos = Array.isArray(photos) ? photos.slice(0, 3) : []
+  const shownClips = Array.isArray(clips) ? clips.slice(0, clipsExpanded ? 12 : 2) : []
 
   const heroPills = [
-    { id: 'dnd', label: 'DND', icon: 'dnd', on: dndOn, disabled: busy || !online, onClick: () => toggleNativeControl('dnd', !dndOn) },
-    { id: 'torch', label: 'Torch', icon: 'torch', on: torchOn, disabled: busy || !online, onClick: () => toggleNativeControl('flashlight', !torchOn) },
-    { id: 'wifi', label: 'Wi-Fi', icon: 'wifi', locked: true, on: wifiOn, disabled: busy || !online, onClick: () => toggleNativeControl('wifi', !wifiOn) },
-    { id: 'bt', label: 'BT', icon: 'bluetooth', locked: true, on: btOn, disabled: busy || !online, onClick: () => toggleNativeControl('bluetooth', !btOn) },
-    { id: 'ring', label: ringing ? 'Ringing' : 'Find phone', icon: 'bell', on: ringing, disabled: busy || !online, onClick: toggleRing },
-    { id: 'speaker', label: 'Speaker', icon: 'speaker', on: speakerOn, disabled: busy, onClick: () => toggleSpeakerBridge(!speakerOn) },
-    { id: 'mic', label: 'Phone mic', icon: 'mic', on: micOn, disabled: busy, onClick: () => toggleMicBridge(!micOn) },
-    { id: 'sound', label: 'Phone sound', icon: 'sound', on: soundOn, disabled: busy, onClick: () => updateSoundPrefs({ enabled: !soundOn }) },
+    { id: 'dnd', group: 'phone', label: 'DND', icon: 'dnd', on: dndOn, disabled: busy || !online, onClick: () => toggleNativeControl('dnd', !dndOn) },
+    { id: 'torch', group: 'phone', label: 'Torch', icon: 'torch', on: torchOn, disabled: busy || !online, onClick: () => toggleNativeControl('flashlight', !torchOn) },
+    { id: 'wifi', group: 'phone', label: 'Wi-Fi', icon: 'wifi', locked: true, on: wifiOn, disabled: busy || !online, onClick: () => toggleNativeControl('wifi', !wifiOn) },
+    { id: 'bt', group: 'phone', label: 'BT', icon: 'bluetooth', locked: true, on: btOn, disabled: busy || !online, onClick: () => toggleNativeControl('bluetooth', !btOn) },
+    { id: 'speaker', group: 'audio', label: 'Phone speaker', title: `Play PC audio on ${activeDevice.name}`, icon: 'speaker', on: speakerOn, disabled: busy || !online, onClick: () => toggleSpeakerBridge(!speakerOn) },
+    { id: 'mic', group: 'audio', label: 'Phone mic', title: `Use ${activeDevice.name} microphone on PC`, icon: 'mic', on: micOn, disabled: busy || !online, onClick: () => toggleMicBridge(!micOn) },
+    { id: 'sound', group: 'audio', label: 'Notify chime', title: 'Play chime on this PC for phone alerts', icon: 'phone_sound', on: soundOn, disabled: busy, onClick: () => updateSoundPrefs({ enabled: !soundOn }) },
   ]
 
   const quickActions = [
-    { id: 'mirror', label: 'Mirror screen', sub: 'Phone window', icon: 'screen', trail: 'apps', primary: true, onClick: startMirror },
-    { id: 'send', label: 'Send files', sub: 'Choose or drop', icon: 'send', trail: 'folder', onClick: triggerUpload },
-    { id: 'clipboard', label: 'Send clipboard', sub: `To ${activeDevice.name}`, icon: 'clipboard', trail: 'file_text', onClick: sendPcClipboardToPhone },
+    { id: 'mirror', label: 'Mirror screen', sub: 'Phone window', icon: 'monitor_phone', primary: true, onClick: startMirror },
+    { id: 'send', label: 'Send files', sub: 'Choose or drop', icon: 'folder_input', onClick: triggerUpload },
+    { id: 'clipboard', label: 'Send clipboard', sub: `To ${activeDevice.name}`, icon: 'clipboard', onClick: sendPcClipboardToPhone },
     { id: 'ring', label: ringing ? 'Stop ringing' : 'Find phone', sub: ringing ? 'Ringing now' : 'Make it ring', icon: 'bell_ring', active: ringing, onClick: toggleRing },
-    { id: 'photo', label: 'Continuity Camera', sub: 'Scan or snap', icon: 'camera', trail: 'scan', onClick: () => openCamera({ mode: 'photo', source: 'phone' }) },
-    { id: 'webcam', label: 'Phone as webcam', sub: 'HD stream', icon: 'webcam', trail: 'external', onClick: () => navigate('screen', { screenTab: 'webcam' }) },
+    { id: 'photo', label: 'Continuity Camera', sub: 'Scan or snap', icon: 'camera', onClick: () => openCamera({ mode: 'photo', source: 'phone' }) },
+    { id: 'webcam', label: 'Phone as webcam', sub: 'HD stream', icon: 'webcam', onClick: () => navigate('screen', { screenTab: 'webcam' }) },
   ]
 
   const handleTypeToggle = () => {
@@ -317,55 +417,76 @@ export default function PhoneHubHomeSection() {
             <button type="button" className="phx-hero-btn" onClick={openSearch}>
               <Icon name="search" size={14} /> Commands
             </button>
-            <button type="button" className="phx-hero-btn" onClick={() => navigate('share', { shareTab: 'timeline' })}>
-              <Icon name="history" size={14} /> Timeline
+            <button
+              type="button"
+              className="phx-hero-btn is-icon"
+              onClick={() => navigate('settings')}
+              title="Customize Phone Hub"
+              aria-label="Customize Phone Hub"
+            >
+              <Icon name="sliders" size={14} />
             </button>
-            <button type="button" className="phx-hero-btn" onClick={() => navigate('settings')}>
-              <Icon name="edit" size={14} /> Customize
-            </button>
-            <span style={{ width: 1, height: 18, background: 'var(--phx-hero-line)', margin: '0 2px' }} aria-hidden="true" />
+            <span className="phx-hero-sep" aria-hidden="true" />
             <button type="button" className="phx-hero-btn is-ghost" onClick={() => navigate('pair')}>
-              Switch device
+              <Icon name="phone" size={13} /> Switch
             </button>
             {online ? (
               <button
                 type="button"
-                className="phx-hero-btn"
-                style={{ background: 'var(--phx-hero-well-dark)', borderColor: 'transparent' }}
+                className="phx-hero-btn is-danger-ghost"
                 disabled={busy}
                 onClick={() => disconnectDevice?.(activeDevice)}
               >
-                Disconnect
+                <Icon name="power" size={13} /> Disconnect
               </button>
             ) : (
               <button
                 type="button"
-                className="phx-hero-btn"
+                className="phx-hero-btn is-primary"
                 disabled={busy || loading}
                 onClick={() => reconnectDevice?.(activeDevice)}
               >
-                <Icon name="refresh" size={14} /> Reconnect
+                <Icon name="refresh" size={13} /> Reconnect
               </button>
             )}
           </div>
         </div>
 
-        {/* 8-Across Vertical Quick Toggles */}
+        {/* Grouped Compact Device & Audio Quick Toggles */}
         <div className="phx-hero-pills" role="group" aria-label="Device quick toggles">
-          {heroPills.map((pill) => (
-            <button
-              key={pill.id}
-              type="button"
-              className={`phx-hpill${pill.on ? ' is-on' : ''}`}
-              aria-pressed={pill.on}
-              disabled={pill.disabled}
-              onClick={pill.onClick}
-            >
-              {pill.locked && <Icon name="lock" size={12} className="phx-hpill-lock" />}
-              <Icon name={pill.icon} size={18} strokeWidth={1.85} />
-              <span>{pill.label}</span>
-            </button>
-          ))}
+          <div className="phx-hpill-group">
+            {heroPills.filter((p) => p.group === 'phone').map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                className={`phx-hpill${pill.on ? ' is-on' : ''}`}
+                aria-pressed={pill.on}
+                disabled={pill.disabled}
+                onClick={pill.onClick}
+              >
+                <span className="phx-hpill-ico"><Icon name={pill.icon} size={14} strokeWidth={1.9} /></span>
+                <span>{pill.label}</span>
+                {pill.locked && <Icon name="lock" size={11} className="phx-hpill-lock" />}
+              </button>
+            ))}
+          </div>
+          <span className="phx-hpill-div" aria-hidden="true" />
+          <div className="phx-hpill-group">
+            {heroPills.filter((p) => p.group === 'audio').map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                title={pill.title || pill.label}
+                className={`phx-hpill${pill.on ? ' is-on' : ''}`}
+                aria-pressed={pill.on}
+                disabled={pill.disabled}
+                onClick={pill.onClick}
+              >
+                <span className="phx-hpill-ico"><Icon name={pill.icon} size={14} strokeWidth={1.9} /></span>
+                <span>{pill.label}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -387,29 +508,29 @@ export default function PhoneHubHomeSection() {
       )}
 
       {/* 2-Column Asymmetric Bento Workspace */}
-      <div className="phx-bento-home" style={{ marginTop: 0, gap: 14 }}>
+      <div className="phx-bento-home" style={{ marginTop: 0, gap: 16 }}>
         {/* Left Column (1.4fr): Quick actions, Now playing, Clipboard */}
-        <div className="phx-col" style={{ gap: 14 }}>
+        <div className="phx-col" style={{ gap: 16 }}>
           <section className="phx-bcard phx-anim phx-anim-d1" aria-label="Quick actions">
             <div className="phx-bcard-head">
               <h2>Quick actions</h2>
-              <span className="phx-bcard-meta">{quickActions.length} tools ready</span>
+              <span className="phx-bcard-meta">{quickActions.length} tools</span>
             </div>
             <div className="phx-qa-grid">
               {quickActions.map((action) => (
                 <button
                   key={action.id}
                   type="button"
-                  className={`phx-qa-tile${action.primary ? ' is-pri' : ''}${action.active ? ' is-pri' : ''}`}
+                  className={`phx-qa-tile${action.primary ? ' is-pri' : ''}${action.active ? ' is-active' : ''}`}
                   onClick={action.onClick}
                   disabled={action.id === 'ring' && (busy || !online)}
                 >
-                  <span className="phx-qa-ico"><Icon name={action.icon} size={19} strokeWidth={1.8} /></span>
+                  <span className="phx-qa-ico"><Icon name={action.icon} size={18} strokeWidth={1.85} /></span>
                   <span className="phx-qa-copy">
                     <b>{action.label}</b>
                     <span>{action.sub}</span>
                   </span>
-                  {action.trail ? <Icon name={action.trail} size={15} className="phx-qa-trail" /> : null}
+                  <Icon name="chevron_right" size={14} className="phx-qa-trail" />
                 </button>
               ))}
             </div>
@@ -420,18 +541,29 @@ export default function PhoneHubHomeSection() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
                 <h2>Now playing</h2>
                 {primaryPlayer && (
-                  <span className="phx-chip-tag" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <Icon name={mediaSource === 'phone' ? 'phone' : 'desktop'} size={12} />
-                    {mediaSource === 'phone' ? activeDevice.name : 'This PC'} · {primaryPlayer.app}
+                  <span className="phx-chip-tag" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <MediaAppIcon
+                      app={primaryPlayer.app}
+                      appIcon={primaryPlayer.app_icon}
+                      siteIconUrl={primaryPlayer.site_icon_url}
+                      siteName={primaryPlayer.site_name}
+                      size={13}
+                      radius={3}
+                    />
+                    {mediaSource === 'phone'
+                      ? activeDevice.name
+                      : (primaryPlayer.site_domain
+                          ? `${primaryPlayer.site_domain} · ${primaryPlayer.app}`
+                          : primaryPlayer.app)}
                   </span>
                 )}
               </div>
               <div className="phx-sg" role="group" aria-label="Audio output">
                 <button type="button" className={mediaSource === 'pc' ? 'is-sel' : ''} aria-pressed={mediaSource === 'pc'} onClick={() => setMediaSource('pc')}>
-                  This PC
+                  <Icon name="desktop" size={12} /> This PC
                 </button>
                 <button type="button" className={mediaSource === 'phone' ? 'is-sel' : ''} aria-pressed={mediaSource === 'phone'} onClick={() => setMediaSource('phone')}>
-                  Phone
+                  <Icon name="phone" size={12} /> Phone
                 </button>
               </div>
             </div>
@@ -457,17 +589,7 @@ export default function PhoneHubHomeSection() {
                 <div style={{ padding: 14, borderRadius: 'var(--phx-r-sm)', background: 'var(--phx-card-low)', display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
-                      <div className="phx-art" style={{ '--h': hueFor(primaryPlayer.app || primaryPlayer.title) }}>
-                        {primaryPlayer.artwork_url ? (
-                          <img
-                            src={appendAuthToken(primaryPlayer.artwork_url)}
-                            alt=""
-                            onError={(e) => { e.currentTarget.style.display = 'none' }}
-                          />
-                        ) : (
-                          <Icon name="sound" size={20} strokeWidth={1.75} />
-                        )}
-                      </div>
+                      <NowPlayingArt player={primaryPlayer} />
                       <div className="phx-t" style={{ minWidth: 0, flex: 1 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{primaryPlayer.title}</b>
@@ -476,45 +598,73 @@ export default function PhoneHubHomeSection() {
                           )}
                         </div>
                         <span className="phx-mut">
-                          {[primaryPlayer.artist || primaryPlayer.app, sinkLabel].filter(Boolean).join(' · ')}
+                          {primaryPlayer.stream_only
+                            ? [
+                                primaryPlayer.site_name || primaryPlayer.site_domain || primaryPlayer.app,
+                                primaryPlayer.muted ? 'Tab muted' : 'Background tab',
+                                sinkLabel,
+                              ].filter(Boolean).join(' · ')
+                            : [
+                                primaryPlayer.artist || primaryPlayer.site_name || primaryPlayer.app,
+                                primaryPlayer.album || primaryPlayer.site_domain || '',
+                                primaryPlayer.playing ? 'Playing' : 'Paused',
+                                sinkLabel,
+                              ].filter(Boolean).join(' · ')}
                         </span>
                       </div>
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
-                      <button
-                        type="button"
-                        className="phx-ib is-sm"
-                        style={{ background: 'var(--phx-card)', borderRadius: 'var(--phx-r-xs)' }}
-                        aria-label="Previous"
-                        disabled={primaryPlayer.controls?.previous === false}
-                        onClick={() => mediaAction('previous', primaryPlayer.id)}
-                      >
-                        <Icon name="previous" size={16} strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        className="phx-p"
-                        style={{ width: 38, height: 38, minHeight: 38, padding: 0, borderRadius: 'var(--phx-r-xs)' }}
-                        aria-label={primaryPlayer.playing ? 'Pause' : 'Play'}
-                        onClick={() => mediaAction(primaryPlayer.playing ? 'pause' : 'play', primaryPlayer.id)}
-                      >
-                        <Icon name={primaryPlayer.playing ? 'pause' : 'play'} size={18} strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        className="phx-ib is-sm"
-                        style={{ background: 'var(--phx-card)', borderRadius: 'var(--phx-r-xs)' }}
-                        aria-label="Next"
-                        disabled={primaryPlayer.controls?.next === false}
-                        onClick={() => mediaAction('next', primaryPlayer.id)}
-                      >
-                        <Icon name="next" size={16} strokeWidth={1.75} />
-                      </button>
+                      {primaryPlayer.stream_only ? (
+                        <button
+                          type="button"
+                          className={`phx-b phx-btn-sm${primaryPlayer.muted ? ' is-on' : ''}`}
+                          aria-pressed={Boolean(primaryPlayer.muted)}
+                          aria-label={primaryPlayer.muted ? 'Unmute browser tab' : 'Mute browser tab'}
+                          onClick={() => mediaAction('toggle-mute', primaryPlayer.id)}
+                        >
+                          <Icon name={primaryPlayer.muted ? 'mute' : 'sound'} size={14} />
+                          {primaryPlayer.muted ? 'Muted' : 'Mute tab'}
+                        </button>
+                      ) : (
+                        <>
+                          {primaryPlayer.controls?.previous !== false && (
+                            <button
+                              type="button"
+                              className="phx-ib is-sm"
+                              style={{ background: 'var(--phx-card)', borderRadius: 'var(--phx-r-xs)' }}
+                              aria-label="Previous"
+                              onClick={() => mediaAction('previous', primaryPlayer.id)}
+                            >
+                              <Icon name="previous" size={16} strokeWidth={1.75} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="phx-p"
+                            style={{ width: 38, height: 38, minHeight: 38, padding: 0, borderRadius: 'var(--phx-r-xs)' }}
+                            aria-label={primaryPlayer.playing ? 'Pause' : 'Play'}
+                            onClick={() => mediaAction(primaryPlayer.playing ? 'pause' : 'play', primaryPlayer.id)}
+                          >
+                            <Icon name={primaryPlayer.playing ? 'pause' : 'play'} size={18} strokeWidth={1.75} />
+                          </button>
+                          {primaryPlayer.controls?.next !== false && (
+                            <button
+                              type="button"
+                              className="phx-ib is-sm"
+                              style={{ background: 'var(--phx-card)', borderRadius: 'var(--phx-r-xs)' }}
+                              aria-label="Next"
+                              onClick={() => mediaAction('next', primaryPlayer.id)}
+                            >
+                              <Icon name="next" size={16} strokeWidth={1.75} />
+                            </button>
+                          )}
+                        </>
+                      )}
                     </div>
                   </div>
 
-                  {playerDur > 0 && (
+                  {!primaryPlayer.stream_only && playerDur > 0 && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span className="phx-bcard-meta">{formatSecs(displayPos)}</span>
                       <div style={{ flex: 1 }}>
@@ -535,7 +685,7 @@ export default function PhoneHubHomeSection() {
                             setSeekDraft(v)
                             mediaSeek(v, primaryPlayer.id)
                             if (seekReleaseTimerRef.current) window.clearTimeout(seekReleaseTimerRef.current)
-                            seekReleaseTimerRef.current = window.setTimeout(() => setSeekDraft(null), 450)
+                            seekReleaseTimerRef.current = window.setTimeout(() => setSeekDraft(null), 500)
                           }}
                         />
                       </div>
@@ -561,16 +711,52 @@ export default function PhoneHubHomeSection() {
                         label="Media volume"
                         formatValue={() => (muted ? 'Muted' : `${effectivePcVolume}%`)}
                         onChange={(v) => {
+                          if (volReleaseTimerRef.current) window.clearTimeout(volReleaseTimerRef.current)
                           setMediaVolDraft(v)
-                          pcVolumeChange(v)
+                          pcVolumeChange(v, false)
                         }}
-                        onCommit={() => setMediaVolDraft(null)}
+                        onCommit={(v) => {
+                          setMediaVolDraft(v)
+                          pcVolumeChange(v, true)
+                          if (volReleaseTimerRef.current) window.clearTimeout(volReleaseTimerRef.current)
+                          volReleaseTimerRef.current = window.setTimeout(() => setMediaVolDraft(null), 450)
+                        }}
                       />
                     </div>
                   </div>
                 </div>
 
-                {players.length > 0 && (
+                {activeGroup?.items?.length > 1 && (
+                  <div className="phx-tab-strip" role="tablist" aria-label="Open media tabs">
+                    {activeGroup.items.map((tabItem) => {
+                      const isTabOn = primaryPlayer?.id === tabItem.id
+                      return (
+                        <button
+                          key={tabItem.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isTabOn}
+                          className={`phx-tab-pill${isTabOn ? ' is-on' : ''}`}
+                          onClick={() => setActivePlayerId(tabItem.id)}
+                          title={tabItem.site_domain ? `${tabItem.title} (${tabItem.site_domain})` : tabItem.title}
+                        >
+                          <MediaAppIcon
+                            app={tabItem.app}
+                            appIcon={tabItem.app_icon}
+                            siteIconUrl={tabItem.site_icon_url}
+                            siteName={tabItem.site_name}
+                            size={14}
+                            radius={3}
+                          />
+                          <span>{tabItem.title}</span>
+                          {tabItem.playing && <span className="phx-tab-live" aria-hidden="true" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {groups.length > 1 && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <button type="button" className="phx-ib is-sm" aria-label="Scroll media left" onClick={() => scrollMediaStrip(-1)}>
                       <Icon name="chevron_left" size={15} />
@@ -582,9 +768,13 @@ export default function PhoneHubHomeSection() {
                           type="button"
                           className={`phx-app-chip${activeGroup?.app === group.app ? ' is-on' : ''}`}
                           aria-pressed={activeGroup?.app === group.app}
-                          onClick={() => setActiveApp(group.app)}
+                          onClick={() => {
+                            setActiveApp(group.app)
+                            setActivePlayerId(group.items?.[0]?.id || '')
+                          }}
                         >
-                          {group.app}
+                          <MediaAppIcon app={group.app} appIcon={group.items?.[0]?.app_icon} size={15} radius={4} />
+                          <span>{group.app}</span>
                           <span className="phx-cnt">{group.items.length}</span>
                         </button>
                       ))}
@@ -598,21 +788,23 @@ export default function PhoneHubHomeSection() {
             )}
           </section>
 
-          <section className="phx-bcard phx-anim phx-anim-d3" aria-label="Clipboard">
+          <section className={`phx-bcard phx-anim phx-anim-d3${clipsExpanded ? ' is-expanded' : ''}`} aria-label="Clipboard">
             <div className="phx-bcard-head">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <h2>Clipboard</h2>
                 {clips.length > 0 && <span className="phx-bd">{clips.length}</span>}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 {clips.length > 2 && (
                   <button
                     type="button"
-                    className="phx-b phx-btn-sm"
+                    className={`phx-clip-expand-btn${clipsExpanded ? ' is-on' : ''}`}
                     onClick={() => setClipsExpanded((prev) => !prev)}
                     aria-expanded={clipsExpanded}
+                    title={clipsExpanded ? 'Collapse clipboard cards' : `Expand all ${clips.length} clipboard items`}
                   >
-                    {clipsExpanded ? 'Collapse' : 'Expand'}
+                    <Icon name={clipsExpanded ? 'minimize' : 'fullscreen'} size={12} />
+                    <span>{clipsExpanded ? 'Collapse' : `${clips.length}`}</span>
                   </button>
                 )}
                 <button
@@ -620,23 +812,27 @@ export default function PhoneHubHomeSection() {
                   className="phx-lnk"
                   onClick={() => navigate('share', { shareTab: 'clipboard' })}
                 >
-                  {clips.length > 0 ? `See all ${clips.length} →` : 'Open →'}
+                  {clips.length > 0 ? 'See all →' : 'Open →'}
                 </button>
               </div>
             </div>
             {shownClips.length === 0 ? (
               <p className="phx-mut">Copy something on this PC or {activeDevice.name} and it appears here.</p>
             ) : (
-              <div className="phx-clip-grid">
+              <div className={`phx-clip-grid${clipsExpanded ? ' is-expanded' : ''}`}>
                 {shownClips.map((clip) => {
                   const kind = clipKind(clip.text)
                   const isCode = kind === 'Code'
+                  const kindIcon = CLIP_KIND_ICON[kind] || 'file_text'
                   const age = formatShortAge(clip.time)
-                  const src = `${clip.source === 'phone' ? 'Phone' : 'PC'}${age ? `, ${age}` : ''}`
+                  const src = `${clip.source === 'phone' ? 'Phone' : 'PC'}${age ? ` · ${age}` : ''}`
                   return (
                     <article className="phx-clip-card" key={clip.id}>
                       <div className="phx-clip-top">
-                        <span className={`phx-clip-kind${kind === 'Link' ? ' is-accent' : ''}`}>{kind}</span>
+                        <span className={`phx-clip-kind${kind === 'Link' ? ' is-accent' : ''}`}>
+                          <Icon name={kindIcon} size={12} strokeWidth={1.9} />
+                          {kind}
+                        </span>
                         <span className="phx-bcard-meta">{src}</span>
                       </div>
                       <p className={`phx-clip-val${isCode ? ' is-code' : ''}`} title={clip.text}>
@@ -644,10 +840,10 @@ export default function PhoneHubHomeSection() {
                       </p>
                       <button
                         type="button"
-                        className="phx-b phx-btn-sm"
-                        style={{ alignSelf: 'flex-end' }}
+                        className={`phx-b phx-btn-sm phx-clip-copy${copiedId === clip.id ? ' is-copied' : ''}`}
                         onClick={() => handleCopyClip(clip)}
                       >
+                        <Icon name={copiedId === clip.id ? 'copied' : 'copy'} size={12} />
                         {copiedId === clip.id ? 'Copied' : 'Copy'}
                       </button>
                     </article>
@@ -659,7 +855,7 @@ export default function PhoneHubHomeSection() {
         </div>
 
         {/* Right Column (1fr): Type on phone, Chat, Notifications, Phone controls, Recent photos */}
-        <aside className="phx-col" style={{ gap: 14 }}>
+        <aside className="phx-col" style={{ gap: 16 }}>
           <section className="phx-bcard phx-anim phx-anim-d1" aria-label="Type on phone">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
@@ -751,7 +947,7 @@ export default function PhoneHubHomeSection() {
                 {online ? 'All caught up on phone notifications.' : 'Connect your phone to see notifications.'}
               </p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="phx-notif-scroll">
                 {previewNotifs.map((n) => (
                   <button
                     key={n.id}
@@ -791,9 +987,9 @@ export default function PhoneHubHomeSection() {
               <span style={{ fontSize: 'var(--phx-fs-xs)', fontWeight: 600, color: 'var(--phx-text-dim)' }}>Sound mode</span>
               <div className="phx-sg" role="group" aria-label="Sound mode" style={{ width: '100%' }}>
                 {[
-                  { id: 'ring', label: 'Ring' },
-                  { id: 'vibrate', label: 'Vibrate' },
-                  { id: 'silent', label: 'Silent' },
+                  { id: 'ring', label: 'Ring', icon: 'bell_ring' },
+                  { id: 'vibrate', label: 'Vibrate', icon: 'vibrate' },
+                  { id: 'silent', label: 'Silent', icon: 'mute' },
                 ].map((m) => (
                   <button
                     key={m.id}
@@ -804,6 +1000,7 @@ export default function PhoneHubHomeSection() {
                     disabled={busy || !online}
                     onClick={() => handleRingerMode(m.id)}
                   >
+                    <Icon name={m.icon} size={13} />
                     {m.label}
                   </button>
                 ))}
@@ -838,21 +1035,9 @@ export default function PhoneHubHomeSection() {
           <section className="phx-bcard phx-anim phx-anim-d4" aria-label="Recent photos">
             <div className="phx-bcard-head">
               <h2>Recent photos</h2>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {photos.length > 3 && (
-                  <button
-                    type="button"
-                    className="phx-b phx-btn-sm"
-                    onClick={() => setPhotosExpanded((prev) => !prev)}
-                    aria-expanded={photosExpanded}
-                  >
-                    {photosExpanded ? 'Collapse' : 'Expand'}
-                  </button>
-                )}
-                <button type="button" className="phx-lnk" onClick={() => navigate('photos')}>
-                  See all →
-                </button>
-              </div>
+              <button type="button" className="phx-lnk" onClick={() => navigate('photos')}>
+                See all →
+              </button>
             </div>
             {shownPhotos.length === 0 ? (
               <p className="phx-mut">Photos from {activeDevice.name} appear here.</p>

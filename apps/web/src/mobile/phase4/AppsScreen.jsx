@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React from 'react'
 import {
   FileText,
   Globe,
@@ -7,7 +7,7 @@ import {
   Music,
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
-import { fetchRemoteImageUrl, getCachedRemoteImageUrl } from '../liveBridge'
+import { RemoteThumbImg } from './MediaConsoleCard'
 import { Phase3SkyShell } from '../phase3/Phase3Chrome'
 import { PHASE4_MAX_APP_WINDOWS } from './phase4Data'
 
@@ -20,40 +20,16 @@ const APP_ICONS = {
 }
 
 function AppWindowIcon({ iconUrl, FallbackIcon }) {
-  const [src, setSrc] = useState(() => (iconUrl ? getCachedRemoteImageUrl(iconUrl) || iconUrl : ''))
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    let active = true
-    setFailed(false)
-    if (!iconUrl) {
-      setSrc('')
-      return
-    }
-    const cached = getCachedRemoteImageUrl(iconUrl)
-    if (cached) {
-      setSrc(cached)
-      return
-    }
-    setSrc(iconUrl)
-    fetchRemoteImageUrl(iconUrl).then((resolved) => {
-      if (active && resolved) setSrc(resolved)
-    })
-    return () => { active = false }
-  }, [iconUrl])
-  if (src && !failed) {
-    return (
-      <img
-        src={src}
-        alt=""
-        className="m4-app-pick-icon"
-        onError={() => setFailed(true)}
-      />
-    )
-  }
   return (
-    <div className="m2-avatar-circle m2-avatar-circle--blue">
-      <FallbackIcon size={17} strokeWidth={2} />
-    </div>
+    <RemoteThumbImg
+      url={iconUrl}
+      className="m4-app-pick-icon"
+      fallback={
+        <div className="m2-avatar-circle m2-avatar-circle--blue">
+          <FallbackIcon size={17} strokeWidth={2} />
+        </div>
+      }
+    />
   )
 }
 

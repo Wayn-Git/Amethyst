@@ -2,23 +2,43 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  Bluetooth,
+  Check,
   ChevronLeft,
+  ChevronRight,
+  ExternalLink,
   Globe,
+  Headphones,
   Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   Music,
   Pause,
+  PictureInPicture2,
   Play,
+  RotateCcw,
+  RotateCw,
+  Settings,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
+  Smartphone,
   Video,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
 import NotchSlider from '../components/NotchSlider'
-import { fetchRemoteImageUrl, getCachedRemoteImageUrl, getRemoteAppIconUrl } from '../liveBridge'
+import { Phase2Switch } from '../phase2/Phase2Primitives'
+import {
+  fetchPlayableMediaStream,
+  fetchRemoteImageUrl,
+  getCachedRemoteImageUrl,
+  getRemoteAppIconUrl,
+  openExternalMediaUrl,
+} from '../liveBridge'
 import { formatDurationClock } from './phase4Data'
 
 export function RemoteThumbImg({ url, className, fallback }) {
@@ -78,6 +98,30 @@ function guessAppIconName(appName) {
   return ''
 }
 
+function buildPhoneHandoffUrl(player, positionSec = 0) {
+  const rawUrl = String(player?.pageUrl || '').trim()
+  const wholeSec = Math.max(0, Math.floor(Number(positionSec) || 0))
+  if (/^https?:\/\//i.test(rawUrl)) {
+    try {
+      const parsed = new URL(rawUrl)
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+      const isYouTube = host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtu.be' || host === 'music.youtube.com'
+      if (isYouTube && wholeSec >= 2 && !parsed.pathname.startsWith('/shorts/')) {
+        parsed.searchParams.set('t', `${wholeSec}s`)
+      }
+      return parsed.toString()
+    } catch {
+      return rawUrl
+    }
+  }
+  const title = String(player?.title || '').trim()
+  if (title && title !== 'Nothing playing') {
+    const query = [title, player?.artist].filter(Boolean).join(' ').trim()
+    return `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`
+  }
+  return ''
+}
+
 export function MediaConsoleCard({
   pcName = 'PC',
   pcConnected = false,
@@ -88,10 +132,12 @@ export function MediaConsoleCard({
   showMic = true,
   minimal = false,
   micMuted = false,
+  speakerOn = false,
   defaultSource = null,
   sources = [],
   sourceOutputs = [],
   onToggleMicMute,
+  onToggleSpeaker,
   onSelectSource,
   onSeek,
   onVolumeInput,
@@ -107,10 +153,30 @@ export function MediaConsoleCard({
   const [selectedPlayerId, setSelectedPlayerId] = useState('')
   const [lastByApp, setLastByApp] = useState({})
   const [mediaModalOpen, setMediaModalOpen] = useState(false)
+  const [micSheetOpen, setMicSheetOpen] = useState(false)
   const [pausingAll, setPausingAll] = useState(false)
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000)
   const [seekDraft, setSeekDraft] = useState(null)
   const seekTimerRef = useRef(null)
+  const [phonePlayerOpen, setPhonePlayerOpen] = useState(false)
+  const [phonePlayerKey, setPhonePlayerKey] = useState('')
+  const [phoneStreamLoading, setPhoneStreamLoading] = useState(false)
+  const [phoneStreamError, setPhoneStreamError] = useState('')
+  const [phoneStreams, setPhoneStreams] = useState([])
+  const [phoneSelectedStreamId, setPhoneSelectedStreamId] = useState('')
+  const [phoneYoutubeEmbedId, setPhoneYoutubeEmbedId] = useState('')
+  const [phoneVideoPlaying, setPhoneVideoPlaying] = useState(false)
+  const [phoneVideoMuted, setPhoneVideoMuted] = useState(false)
+  const [phoneVideoRate, setPhoneVideoRate] = useState(1)
+  const [phoneVideoLoop, setPhoneVideoLoop] = useState(false)
+  const [phoneVideoTime, setPhoneVideoTime] = useState(0)
+  const [phoneVideoDuration, setPhoneVideoDuration] = useState(0)
+  const [phonePlayerFullscreen, setPhonePlayerFullscreen] = useState(false)
+  const [phoneSettingsOpen, setPhoneSettingsOpen] = useState(false)
+  const [phoneHudVisible, setPhoneHudVisible] = useState(true)
+  const videoRef = useRef(null)
+  const videoShellRef = useRef(null)
+  const pendingSeekRef = useRef(0)
 
   useEffect(() => {
     return () => {
@@ -156,6 +222,14 @@ export function MediaConsoleCard({
   const activeAppSessions = useMemo(
     () => playersList.filter((p) => (p.appName || 'Media') === activeAppName),
     [playersList, activeAppName]
+  )
+  const activeAppIconUrl = useMemo(
+    () => appGroups.find((g) => g.appName === activeAppName)?.iconUrl || '',
+    [appGroups, activeAppName]
+  )
+  const activeAppArtwork = useMemo(
+    () => activeAppSessions.find((s) => s.artworkUrl)?.artworkUrl || '',
+    [activeAppSessions]
   )
   const effectivePlaying =
     typeof activePlayer?.playing === 'boolean'
@@ -222,13 +296,27 @@ export function MediaConsoleCard({
     </div>
   )
 
+  const renderMicIcon = (src, size = 16) => {
+    const label = `${src?.displayName || src?.description || src?.name || ''} ${src?.driver || ''}`.toLowerCase()
+    if (label.includes('jbl') || label.includes('headset') || label.includes('headphone') || label.includes('buds') || label.includes('airpods')) {
+      return <Headphones size={size} strokeWidth={2} />
+    }
+    if (label.includes('bluez') || label.includes('bluetooth')) {
+      return <Bluetooth size={size} strokeWidth={2} />
+    }
+    if (label.includes('easyeffects') || label.includes('easy effects') || label.includes('virtual')) {
+      return <SlidersHorizontal size={size} strokeWidth={2} />
+    }
+    return <Mic size={size} strokeWidth={2} />
+  }
+
   const renderMicPanel = () =>
     showMic && (
       <div className={`m4-mic-panel ${pcConnected ? '' : 'm4-skeleton-grey'}`}>
         <div className="m4-mic-head">
           <div className="m4-mic-info">
             <span className={`m4-deck-mic-badge ${micMuted ? 'm4-deck-mic-badge--muted' : ''}`} aria-hidden="true">
-              {micMuted ? <MicOff size={18} strokeWidth={2} /> : <Mic size={18} strokeWidth={2} />}
+              {micMuted ? <MicOff size={18} strokeWidth={2} /> : renderMicIcon(activeSource, 18)}
             </span>
             <div className="m4-mic-copy">
               <span className="m4-deck-mic-label">PC Microphone</span>
@@ -257,25 +345,26 @@ export function MediaConsoleCard({
         </div>
 
         {sourceList.length > 0 && (
-          <label className="m4-mic-source-row">
-            <span>Default input</span>
-            <select
-              className="m4-mic-select"
-              aria-label="Default PC microphone"
-              value={activeSourceName}
-              disabled={!pcConnected || !onSelectSource}
-              onChange={(e) => {
-                const next = e.target.value
-                if (next && next !== activeSourceName) onSelectSource?.(next)
-              }}
-            >
-              {sourceList.map((src) => (
-                <option key={src.name} value={src.name}>
-                  {src.displayName || src.description || src.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <button
+            type="button"
+            className="m4-mic-picker-btn"
+            disabled={!pcConnected || !onSelectSource}
+            aria-label="Choose default PC microphone"
+            onClick={() => setMicSheetOpen(true)}
+          >
+            <span className="m4-mic-picker-left">
+              <span className="m4-mic-picker-ico" aria-hidden="true">
+                {renderMicIcon(activeSource, 16)}
+              </span>
+              <span className="m4-mic-picker-copy">
+                <span className="m4-mic-picker-kicker">Default input</span>
+                <span className="m4-mic-picker-val">
+                  {activeSource?.displayName || activeSource?.description || activeSource?.name || 'Select input'}
+                </span>
+              </span>
+            </span>
+            <ChevronRight size={17} strokeWidth={2} className="m4-mic-picker-chev" aria-hidden="true" />
+          </button>
         )}
 
         <div className="m4-mic-apps">
@@ -369,6 +458,8 @@ export function MediaConsoleCard({
         {activeAppSessions.map((sess, idx) => {
           const isSel = activePlayer?.playerId === sess.playerId
           const tabLabel = sess.title ? sess.title : `Stream ${idx + 1}`
+          const tabIsIcon = Boolean(sess.siteIconUrl || (!sess.artworkUrl && activeAppIconUrl))
+          const tabThumbUrl = sess.siteIconUrl || activeAppIconUrl || sess.artworkUrl || activeAppArtwork
           return (
             <div
               key={sess.playerId}
@@ -383,15 +474,21 @@ export function MediaConsoleCard({
                   setLastByApp((prev) => ({ ...prev, [activeAppName]: sess.playerId }))
                 }}
               >
-                {sess.playing ? (
-                  <span className="m4-deck-eq" aria-hidden="true">
-                    <span className="m4-deck-eq-bar" />
-                    <span className="m4-deck-eq-bar" />
-                    <span className="m4-deck-eq-bar" />
-                  </span>
-                ) : (
-                  <Pause size={10} fill="currentColor" strokeWidth={0} />
-                )}
+                <RemoteThumbImg
+                  url={tabThumbUrl}
+                  className={`m4-deck-tab-thumb ${tabIsIcon ? 'm4-deck-tab-thumb--icon' : ''}`}
+                  fallback={
+                    sess.playing ? (
+                      <span className="m4-deck-eq" aria-hidden="true">
+                        <span className="m4-deck-eq-bar" />
+                        <span className="m4-deck-eq-bar" />
+                        <span className="m4-deck-eq-bar" />
+                      </span>
+                    ) : (
+                      <Pause size={10} fill="currentColor" strokeWidth={0} />
+                    )
+                  }
+                />
                 <span className="m4-deck-tab-label">{tabLabel}</span>
               </button>
               {activeAppSessions.length > 1 && (
@@ -448,7 +545,7 @@ export function MediaConsoleCard({
             onClick={() => setMediaModalOpen(true)}
           >
             <RemoteThumbImg
-              url={activePlayer?.artworkUrl}
+              url={activePlayer?.artworkUrl || activePlayer?.siteIconUrl || activeAppArtwork || activeAppIconUrl}
               className="m4-deck-media-art"
               fallback={
                 <span className="m4-deck-media-art m4-deck-media-art--wave" aria-hidden="true">
@@ -614,21 +711,358 @@ export function MediaConsoleCard({
                 {renderAppChips(true)}
                 {renderSessionTabs()}
 
-                <motion.div
-                  className="m4-full-media-art-box"
-                  animate={{ scale: effectivePlaying ? 1 : 0.95, opacity: effectivePlaying ? 1 : 0.9 }}
-                  transition={{ type: 'spring', damping: 24, stiffness: 260 }}
-                >
-                  <RemoteThumbImg
-                    url={activePlayer?.artworkUrl}
-                    className="m4-full-media-art"
-                    fallback={
-                      <div className="m4-full-media-art m4-full-media-art--wave" aria-hidden="true">
-                        <Music size={56} strokeWidth={1.6} />
-                      </div>
+                {(() => {
+                  const thumbUrl =
+                    activePlayer?.artworkUrl ||
+                    activePlayer?.siteIconUrl ||
+                    activeAppArtwork ||
+                    activeAppIconUrl
+                  const currentStream =
+                    phoneStreams.find((s) => s.id === phoneSelectedStreamId) ||
+                    phoneStreams[0] ||
+                    null
+                  const isPhoneVideoForThis =
+                    phonePlayerOpen && phonePlayerKey === (activePlayer?.playerId || activePlayer?.title || 'active')
+
+                  const closePhoneVideo = () => {
+                    setPhonePlayerOpen(false)
+                    setPhonePlayerFullscreen(false)
+                    setPhoneSettingsOpen(false)
+                    setPhoneVideoPlaying(false)
+                    try {
+                      if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+                    } catch {}
+                    try {
+                      window.screen?.orientation?.unlock?.()
+                    } catch {}
+                  }
+
+                  const toggleVideoFullscreen = () => {
+                    const next = !phonePlayerFullscreen
+                    setPhonePlayerFullscreen(next)
+                    if (next) {
+                      try {
+                        videoShellRef.current?.requestFullscreen?.().catch(() => {})
+                      } catch {}
+                      try {
+                        window.screen?.orientation?.lock?.('landscape').catch(() => {})
+                      } catch {}
+                    } else {
+                      try {
+                        if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+                      } catch {}
+                      try {
+                        window.screen?.orientation?.unlock?.()
+                      } catch {}
                     }
-                  />
-                </motion.div>
+                  }
+
+                  const skipVideoBy = (delta) => {
+                    const vid = videoRef.current
+                    if (!vid) return
+                    const target = Math.max(
+                      0,
+                      Math.min(Number.isFinite(vid.duration) ? vid.duration : Infinity, (vid.currentTime || 0) + delta)
+                    )
+                    vid.currentTime = target
+                    setPhoneVideoTime(target)
+                  }
+
+                  if (isPhoneVideoForThis) {
+                    const activeSpeeds = [0.5, 0.75, 1, 1.25, 1.5, 2]
+                    const totalDur = phoneVideoDuration || durationSec || 0
+                    return (
+                      <div
+                        ref={videoShellRef}
+                        className={`m4-phone-player-shell ${phonePlayerFullscreen ? 'is-fullscreen' : ''}`}
+                      >
+                        {phoneStreamLoading ? (
+                          <div className="m4-phone-player-loading">
+                            <RemoteThumbImg
+                              url={thumbUrl}
+                              className="m4-full-media-art m4-phone-player-poster"
+                              fallback={
+                                <div className="m4-full-media-art m4-full-media-art--wave" aria-hidden="true">
+                                  <Music size={56} strokeWidth={1.6} />
+                                </div>
+                              }
+                            />
+                            <div className="m4-phone-player-status-pill">Loading native player…</div>
+                          </div>
+                        ) : currentStream?.url ? (
+                          <div
+                            className="m4-phone-player-stage"
+                            onClick={() => setPhoneHudVisible((v) => !v)}
+                          >
+                            <video
+                              ref={videoRef}
+                              src={currentStream.url}
+                              poster={thumbUrl || undefined}
+                              className="m4-phone-player-video"
+                              playsInline
+                              autoPlay
+                              muted={phoneVideoMuted}
+                              loop={phoneVideoLoop}
+                              onLoadedMetadata={(e) => {
+                                const vid = e.currentTarget
+                                if (pendingSeekRef.current > 0 && Number.isFinite(vid.duration)) {
+                                  vid.currentTime = Math.min(vid.duration - 0.5, pendingSeekRef.current)
+                                  pendingSeekRef.current = 0
+                                }
+                                vid.playbackRate = phoneVideoRate
+                                setPhoneVideoDuration(Math.floor(vid.duration || 0))
+                                setPhoneVideoTime(Math.floor(vid.currentTime || 0))
+                                vid.play().catch(() => {})
+                              }}
+                              onTimeUpdate={(e) => {
+                                setPhoneVideoTime(Math.floor(e.currentTarget.currentTime || 0))
+                              }}
+                              onPlay={() => setPhoneVideoPlaying(true)}
+                              onPause={() => setPhoneVideoPlaying(false)}
+                              onEnded={() => setPhoneVideoPlaying(false)}
+                            />
+                            <div
+                              className={`m4-phone-player-hud ${phoneHudVisible || !phoneVideoPlaying ? 'is-visible' : ''}`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="m4-phone-player-top">
+                                <AppButton
+                                  variant="plain"
+                                  className="m4-phone-player-chip"
+                                  aria-label="Close phone video player"
+                                  onClick={closePhoneVideo}
+                                >
+                                  <X size={14} strokeWidth={2.2} />
+                                  <span>Phone</span>
+                                </AppButton>
+                                <div className="m4-phone-player-top-actions">
+                                  <AppButton
+                                    variant="plain"
+                                    className={`m4-phone-player-ico-btn ${phoneSettingsOpen ? 'is-active' : ''}`}
+                                    aria-label="Video player settings"
+                                    onClick={() => setPhoneSettingsOpen((o) => !o)}
+                                  >
+                                    <Settings size={16} strokeWidth={2} />
+                                  </AppButton>
+                                  <AppButton
+                                    variant="plain"
+                                    className="m4-phone-player-ico-btn"
+                                    aria-label={phonePlayerFullscreen ? 'Exit fullscreen' : 'Fullscreen video'}
+                                    onClick={toggleVideoFullscreen}
+                                  >
+                                    {phonePlayerFullscreen ? <Minimize2 size={16} strokeWidth={2} /> : <Maximize2 size={16} strokeWidth={2} />}
+                                  </AppButton>
+                                </div>
+                              </div>
+
+                              <div className="m4-phone-player-center">
+                                <AppButton
+                                  variant="plain"
+                                  className="m4-phone-player-skip"
+                                  aria-label="Rewind 10 seconds"
+                                  onClick={() => skipVideoBy(-10)}
+                                >
+                                  <RotateCcw size={18} strokeWidth={2} />
+                                </AppButton>
+                                <AppButton
+                                  variant="plain"
+                                  className="m4-phone-player-play"
+                                  aria-label={phoneVideoPlaying ? 'Pause video' : 'Play video'}
+                                  onClick={() => {
+                                    const vid = videoRef.current
+                                    if (!vid) return
+                                    if (vid.paused) vid.play().catch(() => {})
+                                    else vid.pause()
+                                  }}
+                                >
+                                  {phoneVideoPlaying ? (
+                                    <Pause size={22} fill="currentColor" strokeWidth={0} />
+                                  ) : (
+                                    <Play size={22} fill="currentColor" strokeWidth={0} style={{ marginLeft: 2 }} />
+                                  )}
+                                </AppButton>
+                                <AppButton
+                                  variant="plain"
+                                  className="m4-phone-player-skip"
+                                  aria-label="Forward 10 seconds"
+                                  onClick={() => skipVideoBy(10)}
+                                >
+                                  <RotateCw size={18} strokeWidth={2} />
+                                </AppButton>
+                              </div>
+
+                              <div className="m4-phone-player-bottom">
+                                <span className="m4-phone-player-time">
+                                  {formatDurationClock(phoneVideoTime)} / {totalDur > 0 ? formatDurationClock(totalDur) : '--:--'}
+                                </span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={Math.max(1, totalDur)}
+                                  value={Math.min(Math.max(1, totalDur), phoneVideoTime)}
+                                  aria-label="Video playback progress"
+                                  className="m4-phone-player-scrub"
+                                  onChange={(e) => {
+                                    const next = Number(e.target.value)
+                                    setPhoneVideoTime(next)
+                                    if (videoRef.current) videoRef.current.currentTime = next
+                                  }}
+                                />
+                                <AppButton
+                                  variant="plain"
+                                  className="m4-phone-player-ico-btn"
+                                  aria-label={phoneVideoMuted ? 'Unmute video' : 'Mute video'}
+                                  onClick={() => setPhoneVideoMuted((m) => !m)}
+                                >
+                                  {phoneVideoMuted ? <VolumeX size={16} strokeWidth={2} /> : <Volume2 size={16} strokeWidth={2} />}
+                                </AppButton>
+                              </div>
+                            </div>
+
+                            {phoneSettingsOpen && (
+                              <div className="m4-phone-player-settings" onClick={(e) => e.stopPropagation()}>
+                                <div className="m4-phone-settings-row">
+                                  <span>Speed</span>
+                                  <div className="m4-phone-settings-pills">
+                                    {activeSpeeds.map((rate) => (
+                                      <AppButton
+                                        key={rate}
+                                        variant="plain"
+                                        className={`m4-phone-set-pill ${phoneVideoRate === rate ? 'is-active' : ''}`}
+                                        onClick={() => {
+                                          setPhoneVideoRate(rate)
+                                          if (videoRef.current) videoRef.current.playbackRate = rate
+                                        }}
+                                      >
+                                        {rate}x
+                                      </AppButton>
+                                    ))}
+                                  </div>
+                                </div>
+                                {phoneStreams.length > 0 && (
+                                  <div className="m4-phone-settings-row">
+                                    <span>Quality</span>
+                                    <div className="m4-phone-settings-pills">
+                                      {phoneStreams.map((s) => (
+                                        <AppButton
+                                          key={s.id}
+                                          variant="plain"
+                                          className={`m4-phone-set-pill ${currentStream?.id === s.id ? 'is-active' : ''}`}
+                                          onClick={() => {
+                                            pendingSeekRef.current = videoRef.current?.currentTime || 0
+                                            setPhoneSelectedStreamId(s.id)
+                                            setPhoneSettingsOpen(false)
+                                          }}
+                                        >
+                                          {s.label}
+                                        </AppButton>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                <div className="m4-phone-settings-actions">
+                                  <AppButton
+                                    variant="plain"
+                                    className={`m4-phone-set-pill ${phoneVideoLoop ? 'is-active' : ''}`}
+                                    onClick={() => setPhoneVideoLoop((l) => !l)}
+                                  >
+                                    Loop {phoneVideoLoop ? 'On' : 'Off'}
+                                  </AppButton>
+                                  {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+                                    <AppButton
+                                      variant="plain"
+                                      className="m4-phone-set-pill"
+                                      onClick={() => {
+                                        videoRef.current?.requestPictureInPicture?.().catch(() => {})
+                                        setPhoneSettingsOpen(false)
+                                      }}
+                                    >
+                                      <PictureInPicture2 size={12} /> PiP
+                                    </AppButton>
+                                  )}
+                                  {activePlayer?.pageUrl && (
+                                    <AppButton
+                                      variant="plain"
+                                      className="m4-phone-set-pill"
+                                      onClick={() => openExternalMediaUrl(activePlayer.pageUrl).catch(() => {})}
+                                    >
+                                      <ExternalLink size={12} /> YouTube app
+                                    </AppButton>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : phoneYoutubeEmbedId ? (
+                          <div className="m4-phone-player-stage">
+                            <iframe
+                              title={activePlayer?.title || 'YouTube player'}
+                              src={`https://www.youtube-nocookie.com/embed/${phoneYoutubeEmbedId}?autoplay=1&start=${Math.max(0, Math.floor(displayPositionSec || 0))}&playsinline=1&rel=0&fs=1`}
+                              className="m4-phone-player-video"
+                              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                              allowFullScreen
+                            />
+                            <div className="m4-phone-player-top" style={{ position: 'absolute', top: 10, left: 10, right: 10 }}>
+                              <AppButton
+                                variant="plain"
+                                className="m4-phone-player-chip"
+                                aria-label="Close phone video player"
+                                onClick={closePhoneVideo}
+                              >
+                                <X size={14} strokeWidth={2.2} />
+                                <span>Close</span>
+                              </AppButton>
+                              <AppButton
+                                variant="plain"
+                                className="m4-phone-player-ico-btn"
+                                aria-label={phonePlayerFullscreen ? 'Exit fullscreen' : 'Fullscreen video'}
+                                onClick={toggleVideoFullscreen}
+                              >
+                                {phonePlayerFullscreen ? <Minimize2 size={16} strokeWidth={2} /> : <Maximize2 size={16} strokeWidth={2} />}
+                              </AppButton>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="m4-phone-player-loading">
+                            <RemoteThumbImg
+                              url={thumbUrl}
+                              className="m4-full-media-art m4-phone-player-poster"
+                              fallback={
+                                <div className="m4-full-media-art m4-full-media-art--wave" aria-hidden="true">
+                                  <Music size={56} strokeWidth={1.6} />
+                                </div>
+                              }
+                            />
+                            <div className="m4-phone-player-error-bar">
+                              <span>{phoneStreamError || 'Video stream unavailable'}</span>
+                              <AppButton variant="plain" className="m4-phone-set-pill" onClick={closePhoneVideo}>
+                                Back
+                              </AppButton>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  }
+
+                  return (
+                    <motion.div
+                      className="m4-full-media-art-box"
+                      animate={{ scale: effectivePlaying ? 1 : 0.96, opacity: effectivePlaying ? 1 : 0.92 }}
+                      transition={{ type: 'spring', damping: 24, stiffness: 260 }}
+                    >
+                      <RemoteThumbImg
+                        url={thumbUrl}
+                        className="m4-full-media-art"
+                        fallback={
+                          <div className="m4-full-media-art m4-full-media-art--wave" aria-hidden="true">
+                            <Music size={56} strokeWidth={1.6} />
+                          </div>
+                        }
+                      />
+                    </motion.div>
+                  )
+                })()}
 
                 <div className="m4-full-media-meta">
                   <div className="m4-full-media-meta-text">
@@ -718,10 +1152,174 @@ export function MediaConsoleCard({
                   </div>
                 </div>
 
-                {renderMicPanel()}
+                {(() => {
+                  const handoffUrl = hasMediaPlayer ? buildPhoneHandoffUrl(activePlayer, displayPositionSec) : ''
+                  const hasDirectUrl = Boolean(activePlayer?.pageUrl && /^https?:\/\//i.test(activePlayer.pageUrl))
+                  const isYt = hasDirectUrl && /youtube\.com|youtu\.be/i.test(handoffUrl)
+                  const secFloor = Math.floor(Number(displayPositionSec) || 0)
+                  const currentKey = activePlayer?.playerId || activePlayer?.title || 'active'
+                  const isActiveHere = phonePlayerOpen && phonePlayerKey === currentKey
+                  const playSub = isActiveHere
+                    ? 'Playing in the player above · tap to return to thumbnail'
+                    : !hasMediaPlayer || (!handoffUrl && !activePlayer?.title)
+                      ? 'Start a video on PC to play in phone player'
+                      : isYt && secFloor >= 2
+                        ? `Play natively above at ${formatDurationClock(secFloor)} with fullscreen`
+                        : hasDirectUrl && activePlayer?.siteDomain
+                          ? `Stream ${activePlayer.siteDomain} in player above`
+                          : 'Play natively in the thumbnail slot above'
+
+                  const handlePlayOnPhone = async () => {
+                    if (!hasMediaPlayer) return
+                    if (isActiveHere) {
+                      setPhonePlayerOpen(false)
+                      setPhonePlayerFullscreen(false)
+                      setPhoneSettingsOpen(false)
+                      return
+                    }
+                    if (pcConnected && effectivePlaying) {
+                      onPlayPause?.(activePlayer?.playerId || null, true)
+                    }
+                    if (speakerOn && onToggleSpeaker) {
+                      onToggleSpeaker(false)
+                    }
+                    pendingSeekRef.current = secFloor >= 2 ? secFloor : 0
+                    setPhonePlayerKey(currentKey)
+                    setPhonePlayerOpen(true)
+                    setPhoneStreamLoading(true)
+                    setPhoneStreamError('')
+                    setPhoneStreams([])
+                    setPhoneSelectedStreamId('')
+                    setPhoneYoutubeEmbedId('')
+                    setPhoneSettingsOpen(false)
+                    setPhoneHudVisible(true)
+                    const streamRes = await fetchPlayableMediaStream({
+                      pageUrl: activePlayer?.pageUrl || '',
+                      title: activePlayer?.title || '',
+                    })
+                    setPhoneStreamLoading(false)
+                    if (streamRes.ok && streamRes.streams.length > 0) {
+                      setPhoneStreams(streamRes.streams)
+                      setPhoneSelectedStreamId(streamRes.streams[0].id)
+                    } else if (streamRes.youtubeEmbedId) {
+                      setPhoneYoutubeEmbedId(streamRes.youtubeEmbedId)
+                    } else {
+                      setPhoneStreamError(streamRes.error || 'Could not extract playable stream')
+                    }
+                  }
+
+                  return (
+                    <div className="m4-handoff-panel">
+                      <AppButton
+                        variant="plain"
+                        className="m4-handoff-btn"
+                        disabled={!hasMediaPlayer || (!activePlayer?.pageUrl && !activePlayer?.title)}
+                        aria-label="Play on this phone"
+                        onClick={handlePlayOnPhone}
+                      >
+                        <span
+                          className={`m4-handoff-badge ${isActiveHere ? 'm4-handoff-badge--active' : 'm4-handoff-badge--primary'}`}
+                          aria-hidden="true"
+                        >
+                          <Smartphone size={18} strokeWidth={2} />
+                        </span>
+                        <span className="m4-handoff-copy">
+                          <b>{isActiveHere ? 'Stop playing on this phone' : 'Play on this phone'}</b>
+                          <span>{playSub}</span>
+                        </span>
+                        <ChevronRight size={17} strokeWidth={2} className="m4-handoff-chev" aria-hidden="true" />
+                      </AppButton>
+                      {onToggleSpeaker && (
+                        <>
+                          <div className="m4-handoff-divider" aria-hidden="true" />
+                          <div className="m4-handoff-row">
+                            <span className="m4-handoff-row-left">
+                              <span
+                                className={`m4-handoff-badge ${speakerOn ? 'm4-handoff-badge--active' : ''}`}
+                                aria-hidden="true"
+                              >
+                                <Volume2 size={18} strokeWidth={2} />
+                              </span>
+                              <span className="m4-handoff-copy">
+                                <b>Play audio on phone</b>
+                                <span>
+                                  {!pcConnected
+                                    ? `${pcName} offline`
+                                    : speakerOn
+                                      ? `Streaming ${pcName} audio here`
+                                      : `Stream ${pcName} audio to phone speaker`}
+                                </span>
+                              </span>
+                            </span>
+                            <Phase2Switch
+                              label="Play audio on phone"
+                              checked={Boolean(speakerOn)}
+                              disabled={!pcConnected}
+                              onToggle={(v) => onToggleSpeaker(v)}
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )
+                })()}
               </motion.div>
             )}
           </AnimatePresence>,
+          document.body
+        )}
+
+      {typeof document !== 'undefined' &&
+        micSheetOpen &&
+        createPortal(
+          <div
+            className="m4-sheet-backdrop"
+            style={{ zIndex: 250 }}
+            onClick={() => setMicSheetOpen(false)}
+          >
+            <div
+              className="m4-sheet-card"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="m4-sheet-head">
+                <h2 className="m4-sheet-title">Default input</h2>
+                <AppButton
+                  variant="plain"
+                  className="m3-header-btn"
+                  aria-label="Close"
+                  onClick={() => setMicSheetOpen(false)}
+                >
+                  <X size={18} strokeWidth={2} />
+                </AppButton>
+              </div>
+              <div className="m4-mic-sheet-list" role="radiogroup" aria-label="Choose microphone">
+                {sourceList.map((src) => {
+                  const isSel = src.name === activeSourceName
+                  return (
+                    <button
+                      key={src.name}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSel}
+                      className={`m4-mic-sheet-item ${isSel ? 'is-active' : ''}`}
+                      onClick={() => {
+                        if (src.name !== activeSourceName) onSelectSource?.(src.name)
+                        setMicSheetOpen(false)
+                      }}
+                    >
+                      <span className="m4-mic-picker-ico" aria-hidden="true">
+                        {renderMicIcon(src, 17)}
+                      </span>
+                      <span className="m4-mic-sheet-name">
+                        {src.displayName || src.description || src.name}
+                      </span>
+                      {isSel && <Check size={17} strokeWidth={2.5} className="m4-mic-sheet-check" />}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>,
           document.body
         )}
     </>

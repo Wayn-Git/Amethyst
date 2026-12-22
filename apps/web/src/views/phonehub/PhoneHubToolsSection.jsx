@@ -6,7 +6,7 @@ import { EmptyState, Switch } from './PhoneHubChrome.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
 
 export const DEFAULT_RULES = [
-  { id: 'rule-away', trigger: 'disconnect', action: 'lock', label: 'Phone moves away', desc: 'Lock this PC', enabled: true },
+  { id: 'rule-away', trigger: 'disconnect', action: 'lock', label: 'Phone moves away', desc: 'Lock this PC', enabled: false },
   { id: 'rule-battery', trigger: 'battery_low', action: 'alert', label: 'Battery low', desc: 'Show an alert', threshold: 20, enabled: true },
   { id: 'rule-connect', trigger: 'connect', action: 'unmute', label: 'Phone connects', desc: 'Unmute this PC', enabled: false },
 ]

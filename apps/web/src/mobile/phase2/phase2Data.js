@@ -25,7 +25,7 @@ export const DEFAULT_PC = {
   defaultSource: null,
   sources: [],
   sourceOutputs: [],
-  playPhoneSoundOnPc: false,
+  playPhoneSoundOnPc: true,
   media: {
     title: 'Nothing playing',
     artist: 'PC audio',
@@ -406,7 +406,7 @@ export function getEmptyPhase2State() {
       speakerOn: false,
       micOn: false,
       volume: 0,
-      playPhoneSoundOnPc: false,
+      playPhoneSoundOnPc: true,
       media: {
         title: 'Nothing playing',
         artist: 'No active media',
