@@ -660,6 +660,9 @@ class OpenAICompatClient:
                 finish_reason = None
                 usage = {}
                 yielded_content = False
+                pending_text_buf = ""
+                emitted_text_len = 0
+                suppress_text = False
 
                 try:
                     async for raw in stream_sse(
@@ -711,12 +714,15 @@ class OpenAICompatClient:
                             if _ttft_ms is None:
                                 _ttft_ms = (time.perf_counter() - _stream_start) * 1000.0
                             text_parts.append(piece)
-                            accumulated = "".join(text_parts)
-                            if "<tool_call" in accumulated or "<function=" in accumulated or "```tool_call" in accumulated:
-                                pass
-                            else:
-                                yielded_content = True
-                                yield StreamEvent(type="text", text=piece)
+                            if not suppress_text:
+                                pending_text_buf += piece
+                                safe_chunk, pending_text_buf, matched_tool_tag = _split_safe_stream_prefix(pending_text_buf)
+                                if safe_chunk:
+                                    yielded_content = True
+                                    emitted_text_len += len(safe_chunk)
+                                    yield StreamEvent(type="text", text=safe_chunk)
+                                if matched_tool_tag:
+                                    suppress_text = True
 
                         if thought := _reasoning_of(delta):
                             if _ttft_ms is None:
@@ -748,7 +754,7 @@ class OpenAICompatClient:
                     break
                 except ProviderError as exc:
                     if (
-                        not text_parts
+                        not yielded_content
                         and (should_retry(exc.kind) or exc.kind in (FailureKind.UPSTREAM_UNHEALTHY, FailureKind.RETRYABLE))
                         and exc.kind != FailureKind.NON_RETRYABLE_RATE_LIMIT
                         and not looks_like_quota(str(exc))
@@ -800,9 +806,31 @@ class OpenAICompatClient:
                             tool_index=idx,
                             arguments_so_far=json.dumps(c.arguments),
                         )
-                elif not yielded_content and full_text:
-                    yielded_content = True
-                    yield StreamEvent(type="text", text=full_text)
+                    if cleaned_text and len(cleaned_text) > emitted_text_len:
+                        rem = cleaned_text[emitted_text_len:]
+                        if rem:
+                            yielded_content = True
+                            yield StreamEvent(type="text", text=rem)
+                else:
+                    cleaned_text = strip_leaked_tool_markup(full_text)
+                    text_parts = [cleaned_text] if cleaned_text else []
+                    if pending_text_buf and not suppress_text:
+                        tail_clean = strip_leaked_tool_markup(pending_text_buf)
+                        if tail_clean:
+                            yielded_content = True
+                            yield StreamEvent(type="text", text=tail_clean)
+                    elif not yielded_content and cleaned_text:
+                        yielded_content = True
+                        yield StreamEvent(type="text", text=cleaned_text)
+            elif text_parts:
+                full_text = "".join(text_parts)
+                cleaned_text = strip_leaked_tool_markup(full_text)
+                text_parts = [cleaned_text] if cleaned_text else []
+                if pending_text_buf and not suppress_text:
+                    tail_clean = strip_leaked_tool_markup(pending_text_buf)
+                    if tail_clean:
+                        yielded_content = True
+                        yield StreamEvent(type="text", text=tail_clean)
 
             if not text_parts and not calls:
                 # Plenty of OpenAI-compatible servers ignore `stream: true` and
@@ -882,16 +910,177 @@ class OpenAICompatClient:
             )
 
 
+_TEXT_TOOL_MARKERS = (
+    "<|tool_call",
+    "<|tool_arg",
+    "<tool_call",
+    "<function=",
+    "```tool_call",
+    "```json:tool_call",
+)
+
+_GEMMA_SPECIAL_TOKEN_RE = re.compile(
+    r"<\|(?:tool_call:start|tool_call:end|tool_arg:start|tool_arg:value|tool_arg:end|tool_response|channel:thought|/channel:thought|turn|thought)\|>",
+    re.IGNORECASE,
+)
+
+_GEMMA_BLOCK_RE = re.compile(
+    r"<\|tool_call:start\|>[\s\S]*?(?:<\|tool_call:end\|>|$)",
+    re.IGNORECASE,
+)
+
+_GEMMA_ARG_BLOCK_RE = re.compile(
+    r"<\|tool_arg:start\|>[\s\S]*?(?:<\|tool_arg:end\|>|$)",
+    re.IGNORECASE,
+)
+
+
+def has_text_tool_markup(text: str | None) -> bool:
+    """True when text contains any pseudo-XML, Gemma, or fenced tool-call markers."""
+    if not text:
+        return False
+    return any(marker in text for marker in _TEXT_TOOL_MARKERS)
+
+
+def strip_leaked_tool_markup(text: str) -> str:
+    """Remove any leaked Gemma/XML tool-call blocks and orphaned tokens from prose."""
+    if not text:
+        return text
+    cleaned = _GEMMA_BLOCK_RE.sub("", text)
+    cleaned = _GEMMA_ARG_BLOCK_RE.sub("", cleaned)
+    cleaned = _GEMMA_SPECIAL_TOKEN_RE.sub("", cleaned)
+    cleaned = re.sub(r"<tool_call>[\s\S]*?(?:</tool_call>|$)", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<function=[^>]+>[\s\S]*?(?:</function>|$)", "", cleaned, flags=re.IGNORECASE)
+    if cleaned != text:
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned
+
+
+def _split_safe_stream_prefix(buf: str) -> tuple[str, str, bool]:
+    """Split a streaming text buffer into (safe_to_emit, hold_tail, matched_tool_tag).
+
+    Prevents partial `<|tool_call:start|>`, `<tool_call>`, `<function=`, or
+    ```` ```tool_call ```` prefixes from flashing into the UI before the full
+    opener token completes across SSE chunk boundaries.
+    """
+    if not buf:
+        return "", "", False
+
+    for marker in _TEXT_TOOL_MARKERS:
+        idx = buf.find(marker)
+        if idx != -1:
+            return buf[:idx], buf[idx:], True
+
+    # Hold back only the shortest trailing slice that starts with `<` or `` ` ``
+    # and is a strict prefix of a known tool-call marker.
+    hold_from: int | None = None
+    for idx in range(len(buf) - 1, -1, -1):
+        ch = buf[idx]
+        if ch not in ("<", "`"):
+            continue
+        tail = buf[idx:]
+        if len(tail) >= 24:
+            break
+        if any(marker.startswith(tail) for marker in _TEXT_TOOL_MARKERS):
+            hold_from = idx
+            break
+
+    if hold_from is not None:
+        return buf[:hold_from], buf[hold_from:], False
+    return buf, "", False
+
+
+def _coerce_gemma_arg_value(raw_val: str, attr_header: str) -> Any:
+    """Parse a Gemma `<|tool_arg:value|>` payload respecting `string="true|false"`."""
+    is_string_attr = re.search(r'string\s*=\s*"([^"]+)"', attr_header or "", re.IGNORECASE)
+    if is_string_attr and is_string_attr.group(1).lower() == "true":
+        return raw_val
+    stripped = raw_val.strip()
+    if not stripped:
+        return ""
+    if is_string_attr and is_string_attr.group(1).lower() == "false":
+        try:
+            return json.loads(stripped)
+        except Exception:
+            if stripped.lower() == "true":
+                return True
+            if stripped.lower() == "false":
+                return False
+            if stripped.lower() in ("null", "none"):
+                return None
+    try:
+        return json.loads(stripped)
+    except Exception:
+        return raw_val
+
+
 def extract_text_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
-    """Extract tool calls emitted as pseudo-XML or JSON by models that lack native function calling support."""
-    if not text or ("<tool_call" not in text and "<function=" not in text and "```tool_call" not in text):
+    """Extract tool calls emitted as Gemma special tokens, pseudo-XML, or fenced JSON."""
+    if not text or not has_text_tool_markup(text):
         return text, []
 
     calls: list[ToolCall] = []
     cleaned_text = text
 
+    # Pattern 0: Gemma native special-token tool calls:
+    # <|tool_call:start|>name="tool_name"<|tool_arg:start|>name="arg" string="true"<|tool_arg:value|>...<|tool_arg:end|><|tool_call:end|>
+    gemma_blocks = list(
+        re.finditer(r"<\|tool_call:start\|>(.*?)(?:<\|tool_call:end\|>|$)", cleaned_text, re.DOTALL)
+    )
+    for block in gemma_blocks:
+        block_content = block.group(1)
+        cleaned_text = cleaned_text.replace(block.group(0), "").strip()
+
+        head_part = block_content.split("<|tool_arg:start|>", 1)[0].strip()
+        fn_name = ""
+        name_attr = re.search(r'name\s*=\s*"([a-zA-Z0-9_\-\.:]+)"', head_part)
+        if name_attr:
+            fn_name = name_attr.group(1)
+        elif head_part.startswith("{"):
+            try:
+                parsed = json.loads(head_part)
+                if isinstance(parsed, dict) and parsed.get("name"):
+                    calls.append(
+                        ToolCall(
+                            id=str(uuid.uuid4()),
+                            name=str(parsed["name"]),
+                            arguments=parsed.get("arguments") or parsed.get("parameters") or {},
+                        )
+                    )
+                    continue
+            except Exception:
+                pass
+        else:
+            bare_match = re.match(r"^(?:call:)?([a-zA-Z0-9_\-\.]+)", head_part)
+            if bare_match:
+                fn_name = bare_match.group(1)
+
+        if not fn_name:
+            continue
+
+        args: dict[str, Any] = {}
+        arg_matches = re.finditer(
+            r"<\|tool_arg:start\|>(.*?)<\|tool_arg:value\|>(.*?)(?:<\|tool_arg:end\|>|(?=<\|tool_arg:start\|>)|$)",
+            block_content,
+            re.DOTALL,
+        )
+        for am in arg_matches:
+            attr_header = am.group(1).strip()
+            raw_val = am.group(2)
+            # Trim only a single trailing newline introduced right before <|tool_arg:end|> if non-string,
+            # preserving intentional whitespace inside multi-line string arguments.
+            arg_name_m = re.search(r'name\s*=\s*"([^"]+)"', attr_header)
+            if not arg_name_m:
+                arg_name_m = re.match(r"^([a-zA-Z0-9_\-]+)", attr_header)
+            if not arg_name_m:
+                continue
+            arg_name = arg_name_m.group(1)
+            args[arg_name] = _coerce_gemma_arg_value(raw_val, attr_header)
+
+        calls.append(ToolCall(id=str(uuid.uuid4()), name=fn_name, arguments=args))
+
     # Pattern 1: <tool_call> ... </tool_call>
-    tool_call_blocks = list(re.finditer(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.DOTALL))
+    tool_call_blocks = list(re.finditer(r"<tool_call>(.*?)(?:</tool_call>|$)", cleaned_text, re.DOTALL))
     for block in tool_call_blocks:
         block_content = block.group(1).strip()
         cleaned_text = cleaned_text.replace(block.group(0), "").strip()
@@ -927,8 +1116,24 @@ def extract_text_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
         except Exception:
             pass
 
+    # Pattern 1b: bare <function=NAME>...</function> without outer <tool_call>
+    bare_fn_blocks = list(re.finditer(r"<function=([a-zA-Z0-9_\-]+)>(.*?)(?:</function>|$)", cleaned_text, re.DOTALL))
+    for block in bare_fn_blocks:
+        fn_name = block.group(1)
+        block_content = block.group(2)
+        cleaned_text = cleaned_text.replace(block.group(0), "").strip()
+        args = {}
+        for pm in re.finditer(r"<parameter=([a-zA-Z0-9_\-]+)>(.*?)(?:</parameter>|$)", block_content, re.DOTALL):
+            p_name = pm.group(1)
+            p_val_str = pm.group(2).strip()
+            try:
+                args[p_name] = json.loads(p_val_str)
+            except Exception:
+                args[p_name] = _parse_arguments(p_val_str)
+        calls.append(ToolCall(id=str(uuid.uuid4()), name=fn_name, arguments=args))
+
     # Pattern 2: ```tool_call ... ```
-    codeblock_matches = list(re.finditer(r"```(?:tool_call|json:tool_call)\s*(\{.*?\})\s*```", text, re.DOTALL))
+    codeblock_matches = list(re.finditer(r"```(?:tool_call|json:tool_call)\s*(\{.*?\})\s*```", cleaned_text, re.DOTALL))
     for m in codeblock_matches:
         try:
             parsed = json.loads(m.group(1))
@@ -942,6 +1147,7 @@ def extract_text_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
         except Exception:
             pass
 
+    cleaned_text = strip_leaked_tool_markup(cleaned_text)
     return cleaned_text, calls
 
 

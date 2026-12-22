@@ -807,6 +807,10 @@ class ToolRegistry:
                 return hit[1]
 
         timeout = tool.timeout if tool.timeout is not None else TOOL_TIMEOUT_SECONDS
+        if timeout is not None and isinstance(arguments, dict):
+            req_timeout = arguments.get("timeout_seconds")
+            if isinstance(req_timeout, (int, float)) and not isinstance(req_timeout, bool) and req_timeout > 0:
+                timeout = max(timeout, min(float(req_timeout) + 5.0, 305.0))
         if timeout is not None and timeout <= 0:
             timeout = None
         started = time.monotonic()
