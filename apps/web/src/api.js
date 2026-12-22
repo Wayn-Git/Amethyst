@@ -353,9 +353,15 @@ async function verifyOrWake() {
 async function reviewedRemoteAction(path, body) {
   const draft = await j(path, json('POST', body))
   const { confirm } = await import('./components/ui/confirmStore.js')
+  const actionName = String(draft.action || 'action').replace(/[_-]+/g, ' ').trim()
+  const args = draft.arguments && typeof draft.arguments === 'object' ? draft.arguments : null
+  const entries = args ? Object.entries(args).filter(([, v]) => v !== undefined && v !== null && v !== '') : []
+  const description = entries.length > 0
+    ? entries.map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(' · ')
+    : `Confirm running “${actionName}” on this PC?`
   const approved = await confirm({
-    title: `Review ${draft.action}`,
-    description: JSON.stringify(draft.arguments),
+    title: `Review ${actionName}`,
+    description,
     confirmLabel: 'Approve action', required: true, danger: true,
   })
   const result = await j(`/remote/actions/${encodeURIComponent(draft.draft_id)}/decision`, json('POST', { approved }))
@@ -585,6 +591,8 @@ export const api = {
   rejectPending: (requestId) =>
     j(`/devices/pending/${encodeURIComponent(requestId)}/reject`, json('POST')),
   pairDevice: (name) => j('/devices/pair', json('POST', { name })),
+  requestDeviceReconnect: (id) => j(`/devices/${encodeURIComponent(id)}/reconnect-request`, json('POST', {})),
+  disconnectDevice: (id) => j(`/devices/${encodeURIComponent(id)}/disconnect`, json('POST', {})),
   revokeDevice: (id) => j(`/devices/${id}`, json('DELETE')),
   updateDevicePermissions: (deviceId, permissions) =>
     j(`/devices/${encodeURIComponent(deviceId)}/permissions`, json('PATCH', { permissions })),
