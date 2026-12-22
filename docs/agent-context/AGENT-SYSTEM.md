@@ -55,7 +55,7 @@ Display statuses are a separate vocabulary in `director.py`: `starting`,
 
 `assistant_delta`, `assistant_text`, `reasoning_delta`, `tool_call`,
 `tool_result`, `confirmation_required`, `status`, `plan`, `step_started`,
-`step_done`, `warning`, `guard`, `error`, `done`, `memory`, `artifact_open`,
+`step_done`, `todos`, `warning`, `guard`, `error`, `done`, `memory`, `artifact_open`,
 `artifact_delta`, `artifact_done`, `question_required`, `question_settled`,
 `widget`, `connector_failed`.
 
@@ -103,8 +103,10 @@ See [systems/tool-execution.md](systems/tool-execution.md).
 - `max_repeated_calls = 4`
 - restart allowance for empty or cut-off answers
 
-Agent types can set lower limits. A guard ends the turn with `guard`, not
-`error`.
+Agent types can set lower limits. `AgentConfig` defaults in `backend/agent/config.py`
+use `default_step_budget = 24`, `tool_timeout_seconds = 90.0`,
+`wall_clock_cap = 480.0`, and `hard_timeout = 600.0`. A guard ends the turn with
+`guard`, not `error`.
 
 ## Providers and fallback
 
@@ -132,7 +134,8 @@ See [components/shared.md](components/shared.md).
 ## Persistence
 
 Messages are normalized rows in `messages`. `agent_runs` stores one row per
-turn with the serialized `AgentState` payload. `execution_logs` stores each tool
+turn with the serialized `AgentState` payload (including `todos` populated by
+`backend/tools/builtin/todos.py::todowrite`). `execution_logs` stores each tool
 dispatch and the permission decision. `conversation_summaries` supports
 compaction.
 
@@ -173,8 +176,9 @@ them. Approval happens through `/api/learning/proposals/{id}/approve` and calls
 - `director.py` is large and carries many concerns: routing, retries,
   compression, artifacts, widgets and persistence. Prefer extraction over adding
   another branch.
-- `frontend/src/views/Chat.jsx` is correspondingly large and must stay mounted
-  during a turn.
+- `apps/web/src/views/Chat.jsx` (and earlier `frontend/src/views/Chat.jsx` refs)
+  holds per-conversation SSE turn sessions (`turnsRef`) and must stay mounted
+  across route switches.
 - The distinction between durable phase and display status is easy to blur; keep
   them separate.
 

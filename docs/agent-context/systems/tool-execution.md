@@ -177,8 +177,11 @@ replace_file_content  multi_replace_file_content  write_to_file
 write_file  create_artifact  create_document  edit_file
 ```
 
-A dashboard rule always wins over a mode. `guard_instruction()` gives the model
-the mode in words, so a refusal is readable as a setting.
+Dashboard `deny` rules always win over modes. Under `full-access` (including
+legacy alias `"full"`), `"ask"` and stale `"allow"` rules are bypassed without
+prompting, and `SubagentRunner` converts `"ask"` subagent rules to `"allow"`
+while still honoring explicit `"deny"` rules. `guard_instruction()` gives the
+model the mode in words, so a refusal is readable as a setting.
 
 Remote devices are restricted to `guard` or `read-only`; they cannot weaken the
 host's guard.
@@ -233,7 +236,7 @@ Result cache:
 - `RESULT_CACHE_MAX = 128`.
 - Only `RiskLevel.LOW` tools are cached.
 - `NEVER_CACHE` includes `ask_user`, `collect_jobs`, `list_today_items`,
-  `dispatch_parallel_jobs`, `index_status`, `task`.
+  `dispatch_parallel_jobs`, `index_status`, `task`, `todowrite`.
 - Any non-low call clears the whole cache.
 
 The TTL is short on purpose: a file the user edits in another program must not

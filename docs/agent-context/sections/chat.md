@@ -60,8 +60,14 @@ backend/conversations/                   conversation repository helpers
 - Transcript with Markdown, code blocks, streaming blur, message actions and
   artifact boxes.
 - Composer with tucked status strip (live git branch, workspace, context meter + compaction), 56px upload-progress attachment tiles, goal/workflow tags, permissions menu, model selector with inline effort slider flyout, and voice dictation (`/api/transcribe`).
-- Live turn trace: each `tool_call` and `tool_result` renders as it arrives.
-- Approval card for `confirmation_required`.
+- Live turn trace (`TurnTrace.jsx` / `ClaudeActivity.jsx`): each `tool_call` and
+  `tool_result` renders via `TaskRows` (`components/agents/task-rows.tsx`) with
+  running/failed/completed states as it arrives.
+- Live agent checklist (`TodoList` in `components/agents/todo-list.tsx`):
+  renders `todowrite` progress from `todos` frames and `runState.todos` above the
+  composer.
+- Approval card for `confirmation_required` (synced with global `defaultGuard`
+  and auto-scrolled into view when triggered).
 - Question card for `question_required`.
 - Connector card for `connection_required` / `connector_failed`.
 - Inline widgets for `widget` events.
@@ -83,12 +89,17 @@ Rules enforced by the endpoint:
 
 Client handling (`api.turn`):
 
-1. POST and read the SSE body with a reader.
-2. Dispatch each frame by event name.
-3. Accumulate `assistant_delta`; replace on `assistant_text` if sent.
+1. POST and read the SSE body with a reader per conversation session.
+2. Dispatch each frame by event name (`todos` updates per-conversation task lists).
+3. Accumulate `assistant_delta`; replace on `assistant_text` if sent; strip any
+   leaked provider tool-call tags (`stripLeakedToolMarkup`).
 4. Render `tool_call` before the result; update on `tool_result`.
 5. Treat `done`, `error` and `guard` as terminal.
-6. On abort, call the stop endpoint and keep partial output.
+6. On mid-stream SSE drop or `409` active turn, re-attach via
+   `GET /api/conversations/{conversation_id}/turn/stream` (`after` cursor) or
+   reconcile via `/run` instead of falsely surfacing a provider error.
+7. Only explicit Stop (or Escape on Chat view) calls `/turn/stop`; switching
+   conversations or toggling Home mode leaves background turns running.
 
 Do not add a second fetch loop or parse the stream in a component. Keep the
 parser in `api.js`.
@@ -135,8 +146,8 @@ Rules:
 
 - A turn is single-flight per conversation. There is no queue; the second
   request is refused rather than deferred.
-- Disconnect cancels the turn. Refreshing mid-turn loses the live stream;
-  partial messages remain.
+- Refreshing the browser mid-turn detaches the live SSE reader while the backend
+  turn continues; reopening recovers persisted transcript rows and `runState.todos`.
 - `Chat.jsx` is large and owns many concerns. Prefer extracting a component
   rather than adding another block of state.
 - Inline widgets render only what the server envelope allows; see
