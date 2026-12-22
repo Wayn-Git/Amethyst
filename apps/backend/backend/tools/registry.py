@@ -143,6 +143,7 @@ RESULT_CACHE_MAX = 128
 #:   asking precisely because the answer may have changed.
 NEVER_CACHE = frozenset({
     "ask_user",
+    "todowrite",
     "collect_jobs",
     "list_today_items",
     "dispatch_parallel_jobs",
@@ -187,6 +188,8 @@ WRITE_ACTION_KEYWORDS: frozenset[str] = frozenset({
 
 def is_write_action(name: str, tool: Tool | None = None) -> bool:
     """Whether a tool or tool name represents a mutating/write operation."""
+    if name == "todowrite":
+        return False
     tokens = set(name.lower().replace("-", "_").split("_"))
     if tokens & WRITE_ACTION_KEYWORDS:
         return True
@@ -1094,6 +1097,7 @@ def build_default_registry(
         task,
         tasks,
         today,
+        todos,
         web,
         workers,
     )
@@ -1104,6 +1108,7 @@ def build_default_registry(
     registry.register_all(desktop.tools())
     registry.register_all(tasks.tools())
     registry.register_all(today.tools())
+    registry.register_all(todos.tools())
     registry.register_all(mail.tools())
     registry.register_all(memory.tools())
     registry.register_all(skills.tools())

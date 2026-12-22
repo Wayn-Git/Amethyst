@@ -200,7 +200,7 @@ function useGlobalKeys() {
       if (combo === 'escape') {
         if (overlay) { e.preventDefault(); setOverlay(null); return }
         if (compact && railOpen) { e.preventDefault(); closeRail(); return }
-        if (chat.turnRunning) { e.preventDefault(); chat.stop?.(); return }
+        if (view === 'chat' && chat.turnRunning) { e.preventDefault(); chat.stop?.(); return }
         return
       }
 

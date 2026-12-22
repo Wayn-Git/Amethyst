@@ -109,6 +109,10 @@
     --color-accent-soft: var(--accent-soft);
     --color-ok: var(--ok);
     --color-warn: var(--warn);
+    --color-green: var(--live, #149e61);
+    --color-green-tint: var(--live-soft, rgba(20, 158, 97, 0.14));
+    --color-red: var(--stop, #d42a45);
+    --color-red-tint: var(--stop-soft, rgba(212, 42, 69, 0.12));
     --radius-chip: calc(var(--radius) - 2px);
     --radius-control: var(--radius);
     --radius-card: var(--radius);
@@ -465,8 +469,46 @@ a:focus-visible .animated-underline::after {
   }
 }
 
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+.sb-conv-running-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--live, var(--accent));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--live, var(--accent)) 22%, transparent);
+  flex-shrink: 0;
+  animation: amethyst-turn-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes amethyst-turn-pulse {
+  0%, 100% {
+    opacity: 0.7;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
 /* Reduced Motion Safety */
 @media (prefers-reduced-motion: reduce) {
+  .sb-conv-running-dot {
+    animation: none;
+  }
   .stream-caret {
     animation: none;
   }
