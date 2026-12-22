@@ -294,8 +294,8 @@ class SubagentRunner:
                         result = ToolResult.error(
                             f"Permission denied for tool '{call.name}'"
                         )
-                    elif action == "ask":
-                        # Subagents can't ask for permission — deny
+                    elif action == "ask" and not (permissions and permissions.get("__guard__") == "full-access"):
+                        # Subagents can't ask for permission — deny unless parent is in full-access
                         result = ToolResult.error(
                             f"Permission required for tool '{call.name}' but subagents cannot ask"
                         )

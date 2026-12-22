@@ -163,8 +163,15 @@ async def _run_subagent(
 
     # Derive permissions for the child session
     # Parent permissions come from the conversation's agent config
-    parent_permissions: dict[str, Any] = ctx.extra.get("agent_permissions", {})
+    parent_permissions: dict[str, Any] = dict(ctx.extra.get("agent_permissions", {}))
+    parent_guard = ctx.extra.get("guard")
     child_permissions = derive_subagent_permissions(parent_permissions, agent_type)
+    if parent_guard in ("full-access", "full"):
+        child_permissions = {
+            k: ("allow" if v == "ask" else v)
+            for k, v in child_permissions.items()
+        }
+        child_permissions["__guard__"] = "full-access"
 
     # Create or resume subagent session
     session_id = task_id or f"sub_{uuid.uuid4().hex[:12]}"
