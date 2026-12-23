@@ -546,7 +546,7 @@ def _nothing_can_answer(routed: Any) -> str:
 
 # ---- smart parallel/sequential segmentation ----
 # Tools that must never run concurrently (interactive / user-facing).
-_NEVER_PARALLEL = frozenset({"ask_user", "clarify", "manage_connections"})
+_NEVER_PARALLEL = frozenset({"ask_user", "clarify", "manage_connections", "todowrite"})
 
 # Tools that are always safe to run in parallel (read-only, no shared state).
 _ALWAYS_PARALLEL = frozenset({
@@ -1665,7 +1665,12 @@ class Director:
             # is what refuses a mutating tool named anyway.
             read_only=planning,
             turn_id=state.id,
-            extra={"state": state, "user_message": user_message, "interactive": self.interactive},
+            extra={
+                "state": state,
+                "user_message": user_message,
+                "interactive": self.interactive,
+                "guard": self.guard,
+            },
         )
         # The one piece of turn state deliberately left off `state`:
         # `time.monotonic()` counts from an arbitrary point in *this* process, so
@@ -1944,7 +1949,11 @@ class Director:
                     if not state.warned_about_cap:
                         state.warned_about_cap = True
                         if (hit_wall_clock or (hit_step_limit and effective_budget > 1)) and (state.tool_calls_made > 0 or intent_route.lane != "chat"):
-                            cap_desc = f"{int(wall_clock_cap)}s" if hit_wall_clock else f"{effective_budget}-step"
+                            if hit_wall_clock:
+                                cap_s = int(wall_clock_cap)
+                                cap_desc = f"{cap_s // 60}m" if cap_s >= 60 and cap_s % 60 == 0 else f"{cap_s}s"
+                            else:
+                                cap_desc = f"{effective_budget}-step"
                             yield Event(
                                 "warning",
                                 {
@@ -2137,39 +2146,50 @@ class Director:
                             " tokens-per-minute limit",
                         )
                         reason = "cannot take a request this size"
-                        can_hand_over = links_after > 0 and budget.remaining > 0
-                        if can_hand_over:
+                        if links_after > 0 and budget.remaining > 0:
+                            switched_model = None
                             failed = chain[state.active]
-                            state.active += 1
-                            model = await asyncio.to_thread(
-                                resolve,
-                                chain[state.active].provider,
-                                chain[state.active].model,
-                                max_retries=max(1, budget.allowance(len(chain) - 1 - state.active) - 1),
-                            )
-                            state.link = str(chain[state.active])
-                            try:
-                                self.conversations.update(
-                                    conversation_id,
-                                    provider=chain[state.active].provider,
-                                    model=chain[state.active].model,
+                            while state.active + 1 < len(chain):
+                                state.active += 1
+                                try:
+                                    switched_model = await asyncio.to_thread(
+                                        resolve,
+                                        chain[state.active].provider,
+                                        chain[state.active].model,
+                                        max_retries=max(1, budget.allowance(len(chain) - 1 - state.active) - 1),
+                                    )
+                                    break
+                                except Exception as resolve_exc:
+                                    log.warning(
+                                        "fallback link %s could not be resolved (%s); skipping",
+                                        chain[state.active], resolve_exc,
+                                    )
+                                    availability.record_failure(chain[state.active].provider, FailureKind.UNREACHABLE)
+                            if switched_model is not None:
+                                model = switched_model
+                                state.link = str(chain[state.active])
+                                try:
+                                    self.conversations.update(
+                                        conversation_id,
+                                        provider=chain[state.active].provider,
+                                        model=chain[state.active].model,
+                                    )
+                                except Exception:
+                                    log.debug("failed to persist fallback model to conversation", exc_info=True)
+                                log.warning(
+                                    "%s %s (%s); falling back to %s",
+                                    failed, reason, kind, chain[state.active],
                                 )
-                            except Exception:
-                                log.debug("failed to persist fallback model to conversation", exc_info=True)
-                            log.warning(
-                                "%s %s (%s); falling back to %s",
-                                failed, reason, kind, chain[state.active],
-                            )
-                            yield Event(
-                                "status",
-                                {"state": "switching", "provider": chain[state.active].provider},
-                            )
-                            yield Event(
-                                "warning",
-                                {"message": announcement(failed, reason, chain[state.active])},
-                            )
-                            self._checkpoint(state, budget=budget)
-                            continue
+                                yield Event(
+                                    "status",
+                                    {"state": "switching", "provider": chain[state.active].provider},
+                                )
+                                yield Event(
+                                    "warning",
+                                    {"message": announcement(failed, reason, chain[state.active])},
+                                )
+                                self._checkpoint(state, budget=budget)
+                                continue
                         message = (
                             f"{chain[state.active].provider} {reason} ({baseline:,} tokens needed,"
                             f" {model.capabilities.tokens_per_minute:,} per minute allowed) and"
@@ -2362,6 +2382,11 @@ class Director:
                         if (self.guards.max_resumes is not None and self.guards.max_resumes > 0)
                         else 4
                     )
+                    using_streaming = bool(
+                        self.stream
+                        and model.capabilities.streaming
+                        and hasattr(model.client, "stream")
+                    )
                     can_resume = (
                         bool(streamed_text or state.carried)
                         and (should_retry(kind) or kind in (FailureKind.UPSTREAM_UNHEALTHY, FailureKind.RETRYABLE))
@@ -2379,7 +2404,7 @@ class Director:
                             or "stream failed" in str(raw_message).lower()
                             or "error in input stream" in str(raw_message).lower()
                             or isinstance(exc, (ProviderStreamError, httpx.ReadError, httpx.RemoteProtocolError))
-                            or kind == FailureKind.UPSTREAM_UNHEALTHY
+                            or (using_streaming and kind == FailureKind.UPSTREAM_UNHEALTHY)
                             or bool(streamed_reasoning)
                             or (iteration > 0 and state.tool_calls_made > 0 and bool(streamed_text or state.carried))
                         )
@@ -2391,16 +2416,13 @@ class Director:
                     if can_resume:
                         state.resumes += 1
                         budget.spend(1)
+                        from backend.runtime.http import evict_client
+                        evict_client()
                         # Carried here rather than where `streamed_text` is
                         # emptied, because the wire for the next attempt is
                         # assembled before that point -- carrying it there left
                         # the resumed call with nothing to continue from.
                         state.carried = merge_partial(state.carried, "".join(streamed_text))
-                        # Deliberately not `record_failure`: that darkens the
-                        # provider for the rest of the session (it feeds
-                        # `chain._usable`), and a blip we recovered from inside
-                        # the same answer is not evidence the provider is down.
-                        # The failure is recorded below if the state.resumes run out.
                         log.info(
                             "%s cut the answer short (%s); resuming it (%d/%d)",
                             chain[state.active].provider,
@@ -2475,43 +2497,55 @@ class Director:
                         resuming = bool(streamed_text or state.carried)
                         state.carried = merge_partial(state.carried, "".join(streamed_text))
                         failed = chain[state.active]
-                        state.active += 1
-                        model = await asyncio.to_thread(
-                            resolve,
-                            chain[state.active].provider,
-                            chain[state.active].model,
-                            max_retries=max(1, budget.allowance(len(chain) - 1 - state.active) - 1),
-                        )
-                        state.link = str(chain[state.active])
-                        try:
-                            self.conversations.update(
-                                conversation_id,
-                                provider=chain[state.active].provider,
-                                model=chain[state.active].model,
-                            )
-                        except Exception:
-                            log.debug("failed to persist fallback model to conversation", exc_info=True)
-                        log.warning(
-                            "%s failed (%s): %s; falling back to %s",
-                            failed, kind, raw_message, chain[state.active],
-                        )
-                        yield Event(
-                            "status",
-                            {"state": "switching", "provider": chain[state.active].provider},
-                        )
-                        yield Event(
-                            "warning",
-                            {
-                                "message": announcement(
-                                    failed,
-                                    reason_for(kind),
-                                    chain[state.active],
-                                    resuming=resuming,
+                        switched_model = None
+                        while state.active + 1 < len(chain):
+                            state.active += 1
+                            try:
+                                switched_model = await asyncio.to_thread(
+                                    resolve,
+                                    chain[state.active].provider,
+                                    chain[state.active].model,
+                                    max_retries=max(1, budget.allowance(len(chain) - 1 - state.active) - 1),
                                 )
-                            },
-                        )
-                        self._checkpoint(state, budget=budget)
-                        continue
+                                break
+                            except Exception as resolve_exc:
+                                log.warning(
+                                    "fallback link %s could not be resolved (%s); skipping",
+                                    chain[state.active], resolve_exc,
+                                )
+                                availability.record_failure(chain[state.active].provider, FailureKind.UNREACHABLE)
+                        if switched_model is not None:
+                            model = switched_model
+                            state.link = str(chain[state.active])
+                            try:
+                                self.conversations.update(
+                                    conversation_id,
+                                    provider=chain[state.active].provider,
+                                    model=chain[state.active].model,
+                                )
+                            except Exception:
+                                log.debug("failed to persist fallback model to conversation", exc_info=True)
+                            log.warning(
+                                "%s failed (%s): %s; falling back to %s",
+                                failed, kind, raw_message, chain[state.active],
+                            )
+                            yield Event(
+                                "status",
+                                {"state": "switching", "provider": chain[state.active].provider},
+                            )
+                            yield Event(
+                                "warning",
+                                {
+                                    "message": announcement(
+                                        failed,
+                                        reason_for(kind),
+                                        chain[state.active],
+                                        resuming=resuming,
+                                    )
+                                },
+                            )
+                            self._checkpoint(state, budget=budget)
+                            continue
 
                     # Every fallback exhausted, or this failure was never
                     # fallback-worthy. The provider's own error body -- a
@@ -2639,19 +2673,28 @@ class Director:
                 # and it stays out of the answer either way.
                 yield Event("reasoning_delta", {"text": response.reasoning})
 
+            from backend.runtime.providers.openai_compat import (
+                extract_text_tool_calls,
+                has_text_tool_markup,
+                strip_leaked_tool_markup,
+            )
+
+            if not response.tool_calls and response.text and has_text_tool_markup(response.text):
+                cleaned, extracted = extract_text_tool_calls(response.text)
+                if extracted:
+                    response.tool_calls = extracted
+                    response.text = cleaned or None
+                else:
+                    response.text = strip_leaked_tool_markup(response.text) or None
+            elif response.text and has_text_tool_markup(response.text):
+                response.text = strip_leaked_tool_markup(response.text) or None
+
             if response.text and not streamed:
                 # Already delivered chunk by chunk when the provider streamed;
                 # re-emitting it whole would render the same answer twice.
                 said.append(response.text)
                 yield Event("status", {"state": "generating"})
                 yield Event("assistant_text", {"text": response.text})
-
-            if not response.tool_calls and response.text and ("<tool_call" in response.text or "```tool_call" in response.text):
-                from backend.runtime.providers.openai_compat import extract_text_tool_calls
-                cleaned, extracted = extract_text_tool_calls(response.text)
-                if extracted:
-                    response.tool_calls = extracted
-                    response.text = cleaned or None
 
             if not response.tool_calls:
                 answer = response.text or ""
@@ -2699,6 +2742,8 @@ class Director:
                     delivered = self._summarise(conversation_id, said)
                 else:
                     delivered = answer
+
+                delivered = strip_leaked_tool_markup(delivered)
 
                 sandboxed_ui_env = getattr(state, "sandboxed_ui_envelope", None)
                 if sandboxed_ui_env and FENCE not in delivered:
@@ -2985,7 +3030,7 @@ class Director:
                                 return await t
 
                             task = self._spawn(_await_shared_write())
-                        elif not val_err and cache_key in state.execution_cache:
+                        elif not val_err and call.name != "todowrite" and cache_key in state.execution_cache:
                             record_cache_hit()
                             cached_data = state.execution_cache[cache_key]
                             cached_content = cached_data.get("content", "")
@@ -3197,7 +3242,7 @@ class Director:
                                 return res
 
                             task = self._spawn(_cached_future())
-                        elif not val_err and cache_key in state.execution_cache:
+                        elif not val_err and call.name != "todowrite" and cache_key in state.execution_cache:
                             record_cache_hit()
                             cached_data = state.execution_cache[cache_key]
                             cached_content = cached_data.get("content", "")
@@ -3347,7 +3392,7 @@ class Director:
                             "recoverable": result.recoverable,
                         }
 
-                    if result and not result.is_error:
+                    if result and not result.is_error and call.name != "todowrite":
                         cache_key = execution_cache_key(call.name, call.arguments)
                         if cache_key not in state.execution_cache:
                             state.execution_cache[cache_key] = {
@@ -4293,6 +4338,10 @@ class Director:
             timeout = tool_timeout
         else:
             timeout = agent_config.tool_timeout_seconds
+        if timeout is not None and isinstance(call.arguments, dict):
+            req_timeout = call.arguments.get("timeout_seconds")
+            if isinstance(req_timeout, (int, float)) and not isinstance(req_timeout, bool) and req_timeout > 0:
+                timeout = max(timeout, min(float(req_timeout) + 5.0, 305.0))
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:

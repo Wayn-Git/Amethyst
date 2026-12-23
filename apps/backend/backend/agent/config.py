@@ -20,8 +20,8 @@ from typing import Any
 @dataclass
 class AgentConfig:
     # --- Step Budget ---
-    # Default model rounds per turn (replaces strict 7/8 step wall)
-    default_step_budget: int = 12
+    # Default model rounds per turn
+    default_step_budget: int = 24
     # Hard iteration ceiling across continuations
     max_iterations: int = 40
     # Continuation attempts on cut-off or empty assistant responses
@@ -31,16 +31,16 @@ class AgentConfig:
 
     # --- Timeouts (seconds) ---
     # Hard timeout per tool execution
-    tool_timeout_seconds: float = 45.0
+    tool_timeout_seconds: float = 90.0
     # Window re-armed while a dispatch is parked on a gate (an approval, a
     # question, a connection card). Those answer on human time, so the tool
     # timeout must not cut them off; each expiry re-arms for this long while
     # a gate is still live on the call.
     suspended_tool_window_seconds: float = 3600.0
     # Soft turn wall-clock cap (initiates wrap-up)
-    wall_clock_cap: float = 90.0
+    wall_clock_cap: float = 480.0
     # Hard turn timeout (forces final answer)
-    hard_timeout: float = 120.0
+    hard_timeout: float = 600.0
     # SSE keepalive/ping interval in seconds during long operations
     sse_keepalive_interval_seconds: float = 15.0
     # Ceiling for one final-answer synthesis call (the `_guaranteed_final_answer`
@@ -116,11 +116,11 @@ class AgentConfig:
                 return default
 
         return cls(
-            default_step_budget=_get_int("AMETHYST_STEP_BUDGET", 12),
-            tool_timeout_seconds=_get_float("AMETHYST_TOOL_TIMEOUT", 45.0),
+            default_step_budget=_get_int("AMETHYST_STEP_BUDGET", 24),
+            tool_timeout_seconds=_get_float("AMETHYST_TOOL_TIMEOUT", 90.0),
             suspended_tool_window_seconds=_get_float("AMETHYST_SUSPENDED_TOOL_WINDOW", 3600.0),
-            wall_clock_cap=_get_float("AMETHYST_WALL_CLOCK_CAP", 90.0),
-            hard_timeout=_get_float("AMETHYST_HARD_TIMEOUT", 120.0),
+            wall_clock_cap=_get_float("AMETHYST_WALL_CLOCK_CAP", 480.0),
+            hard_timeout=_get_float("AMETHYST_HARD_TIMEOUT", 600.0),
             sse_keepalive_interval_seconds=_get_float("AMETHYST_SSE_KEEPALIVE_INTERVAL", 15.0),
             calendar_cache_ttl=_get_float("AMETHYST_CALENDAR_CACHE_TTL", 60.0),
             email_cache_ttl=_get_float("AMETHYST_EMAIL_CACHE_TTL", 180.0),

@@ -336,7 +336,10 @@ export default function MobileOnboarding({
                 const hasLlm = Boolean(bundle?.llm?.api_key || bundle?.llm?.providers?.some((p) => p.api_key))
                 const hasDrive = Boolean(bundle?.composio?.api_key || bundle?.drive?.connected)
                 const hasMs = Boolean(bundle?.microsoft?.refresh_token || bundle?.microsoft?.refreshToken)
-                await syncCollections().catch(() => {})
+                await Promise.race([
+                  syncCollections().catch(() => {}),
+                  new Promise((resolve) => setTimeout(resolve, 2500)),
+                ])
                 setState((prev) => ({
                   ...prev,
                   geminiConfigured: hasLlm || prev.geminiConfigured,
@@ -345,7 +348,13 @@ export default function MobileOnboarding({
                   pcName: bundle?.hosts?.[0] || prev.pcName,
                 }))
               }}
-              onContinue={() => goTo('permissions', 1)}
+              onContinue={() => {
+                if (initialStep === 'pair' || initialStep === 'code' || safeStorage.getItem('amethyst.onboarding_seen') === '1') {
+                  handleFinish()
+                } else {
+                  goTo('permissions', 1)
+                }
+              }}
             />
           </motion.div>
         )}
@@ -395,7 +404,13 @@ export default function MobileOnboarding({
               onOpenDrive={() => goTo('drive', 1)}
               onOpenMicrosoft={() => goTo('todo', 1)}
               onOpenModels={() => goTo('models', 1)}
-              onContinue={() => goTo('permissions', 1)}
+              onContinue={() => {
+                if (initialStep === 'pair' || initialStep === 'code' || safeStorage.getItem('amethyst.onboarding_seen') === '1') {
+                  finishOnboarding()
+                } else {
+                  goTo('permissions', 1)
+                }
+              }}
             />
           </motion.div>
         )}

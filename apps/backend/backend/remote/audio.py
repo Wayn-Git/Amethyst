@@ -68,7 +68,7 @@ def _resolve_default_monitor_source() -> str | None:
             )
             sink = res.stdout.strip()
             if sink:
-                return f"{sink}.monitor"
+                return sink if sink.endswith(".monitor") else f"{sink}.monitor"
         except Exception:
             pass
     return None

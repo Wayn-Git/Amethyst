@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AlertTriangle, Check, ChevronRight, FolderOpen, FolderUp, Image as ImageIcon, Pin, Trash2, Upload, WifiOff } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, FolderUp, Pin, Trash2, Upload, WifiOff } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton.jsx'
 import { Input } from '../../components/ui/input.tsx'
 import { FilePreviewSheet, FileThumbOrIcon } from './FilePreview.jsx'
@@ -41,11 +41,9 @@ export default function FilesScreen({
   onOpenDisconnected,
   onToast,
 }) {
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [viewerJob, setViewerJob] = useState(null)
   const [duplicatePrompt, setDuplicatePrompt] = useState(null)
   const fileInputRef = useRef(null)
-  const mediaInputRef = useRef(null)
 
   const summary = getTransferSummary(queue)
   const active = summary.firstActive
@@ -82,7 +80,6 @@ export default function FilesScreen({
       }
     }
     onEnqueue([jobInput], { duplicatePolicy: policy || 'keep-both' })
-    setPickerOpen(false)
     setDuplicatePrompt(null)
   }
 
@@ -314,7 +311,7 @@ export default function FilesScreen({
                           path={job.path}
                           remoteName={job.remoteName || (isComplete ? job.fileName : '')}
                           thumbUrl={job.thumbUrl}
-                          localUrl={job.localUrl}
+                          localUrl={getRawFile?.(job.id) ? job.localUrl : ''}
                           size={42}
                           radius={12}
                         />
@@ -383,7 +380,7 @@ export default function FilesScreen({
           <AppButton
             variant="plain"
             className="m3-btn m3-btn--primary"
-            onClick={() => setPickerOpen(true)}
+            onClick={() => fileInputRef.current?.click()}
           >
             Send files
           </AppButton>
@@ -400,59 +397,6 @@ export default function FilesScreen({
           e.target.value = ''
         }}
       />
-      <Input
-        ref={mediaInputRef}
-        type="file"
-        accept="image/*,video/*"
-        multiple
-        style={{ display: 'none' }}
-        onChange={(e) => {
-          handlePickedFiles(e.target.files)
-          e.target.value = ''
-        }}
-      />
-
-      {pickerOpen && (
-        <div className="m3-sheet-backdrop" role="dialog" aria-modal="true" aria-label="Choose a file to send" onClick={() => setPickerOpen(false)}>
-          <div className="m3-modal-sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="m2-section-h2">Send to {pcName}</h2>
-            <p style={{ fontSize: 12, color: '#5B6270' }}>
-              Sends into your Shared folder with live thumbnails and verification.
-            </p>
-            <div className="m2-group m3-group">
-              <AppButton
-                variant="plain"
-                className="m3-row-btn"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <span className="m2-row-ic">
-                  <FolderOpen size={18} strokeWidth={1.9} />
-                </span>
-                <span className="m2-row-copy">
-                  <b>Documents, code &amp; files</b>
-                  <span>Pick any file from device storage</span>
-                </span>
-              </AppButton>
-              <AppButton
-                variant="plain"
-                className="m3-row-btn"
-                onClick={() => mediaInputRef.current?.click()}
-              >
-                <span className="m2-row-ic">
-                  <ImageIcon size={18} strokeWidth={1.9} />
-                </span>
-                <span className="m2-row-copy">
-                  <b>Photos &amp; videos</b>
-                  <span>Pick from gallery with instant thumbnails</span>
-                </span>
-              </AppButton>
-            </div>
-            <AppButton variant="plain" className="m3-btn m3-btn--secondary" onClick={() => setPickerOpen(false)}>
-              Cancel
-            </AppButton>
-          </div>
-        </div>
-      )}
 
       {duplicatePrompt && (
         <div className="m3-sheet-backdrop" role="dialog" aria-modal="true" aria-label="Duplicate filename">

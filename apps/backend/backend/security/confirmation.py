@@ -312,7 +312,7 @@ class GuardedConfirmationService(ConfirmationService):
 
     def __init__(self, guard: str, /, **kwargs: Any):
         super().__init__(**kwargs)
-        self.guard = guard
+        self.guard = "full-access" if guard == "full" else guard
 
     async def check(
         self,
@@ -323,11 +323,13 @@ class GuardedConfirmationService(ConfirmationService):
         risk, _reason = self.evaluate_risk(tool, arguments)
         idem_key = getattr(context, "idempotency_key", None) if context else None
 
+        if self.guard == "full-access":
+            if self.tool_rule(tool) == "deny":
+                return ConfirmationOutcome(False, "denied_by_rule", risk, idempotency_key=idem_key)
+            return ConfirmationOutcome(True, "full_access", risk, idempotency_key=idem_key)
+
         if self.tool_rule(tool) is not None:
             return await super().check(tool, arguments, context)
-
-        if self.guard == "full-access":
-            return ConfirmationOutcome(True, "full_access", risk, idempotency_key=idem_key)
 
         if self.guard == "read-only":
             if risk is RiskLevel.LOW:
@@ -419,4 +421,5 @@ def guard_instruction(guard: str | None) -> str:
     `depth_instruction` already solves this way. Appended after the cache, so a
     stale prompt cannot describe the mode the conversation used to be in.
     """
-    return _GUARD_TEXT.get(guard or "", _GUARD_TEXT["guard"])
+    normalized = "full-access" if guard == "full" else (guard or "")
+    return _GUARD_TEXT.get(normalized, _GUARD_TEXT["guard"])

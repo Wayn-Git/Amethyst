@@ -66,9 +66,12 @@ from backend.remote.input import (
 )
 from backend.remote.media import (
     get_cached_artwork,
+    get_cached_favicon,
     get_media_status,
+    get_proxied_stream_entry,
     media_control,
     media_seek,
+    resolve_playable_streams,
     set_default_sink,
     set_default_source,
     set_mic_mute,
@@ -165,18 +168,75 @@ def remote_link_register(request: Request, body: LinkRegisterBody) -> dict[str, 
     return {"ok": True, **link_service.bundle_metadata()}
 
 
+@router.get("/reconnect-pending")
+async def remote_reconnect_pending(request: Request) -> dict[str, Any]:
+    """Check if the PC requested a reconnect for the calling phone."""
+    device = request.scope.get("device")
+    if not device:
+        raise HTTPException(403, "Device authentication required")
+    from backend.phone import sync_hub
+
+    req = sync_hub.get_reconnect_request(device.id)
+    if not req:
+        return {"pending": False}
+    return {
+        "pending": True,
+        "request_id": req["request_id"],
+        "pc_name": req["pc_name"],
+        "expires_at": req["expires_at"],
+    }
+
+
+class ReconnectResponseBody(BaseModel):
+    request_id: str = ""
+    approved: bool = False
+
+
+@router.post("/reconnect-response")
+async def remote_reconnect_response(request: Request, body: ReconnectResponseBody) -> dict[str, Any]:
+    """Approve or decline a PC-initiated reconnect request."""
+    device = request.scope.get("device")
+    if not device:
+        raise HTTPException(403, "Device authentication required")
+    from backend.phone import sync_hub
+
+    resolved = sync_hub.resolve_reconnect_request(device.id, body.request_id or None, bool(body.approved))
+    return {"ok": True, "approved": bool(body.approved), "resolved": bool(resolved)}
+
+
+@router.post("/disconnect")
+async def remote_disconnect_self(request: Request) -> dict[str, Any]:
+    """Gracefully disconnect the calling companion device without revoking its pairing."""
+    device = request.scope.get("device")
+    if not device:
+        raise HTTPException(403, "Device authentication required")
+    from backend.phone import sync_hub
+
+    sync_hub.mark_device_offline(device.id, reason="client_disconnect")
+    await close_all_device_sockets(device.id)
+    return {"disconnected": device.id}
+
+
 @router.post("/revoke")
-def remote_revoke_self(request: Request) -> dict[str, Any]:
+async def remote_revoke_self(request: Request) -> dict[str, Any]:
     """Revoke the calling companion device from the host and invalidate its token."""
     device = request.scope.get("device")
     if not device:
         raise HTTPException(403, "Device authentication required")
     from backend.db.connection import get_connection, transaction
+    from backend.phone import sync_hub
     from backend.sync import devices as sync_devices
 
     conn = get_connection()
     with transaction(conn):
         sync_devices.revoke(conn, device.id)
+    try:
+        from backend.link.service import link_service
+        link_service.revoke_device(device.id)
+    except Exception:
+        pass
+    sync_hub.mark_device_revoked(device.id)
+    await close_all_device_sockets(device.id, reason="revoked")
     return {"revoked": device.id}
 
 
@@ -268,8 +328,7 @@ def remote_application_icon(name: str):
     if path and os.path.isfile(path):
         media_type = "image/svg+xml" if path.endswith(".svg") else "image/png"
         return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
-    svg_fallback = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#6E6E73" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 9 6 6m0-6-6 6"/></svg>'
-    return Response(content=svg_fallback, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+    raise HTTPException(404, "Application icon not found")
 
 
 class LaunchAppRequest(BaseModel):
@@ -321,6 +380,84 @@ def remote_media_artwork(key: str = Query(..., min_length=8, max_length=64)) -> 
         content=raw_bytes,
         media_type=mime,
         headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+@router.get("/media/favicon")
+async def remote_media_favicon(domain: str = Query(..., min_length=3, max_length=253)) -> Response:
+    cached = await asyncio.to_thread(get_cached_favicon, domain)
+    if cached is None:
+        raise HTTPException(404, "Favicon not found")
+    raw_bytes, mime = cached
+    return Response(
+        content=raw_bytes,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/media/playable")
+async def remote_media_playable(
+    url: str | None = Query(default=None, max_length=2048),
+    title: str | None = Query(default=None, max_length=512),
+) -> dict[str, Any]:
+    return await asyncio.to_thread(resolve_playable_streams, url, title)
+
+
+@router.get("/media/video-proxy")
+async def remote_media_video_proxy(
+    request: Request,
+    id: str = Query(..., min_length=8, max_length=64),
+) -> StreamingResponse:
+    entry = get_proxied_stream_entry(id)
+    if entry is None:
+        raise HTTPException(404, "Stream expired or not found")
+
+    import httpx
+
+    req_headers: dict[str, str] = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        **{k: v for k, v in (entry.get("headers") or {}).items() if isinstance(v, str)},
+    }
+    range_header = request.headers.get("range")
+    if range_header:
+        req_headers["Range"] = range_header
+
+    client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30.0, connect=10.0))
+    try:
+        upstream_req = client.build_request("GET", entry["url"], headers=req_headers)
+        upstream_resp = await client.send(upstream_req, stream=True)
+    except Exception as exc:
+        await client.aclose()
+        raise HTTPException(502, f"Stream connection failed: {exc}") from exc
+
+    if upstream_resp.status_code >= 400:
+        status = upstream_resp.status_code
+        await upstream_resp.aclose()
+        await client.aclose()
+        raise HTTPException(502, f"Upstream returned {status}")
+
+    out_headers: dict[str, str] = {"Accept-Ranges": "bytes"}
+    for h_name in ("content-length", "content-range"):
+        val = upstream_resp.headers.get(h_name)
+        if val:
+            out_headers[h_name.title()] = val
+    media_type = (upstream_resp.headers.get("content-type") or entry.get("mime") or "video/mp4").split(";")[0].strip()
+
+    async def _stream_body():
+        try:
+            async for chunk in upstream_resp.aiter_bytes(chunk_size=65536):
+                if chunk:
+                    yield chunk
+        finally:
+            await upstream_resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _stream_body(),
+        status_code=upstream_resp.status_code,
+        media_type=media_type,
+        headers=out_headers,
     )
 
 
@@ -970,6 +1107,34 @@ async def remote_fs_icon(
 # -- WebSocket for Real-Time Multiplexing --
 
 _connected_remote_websockets: set[WebSocket] = set()
+_remote_device_sockets: dict[str, set[WebSocket]] = {}
+
+
+async def disconnect_remote_sockets(device_id: str, reason: str = "host_disconnect") -> None:
+    """Close all active /api/remote/ws sockets belonging to a paired device."""
+    sockets = list(_remote_device_sockets.pop(device_id, ()))
+    notice = json.dumps({"type": "host_revoked" if reason == "revoked" else "host_disconnect", "reason": reason}, separators=(",", ":"))
+    for ws in sockets:
+        _connected_remote_websockets.discard(ws)
+        try:
+            await ws.send_text(notice)
+        except Exception:
+            pass
+        try:
+            await ws.close(code=1000)
+        except Exception:
+            pass
+
+
+async def close_all_device_sockets(device_id: str, reason: str = "host_disconnect") -> None:
+    """Close remote WS, phone WS, and screen-mirror session for a paired device."""
+    await disconnect_remote_sockets(device_id, reason=reason)
+    try:
+        from backend.phone.router import disconnect_phone_socket
+
+        await disconnect_phone_socket(device_id, reason=reason)
+    except Exception:
+        pass
 
 
 async def broadcast_remote_event(event_type: str, data: dict[str, Any] | None = None) -> None:
@@ -1012,6 +1177,13 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
         return
     await websocket.accept()
     _connected_remote_websockets.add(websocket)
+    from backend.phone import sync_hub as _phone_sync_hub
+
+    _ws_device = websocket.scope.get("device")
+    _ws_device_id = _ws_device.id if _ws_device is not None else None
+    if _ws_device_id:
+        _remote_device_sockets.setdefault(_ws_device_id, set()).add(websocket)
+        _phone_sync_hub.mark_channel_connected(_ws_device_id, "remote_ws")
 
     speaker = SpeakerPlayer()
     speaker_started = False
@@ -1130,23 +1302,43 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
                         if "nectarlink" in client_id:
                             await websocket.close(code=1008)
                             break
+                        if _ws_device_id and payload.get("device_name"):
+                            raw_name = str(payload.get("device_name") or "").strip()
+                            if raw_name:
+                                from backend.db.connection import get_connection
+                                from backend.sync import devices as sync_devices
+
+                                def _maybe_rename_ws() -> str | None:
+                                    return sync_devices.rename_if_generic(get_connection(), _ws_device_id, raw_name)
+
+                                renamed = await asyncio.to_thread(_maybe_rename_ws)
+                                if renamed:
+                                    _phone_sync_hub.mark_device_renamed(_ws_device_id, renamed)
                         await websocket.send_text(
                             json.dumps({"type": "auth_ok", "protocol": "amethyst-link/2"}, separators=(",", ":"))
                         )
+                    elif cmd_type == "client_disconnect":
+                        if _ws_device_id:
+                            _phone_sync_hub.mark_device_offline(_ws_device_id, reason="client_disconnect")
+                        await websocket.close(code=1000)
+                        break
                     elif cmd_type == "set_volume":
                         vol = int(payload.get("volume", 50))
                         await asyncio.to_thread(set_volume, vol)
-                        await host_hub.refresh_media(force_broadcast=True)
+                        host_hub.patch_media_fields(volume=max(0, min(100, vol)), muted=False)
+                        host_hub.schedule_media_refresh(0.12)
                     elif cmd_type == "set_mute":
                         muted = payload.get("muted")
-                        await asyncio.to_thread(set_mute, muted if isinstance(muted, bool) else None)
-                        await host_hub.refresh_media(force_broadcast=True)
+                        res = await asyncio.to_thread(set_mute, muted if isinstance(muted, bool) else None)
+                        host_hub.patch_media_fields(muted=res.get("muted"), volume=res.get("volume"))
+                        host_hub.schedule_media_refresh(0.08)
                     elif cmd_type == "set_mic_mute":
                         muted = payload.get("muted")
                         res = await asyncio.to_thread(set_mic_mute, muted if isinstance(muted, bool) else None)
                         if res.get("ok") and isinstance(res.get("muted"), bool):
                             set_mic_active(not res["muted"])
-                        await host_hub.refresh_media(force_broadcast=True)
+                        host_hub.patch_media_fields(mic_muted=res.get("muted"))
+                        host_hub.schedule_media_refresh(0.08)
                     elif cmd_type == "set_sink":
                         sink = str(payload.get("sink") or "").strip()
                         if sink:
@@ -1166,7 +1358,7 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
                         pos = int(payload.get("position", 0))
                         player = payload.get("player")
                         await asyncio.to_thread(media_seek, pos, player)
-                        await host_hub.refresh_media(force_broadcast=True)
+                        host_hub.schedule_media_refresh(0.08)
                     elif cmd_type == "set_radio":
                         wifi = payload.get("wifi")
                         bt = payload.get("bluetooth")
@@ -1309,6 +1501,13 @@ async def remote_websocket(websocket: WebSocket, token: str | None = None, clien
         pass
     finally:
         _connected_remote_websockets.discard(websocket)
+        if _ws_device_id:
+            bucket = _remote_device_sockets.get(_ws_device_id)
+            if bucket is not None:
+                bucket.discard(websocket)
+                if not bucket:
+                    _remote_device_sockets.pop(_ws_device_id, None)
+                    _phone_sync_hub.mark_channel_disconnected(_ws_device_id, "remote_ws")
         host_hub.unsubscribe(hub_queue)
         forward_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

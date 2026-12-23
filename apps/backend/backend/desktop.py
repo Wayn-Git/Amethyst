@@ -1660,7 +1660,7 @@ def _already_running(port: int) -> int | None:
 
 
 def run_tray(
-    host: str = "127.0.0.1",
+    host: str = "0.0.0.0",
     port: int = DEFAULT_PORT,
     hotkey: str = DEFAULT_HOTKEY,
     log_level: str = "warning",

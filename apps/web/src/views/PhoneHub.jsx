@@ -77,15 +77,20 @@ function idList(value) {
 function loadUiPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(UI_KEY) || '{}')
-    if (!raw || typeof raw !== 'object') return { ...DEFAULT_UI }
+    if (!raw || typeof raw !== 'object') return { ...DEFAULT_UI, uiVersion: 2 }
     const textSize = Number(raw.textSize ?? raw.size)
+    let rules = Array.isArray(raw.rules) && raw.rules.length ? raw.rules : DEFAULT_RULES
+    if (raw.uiVersion !== 2) {
+      rules = rules.map((r) => (r?.id === 'rule-away' ? { ...r, enabled: false } : r))
+    }
     return {
       ...DEFAULT_UI,
       ...raw,
+      uiVersion: 2,
       textSize: [100, 110, 125, 150].includes(textSize) ? textSize : 100,
       clipPins: raw.clipPins && typeof raw.clipPins === 'object' ? raw.clipPins : {},
       appRules: raw.appRules && typeof raw.appRules === 'object' ? raw.appRules : {},
-      rules: Array.isArray(raw.rules) && raw.rules.length ? raw.rules : DEFAULT_RULES,
+      rules,
       deckTiles: Array.isArray(raw.deckTiles) && raw.deckTiles.length ? raw.deckTiles : DEFAULT_DECK_TILES,
       readNotifications: idList(raw.readNotifications),
       archivedNotifications: idList(raw.archivedNotifications),
@@ -93,7 +98,7 @@ function loadUiPrefs() {
       readThreads: idList(raw.readThreads),
     }
   } catch {
-    return { ...DEFAULT_UI }
+    return { ...DEFAULT_UI, uiVersion: 2 }
   }
 }
 
@@ -110,37 +115,64 @@ function loadStoredClips() {
 function normalizeMediaSnapshot(raw) {
   const r = raw && typeof raw === 'object' ? raw : {}
   const rawPlayers = Array.isArray(r.players) ? r.players : []
+  const nowClientSec = Date.now() / 1000
+  const resolveArtwork = (val) => {
+    const s = String(val || '').trim()
+    if (!s) return ''
+    if (s.startsWith('/api/')) return appendAuthToken(`${getBase()}${s.replace(/^\/api/, '')}`)
+    return s
+  }
   const players = rawPlayers
     .filter((p) => p && typeof p === 'object')
     .map((p, idx) => ({
       id: String(p.player_id || p.player || p.id || `player-${idx}`),
+      player: String(p.player || p.active_player || ''),
       app: String(p.app_name || p.session_label || p.player || 'Media'),
+      app_icon: String(p.app_icon || ''),
+      stream_only: Boolean(p.stream_only),
+      muted: Boolean(p.muted),
+      page_url: String(p.page_url || ''),
+      site_domain: String(p.site_domain || ''),
+      site_name: String(p.site_name || ''),
+      site_icon_url: resolveArtwork(p.site_icon_url),
       title: String(p.title || 'Unknown title'),
       artist: String(p.artist || (Array.isArray(p.artists) ? p.artists.join(', ') : '') || ''),
+      album: String(p.album || ''),
       playing: String(p.status || '').toLowerCase() === 'playing',
       duration: Number(p.duration) || 0,
       position: Number(p.position) || 0,
-      position_ts: Number(p.position_ts || r.position_ts || Date.now() / 1000),
+      position_ts: nowClientSec,
       can_seek: p.can_seek !== false,
-      artwork_url: String(p.remote_artwork_url || p.artwork_url || ''),
+      artwork_url: resolveArtwork(p.remote_artwork_url || p.artwork_url),
       controls: p.controls && typeof p.controls === 'object' ? p.controls : null,
       session_label: String(p.session_label || ''),
+      volume: typeof p.volume === 'number' ? p.volume : null,
     }))
   if (players.length === 0 && (r.title || r.now_playing?.title)) {
     const now = r.now_playing || r
     players.push({
       id: String(r.player_id || r.active_player || 'primary'),
+      player: String(r.player || r.active_player || ''),
       app: String(r.app_name || r.session_label || 'Media'),
+      app_icon: String(r.app_icon || now.app_icon || ''),
+      stream_only: Boolean(r.stream_only),
+      muted: Boolean(r.muted),
+      page_url: String(r.page_url || now.page_url || ''),
+      site_domain: String(r.site_domain || now.site_domain || ''),
+      site_name: String(r.site_name || now.site_name || ''),
+      site_icon_url: resolveArtwork(r.site_icon_url || now.site_icon_url),
       title: String(now.title || 'Nothing playing'),
       artist: String(now.artist || (Array.isArray(now.artists) ? now.artists.join(', ') : '') || ''),
+      album: String(now.album || ''),
       playing: String(r.status || now.status || '').toLowerCase() === 'playing',
       duration: Number(r.duration ?? now.duration ?? 0) || 0,
       position: Number(r.position ?? now.position ?? 0) || 0,
-      position_ts: Number(r.position_ts || Date.now() / 1000),
+      position_ts: nowClientSec,
       can_seek: r.can_seek !== false,
-      artwork_url: String(r.remote_artwork_url || r.artwork_url || ''),
+      artwork_url: resolveArtwork(r.remote_artwork_url || r.artwork_url),
       controls: r.controls && typeof r.controls === 'object' ? r.controls : null,
       session_label: String(r.session_label || ''),
+      volume: typeof r.volume === 'number' ? r.volume : null,
     })
   }
   const primary = players[0] || null
@@ -244,9 +276,13 @@ export default function PhoneHub() {
   const autoCopiedRef = useRef(new Set())
   const toastTimersRef = useRef(new Set())
   const prevOnlineRef = useRef(null)
+  const skipAutoRuleRef = useRef(false)
   const batteryAlertRef = useRef(false)
   const uiPrefsRef = useRef(uiPrefs)
   uiPrefsRef.current = uiPrefs
+  const disconnectGraceRef = useRef(new Map())
+  const mediaOptimisticRef = useRef({ until: 0, playerId: '', fields: null })
+  const volumeThrottleRef = useRef({ lastSent: 0, timer: null, pendingVol: null })
   const nativeIdRef = useRef('')
   nativeIdRef.current = ''
 
@@ -349,8 +385,11 @@ export default function PhoneHub() {
   const canPhone = Boolean(nativeId && activeDevice?.nativeDevice?.permissions?.phone)
 
   useEffect(() => {
-    if (devices.length > 0 && !devices.some((d) => d.key === selectedKey)) {
-      setSelectedKey(devices[0].key)
+    if (devices.length === 0) return
+    const current = devices.find((d) => d.key === selectedKey)
+    const firstOnline = devices.find((d) => d.online)
+    if (!current || (!current.online && firstOnline)) {
+      setSelectedKey((firstOnline || devices[0]).key)
     }
   }, [devices, selectedKey])
 
@@ -568,7 +607,11 @@ export default function PhoneHub() {
       const mappedPhones = (snap.nativePhones || []).map((d) => {
         const live = liveDevices[d.id]
         const lastSeen = Number(live?.last_seen || 0)
-        const isOnline = Boolean(live && (lastSeen === 0 || nowSec - lastSeen < 900))
+        const isOnline = Boolean(
+          d.online === true ||
+          live?.online === true ||
+          (live && live.online !== false && lastSeen > 0 && nowSec - lastSeen < 45),
+        )
         return { ...d, online: isOnline, live: live || null }
       })
       setNativePhones(mappedPhones)
@@ -608,9 +651,23 @@ export default function PhoneHub() {
     const conn = subscribeRemoteDesktopWs({
       onLatency: (ms) => setPingMs(ms),
       onSnapshot: (data) => {
-        if (data.media) setMedia(normalizeMediaSnapshot(data.media))
+        if (data.media) {
+          const norm = normalizeMediaSnapshot(data.media)
+          const opt = mediaOptimisticRef.current
+          if (opt.until > Date.now() && opt.playerId && opt.fields) {
+            norm.players = norm.players.map((p) => (p.id === opt.playerId ? { ...p, ...opt.fields } : p))
+          }
+          setMedia(norm)
+        }
         if (data.radios) setPcRadios(data.radios)
-        if (data.audio) setAudioState((prev) => ({ ...prev, ...data.audio }))
+        if (data.audio) {
+          setAudioState((prev) => ({
+            ...prev,
+            ...data.audio,
+            ...(typeof data.audio.speaker_active === 'boolean' ? { speakerOn: data.audio.speaker_active } : {}),
+            ...(typeof data.audio.mic_active === 'boolean' ? { micOn: data.audio.mic_active } : {}),
+          }))
+        }
       },
       onEvent: (event, data) => {
         if ((event === 'media_state' || event === 'media_changed') && data) {
@@ -618,13 +675,22 @@ export default function PhoneHub() {
           if (payload && (payload.players || payload.title || payload.status)) {
             setMedia((prev) => {
               const next = normalizeMediaSnapshot(payload)
+              const opt = mediaOptimisticRef.current
+              if (opt.until > Date.now() && opt.playerId && opt.fields) {
+                next.players = next.players.map((p) => (p.id === opt.playerId ? { ...p, ...opt.fields } : p))
+              }
               return next.players.length ? next : { ...prev, ...next }
             })
           }
         } else if ((event === 'radios_state' || event === 'radios_changed') && data) {
           setPcRadios((prev) => ({ ...prev, ...data }))
         } else if (event === 'audio_state' && data) {
-          setAudioState((prev) => ({ ...prev, ...data }))
+          setAudioState((prev) => ({
+            ...prev,
+            ...data,
+            ...(typeof data.speaker_active === 'boolean' ? { speakerOn: data.speaker_active } : {}),
+            ...(typeof data.mic_active === 'boolean' ? { micOn: data.mic_active } : {}),
+          }))
         } else if (event === 'clipboard_changed' && data?.text) {
           pushClip(String(data.text), data.source === 'phone' ? 'Phone' : 'This PC', 'Synced clipboard')
         } else if (event === 'files_changed') {
@@ -678,13 +744,62 @@ export default function PhoneHub() {
     }
   }, [activeDevice, view])
 
+  // Periodic presence sync while on Home/active so brief blips never stick out of sync
+  useEffect(() => {
+    if (!online && view !== 'home') return undefined
+    const intervalMs = online ? 4500 : 5000
+    const timer = window.setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      try {
+        const res = await api.devices()
+        const rows = Array.isArray(res?.devices) ? res.devices : null
+        if (!rows) return
+        const byId = new Map(rows.map((d) => [d.id, d]))
+        setNativePhones((prev) =>
+          prev.map((p) => {
+            const row = byId.get(p.id)
+            if (!row) return { ...p, online: false }
+            if (typeof row.online === 'boolean' && row.online !== p.online) {
+              return { ...p, online: row.online, name: row.name || p.name }
+            }
+            return p
+          }),
+        )
+      } catch {}
+    }, intervalMs)
+    return () => window.clearInterval(timer)
+  }, [online, view])
+
   // Real-time phone bridge SSE (/api/phone/events/stream)
   useEffect(() => {
+    const clearDisconnectTimer = (targetId) => {
+      const existing = disconnectGraceRef.current.get(targetId)
+      if (existing) {
+        window.clearTimeout(existing)
+        disconnectGraceRef.current.delete(targetId)
+      }
+    }
     return subscribePhoneEvents(nativeId || null, {
       onSnapshot: (snap) => {
         if (snap?.sound_prefs) setSoundPrefs(snap.sound_prefs)
+        if (snap?.devices && typeof snap.devices === 'object') {
+          setNativePhones((prev) =>
+            prev.map((p) => {
+              const entry = snap.devices[p.id]
+              if (!entry || typeof entry.online !== 'boolean') return p
+              if (entry.online) clearDisconnectTimer(p.id)
+              return p.online === entry.online ? p : { ...p, online: entry.online }
+            }),
+          )
+        }
         const devState = snap?.device || (nativeId ? snap?.devices?.[nativeId] : null)
         if (devState) {
+          if (nativeId && typeof devState.online === 'boolean') {
+            if (devState.online) clearDisconnectTimer(nativeId)
+            setNativePhones((prev) =>
+              prev.map((p) => (p.id === nativeId && p.online !== devState.online ? { ...p, online: devState.online } : p)),
+            )
+          }
           if (devState.battery || devState.connectivity) {
             setPhoneStatus((prev) => ({
               ...(prev || {}),
@@ -707,7 +822,54 @@ export default function PhoneHub() {
       onSync: (msg) => {
         const kind = msg?.kind
         const payload = msg?.payload || {}
-        if (kind === 'sound_prefs') {
+        const targetId = msg?.device_id || payload?.device_id || ''
+        if (targetId && ['device_connected', 'status', 'battery', 'connectivity', 'controls', 'notification'].includes(kind)) {
+          clearDisconnectTimer(targetId)
+        }
+        if (kind === 'device_connected' && targetId) {
+          let known = false
+          setNativePhones((prev) =>
+            prev.map((p) => {
+              if (p.id !== targetId) return p
+              known = true
+              return { ...p, online: true }
+            }),
+          )
+          if (!known) {
+            refreshAll()
+          } else {
+            lastHydratedKeyRef.current = ''
+          }
+        } else if (kind === 'device_disconnected' && targetId) {
+          const explicit = ['client_disconnect', 'host_disconnect', 'host_revoked'].includes(String(payload?.reason || ''))
+          if (explicit) {
+            clearDisconnectTimer(targetId)
+            setNativePhones((prev) => prev.map((p) => (p.id === targetId ? { ...p, online: false } : p)))
+          } else {
+            clearDisconnectTimer(targetId)
+            const timer = window.setTimeout(async () => {
+              disconnectGraceRef.current.delete(targetId)
+              try {
+                const res = await api.devices()
+                const row = (Array.isArray(res?.devices) ? res.devices : []).find((d) => d.id === targetId)
+                if (row?.online) return
+              } catch {}
+              setNativePhones((prev) => prev.map((p) => (p.id === targetId ? { ...p, online: false } : p)))
+            }, 4500)
+            disconnectGraceRef.current.set(targetId, timer)
+          }
+        } else if (kind === 'device_reconnect_declined' && targetId) {
+          setError('Reconnect declined on phone')
+        } else if (kind === 'device_renamed' && targetId && payload?.name) {
+          setNativePhones((prev) => prev.map((p) => (p.id === targetId ? { ...p, name: payload.name } : p)))
+        } else if (kind === 'device_paired') {
+          lastHydratedKeyRef.current = ''
+          refreshAll()
+          if (viewRef.current === 'pair') setView('home')
+        } else if (kind === 'device_revoked') {
+          lastHydratedKeyRef.current = ''
+          refreshAll()
+        } else if (kind === 'sound_prefs') {
           setSoundPrefs(payload)
         } else if (kind === 'battery') {
           setPhoneStatus((prev) => ({ ...(prev || {}), battery: payload }))
@@ -735,7 +897,7 @@ export default function PhoneHub() {
         }
       },
     })
-  }, [nativeId, pushClip, refreshTransfers])
+  }, [nativeId, pushClip, refreshAll, refreshTransfers])
 
   // New notification pop-ups + auto copy one-time codes
   useEffect(() => {
@@ -1146,20 +1308,38 @@ export default function PhoneHub() {
   }, [activeDevice, setErrorNotice])
 
   const mediaAction = useCallback(async (action, playerId) => {
+    const targetId = playerId || media.activePlayer || ''
+    const nowSec = Date.now() / 1000
+    let patchFields = null
+    if (action === 'play') patchFields = { playing: true, position_ts: nowSec }
+    else if (action === 'pause') patchFields = { playing: false, position_ts: nowSec }
+    else if (action === 'mute') patchFields = { muted: true }
+    else if (action === 'unmute') patchFields = { muted: false }
+    if (targetId && (patchFields || action === 'toggle-mute' || action === 'play-pause')) {
+      setMedia((prev) => {
+        const players = (prev.players || []).map((p) => {
+          if (p.id !== targetId) return p
+          const nextFields = patchFields || (action === 'toggle-mute' ? { muted: !p.muted } : { playing: !p.playing, position_ts: nowSec })
+          mediaOptimisticRef.current = { until: Date.now() + 800, playerId: targetId, fields: nextFields }
+          return { ...p, ...nextFields }
+        })
+        return { ...prev, players }
+      })
+    }
     if (remoteWsRef.current?.send({ type: 'media_action', action, player: playerId || null })) return
-    setBusy(true)
     try {
       await api.post('/remote/media/action', { action, player: playerId || null })
     } catch (err) {
       setErrorNotice(err, 'Media control unavailable')
-    } finally {
-      setBusy(false)
     }
-  }, [setErrorNotice])
+  }, [media.activePlayer, setErrorNotice])
 
   const mediaSeek = useCallback(async (posSec, playerId) => {
     const pos = Math.max(0, Math.round(posSec))
     const tsNow = Date.now() / 1000
+    if (playerId) {
+      mediaOptimisticRef.current = { until: Date.now() + 700, playerId, fields: { position: pos, position_ts: tsNow } }
+    }
     setMedia((prev) => ({
       ...prev,
       players: (prev.players || []).map((p) => (p.id === playerId ? { ...p, position: pos, position_ts: tsNow } : p)),
@@ -1169,11 +1349,43 @@ export default function PhoneHub() {
     await api.post('/remote/media/seek', { position: pos, player: playerId || null }).catch(() => {})
   }, [])
 
-  const pcVolumeChange = useCallback(async (vol) => {
+  const pcVolumeChange = useCallback((vol, flush = false) => {
     const next = Math.max(0, Math.min(100, Math.round(Number(vol) || 0)))
     setMedia((prev) => ({ ...prev, volume: next, muted: false }))
-    if (remoteWsRef.current?.send({ type: 'set_volume', volume: next })) return
-    await api.post('/remote/media/volume', { volume: next }).catch((err) => setErrorNotice(err, 'Volume unavailable'))
+    const pushVol = (val) => {
+      if (remoteWsRef.current?.send({ type: 'set_volume', volume: val })) return
+      api.post('/remote/media/volume', { volume: val }).catch((err) => setErrorNotice(err, 'Volume unavailable'))
+    }
+    const state = volumeThrottleRef.current
+    if (flush) {
+      if (state.timer) {
+        window.clearTimeout(state.timer)
+        state.timer = null
+      }
+      state.pendingVol = null
+      state.lastSent = Date.now()
+      pushVol(next)
+      return
+    }
+    const now = Date.now()
+    if (now - state.lastSent >= 50) {
+      state.lastSent = now
+      state.pendingVol = null
+      pushVol(next)
+      return
+    }
+    state.pendingVol = next
+    if (!state.timer) {
+      state.timer = window.setTimeout(() => {
+        state.timer = null
+        if (state.pendingVol !== null) {
+          const v = state.pendingVol
+          state.pendingVol = null
+          state.lastSent = Date.now()
+          pushVol(v)
+        }
+      }, 50)
+    }
   }, [setErrorNotice])
 
   const togglePcMute = useCallback(async () => {
@@ -1277,13 +1489,29 @@ export default function PhoneHub() {
   const disconnectDevice = useCallback(async (device) => {
     const target = device || activeDevice
     if (!target) return
+    skipAutoRuleRef.current = true
+    if (target.kind === 'native' || target.nativeDevice) {
+      await api.disconnectDevice(target.id).catch(() => {})
+      setNativePhones((prev) => prev.map((p) => (p.id === target.id ? { ...p, online: false } : p)))
+    } else {
+      await api.revokeDevice(target.id).catch(() => {})
+    }
+    setNotice(`Disconnected ${target.name}`)
+    lastHydratedKeyRef.current = ''
+    await refreshAll()
+  }, [activeDevice, refreshAll])
+
+  const unpairDevice = useCallback(async (device) => {
+    const target = device || activeDevice
+    if (!target) return
+    skipAutoRuleRef.current = true
     if (target.kind === 'native' || target.nativeDevice) {
       await api.revokeDeviceV2(target.id)
     } else {
       await api.revokeDevice(target.id)
     }
     if (selectedKey === target.key) setSelectedKey('')
-    setNotice(`Disconnected ${target.name}`)
+    setNotice(`Unpaired ${target.name}`)
     lastHydratedKeyRef.current = ''
     await refreshAll()
   }, [activeDevice, refreshAll, selectedKey])
@@ -1298,17 +1526,21 @@ export default function PhoneHub() {
     try {
       if (target.key && target.key !== selectedKey) setSelectedKey(target.key)
       if (target.nativeDevice?.id) {
-        await runNativePhoneCommand(target.nativeDevice.id, 'status.get', {}, 6000)
-        await hydrateDeviceLiveData(target)
-        setNativePhones((prev) => prev.map((p) => (p.id === target.id ? { ...p, online: true } : p)))
-        setNotice(`Connected to ${target.name}`)
+        const res = await api.requestDeviceReconnect(target.nativeDevice.id)
+        if (res?.already_online) {
+          await hydrateDeviceLiveData(target)
+          setNativePhones((prev) => prev.map((p) => (p.id === target.id ? { ...p, online: true } : p)))
+          setNotice(`Connected to ${target.name}`)
+        } else {
+          setNotice(`Reconnect request sent to ${target.name}. Tap Approve on your phone.`)
+        }
       } else {
         setNotice(`Refreshing connection to ${target.name}`)
       }
       await refreshAll()
       return true
     } catch (err) {
-      setErrorNotice(err, `Could not reach ${target.name}. Open Amethyst on the phone and try again.`)
+      setErrorNotice(err, `Could not send reconnect request to ${target.name}.`)
       return false
     } finally {
       setBusy(false)
@@ -1392,6 +1624,10 @@ export default function PhoneHub() {
     const prev = prevOnlineRef.current
     prevOnlineRef.current = online
     if (prev === null || prev === online) return
+    if (skipAutoRuleRef.current) {
+      skipAutoRuleRef.current = false
+      return
+    }
     const rules = Array.isArray(uiPrefsRef.current.rules) && uiPrefsRef.current.rules.length
       ? uiPrefsRef.current.rules
       : DEFAULT_RULES
@@ -1591,7 +1827,7 @@ export default function PhoneHub() {
     // modals
     cameraModal, openCamera, closeCamera, advancedOpen, openAdvanced, closeAdvanced: () => setAdvancedOpen(false),
     // binders
-    refreshAll, refreshDevice, reconnectDevice, disconnectDevice, hydrateDeviceLiveData,
+    refreshAll, refreshDevice, reconnectDevice, disconnectDevice, unpairDevice, hydrateDeviceLiveData,
     askPermission, toggleRing, toggleNativeControl, toggleSpeakerBridge, toggleMicBridge,
     updateSoundPrefs, dismissNotification, dismissAllNotifications, replyNotification,
     copyText: handleCopyText,

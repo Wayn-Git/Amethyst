@@ -24,7 +24,7 @@ from backend.remote.system import get_system_status, sample_cpu_usage
 
 log = logging.getLogger("amethyst.host_hub")
 
-_COALESCE_SEC = 0.015
+_COALESCE_SEC = 0.08
 
 
 class HostTelemetryHub:
@@ -41,6 +41,7 @@ class HostTelemetryHub:
         self._status: dict[str, Any] | None = None
         self._media_lock: asyncio.Lock | None = None
         self._radios_lock: asyncio.Lock | None = None
+        self._media_refresh_timer: asyncio.TimerHandle | None = None
         self._last_media_sig: str = ""
         self._last_radios_sig: str = ""
         self._last_status_sig: str = ""
@@ -116,6 +117,28 @@ class HostTelemetryHub:
             return dict(self._media)
         self._media = get_media_status()
         return dict(self._media)
+
+    def patch_media_fields(self, **fields: Any) -> None:
+        """Apply fast local delta (e.g. volume/muted) and broadcast immediately without blocking."""
+        if self._media is None:
+            return
+        self._media = {**self._media, **{k: v for k, v in fields.items() if v is not None}}
+        self._broadcast("media_state", self._media)
+
+    def schedule_media_refresh(self, delay: float = 0.08) -> None:
+        """Debounce a background refresh_media() run so rapid slider drags never queue subprocess storms."""
+        if not self._running or self._loop is None:
+            return
+        if self._media_refresh_timer is not None:
+            with contextlib.suppress(Exception):
+                self._media_refresh_timer.cancel()
+
+        def _kick() -> None:
+            self._media_refresh_timer = None
+            if self._running:
+                asyncio.create_task(self.refresh_media(force_broadcast=False))
+
+        self._media_refresh_timer = self._loop.call_later(max(0.01, delay), _kick)
 
     def get_radios_cached(self) -> dict[str, Any]:
         if self._radios is not None:

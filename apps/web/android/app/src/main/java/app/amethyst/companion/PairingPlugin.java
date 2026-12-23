@@ -1,5 +1,9 @@
 package app.amethyst.companion;
 
+import android.content.ContentResolver;
+import android.content.Context;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 
 import com.getcapacitor.JSArray;
@@ -21,6 +25,14 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -35,6 +47,57 @@ public class PairingPlugin extends Plugin {
 
     private static final String TAG = "PairingPlugin";
 
+    private static boolean isGenericLabel(String value) {
+        if (value == null) return true;
+        String lower = value.trim().toLowerCase();
+        return lower.isEmpty()
+            || lower.equals("phone")
+            || lower.equals("android phone")
+            || lower.equals("mobile phone")
+            || lower.equals("mobile companion")
+            || lower.equals("paired phone")
+            || lower.equals("unnamed device");
+    }
+
+    public static String resolveDeviceName(Context context) {
+        if (context != null) {
+            try {
+                ContentResolver cr = context.getContentResolver();
+                String globalName = Settings.Global.getString(cr, "device_name");
+                if (!isGenericLabel(globalName)) {
+                    return globalName.trim();
+                }
+            } catch (Exception ignored) {}
+            try {
+                ContentResolver cr = context.getContentResolver();
+                String btName = Settings.Secure.getString(cr, "bluetooth_name");
+                if (!isGenericLabel(btName)) {
+                    return btName.trim();
+                }
+            } catch (Exception ignored) {}
+        }
+        String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+        if (!manufacturer.isEmpty() && !model.isEmpty()) {
+            if (model.toLowerCase().startsWith(manufacturer.toLowerCase())) {
+                return model;
+            }
+            String prettyMfg = manufacturer.substring(0, 1).toUpperCase() + manufacturer.substring(1);
+            return prettyMfg + " " + model;
+        }
+        if (!model.isEmpty()) return model;
+        return "Android Phone";
+    }
+
+    @PluginMethod
+    public void getDeviceName(PluginCall call) {
+        JSObject out = new JSObject();
+        out.put("name", resolveDeviceName(getContext()));
+        out.put("model", Build.MODEL != null ? Build.MODEL : "");
+        out.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+        call.resolve(out);
+    }
+
     @PluginMethod
     public void pair(PluginCall call) {
         getBridge().execute(() -> {
@@ -43,7 +106,10 @@ public class PairingPlugin extends Plugin {
                 int port = call.getInt("port", 0);
                 String fp = call.getString("fp", "");
                 String token = call.getString("token", "");
-                String deviceLabel = call.getString("deviceLabel", "Mobile Phone");
+                String rawDeviceLabel = call.getString("deviceLabel", "");
+                String deviceLabel = isGenericLabel(rawDeviceLabel)
+                    ? resolveDeviceName(getContext())
+                    : rawDeviceLabel.trim();
                 int connectTimeoutMs = call.getInt("connectTimeoutMs", 8000);
                 int readTimeoutMs = call.getInt("readTimeoutMs", 120000);
 
@@ -53,13 +119,78 @@ public class PairingPlugin extends Plugin {
                 }
 
                 String normalizedExpectedFp = fp.replace(":", "").toLowerCase().trim();
+                List<String> validHosts = new ArrayList<>();
+                for (int i = 0; i < hostsArray.length(); i++) {
+                    String h = hostsArray.getString(i);
+                    if (h != null && !h.trim().isEmpty()) {
+                        String clean = h.trim();
+                        if (!validHosts.contains(clean)) validHosts.add(clean);
+                    }
+                }
+
+                // When multiple candidate hosts exist, race OPTIONS /pair in parallel with pinned TLS
+                // so a dead virtual/secondary NIC never stalls pairing for 8s, while avoiding
+                // burning the single-use token across two simultaneous POST /pair requests.
+                if (validHosts.size() > 1) {
+                    int probeTimeoutMs = Math.min(connectTimeoutMs, 2500);
+                    ExecutorService pool = Executors.newFixedThreadPool(Math.min(validHosts.size(), 6));
+                    AtomicReference<String> fastestHost = new AtomicReference<>(null);
+                    AtomicReference<String> certErrorHost = new AtomicReference<>(null);
+                    List<Future<?>> futures = new ArrayList<>();
+                    for (String candidate : validHosts) {
+                        futures.add(pool.submit(() -> {
+                            if (fastestHost.get() != null) return;
+                            HttpsURLConnection probeConn = null;
+                            try {
+                                URL probeUrl = new URL("https://" + candidate + ":" + port + "/pair");
+                                TrustManager[] tm = createPinnedTrustManager(normalizedExpectedFp);
+                                SSLContext sc = SSLContext.getInstance("TLS");
+                                sc.init(null, tm, new SecureRandom());
+                                probeConn = (HttpsURLConnection) probeUrl.openConnection();
+                                probeConn.setSSLSocketFactory(sc.getSocketFactory());
+                                probeConn.setHostnameVerifier((hostname, session) ->
+                                    hostname != null && (hostname.equalsIgnoreCase(candidate) || hostname.equalsIgnoreCase("localhost") || hostname.equals("127.0.0.1"))
+                                );
+                                probeConn.setRequestMethod("OPTIONS");
+                                probeConn.setConnectTimeout(probeTimeoutMs);
+                                probeConn.setReadTimeout(probeTimeoutMs);
+                                int code = probeConn.getResponseCode();
+                                if (code >= 200 && code < 500) {
+                                    fastestHost.compareAndSet(null, candidate);
+                                }
+                            } catch (SSLHandshakeException sslEx) {
+                                String msg = sslEx.getMessage() != null ? sslEx.getMessage() : "";
+                                String causeMsg = sslEx.getCause() != null && sslEx.getCause().getMessage() != null ? sslEx.getCause().getMessage() : "";
+                                if (msg.contains("fingerprint mismatch") || causeMsg.contains("fingerprint mismatch")) {
+                                    certErrorHost.compareAndSet(null, candidate);
+                                }
+                            } catch (Exception ignored) {
+                            } finally {
+                                if (probeConn != null) probeConn.disconnect();
+                            }
+                        }));
+                    }
+                    long deadline = System.currentTimeMillis() + probeTimeoutMs + 250L;
+                    while (System.currentTimeMillis() < deadline && fastestHost.get() == null && certErrorHost.get() == null) {
+                        boolean allDone = true;
+                        for (Future<?> f : futures) {
+                            if (!f.isDone()) { allDone = false; break; }
+                        }
+                        if (allDone) break;
+                        try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
+                    }
+                    pool.shutdownNow();
+                    if (fastestHost.get() != null) {
+                        String winner = fastestHost.get();
+                        validHosts.remove(winner);
+                        validHosts.add(0, winner);
+                    }
+                }
+
                 boolean anyConnected = false;
                 JSArray attempts = new JSArray();
 
-                for (int i = 0; i < hostsArray.length(); i++) {
-                    String host = hostsArray.getString(i);
-                    if (host == null || host.trim().isEmpty()) continue;
-                    host = host.trim();
+                for (String host : validHosts) {
 
                     HttpsURLConnection connection = null;
                     try {

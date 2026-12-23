@@ -8,6 +8,7 @@ import { useConfirm } from '../../components/ui/ConfirmDialog.jsx'
 import { safeStorage } from '../../lib/storage.js'
 import * as syncClient from '../../lib/sync/client.js'
 import PairingApprovalModal from '../../components/PairingApprovalModal.jsx'
+import { subscribePhoneEvents } from '../phoneHubClient.js'
 import './devices.css'
 
 function getHostPlatformName() {
@@ -158,14 +159,38 @@ export default function Devices() {
 
   useEffect(() => {
     refresh()
-    let interval = null
-    if (invite || (showAddModal && !v2Pairing)) {
-      interval = setInterval(refresh, 2500)
-    }
-    return () => {
-      if (interval) clearInterval(interval)
-    }
+    const intervalMs = invite || (showAddModal && !v2Pairing) ? 2500 : 5000
+    const interval = setInterval(refresh, intervalMs)
+    return () => clearInterval(interval)
   }, [invite, showAddModal, v2Pairing, refresh])
+
+  // Real-time device connect/disconnect/pair/revoke/rename updates via SSE
+  useEffect(() => {
+    if (!hasBackend) return undefined
+    return subscribePhoneEvents(null, {
+      onSync: (msg) => {
+        const kind = msg?.kind
+        const targetId = msg?.device_id || msg?.payload?.device_id || ''
+        if (kind === 'device_connected' && targetId) {
+          let found = false
+          setDevices((prev) =>
+            prev.map((d) => {
+              if (d.id !== targetId) return d
+              found = true
+              return { ...d, online: true, last_seen_at: new Date().toISOString() }
+            }),
+          )
+          if (!found) refresh()
+        } else if (kind === 'device_disconnected' && targetId) {
+          setDevices((prev) => prev.map((d) => (d.id === targetId ? { ...d, online: false } : d)))
+        } else if (kind === 'device_renamed' && targetId && msg?.payload?.name) {
+          setDevices((prev) => prev.map((d) => (d.id === targetId ? { ...d, name: msg.payload.name } : d)))
+        } else if (kind === 'device_paired' || kind === 'device_revoked') {
+          refresh()
+        }
+      },
+    })
+  }, [hasBackend, refresh])
 
   // Poll v2 pairing status every second while modal is active
   useEffect(() => {
@@ -702,12 +727,16 @@ export default function Devices() {
                                       <Icon name={/mac|windows|pc/i.test(device.name || '') ? 'desktop' : 'mobile'} size={18} />
                                     </div>
                                     <div>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                                         <span className="conn-row-title">{device.name}</span>
+                                        <span className={`conn-status-pill ${device.online ? 'is-online' : 'is-offline'}`}>
+                                          <span className="conn-status-dot" aria-hidden="true" />
+                                          {device.online ? 'Online' : 'Offline'}
+                                        </span>
                                         <span className="conn-device-badge">{device.role || 'Control'}</span>
                                       </div>
                                       <span className="conn-row-desc">
-                                        Last seen {formatRelativeTime(device.last_seen_at)}
+                                        {device.online ? 'Connected now' : `Last seen ${formatRelativeTime(device.last_seen_at)}`}
                                       </span>
                                     </div>
                                   </div>
@@ -1333,9 +1362,6 @@ export default function Devices() {
                         }}
                         style={{ width: '100%', height: '100%' }}
                       />
-                      <div className="conn-qr-center-badge is-large">
-                        <Icon name="mobile" size={24} />
-                      </div>
                     </div>
                   </div>
 
@@ -1568,9 +1594,6 @@ export default function Devices() {
                                 }}
                                 style={{ width: '100%', height: '100%' }}
                               />
-                              <div className="conn-qr-center-badge">
-                                <Icon name="mobile" size={16} />
-                              </div>
                             </div>
 
                             <div className="conn-box-corner-tools">
@@ -1663,6 +1686,11 @@ export default function Devices() {
                                 <Icon name="copy" size={12} />
                                 <span>Copy Code</span>
                               </motion.button>
+                              {v2Pairing?.hosts?.[0] ? (
+                                <span style={{ fontSize: 11, color: 'var(--text-sub)', fontFamily: 'var(--font-mono, monospace)' }}>
+                                  PC Address: {v2Pairing.hosts[0]}
+                                </span>
+                              ) : null}
                             </div>
 
                             <div className="conn-box-corner-tools">

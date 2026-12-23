@@ -13,12 +13,13 @@ import {
   Globe,
   Folder,
   Download,
-  AlertCircle,
   Check,
+  ListTodo,
 } from "lucide-react";
 import { CodeBlock } from "../code-block";
 import { JsonViewer } from "../../arc/json-viewer/json-viewer";
 import BrandMark from "../../BrandMark.jsx";
+import TaskRows from "../task-rows";
 import { cn } from "@/lib/utils.js";
 import { useAgentStage } from "../../../hooks/useAgentStage.js";
 import "./claude-activity.css";
@@ -41,6 +42,14 @@ function tail(path) {
 
 function getToolCategory(name) {
   const n = String(name || "").toLowerCase();
+  if (n.includes("todowrite") || n.includes("todo")) {
+    return {
+      type: "todo",
+      label: "To-dos",
+      badgeClass: "claude-tool-badge-edit",
+      Icon: ListTodo,
+    };
+  }
   if (n.includes("search") || n.includes("grep") || n.includes("find")) {
     return {
       type: "search",
@@ -100,6 +109,11 @@ function getToolCategory(name) {
 function getToolTarget(name, args = {}) {
   const parsed = safeArgs(args);
   const n = String(name || "").toLowerCase();
+  if (n.includes("todowrite")) {
+    if (parsed.title) return String(parsed.title);
+    if (Array.isArray(parsed.todos)) return `${parsed.todos.length} items`;
+    return "";
+  }
   if (n.includes("search") || n.includes("grep")) {
     const q = parsed.query || parsed.Query || parsed.pattern || parsed.q || "";
     return q ? `"${q}"` : "";
@@ -133,92 +147,73 @@ function FormattedReasoning({ text }) {
   );
 }
 
-function ToolItem({ item, onOpenArtifact }) {
-  const [open, setOpen] = useState(false);
-  const args = safeArgs(item.arguments);
-  const cat = getToolCategory(item.name);
-  const target = getToolTarget(item.name, args);
-  const isErr = item.isError || item.status === "error";
+function buildToolDetailNode(item, cat, args, target) {
+  const hasPayload = Boolean(item.content || Object.keys(args).length > 0);
+  if (!hasPayload) return null;
+  if (cat.type === "bash" && args.command) {
+    return (
+      <div className="flex flex-col gap-2">
+        <CodeBlock code={args.command} language="bash" filename="Command" />
+        {typeof item.content === "string" && (
+          <CodeBlock code={item.content} language="text" filename="Output" />
+        )}
+      </div>
+    );
+  }
+  if (cat.type === "edit" || cat.type === "read") {
+    return (
+      <CodeBlock
+        code={typeof item.content === "string" ? item.content : JSON.stringify(item.content || args, null, 2)}
+        language="text"
+        filename={target || "Payload"}
+      />
+    );
+  }
+  if (typeof item.content === "object" && item.content !== null) {
+    return <JsonViewer data={item.content} rootName={item.name} defaultExpandDepth={2} />;
+  }
+  return (
+    <pre className="m-0 whitespace-pre-wrap font-mono text-[12px] text-[var(--text-dim)]">
+      {typeof item.content === "string" ? item.content : JSON.stringify(args, null, 2)}
+    </pre>
+  );
+}
 
-  const metric = useMemo(() => {
-    if (isErr) return "error";
-    if (item.content) {
-      if (typeof item.content === "string") {
-        const lines = item.content.split("\n").filter(Boolean).length;
-        if (lines > 0) return `${lines} lines`;
-      } else if (Array.isArray(item.content)) {
-        return `${item.content.length} results`;
-      }
-    }
+function buildToolTaskRows(tools) {
+  return (tools || []).map((item, idx) => {
+    const args = safeArgs(item.arguments);
+    const cat = getToolCategory(item.name);
+    const target = getToolTarget(item.name, args);
+    const isErr = Boolean(item.isError || item.status === "error");
+    const isRunning = item.status === "running";
+
+    let amount = "";
     if (item.durationMs) {
-      return item.durationMs >= 1000
+      amount = item.durationMs >= 1000
         ? `${(item.durationMs / 1000).toFixed(1)}s`
         : `${item.durationMs}ms`;
+    } else if (typeof item.content === "string" && item.content.trim()) {
+      const lines = item.content.split("\n").filter(Boolean).length;
+      if (lines > 0) amount = `${lines} lines`;
+    } else if (Array.isArray(item.content)) {
+      amount = `${item.content.length} results`;
     }
-    return null;
-  }, [item, isErr]);
 
-  const hasPayload = Boolean(item.content || Object.keys(args).length > 0);
+    const details = [];
+    if (item.name) details.push({ label: "Tool", meta: String(item.name) });
+    if (target) details.push({ label: "Target", meta: String(target).slice(0, 72) });
+    if (isRunning) details.push({ label: "State", meta: "running" });
 
-  return (
-    <div className={cn("claude-tool-item", open && "is-open")}>
-      <HouseButton
-        type="button"
-        disabled={!hasPayload}
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="claude-tool-item-trigger"
-      >
-        <div className="claude-tool-item-left">
-          <span className={cn("claude-tool-icon-pill", cat.badgeClass)}>
-            <cat.Icon size={12} />
-          </span>
-          <span className="claude-tool-name">{cat.label}</span>
-          {target && <span className="claude-tool-target">{target}</span>}
-        </div>
-
-        <div className="claude-tool-item-right">
-          {metric && <span className="claude-tool-metric">{metric}</span>}
-          {isErr ? (
-            <AlertCircle size={12} style={{ color: "var(--stop)" }} />
-          ) : (
-            <Check size={12} style={{ color: "var(--live)" }} />
-          )}
-          {hasPayload && (
-            <ChevronRight
-              size={12}
-              className={cn("claude-tool-chevron", open && "is-open")}
-            />
-          )}
-        </div>
-      </HouseButton>
-
-      {open && hasPayload && (
-        <div className="claude-tool-payload">
-          {cat.type === "bash" && args.command ? (
-            <div className="flex flex-col gap-2">
-              <CodeBlock code={args.command} language="bash" filename="Command" />
-              {typeof item.content === "string" && (
-                <CodeBlock code={item.content} language="text" filename="Output" />
-              )}
-            </div>
-          ) : cat.type === "edit" || cat.type === "read" ? (
-            <CodeBlock
-              code={typeof item.content === "string" ? item.content : JSON.stringify(item.content || args, null, 2)}
-              language="text"
-              filename={target || "Payload"}
-            />
-          ) : typeof item.content === "object" && item.content !== null ? (
-            <JsonViewer data={item.content} rootName={item.name} defaultExpandDepth={2} />
-          ) : (
-            <pre className="text-[12px] font-mono text-[var(--text-dim)] whitespace-pre-wrap m-0">
-              {typeof item.content === "string" ? item.content : JSON.stringify(args, null, 2)}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
-  );
+    return {
+      key: item.id || `${item.name || "tool"}-${idx}`,
+      label: target ? `${cat.label}: ${target}` : cat.label,
+      amount,
+      status: isErr ? "failed" : isRunning ? "running" : "done",
+      step: idx + 1,
+      details,
+      renderDetail: buildToolDetailNode(item, cat, args, target),
+    };
+  });
 }
 
 export const ClaudeActivity = memo(function ClaudeActivity({
@@ -288,6 +283,8 @@ export const ClaudeActivity = memo(function ClaudeActivity({
       artifacts: artList,
     };
   }, [events, live, liveReasoning, reasoning]);
+
+  const taskRows = useMemo(() => buildToolTaskRows(tools), [tools]);
 
   // Derive label: active dynamic phrase while running; settled summary when finished
   const label = useMemo(() => {
@@ -413,22 +410,18 @@ export const ClaudeActivity = memo(function ClaudeActivity({
               </div>
             )}
 
-            {/* Tools Executed Block (Sleek rows under the text) */}
-            {tools.length > 0 && (
+            {/* Tasks / Tools Executed Block */}
+            {taskRows.length > 0 && (
               <div className="claude-tools-block">
                 <div className="claude-section-head">
                   <Terminal size={12} />
-                  <span>Tools executed ({tools.length})</span>
+                  <span>Tasks & tools ({taskRows.length})</span>
                 </div>
-                <div className="claude-tools-list">
-                  {tools.map((t, idx) => (
-                    <ToolItem
-                      key={t.id || `tool-${idx}`}
-                      item={t}
-                      onOpenArtifact={onOpenArtifact}
-                    />
-                  ))}
-                </div>
+                <TaskRows
+                  variant="List"
+                  rows={taskRows}
+                  className="max-w-none border border-[var(--hairline)]"
+                />
               </div>
             )}
 

@@ -37,12 +37,13 @@ export default function OnbScan({
 
   return (
     <div className="onb-shell pair-cam-shell">
-      <div className="onb-scan-backdrop" />
+      {cameraBlocked ? <div className="onb-scan-backdrop" /> : null}
 
       {!cameraBlocked ? (
         <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }} aria-label="Camera QR scanner preview">
           <QrScanner
             inline
+            showReticle={false}
             torch={torch}
             onTorchSupport={(sup) => setTorchSupported(sup)}
             onScan={onScan}
@@ -118,6 +119,26 @@ export default function OnbScan({
         <span className="pair-corner pair-corner--bl" />
         <span className="pair-corner pair-corner--br" />
       </div>
+
+      {!cameraBlocked ? (
+        <p
+          style={{
+            position: 'absolute',
+            left: 20,
+            right: 20,
+            top: 448,
+            textAlign: 'center',
+            fontSize: 16,
+            fontWeight: 600,
+            color: '#fff',
+            textShadow: '0 1px 6px rgba(0,0,0,0.75)',
+            zIndex: 10,
+            pointerEvents: 'none',
+          }}
+        >
+          Point at the code on your PC
+        </p>
+      ) : null}
 
       <div className="pair-cam-sheet">
         <p className="pair-cam-instructions">

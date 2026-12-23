@@ -550,6 +550,33 @@
   font-weight: 500;
 }
 
+.conn-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 9999px;
+}
+
+.conn-status-pill.is-online {
+  background: rgba(52, 199, 89, 0.14);
+  color: #34c759;
+}
+
+.conn-status-pill.is-offline {
+  background: var(--bg-inset, rgba(255, 255, 255, 0.06));
+  color: var(--text-faint, #71717a);
+}
+
+.conn-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .conn-device-actions {
   display: flex;
   align-items: center;
@@ -702,7 +729,7 @@
 
 .conn-modal {
   width: 100%;
-  max-width: 440px;
+  max-width: 472px;
   background: #1c1c20;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 22px;
@@ -906,7 +933,7 @@
 /* Inside Display Box */
 .conn-modal-inner-box {
   width: 100%;
-  height: 220px;
+  height: 272px;
   background: #141417;
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 16px;
@@ -919,20 +946,20 @@
   box-sizing: border-box;
 }
 
-/* QR Code Container with Center Logo */
+/* QR Code Container */
 .conn-qr-wrapper {
   position: relative;
-  width: 160px;
-  height: 160px;
-  border-radius: 14px;
+  width: 224px;
+  height: 224px;
+  border-radius: 16px;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #ffffff;
-  padding: 8px;
+  padding: 12px;
   box-sizing: border-box;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.38);
 }
 
 .conn-qr-wrapper svg {
@@ -1136,11 +1163,11 @@
 
 .conn-qr-expanded-frame {
   position: relative;
-  width: 320px;
-  height: 320px;
+  width: 348px;
+  height: 348px;
   background: #ffffff;
-  border-radius: 20px;
-  padding: 14px;
+  border-radius: 22px;
+  padding: 16px;
   box-sizing: border-box;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
   display: flex;

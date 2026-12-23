@@ -30,6 +30,11 @@ EXCLUDED_IFACE_PREFIXES = (
     "vbox",
     "flannel",
     "cni",
+    "vethernet",
+    "wsl",
+    "hyper-v",
+    "ham",
+    "zt",
 )
 
 
@@ -69,20 +74,24 @@ def get_lan_ipv4_addresses() -> list[str]:
     except Exception as exc:
         log.warning("psutil interface discovery error: %s", exc)
 
-    # Fallback probe if psutil returned no interfaces
-    if not hosts:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                probe.settimeout(0.2)
-                # Unroutable address to probe default route without sending packets
-                probe.connect(("192.0.2.1", 9))
-                addr = str(probe.getsockname()[0])
-                if is_lan_ipv4(addr):
-                    hosts.add(addr)
-        except OSError:
-            pass
+    primary_ip: str | None = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.settimeout(0.2)
+            # Unroutable address to probe default route without sending packets
+            probe.connect(("192.0.2.1", 9))
+            addr = str(probe.getsockname()[0])
+            if is_lan_ipv4(addr):
+                primary_ip = addr
+                hosts.add(addr)
+    except OSError:
+        pass
 
-    return sorted(hosts)
+    ordered = sorted(hosts)
+    if primary_ip and primary_ip in ordered:
+        ordered.remove(primary_ip)
+        ordered.insert(0, primary_ip)
+    return ordered
 
 
 _TAILNET_NET = ipaddress.IPv4Network("100.64.0.0/10")

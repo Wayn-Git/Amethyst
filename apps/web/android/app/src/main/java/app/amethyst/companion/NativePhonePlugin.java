@@ -125,11 +125,12 @@ public class NativePhonePlugin extends Plugin {
     private static final Object EVENT_LOCK = new Object();
     private static final List<JSONObject> QUEUED_EVENTS = new ArrayList<>();
     private static volatile boolean eventsDirty = false;
-    private static volatile boolean playPhoneSoundOnPc = false;
+    private static volatile boolean playPhoneSoundOnPc = true;
 
     private String hostUrl = "";
     private String token = "";
     private volatile boolean running = false;
+    private volatile int sessionGen = 0;
     private Thread poller;
     private Thread eventPusher;
     private Thread phoneWsThread;
@@ -166,7 +167,13 @@ public class NativePhonePlugin extends Plugin {
 
     @PluginMethod
     public void setPlayPhoneSoundOnPc(PluginCall call) {
-        playPhoneSoundOnPc = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        playPhoneSoundOnPc = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        try {
+            getContext().getSharedPreferences(SendToDeviceActivity.PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("playPhoneSoundOnPc", playPhoneSoundOnPc)
+                .apply();
+        } catch (Exception ignored) {}
         JSObject res = new JSObject();
         res.put("enabled", playPhoneSoundOnPc);
         call.resolve(res);
@@ -231,6 +238,13 @@ public class NativePhonePlugin extends Plugin {
         }
         boolean hostChanged = !nextHost.equals(hostUrl);
         hostUrl = nextHost;
+        try {
+            getContext().getSharedPreferences(SendToDeviceActivity.PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString("hostUrl", hostUrl)
+                .putString("token", token)
+                .apply();
+        } catch (Exception ignored) {}
         if (hostChanged && running) {
             closePhoneSocket();
         }
@@ -251,16 +265,22 @@ public class NativePhonePlugin extends Plugin {
             return;
         }
         ensurePermissionNotificationChannel();
+        try {
+            playPhoneSoundOnPc = getContext()
+                .getSharedPreferences(SendToDeviceActivity.PREFS, Context.MODE_PRIVATE)
+                .getBoolean("playPhoneSoundOnPc", true);
+        } catch (Exception ignored) {}
         registerClipboardMonitor();
         registerStateBroadcastReceiver();
+        final int gen = ++sessionGen;
         running = true;
-        phoneWsThread = new Thread(this::phoneWsLoop, "amethyst-phone-ws");
+        phoneWsThread = new Thread(() -> phoneWsLoop(gen), "amethyst-phone-ws");
         phoneWsThread.setDaemon(true);
         phoneWsThread.start();
-        poller = new Thread(this::pollLoop, "amethyst-phone-poll");
+        poller = new Thread(() -> pollLoop(gen), "amethyst-phone-poll");
         poller.setDaemon(true);
         poller.start();
-        eventPusher = new Thread(this::eventLoop, "amethyst-phone-events");
+        eventPusher = new Thread(() -> eventLoop(gen), "amethyst-phone-events");
         eventPusher.setDaemon(true);
         eventPusher.start();
         notifyEventsAvailable();
@@ -270,10 +290,44 @@ public class NativePhonePlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         running = false;
+        sessionGen++;
+        boolean clearConfig = call != null && call.getBoolean("clearConfig", false);
+        AmethystPhoneSocket activeWs = phoneWs;
+        if (activeWs != null && activeWs.isOpen()) {
+            try {
+                activeWs.sendText("{\"type\":\"client_disconnect\"}");
+            } catch (Exception ignored) {}
+        }
+        if (clearConfig) {
+            hostUrl = "";
+            token = "";
+            synchronized (candidateHosts) {
+                candidateHosts.clear();
+                hostIndex = 0;
+            }
+            try {
+                getContext().getSharedPreferences(SendToDeviceActivity.PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply();
+            } catch (Exception ignored) {}
+        }
         unregisterClipboardMonitor();
         unregisterStateBroadcastReceiver();
         closePhoneSocket();
         stopNativeAudioInternal();
+        if (phoneWsThread != null) {
+            phoneWsThread.interrupt();
+            phoneWsThread = null;
+        }
+        if (poller != null) {
+            poller.interrupt();
+            poller = null;
+        }
+        if (eventPusher != null) {
+            eventPusher.interrupt();
+            eventPusher = null;
+        }
         synchronized (EVENT_LOCK) {
             EVENT_LOCK.notifyAll();
         }
@@ -297,6 +351,7 @@ public class NativePhonePlugin extends Plugin {
         result.put("android", Build.VERSION.RELEASE);
         result.put("model", Build.MODEL);
         result.put("manufacturer", Build.MANUFACTURER);
+        result.put("deviceName", PairingPlugin.resolveDeviceName(getContext()));
         call.resolve(result);
     }
 
@@ -409,9 +464,9 @@ public class NativePhonePlugin extends Plugin {
     // ------------------------------------------------------------------
     // Relay loop
 
-    private void phoneWsLoop() {
+    private void phoneWsLoop(int gen) {
         long backoff = 500;
-        while (running) {
+        while (running && sessionGen == gen) {
             if (hostUrl.isEmpty() || token.isEmpty()) {
                 try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
                 continue;
@@ -426,16 +481,43 @@ public class NativePhonePlugin extends Plugin {
 
                 final Object closeWait = new Object();
                 final boolean[] socketClosed = new boolean[]{false};
+                final AmethystPhoneSocket[] sockHolder = new AmethystPhoneSocket[1];
                 AmethystPhoneSocket sock = new AmethystPhoneSocket(wsUrl, hdrs, new AmethystPhoneSocket.Listener() {
                     @Override
                     public void onOpen() {
+                        if (!running || sessionGen != gen) {
+                            AmethystPhoneSocket stale = sockHolder[0];
+                            if (stale != null) stale.close();
+                            return;
+                        }
                         phoneWsConnected = true;
                         lastPhonePongMs = System.currentTimeMillis();
+                        wsExec.execute(() -> {
+                            try {
+                                JSONObject devPayload = new JSONObject();
+                                devPayload.put("name", PairingPlugin.resolveDeviceName(getContext()));
+                                devPayload.put("model", Build.MODEL != null ? Build.MODEL : "");
+                                devPayload.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+                                JSONObject ev = new JSONObject();
+                                ev.put("kind", "device");
+                                ev.put("payload", devPayload);
+                                JSONArray arr = new JSONArray();
+                                arr.put(ev);
+                                JSONObject msg = new JSONObject();
+                                msg.put("type", "events");
+                                msg.put("events", arr);
+                                AmethystPhoneSocket active = sockHolder[0];
+                                if (active != null && active.isOpen()) {
+                                    active.sendText(msg.toString());
+                                }
+                            } catch (Exception ignored) {}
+                        });
                         notifyEventsAvailable();
                     }
 
                     @Override
                     public void onText(String text) {
+                        if (!running || sessionGen != gen) return;
                         wsExec.execute(() -> handleWsMessage(text));
                     }
 
@@ -444,7 +526,9 @@ public class NativePhonePlugin extends Plugin {
 
                     @Override
                     public void onClose(int code, String reason) {
-                        phoneWsConnected = false;
+                        if (sessionGen == gen) {
+                            phoneWsConnected = false;
+                        }
                         synchronized (closeWait) {
                             socketClosed[0] = true;
                             closeWait.notifyAll();
@@ -456,19 +540,20 @@ public class NativePhonePlugin extends Plugin {
                         Log.w(TAG, "phone ws error: " + error.getMessage());
                     }
                 });
+                sockHolder[0] = sock;
                 phoneWs = sock;
                 sock.connect();
                 backoff = 500;
                 synchronized (closeWait) {
-                    while (running && !socketClosed[0] && sock.isOpen()) {
-                        closeWait.wait(7000);
-                        if (!running || socketClosed[0] || !sock.isOpen()) break;
+                    while (running && sessionGen == gen && !socketClosed[0] && sock.isOpen()) {
+                        closeWait.wait(12000);
+                        if (!running || sessionGen != gen || socketClosed[0] || !sock.isOpen()) break;
                         long sentAt = System.currentTimeMillis();
                         if (!sock.sendText("{\"type\":\"ping\",\"time\":" + sentAt + "}")) {
                             break;
                         }
-                        closeWait.wait(3000);
-                        if (running && !socketClosed[0] && lastPhonePongMs < sentAt) {
+                        closeWait.wait(8000);
+                        if (running && sessionGen == gen && !socketClosed[0] && lastPhonePongMs < sentAt) {
                             Log.w(TAG, "phone ws pong timeout; closing stale socket");
                             break;
                         }
@@ -477,12 +562,16 @@ public class NativePhonePlugin extends Plugin {
             } catch (InterruptedException interrupted) {
                 return;
             } catch (Exception err) {
-                phoneWsConnected = false;
-                Log.w(TAG, "phone ws connect failed: " + err.getMessage());
-                rotateCandidateHostOnFailure();
+                if (sessionGen == gen) {
+                    phoneWsConnected = false;
+                    Log.w(TAG, "phone ws connect failed: " + err.getMessage());
+                    rotateCandidateHostOnFailure();
+                }
             }
-            closePhoneSocket();
-            if (!running) return;
+            if (sessionGen == gen) {
+                closePhoneSocket();
+            }
+            if (!running || sessionGen != gen) return;
             try {
                 // Only apply exponential backoff after trying a full cycle of candidates.
                 long delay = 100;
@@ -514,6 +603,33 @@ public class NativePhonePlugin extends Plugin {
             String type = msg.optString("type");
             if ("pong".equals(type)) {
                 lastPhonePongMs = System.currentTimeMillis();
+                return;
+            }
+            if ("host_disconnect".equals(type)) {
+                String reason = msg.optString("reason", "host_disconnect");
+                running = false;
+                sessionGen++;
+                if ("revoked".equals(reason)) {
+                    hostUrl = "";
+                    token = "";
+                    synchronized (candidateHosts) {
+                        candidateHosts.clear();
+                        hostIndex = 0;
+                    }
+                }
+                closePhoneSocket();
+                stopNativeAudioInternal();
+                if (poller != null) {
+                    poller.interrupt();
+                    poller = null;
+                }
+                if (eventPusher != null) {
+                    eventPusher.interrupt();
+                    eventPusher = null;
+                }
+                JSObject ev = new JSObject();
+                ev.put("reason", reason);
+                notifyListeners("hostDisconnect", ev);
                 return;
             }
             if ("screen_start".equals(type)) {
@@ -568,8 +684,8 @@ public class NativePhonePlugin extends Plugin {
         return wsBase + path + "?client=app.amethyst.companion&token=" + URLEncoder.encode(token, "UTF-8");
     }
 
-    private void pollLoop() {
-        while (running) {
+    private void pollLoop(int gen) {
+        while (running && sessionGen == gen) {
             if (phoneWsConnected) {
                 try {
                     Thread.sleep(2000);
@@ -586,6 +702,7 @@ public class NativePhonePlugin extends Plugin {
                 hadError = true;
                 Log.w(TAG, "poll failed: " + error.getMessage());
             }
+            if (!running || sessionGen != gen) return;
             if (hadCommand) {
                 continue;
             }
@@ -597,15 +714,15 @@ public class NativePhonePlugin extends Plugin {
         }
     }
 
-    private void eventLoop() {
-        while (running) {
+    private void eventLoop(int gen) {
+        while (running && sessionGen == gen) {
             try {
                 flushEvents();
             } catch (Exception error) {
                 Log.w(TAG, "events failed: " + error.getMessage());
             }
             synchronized (EVENT_LOCK) {
-                if (!running) return;
+                if (!running || sessionGen != gen) return;
                 if (!eventsDirty) {
                     try {
                         EVENT_LOCK.wait(EVENT_INTERVAL_MS);
@@ -736,6 +853,8 @@ public class NativePhonePlugin extends Plugin {
                 );
             case "files.openSharedFolder":
                 return openLocalSharedFolder();
+            case "system.openUrl":
+                return openExternalUrlOp(payload.getString("url", ""));
             case "control.get":
                 return controls();
             case "control.set":
@@ -754,6 +873,8 @@ public class NativePhonePlugin extends Plugin {
                 return listPhotos(payload.getInteger("limit", 60), payload.getString("album", ""));
             case "photos.thumbnail":
                 return photoThumbnail(payload.getString("id", ""), payload.getInteger("size", 240));
+            case "photos.read":
+                return readPhotoBytes(payload.getString("id", ""));
             case "sms.threads":
                 return listSmsThreads(payload.getInteger("limit", 100), payload.getInteger("offset", 0));
             case "sms.messages":
@@ -852,7 +973,7 @@ public class NativePhonePlugin extends Plugin {
         AtomicReference<String> foundPairing = new AtomicReference<>(null);
         AtomicReference<String> foundPing = new AtomicReference<>(null);
         if (!prefixes.isEmpty()) {
-            ExecutorService pool = Executors.newFixedThreadPool(32);
+            ExecutorService pool = Executors.newFixedThreadPool(64);
             List<Future<?>> futures = new ArrayList<>();
             for (String prefix : prefixes) {
                 for (int i = 1; i <= 254; i++) {
@@ -860,21 +981,31 @@ public class NativePhonePlugin extends Plugin {
                     futures.add(pool.submit(() -> {
                         if (foundPairing.get() != null) return;
                         try (Socket sock = new Socket()) {
-                            sock.connect(new InetSocketAddress(ip, port), 260);
+                            sock.connect(new InetSocketAddress(ip, port), 180);
                         } catch (Exception e) {
                             return;
                         }
+                        if (foundPairing.get() != null) return;
                         String origin = "http://" + ip + ":" + port;
                         if (checkAmethystHost(origin, true) != null) {
                             foundPairing.compareAndSet(null, origin);
-                        } else if (checkAmethystHost(origin, false) != null) {
+                        } else if (foundPing.get() == null && checkAmethystHost(origin, false) != null) {
                             foundPing.compareAndSet(null, origin);
                         }
                     }));
                 }
             }
-            for (Future<?> f : futures) {
-                try { f.get(1800, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+            long deadline = System.currentTimeMillis() + 1800L;
+            while (System.currentTimeMillis() < deadline && foundPairing.get() == null) {
+                boolean allDone = true;
+                for (Future<?> f : futures) {
+                    if (!f.isDone()) {
+                        allDone = false;
+                        break;
+                    }
+                }
+                if (allDone) break;
+                try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
             }
             pool.shutdownNow();
         }
@@ -882,6 +1013,42 @@ public class NativePhonePlugin extends Plugin {
             foundPing.compareAndSet(null, loopback);
         }
         String winner = foundPairing.get() != null ? foundPairing.get() : foundPing.get();
+        if (winner == null && port == 8000 && !prefixes.isEmpty()) {
+            for (int altPort = 8001; altPort <= 8002 && winner == null; altPort++) {
+                ExecutorService altPool = Executors.newFixedThreadPool(64);
+                List<Future<?>> altFutures = new ArrayList<>();
+                final int p = altPort;
+                for (String prefix : prefixes) {
+                    for (int i = 1; i <= 254; i++) {
+                        final String ip = prefix + i;
+                        altFutures.add(altPool.submit(() -> {
+                            if (foundPairing.get() != null) return;
+                            try (Socket sock = new Socket()) {
+                                sock.connect(new InetSocketAddress(ip, p), 140);
+                            } catch (Exception e) {
+                                return;
+                            }
+                            if (foundPairing.get() != null) return;
+                            String origin = "http://" + ip + ":" + p;
+                            if (checkAmethystHost(origin, true) != null) {
+                                foundPairing.compareAndSet(null, origin);
+                            }
+                        }));
+                    }
+                }
+                long altDeadline = System.currentTimeMillis() + 1400L;
+                while (System.currentTimeMillis() < altDeadline && foundPairing.get() == null) {
+                    boolean allDone = true;
+                    for (Future<?> f : altFutures) {
+                        if (!f.isDone()) { allDone = false; break; }
+                    }
+                    if (allDone) break;
+                    try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
+                }
+                altPool.shutdownNow();
+                winner = foundPairing.get();
+            }
+        }
         result.put("ok", winner != null);
         if (winner != null) result.put("host", winner);
         return result;
@@ -940,6 +1107,7 @@ public class NativePhonePlugin extends Plugin {
         result.put("platform", "android");
         result.put("model", Build.MODEL);
         result.put("manufacturer", Build.MANUFACTURER);
+        result.put("deviceName", PairingPlugin.resolveDeviceName(getContext()));
         result.put("android", Build.VERSION.RELEASE);
         result.put("sdk", Build.VERSION.SDK_INT);
         result.put("app", getContext().getPackageName());
@@ -1360,6 +1528,28 @@ public class NativePhonePlugin extends Plugin {
         }
     }
 
+    private JSObject openExternalUrlOp(String rawUrl) {
+        JSObject res = new JSObject();
+        String cleaned = rawUrl == null ? "" : rawUrl.trim();
+        String low = cleaned.toLowerCase(java.util.Locale.US);
+        if (!low.startsWith("https://") && !low.startsWith("http://")) {
+            res.put("ok", false);
+            res.put("error", "Only http(s) URLs are supported");
+            return res;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(cleaned));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            res.put("ok", true);
+            return res;
+        } catch (Exception err) {
+            res.put("ok", false);
+            res.put("error", err.getMessage());
+            return res;
+        }
+    }
+
     private JSObject controls() {
         JSObject result = new JSObject();
         AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
@@ -1601,10 +1791,15 @@ public class NativePhonePlugin extends Plugin {
         perms.put("microphone", hasRuntimePermission(Manifest.permission.RECORD_AUDIO));
         perms.put("postNotifications", Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasRuntimePermission(Manifest.permission.POST_NOTIFICATIONS));
         perms.put("bluetooth", Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasRuntimePermission(Manifest.permission.BLUETOOTH_CONNECT));
-        boolean mediaOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        boolean fullMedia = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             ? (hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES) || hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO))
             : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
-        perms.put("media", mediaOk);
+        boolean limitedMedia = Build.VERSION.SDK_INT >= 34
+            && !fullMedia
+            && hasRuntimePermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED");
+        perms.put("media", fullMedia || limitedMedia);
+        perms.put("mediaFull", fullMedia);
+        perms.put("mediaLimited", limitedMedia);
         perms.put("sms", hasRuntimePermission(Manifest.permission.READ_SMS));
         perms.put("sendSms", hasRuntimePermission(Manifest.permission.SEND_SMS));
         perms.put("contacts", hasRuntimePermission(Manifest.permission.READ_CONTACTS));
@@ -1779,6 +1974,11 @@ public class NativePhonePlugin extends Plugin {
                 lastPermNotifyMs.put(permission, now);
             }
             ensurePermissionNotificationChannel();
+        try {
+            playPhoneSoundOnPc = getContext()
+                .getSharedPreferences(SendToDeviceActivity.PREFS, Context.MODE_PRIVATE)
+                .getBoolean("playPhoneSoundOnPc", true);
+        } catch (Exception ignored) {}
             NotificationManager manager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null) return;
             String title;
@@ -2008,7 +2208,7 @@ public class NativePhonePlugin extends Plugin {
     }
 
     private JSObject listPhotos(Integer limit, String albumFilter) {
-        int cap = limit == null ? 60 : Math.max(1, Math.min(limit, 120));
+        int cap = limit == null ? 120 : Math.max(1, Math.min(limit, 500));
         JSArray items = new JSArray();
         JSArray albumList = new JSArray();
         boolean imgOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -2017,11 +2217,22 @@ public class NativePhonePlugin extends Plugin {
         boolean vidOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             ? hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO)
             : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+        boolean partialOk = Build.VERSION.SDK_INT >= 34
+            && !imgOk
+            && !vidOk
+            && hasRuntimePermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED");
+        if (partialOk) {
+            imgOk = true;
+            vidOk = true;
+        }
         if (!imgOk && !vidOk) {
-            postPermissionNotification("media", "Allow media access so Amethyst can show your recent photos on PC.");
+            postPermissionNotification("media", "Open Amethyst App Settings -> Permissions -> Photos and videos and choose Always allow all.");
             JSObject denied = new JSObject();
             denied.put("items", items);
             denied.put("albums", albumList);
+            denied.put("total", 0);
+            denied.put("limited", false);
+            denied.put("mediaFull", false);
             denied.put("requiresPermission", "media");
             return denied;
         }
@@ -2052,7 +2263,7 @@ public class NativePhonePlugin extends Plugin {
                     int dateCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED);
                     int bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
                     int scanned = 0;
-                    while (cursor.moveToNext() && scanned < 400) {
+                    while (cursor.moveToNext() && scanned < 1500) {
                         scanned++;
                         totalCount++;
                         String bucket = bucketCol >= 0 && cursor.getString(bucketCol) != null ? cursor.getString(bucketCol) : "Other";
@@ -2141,6 +2352,8 @@ public class NativePhonePlugin extends Plugin {
         out.put("items", items);
         out.put("albums", albumList);
         out.put("total", totalCount);
+        out.put("limited", partialOk);
+        out.put("mediaFull", !partialOk);
         return out;
     }
 
@@ -2148,7 +2361,9 @@ public class NativePhonePlugin extends Plugin {
         JSObject out = new JSObject();
         int maxSide = sizeArg == null ? 240 : Math.max(64, Math.min(sizeArg, 512));
         boolean mediaOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-            ? (hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES) || hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO))
+            ? (hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES)
+                || hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO)
+                || (Build.VERSION.SDK_INT >= 34 && hasRuntimePermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")))
             : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
         if (!mediaOk || idStr == null || idStr.isEmpty()) {
             out.put("ok", false);
@@ -2182,6 +2397,58 @@ public class NativePhonePlugin extends Plugin {
             }
         } catch (Exception err) {
             Log.w(TAG, "photoThumbnail failed: " + err.getMessage());
+        }
+        out.put("ok", false);
+        return out;
+    }
+
+    private JSObject readPhotoBytes(String idStr) {
+        JSObject out = new JSObject();
+        boolean mediaOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? (hasRuntimePermission(Manifest.permission.READ_MEDIA_IMAGES)
+                || hasRuntimePermission(Manifest.permission.READ_MEDIA_VIDEO)
+                || (Build.VERSION.SDK_INT >= 34 && hasRuntimePermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")))
+            : hasRuntimePermission(Manifest.permission.READ_EXTERNAL_STORAGE);
+        if (!mediaOk || idStr == null || idStr.trim().isEmpty()) {
+            out.put("ok", false);
+            return out;
+        }
+        try {
+            long mediaId = Long.parseLong(idStr.trim());
+            ContentResolver cr = getContext().getContentResolver();
+            for (Uri baseUri : new Uri[]{MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI}) {
+                Uri uri = ContentUris.withAppendedId(baseUri, mediaId);
+                String mime = cr.getType(uri);
+                try (InputStream is = cr.openInputStream(uri)) {
+                    if (is == null) continue;
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[16384];
+                    int total = 0;
+                    int read;
+                    while ((read = is.read(buf)) != -1) {
+                        total += read;
+                        if (total > 24 * 1024 * 1024) {
+                            out.put("ok", false);
+                            out.put("error", "Photo too large");
+                            return out;
+                        }
+                        baos.write(buf, 0, read);
+                    }
+                    String name = "photo_" + mediaId + ".jpg";
+                    try (Cursor c = cr.query(uri, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                        if (c != null && c.moveToFirst() && c.getString(0) != null) {
+                            name = c.getString(0);
+                        }
+                    } catch (Exception ignored) {}
+                    out.put("ok", true);
+                    out.put("name", name);
+                    out.put("mime", mime != null ? mime : "image/jpeg");
+                    out.put("base64", android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP));
+                    return out;
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "photos.read failed: " + err.getMessage());
         }
         out.put("ok", false);
         return out;
@@ -2506,21 +2773,16 @@ public class NativePhonePlugin extends Plugin {
 
     @PluginMethod
     public void startSpeakerStream(PluginCall call) {
-        speakerStreamActive = true;
         wsExec.execute(() -> {
             try {
-                ensureAudioSocketOpen();
-                initSpeakerTrack();
-                if (audioWs != null && audioWs.isOpen()) {
-                    audioWs.sendText("{\"type\":\"speaker_start\"}");
-                }
+                JSObject res = setSpeakerRemote(true);
+                call.resolve(res);
             } catch (Exception err) {
+                speakerStreamActive = false;
                 Log.w(TAG, "startSpeakerStream failed: " + err.getMessage());
+                call.reject(err.getMessage() != null ? err.getMessage() : "Could not start phone speaker", "AUDIO_START_FAILED");
             }
         });
-        JSObject res = new JSObject();
-        res.put("ok", true);
-        call.resolve(res);
     }
 
     @PluginMethod
@@ -2609,9 +2871,11 @@ public class NativePhonePlugin extends Plugin {
             public void onBinary(byte[] data) {
                 if (!speakerStreamActive || data == null || data.length <= 1 || data[0] != 0x01) return;
                 AudioTrack track = speakerTrack;
-                if (track != null && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                    track.write(data, 1, data.length - 1, AudioTrack.WRITE_NON_BLOCKING);
+                if (track == null || track.getState() != AudioTrack.STATE_INITIALIZED) return;
+                if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                    try { track.play(); } catch (Exception ignored) {}
                 }
+                track.write(data, 1, data.length - 1, AudioTrack.WRITE_BLOCKING);
             }
 
             @Override
@@ -2624,16 +2888,34 @@ public class NativePhonePlugin extends Plugin {
         });
         sock.connect();
         audioWs = sock;
+        Thread pingThread = new Thread(() -> {
+            while (audioWs == sock && sock.isOpen() && (speakerStreamActive || micStreamActive)) {
+                try {
+                    Thread.sleep(8000);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                if (audioWs != sock || !sock.isOpen() || (!speakerStreamActive && !micStreamActive)) break;
+                sock.sendText("{\"type\":\"ping\",\"time\":" + System.currentTimeMillis() + "}");
+            }
+        }, "amethyst-audio-keepalive");
+        pingThread.setDaemon(true);
+        pingThread.start();
     }
 
     private synchronized void initSpeakerTrack() {
-        if (speakerTrack != null) return;
+        if (speakerTrack != null && speakerTrack.getState() == AudioTrack.STATE_INITIALIZED) {
+            if (speakerTrack.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                speakerTrack.play();
+            }
+            return;
+        }
         int minBuf = AudioTrack.getMinBufferSize(
             AUDIO_SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         );
-        int bufSize = Math.max(minBuf, 1920);
+        int bufSize = Math.max(minBuf * 2, 7680);
         AudioTrack.Builder builder = new AudioTrack.Builder()
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)

@@ -164,7 +164,7 @@ def route_intent_fast(
         return (
             IntentRoute(
                 lane="connector",
-                step_budget=min(max_iterations, 15),
+                step_budget=min(max_iterations, 20),
                 tool_filter="connector",
                 presentation="text",
                 reason="connected service intent detected",
@@ -178,7 +178,7 @@ def route_intent_fast(
         return (
             IntentRoute(
                 lane="agent",
-                step_budget=min(max_iterations, 20),
+                step_budget=min(max_iterations, 30),
                 presentation="text",
                 reason="code signals or structured payload detected",
             ),
@@ -198,7 +198,7 @@ def route_intent_fast(
                 lane="widget",
                 presentation=local_pres,
                 presentation_steer=steer,
-                step_budget=min(max_iterations, 4),
+                step_budget=min(max_iterations, 6),
                 tool_filter="widget",
                 reason=f"local heuristic presentation match: {local_pres}",
             ),
@@ -218,7 +218,7 @@ def route_intent_fast(
         return (
             IntentRoute(
                 lane="research",
-                step_budget=min(max_iterations, 8),
+                step_budget=min(max_iterations, 16),
                 tool_filter="research",
                 presentation="text",
                 reason="research or web lookup intent detected",
@@ -234,7 +234,7 @@ def route_intent_fast(
             IntentRoute(
                 lane="widget",
                 presentation="text",
-                step_budget=min(max_iterations, 4),
+                step_budget=min(max_iterations, 6),
                 tool_filter="widget",
                 reason="widget signals present, awaiting concurrent confirmation",
             ),
@@ -283,7 +283,7 @@ def route_intent_fast(
     return (
         IntentRoute(
             lane="agent",
-            step_budget=min(max_iterations, 20),
+            step_budget=min(max_iterations, 30),
             presentation="text",
             reason="uncertain intent, fall through to agent loop",
         ),
@@ -311,7 +311,7 @@ def resolve_intent_route(
                 lane="widget",
                 presentation=decision,
                 presentation_steer=steer,
-                step_budget=min(max_iterations, 4),
+                step_budget=min(max_iterations, 6),
                 tool_filter="widget",
                 reason=f"confirmed presentation: {decision}",
             )
@@ -329,7 +329,7 @@ def resolve_intent_route(
                 lane="agent",
                 presentation="text",
                 presentation_steer=None,
-                step_budget=min(max_iterations, 20),
+                step_budget=min(max_iterations, 30),
                 reason="widget not confirmed, fell through to agent",
             )
     return initial_route

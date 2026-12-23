@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { Button } from '../../components/ui/bento/index.jsx'
 import { clearBundle } from '../bundle.js'
+import { unpairFromBackend } from '../liveBridge.js'
 import { resolveProviderConfig } from '../llmClient.js'
 import {
   subscribeShareQueue,
@@ -29,6 +30,7 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
     if (unpairing) return
     setUnpairing(true)
     try {
+      await unpairFromBackend().catch(() => {})
       await clearBundle()
       onUnpair?.()
     } finally {

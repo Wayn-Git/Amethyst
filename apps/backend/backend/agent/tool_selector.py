@@ -62,6 +62,7 @@ CORE = (
     "create_artifact",
     "run_shell_command",
     "ask_user",
+    "todowrite",
     "search_web",
     "fetch_url",
     # Discovery and execution fallback tools (always present)

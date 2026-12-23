@@ -151,9 +151,11 @@ export function DeckScreen({
   onSelectSource,
   onSeek,
   micMuted = false,
+  speakerOn = false,
   defaultSource = null,
   sources = [],
   sourceOutputs = [],
+  onToggleSpeaker,
   onBack,
 }) {
   const [draftVolume, setDraftVolume] = useState(null)
@@ -373,6 +375,7 @@ export function DeckScreen({
                 volume={sliderVal}
                 muted={Boolean(metrics.pcMuted)}
                 micMuted={Boolean(metrics.pcMicMuted ?? micMuted)}
+                speakerOn={Boolean(speakerOn)}
                 defaultSource={defaultSource}
                 sources={sources}
                 sourceOutputs={sourceOutputs}
@@ -381,6 +384,7 @@ export function DeckScreen({
                 onVolumeRelease={flushVolumeRelease}
                 onToggleMute={() => onTileCommand({ id: 'mute', cmd: 'media.mute' })}
                 onToggleMicMute={() => onTileCommand({ id: 'mic', cmd: 'media.mic' })}
+                onToggleSpeaker={onToggleSpeaker}
                 onSelectSource={onSelectSource}
                 onSeek={onSeek}
                 onPlayPause={(pid, isPl) =>

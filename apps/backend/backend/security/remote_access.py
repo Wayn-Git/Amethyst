@@ -74,6 +74,9 @@ def capability(path: str, method: str) -> str | None:
         ("POST", r"/api/ai/transform", "paired"),
         ("GET", r"/api/remote/credentials/bundle", "paired"),
         ("POST", r"/api/remote/revoke", "paired"),
+        ("POST", r"/api/remote/disconnect", "paired"),
+        ("GET", r"/api/remote/reconnect-pending", "paired"),
+        ("POST", r"/api/remote/reconnect-response", "paired"),
         ("POST", r"/api/remote/link/register", "paired"),
         ("GET", r"/api/link/status", "paired"),
         ("GET", r"/api/remote/audit", "terminal"),
@@ -113,7 +116,7 @@ def frame_capability(payload) -> str | None:
     if not isinstance(payload, dict):
         return None
     kind = payload.get("type")
-    if kind in {"ping", "get_status", "auth_hello"}:
+    if kind in {"ping", "get_status", "auth_hello", "client_disconnect"}:
         return "paired"
     if kind in {
         "set_volume",

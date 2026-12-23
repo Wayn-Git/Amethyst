@@ -387,7 +387,7 @@ class PairingService:
             qr_svg = ""
             try:
                 buf = io.BytesIO()
-                segno.make(qr_base64url, error="m").save(
+                segno.make(qr_base64url, error="h").save(
                     buf, kind="svg", xmldecl=False, svgns=True, border=2, unit="", omitsize=True
                 )
                 qr_svg = buf.getvalue().decode("utf-8")
@@ -558,6 +558,7 @@ class PairingService:
         bundle = build_credentials_bundle(device_id=device_id, token=token, hosts=hosts)
         shared_providers_list = bundle.get("shared_providers", [])
 
+        from backend.sync import devices as sync_devices
         from backend.sync.devices import DEFAULT_PERMISSIONS
 
         paired_permissions = dict(DEFAULT_PERMISSIONS)
@@ -580,7 +581,26 @@ class PairingService:
         })
         permissions_json = json.dumps(paired_permissions)
         conn = get_connection()
+        clean_label_lower = (label or "").strip().lower()
+        replaced_ids: list[str] = []
         with transaction(conn):
+            # Prevent duplicate rows from stacking up when the same phone re-pairs.
+            existing_rows = conn.execute(
+                "SELECT id, name FROM devices WHERE role = 'control' AND revoked_at IS NULL AND id != ?",
+                (device_id,),
+            ).fetchall()
+            for r in existing_rows:
+                existing_id = str(r["id"])
+                existing_name = str(r["name"] or "").strip().lower()
+                if (
+                    (clean_label_lower and existing_name == clean_label_lower)
+                    or (not sync_devices.is_generic_name(label) and sync_devices.is_generic_name(existing_name))
+                ):
+                    conn.execute(
+                        "UPDATE devices SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL",
+                        (existing_id,),
+                    )
+                    replaced_ids.append(existing_id)
             conn.execute(
                 """
                 INSERT INTO devices (id, name, role, token_hash, permissions, created_at)
@@ -594,6 +614,14 @@ class PairingService:
                 """,
                 (device_id, label, token_hash, permissions_json),
             )
+        for old_id in replaced_ids:
+            sync_devices.invalidate_auth_cache(old_id)
+            try:
+                from backend.link.service import link_service
+
+                link_service.revoke_device(old_id)
+            except Exception:
+                pass
         if link_endpoint_id:
             try:
                 from backend.link.service import link_service
@@ -601,6 +629,12 @@ class PairingService:
                 link_service.authorize_device(device_id, link_endpoint_id)
             except Exception as exc:
                 log.warning("Could not authorize link endpoint for %s: %s", device_id, exc)
+        try:
+            from backend.phone import sync_hub
+
+            sync_hub.mark_device_paired(device_id, label)
+        except Exception:
+            pass
         return bundle
 
     def complete_link_claim(
@@ -674,6 +708,9 @@ class PairingService:
                     "bundle": self._last_bundle,
                 }
 
+            if server and server.approval_decision == "deny":
+                return {"status": "denied"}
+
             if not server or server.is_closed or time.time() >= server.exp:
                 return {"status": "expired"}
 
@@ -726,9 +763,21 @@ class PairingService:
             deleted = cur.rowcount > 0
 
         try:
+            from backend.sync import devices as sync_devices
+
+            sync_devices.invalidate_auth_cache(device_id)
+        except Exception:
+            pass
+        try:
             from backend.link.service import link_service
 
             link_service.revoke_device(device_id)
+        except Exception:
+            pass
+        try:
+            from backend.phone import sync_hub
+
+            sync_hub.mark_device_revoked(device_id)
         except Exception:
             pass
 

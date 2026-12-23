@@ -43,16 +43,16 @@ export function usePhonePairing({ autoStart = true, onPaired } = {}) {
         const st = await api.pairingV2Status()
         if (!active) return
         setStatus(st)
-        if (st?.status === 'approved' || st?.status === 'completed') {
+        if ((st?.status === 'approved' || st?.status === 'completed') && !pairedOnce) {
           setPairedOnce(true)
           onPaired?.()
         }
       } catch {
         // Keep polling until the pairing window ends.
       }
-    }, 1500)
+    }, 450)
     return () => { active = false; window.clearInterval(timer) }
-  }, [pair, onPaired])
+  }, [pair, onPaired, pairedOnce])
 
   useEffect(() => {
     const payload = pair?.qr || pair?.qr_payload || pair?.qr_text || ''
@@ -68,11 +68,13 @@ export function usePhonePairing({ autoStart = true, onPaired } = {}) {
   }, [pair])
 
   const approve = useCallback(async () => {
-    await api.approvePairingV2(status?.device_label || 'Android Phone')
-    setPairedOnce(true)
-    setStatus({ status: 'approved' })
-    onPaired?.()
-  }, [onPaired, status?.device_label])
+    await api.approvePairingV2(status?.device_label || 'Phone')
+    if (!pairedOnce) {
+      setPairedOnce(true)
+      setStatus({ status: 'approved' })
+      onPaired?.()
+    }
+  }, [onPaired, pairedOnce, status?.device_label])
 
   const deny = useCallback(async () => {
     await api.denyPairingV2()

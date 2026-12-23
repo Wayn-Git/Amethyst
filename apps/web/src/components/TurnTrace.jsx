@@ -65,6 +65,7 @@ const ACTIONS = {
   create_task: { icon: 'check', shortLabel: 'Task', verb: 'Added', gerund: 'Adding', noun: 'task', plural: 'tasks', subject: (a) => a.title },
   create_tasks: { icon: 'check', shortLabel: 'Tasks', verb: 'Added tasks', gerund: 'Adding tasks', noun: 'batch', plural: 'batches' },
   update_task: { icon: 'check', shortLabel: 'Task', verb: 'Updated', gerund: 'Updating', noun: 'task', plural: 'tasks', subject: (a) => a.title },
+  todowrite: { icon: 'check', shortLabel: 'Tasks', verb: 'Updated to-dos', gerund: 'Updating to-dos', noun: 'update', plural: 'updates', subject: (a) => a.title || (Array.isArray(a.todos) ? `${a.todos.length} items` : '') },
   convert_file: { icon: 'refresh', shortLabel: 'Convert', verb: 'Converted', gerund: 'Converting', noun: 'file', plural: 'files', subject: (a) => tail(a.path) },
 }
 
@@ -485,6 +486,7 @@ export default function TurnTrace({
   status,
   lastEventAt,
   ms,
+  todos,
   onOpenArtifact,
 }) {
   const { thinkingStyle } = useApp()
@@ -544,6 +546,7 @@ export default function TurnTrace({
           status={status}
           lastEventAt={lastEventAt}
           ms={ms}
+          todos={todos}
           onOpenArtifact={onOpenArtifact}
         />
       )}

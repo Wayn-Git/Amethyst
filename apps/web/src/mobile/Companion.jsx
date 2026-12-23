@@ -7,13 +7,19 @@ import AppButton from '../components/ui/AppButton.jsx'
 import { storedIdentity } from '../lib/credentials.js'
 import { safeStorage } from '../lib/storage.js'
 import { getTransportManager } from '../lib/sync/transportManager.js'
-import { addLinkNetworkListener, ensureLinkTunnel, getCachedTunnelUrl, refreshLinkStatus } from '../lib/phone/link.js'
+import { addLinkNetworkListener, ensureLinkTunnel, getCachedTunnelUrl, refreshLinkStatus, stopLinkTunnel } from '../lib/phone/link.js'
+import { stopRelay } from '../lib/phone/native.js'
 import {
   captureRemoteScreenshot,
   dialLiveNumber,
   dispatchRemoteCommand,
   downloadPcFileToPhone,
+  disconnectFromPc,
   ensureNativePhoneRelayRunning,
+  isManuallyDisconnected,
+  pollReconnectRequest,
+  respondReconnectRequest,
+  setManualDisconnect,
   executeNativePhoneOp,
   extractStatusMetrics,
   fetchLiveCallRecents,
@@ -21,7 +27,7 @@ import {
   fetchLiveContacts,
   fetchLiveNotifications,
   fetchLivePcApps,
-  fetchLivePhotos,
+  fetchLivePhotosMeta,
   fetchLiveSmsMessages,
   fetchLiveSmsThreads,
   fetchLiveTimeline,
@@ -44,6 +50,7 @@ import {
   saveMobileCaptureToLibrary,
   sendGamepadState,
   sendLiveSms,
+  sendNativePhotoToPc,
   sendPhoneCameraFrame,
   sendRemoteWsOrRest,
   stopPhoneCameraStream,
@@ -427,12 +434,23 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const [tabDir, setTabDir] = useState(1)
   const [noPcPreview, setNoPcPreview] = useState(Boolean(initialRoute.forceNoPc))
   const [overlayStack, setOverlayStack] = useState(initialRoute.stack)
+  const manualDisconnectRef = useRef(isManuallyDisconnected())
+  const tmRef = useRef(null)
   const overlayStackRef = useRef(initialRoute.stack)
   const [overlayMotion, setOverlayMotion] = useState(() =>
     describeOverlayMotion([], initialRoute.stack)
   )
   const overlay = overlayStack[overlayStack.length - 1] || null
-  const [state, setState] = useState(() => loadLivePhase2State())
+  const [state, setState] = useState(() => {
+    const initial = loadLivePhase2State()
+    if (isManuallyDisconnected()) {
+      return {
+        ...initial,
+        pc: { ...initial.pc, connected: false, sharingScreen: false },
+      }
+    }
+    return initial
+  })
   const [phase3, setPhase3] = useState(() => loadLivePhase3State(state.pc?.name || 'Desktop PC'))
   const [phase4, setPhase4] = useState(() => loadLivePhase4State())
   const [phase5, setPhase5] = useState(() => loadLivePhase5State())
@@ -445,6 +463,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const [providersMeta, setProvidersMeta] = useState({ summary: 'Gemini, Composio, models', hasError: false })
   const [libraryOverlayOpen, setLibraryOverlayOpen] = useState(false)
   const [screenshotPreview, setScreenshotPreview] = useState(null)
+  const [reconnectPrompt, setReconnectPrompt] = useState(null)
 
   useEffect(() => {
     try {
@@ -640,6 +659,30 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     [commitTransfers]
   )
 
+  // Poll for PC-initiated reconnect requests whenever PC is disconnected
+  useEffect(() => {
+    if (state.pc.connected || reconnectPrompt) return undefined
+    let active = true
+    const check = async () => {
+      if (!active) return
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      const req = await pollReconnectRequest().catch(() => null)
+      if (active && req?.pending && req?.request_id) {
+        setReconnectPrompt({
+          requestId: req.request_id,
+          pcName: req.pc_name || state.pc.name || 'Desktop PC',
+          origin: req.origin || '',
+        })
+      }
+    }
+    check()
+    const timer = setInterval(check, 1000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [state.pc.connected, state.pc.name, reconnectPrompt])
+
   // Hydrate Phase 2 state (PC status, Library, Tasks, Conversations) from live backend when reachable
   useEffect(() => {
     let active = true
@@ -669,20 +712,21 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       getTunnelStatus: () => refreshLinkStatus(),
       getToken: () => storedIdentity()?.token || '',
       onStateChange: (tmState) => {
-        if (!active) return
+        if (!active || manualDisconnectRef.current || isManuallyDisconnected()) return
         const prevPath = lastTmPath
         lastTmPath = tmState.path
         if (tmState.path === 'direct' && tmState.hostUrl) {
           const prevHost = safeStorage.getItem('amethyst.pc_host') || ''
           if (prevHost !== tmState.hostUrl) {
             safeStorage.setItem('amethyst.pc_host', tmState.hostUrl)
-            reconnectRemoteSocket({ force: true })
           }
+          reconnectRemoteSocket({ force: prevPath !== 'direct' || prevHost !== tmState.hostUrl })
           if (prevPath !== 'direct') {
+            handleUpdatePc({ connected: true })
             runHydration()
           }
           ensureNativePhoneRelayRunning({ activeHost: tmState.hostUrl }).then((res) => {
-            if (active && res?.tunnelUrl && tm.getState().path !== 'direct') {
+            if (active && !manualDisconnectRef.current && !isManuallyDisconnected() && res?.tunnelUrl && tm.getState().path !== 'direct') {
               tm.probe().catch(() => {})
             }
           })
@@ -702,34 +746,39 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }
       },
     })
-    tm.startAutoProbe(20000)
+    tmRef.current = tm
+    if (!manualDisconnectRef.current && !isManuallyDisconnected()) {
+      tm.startAutoProbe(20000)
+    }
     let netTimer = null
     let unsubNet = () => {}
     addLinkNetworkListener(() => {
-      if (!active) return
+      if (!active || manualDisconnectRef.current || isManuallyDisconnected()) return
       if (netTimer) clearTimeout(netTimer)
       netTimer = setTimeout(() => {
-        if (active) tm.probe().catch(() => {})
+        if (active && !manualDisconnectRef.current && !isManuallyDisconnected()) tm.probe().catch(() => {})
       }, 450)
     }).then((fn) => {
       if (active) unsubNet = fn
       else fn?.()
     })
-    tm.waitForInitialProbe?.(1200).then((resolvedPath) => {
-      if (!active) return
-      if (resolvedPath !== 'direct' && resolvedPath !== 'relayed') {
-        ensureNativePhoneRelayRunning().then((res) => {
-          if (active && res?.tunnelUrl && tm.getState().path !== 'direct') {
-            tm.probe().catch(() => {})
-          }
-        })
-      }
-    })
+    if (!manualDisconnectRef.current && !isManuallyDisconnected()) {
+      tm.waitForInitialProbe?.(1200).then((resolvedPath) => {
+        if (!active || manualDisconnectRef.current || isManuallyDisconnected()) return
+        if (resolvedPath !== 'direct' && resolvedPath !== 'relayed') {
+          ensureNativePhoneRelayRunning().then((res) => {
+            if (active && !manualDisconnectRef.current && !isManuallyDisconnected() && res?.tunnelUrl && tm.getState().path !== 'direct') {
+              tm.probe().catch(() => {})
+            }
+          })
+        }
+      })
+    }
     const runHydration = async () => {
-      if (!isLiveBackendAvailable()) return
+      if (!isLiveBackendAvailable() || manualDisconnectRef.current || isManuallyDisconnected()) return
       try {
         const snap = await hydratePhase2Snapshot()
-        if (!active || !snap?.ok) return
+        if (!active || !snap?.ok || manualDisconnectRef.current || isManuallyDisconnected()) return
         setState((prev) => {
           const next = {
             ...prev,
@@ -789,6 +838,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     }
     runHydration()
     const onVisibility = () => {
+      if (manualDisconnectRef.current || isManuallyDisconnected()) return
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         reconnectRemoteSocket()
         runHydration()
@@ -800,6 +850,32 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     const unsubSync = subscribeRemoteSyncEvents((msg) => {
       if (!active) return
       const ev = msg?.event
+      if (ev === 'host_disconnect') {
+        manualDisconnectRef.current = true
+        setManualDisconnect(true)
+        tmRef.current?.stopAutoProbe?.()
+        handleUpdatePc({ connected: false, sharingScreen: false })
+        commitPhase3((prev) => ({
+          ...prev,
+          connection: { ...prev.connection, status: 'disconnected' },
+        }))
+        showToast(`Disconnected by ${state.pc.name || 'PC'}`)
+        return
+      }
+      if (ev === 'host_revoked') {
+        manualDisconnectRef.current = true
+        tmRef.current?.stopAutoProbe?.()
+        handleUpdatePc({ connected: false, sharingScreen: false })
+        commitPhase3((prev) => ({
+          ...prev,
+          connection: { ...prev.connection, status: 'disconnected' },
+        }))
+        setOverlay(null)
+        showToast(`Unpaired by ${state.pc.name || 'PC'}`)
+        onUnpair?.()
+        return
+      }
+      if (manualDisconnectRef.current || isManuallyDisconnected()) return
       const data = msg?.data || {}
       if (ev === 'snapshot') {
         const mediaPatch = data.media ? normalizeMediaPayload(data.media) : null
@@ -1011,7 +1087,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         fetchRemoteFilesQueue(state.pc?.name || 'cavelinux'),
         fetchSharedFolder(),
         fetchLiveNotifications(),
-        fetchLivePhotos(24),
+        fetchLivePhotosMeta(160),
         fetchLiveSmsThreads(20),
         fetchLiveContacts(120),
         fetchLiveCallRecents(25),
@@ -1036,10 +1112,18 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           alertsRes.status === 'fulfilled' && Array.isArray(alertsRes.value) && alertsRes.value.length > 0
             ? alertsRes.value
             : prev.notifications
+        const photosVal = photosRes.status === 'fulfilled' ? photosRes.value : null
         const nextPhotos =
-          photosRes.status === 'fulfilled' && Array.isArray(photosRes.value) && photosRes.value.length > 0
-            ? photosRes.value
+          photosVal && Array.isArray(photosVal.items) && photosVal.items.length > 0
+            ? photosVal.items
             : prev.photos
+        const nextPhotosAccess = photosVal
+          ? photosVal.requiresPermission
+            ? 'denied'
+            : photosVal.limited
+              ? 'limited'
+              : 'allowed'
+          : prev.photosAccess
         const nextConversations =
           smsRes.status === 'fulfilled' && Array.isArray(smsRes.value) && smsRes.value.length > 0
             ? smsRes.value
@@ -1062,6 +1146,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
           timeline: nextTimeline,
           notifications: nextAlerts,
           photos: nextPhotos,
+          photosAccess: nextPhotosAccess,
           conversations: nextConversations,
           contacts: nextContacts,
           callRecents: nextCalls,
@@ -1083,6 +1168,24 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       active = false
     }
   }, [state.pc?.name, commitPhase3, commitPhase4, mergeRemoteTransferFiles])
+
+  // Keep phone Photos gallery synced directly with Android runtime permissions even offline or on open.
+  useEffect(() => {
+    let active = true
+    if (overlay?.type !== 'photos' && tab !== 'home') return undefined
+    fetchLivePhotosMeta(200).then((meta) => {
+      if (!active || !meta) return
+      const nextAccess = meta.requiresPermission ? 'denied' : meta.limited ? 'limited' : 'allowed'
+      commitPhase3((prev) => ({
+        ...prev,
+        photos: meta.items.length > 0 || meta.requiresPermission ? meta.items : prev.photos,
+        photosAccess: nextAccess,
+      }))
+    })
+    return () => {
+      active = false
+    }
+  }, [overlay?.type, tab, commitPhase3])
 
   // Hydrate Phase 5 settings, PC telemetry, and appearance from backend
   useEffect(() => {
@@ -1488,6 +1591,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       const pcName = state.pc.name || 'cavelinux'
       popOverlay()
       if (actionId === 'disconnect') {
+        manualDisconnectRef.current = true
+        setManualDisconnect(true)
+        tmRef.current?.stopAutoProbe?.()
+        disconnectFromPc().catch(() => {})
         handleUpdatePc({ connected: false, sharingScreen: false })
         commitPhase3((prev) => ({
           ...prev,
@@ -1577,14 +1684,18 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         }))
         showToast(`Reset ${group} deck group to default`)
       } else if (actionId === 'unpair-pc') {
+        manualDisconnectRef.current = true
+        tmRef.current?.stopAutoProbe?.()
         handleUpdatePc({ connected: false, sharingScreen: false })
         commitPhase3((prev) => ({
           ...prev,
           connection: { ...prev.connection, status: 'disconnected' },
         }))
-        unpairFromBackend().catch(() => {})
         setOverlay(null)
         showToast(`Unpaired ${pcName}`)
+        unpairFromBackend().catch(() => {}).finally(() => {
+          onUnpair?.()
+        })
       } else if (actionId === 'clear-library-cache') {
         commitPhase5((prev) => ({
           ...prev,
@@ -1933,6 +2044,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const handleOpenPairing = useCallback(
     (mode) => {
       if (onOpenPairing) {
+        setOverlayStack([])
+        overlayStackRef.current = []
+        setTab('home')
         onOpenPairing(mode)
         return
       }
@@ -2279,9 +2393,67 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 reducedMotion={reducedMotion}
                 permsSummary={permsSummary}
                 transferQueue={transferQueue}
+                photos={phase3.photos || []}
+                photosAccess={
+                  permStateFor('photos_videos') === 'allowed' || phase3.photosAccess !== 'allowed'
+                    ? phase3.photosAccess
+                    : permStateFor('photos_videos')
+                }
                 pinnedFolders={phase3.pinnedFolders}
                 timelineCount={phase3.timeline.length}
+                onOpenPhotoPermission={() => {
+                  handleUpdatePermission('photos_videos', 'allowed')
+                  openNativePermissionSettings('media').catch(() => {})
+                  showToast('Set Photos and videos to Always allow all')
+                }}
                 onUpdatePc={handleUpdatePc}
+                onQuickSendPhoto={async (item) => {
+                  const fileName = item?.fileName || `photo_${Date.now()}.jpg`
+                  if (!state.pc.connected) {
+                    commitTransfers((prev) =>
+                      enqueueTransfer(
+                        prev,
+                        [{
+                          fileName,
+                          mime: item?.mime || 'image/jpeg',
+                          kind: 'image',
+                          size: Number(item?.bytes || 0),
+                          direction: 'phone-to-pc',
+                          source: 'Home',
+                          target: state.pc.name,
+                        }],
+                        { pcConnected: false }
+                      ).queue
+                    )
+                    return
+                  }
+                  await sendNativePhotoToPc(item)
+                  commitTransfers((prev) =>
+                    enqueueTransfer(
+                      prev,
+                      [{
+                        fileName,
+                        mime: item?.mime || 'image/jpeg',
+                        kind: 'image',
+                        size: Number(item?.bytes || 0),
+                        direction: 'phone-to-pc',
+                        source: 'Home',
+                        target: state.pc.name,
+                      }],
+                      { pcConnected: true }
+                    ).queue.map((j) =>
+                      j.fileName === fileName && j.status === 'working'
+                        ? { ...j, status: 'done', progress: 100 }
+                        : j
+                    )
+                  )
+                  pushTimeline({
+                    type: 'files',
+                    icon: 'img',
+                    title: fileName,
+                    detail: `Sent to ${state.pc.name}`,
+                  })
+                }}
                 onToggleGroup={handleToggleGroup}
                 onRequestConfirm={(action) => {
                   setToast(null)
@@ -2296,6 +2468,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   showToast('Reconnecting…')
                   const probe = await probePcReconnect().catch(() => ({ ok: false }))
                   if (probe?.ok) {
+                    manualDisconnectRef.current = false
+                    setManualDisconnect(false)
+                    tmRef.current?.startAutoProbe?.(20000)
+                    ensureNativePhoneRelayRunning().catch(() => {})
+                    reconnectRemoteSocket({ force: true })
                     handleUpdatePc({ connected: true })
                     showToast({ message: `Connected to ${state.pc.name}`, tone: 'success' })
                   } else {
@@ -2571,6 +2748,12 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     }))
                   }
                   onReconnectSuccess={() => {
+                    manualDisconnectRef.current = false
+                    setManualDisconnect(false)
+                    tmRef.current?.startAutoProbe?.(20000)
+                    tmRef.current?.probe?.().catch(() => {})
+                    ensureNativePhoneRelayRunning().catch(() => {})
+                    reconnectRemoteSocket({ force: true })
                     handleUpdatePc({ connected: true })
                     commitTransfers((prev) => drainOfflineQueue(prev, { pcConnected: true }))
                     commitPhase3((prev) => ({
@@ -2912,7 +3095,9 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pcConnected={state.pc.connected}
                   photos={phase3.photos}
                   photosAccess={
-                    permStateFor('photos_videos') === 'allowed' ? phase3.photosAccess : permStateFor('photos_videos')
+                    permStateFor('photos_videos') === 'allowed' || phase3.photosAccess !== 'allowed'
+                      ? phase3.photosAccess
+                      : permStateFor('photos_videos')
                   }
                   stripPhotoLocation={phase3.stripPhotoLocation}
                   onBack={popOverlay}
@@ -2921,10 +3106,32 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }
                   onRequestPhotoPermission={() => {
                     handleUpdatePermission('photos_videos', 'allowed')
-                    commitPhase3((prev) => ({ ...prev, photosAccess: 'allowed' }))
-                    showToast('Photos and videos allowed')
+                    setTimeout(() => {
+                      fetchLivePhotosMeta(200).then((meta) => {
+                        if (!meta) return
+                        commitPhase3((prev) => ({
+                          ...prev,
+                          photos: meta.items,
+                          photosAccess: meta.requiresPermission ? 'denied' : meta.limited ? 'limited' : 'allowed',
+                        }))
+                      })
+                    }, 900)
+                    showToast('Allow all photos and videos in the prompt')
                   }}
-                  onSendSelectedPhotos={(items, { stripLocation }) => {
+                  onOpenPhotoSettings={() => {
+                    openNativePermissionSettings('media').catch(() => {})
+                    showToast('Open Permissions -> Photos and videos -> Always allow all')
+                  }}
+                  onRefreshPhotos={async () => {
+                    const meta = await fetchLivePhotosMeta(200)
+                    if (!meta) return
+                    commitPhase3((prev) => ({
+                      ...prev,
+                      photos: meta.items,
+                      photosAccess: meta.requiresPermission ? 'denied' : meta.limited ? 'limited' : 'allowed',
+                    }))
+                  }}
+                  onSendSelectedPhotos={async (items, { stripLocation }) => {
                     const jobs = items.map((p) => ({
                       fileName: p.fileName,
                       mime: p.mime,
@@ -2938,6 +3145,24 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     commitTransfers((prev) =>
                       enqueueTransfer(prev, jobs, { pcConnected: state.pc.connected }).queue
                     )
+                    if (state.pc.connected) {
+                      Promise.allSettled(items.map((p) => sendNativePhotoToPc(p))).then((results) => {
+                        const sentNames = new Set(
+                          items
+                            .filter((_, idx) => results[idx]?.status === 'fulfilled')
+                            .map((p) => p.fileName)
+                        )
+                        if (sentNames.size > 0) {
+                          commitTransfers((prev) =>
+                            prev.map((j) =>
+                              sentNames.has(j.fileName) && j.status === 'working'
+                                ? { ...j, status: 'done', progress: 100 }
+                                : j
+                            )
+                          )
+                        }
+                      })
+                    }
                     pushTimeline({
                       type: 'files',
                       icon: 'img',
@@ -3835,6 +4060,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onReconnect={async () => {
                     const probe = await probePcReconnect()
                     if (probe.ok) {
+                      manualDisconnectRef.current = false
+                      setManualDisconnect(false)
+                      tmRef.current?.startAutoProbe?.(20000)
+                      ensureNativePhoneRelayRunning().catch(() => {})
+                      reconnectRemoteSocket({ force: true })
                       handleUpdatePc({ connected: true })
                       showToast(`Connected to ${state.pc.name}`)
                     } else {
@@ -3915,6 +4145,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   onReconnect={async () => {
                     const probe = await probePcReconnect()
                     if (probe.ok) {
+                      manualDisconnectRef.current = false
+                      setManualDisconnect(false)
+                      tmRef.current?.startAutoProbe?.(20000)
+                      ensureNativePhoneRelayRunning().catch(() => {})
+                      reconnectRemoteSocket({ force: true })
                       handleUpdatePc({ connected: true })
                       showToast(`Connected to ${state.pc.name}`)
                     } else {
@@ -3956,8 +4191,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }}
                   onReconnect={async () => {
                     const probe = await probePcReconnect()
-                    if (probe.ok) handleUpdatePc({ connected: true })
-                    else showToast(`${state.pc.name} unreachable`)
+                    if (probe.ok) {
+                      manualDisconnectRef.current = false
+                      setManualDisconnect(false)
+                      tmRef.current?.startAutoProbe?.(20000)
+                      ensureNativePhoneRelayRunning().catch(() => {})
+                      reconnectRemoteSocket({ force: true })
+                      handleUpdatePc({ connected: true })
+                    } else showToast(`${state.pc.name} unreachable`)
                   }}
                   onBack={popOverlay}
                   onToast={showToast}
@@ -4004,9 +4245,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   deckGroups={currentDeckGroups}
                   appWindows={phase4.appWindows}
                   micMuted={Boolean(phase4.metrics.pcMicMuted ?? state.pc.micMuted)}
+                  speakerOn={Boolean(state.pc.speakerOn)}
                   defaultSource={state.pc.defaultSource}
                   sources={state.pc.sources}
                   sourceOutputs={state.pc.sourceOutputs}
+                  onToggleSpeaker={(v) => handleUpdatePc({ speakerOn: v })}
                   onSelectSource={(source) => {
                     if (!source) return
                     const nextSource = (state.pc.sources || []).find((s) => s.name === source) || null
@@ -4530,6 +4773,64 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 >
                   Retake
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {reconnectPrompt && (
+          <div
+            className="m4-sheet-backdrop"
+            style={{ zIndex: 12000 }}
+            onClick={() => {
+              const req = reconnectPrompt
+              setReconnectPrompt(null)
+              respondReconnectRequest(req.requestId, false, req.origin).catch(() => {})
+            }}
+          >
+            <div className="m4-sheet-card" onClick={(e) => e.stopPropagation()}>
+              <div className="m4-sheet-head">
+                <h2 className="m4-sheet-title">Reconnect to {reconnectPrompt.pcName}?</h2>
+              </div>
+              <p className="m4-placeholder-sub" style={{ margin: '0 0 16px', textAlign: 'left' }}>
+                {reconnectPrompt.pcName} wants to reconnect and resume live sync with this phone.
+              </p>
+              <div className="m4-click-row">
+                <AppButton
+                  variant="plain"
+                  className="m3-btn m3-btn--ghost"
+                  onClick={() => {
+                    const req = reconnectPrompt
+                    setReconnectPrompt(null)
+                    respondReconnectRequest(req.requestId, false, req.origin).catch(() => {})
+                  }}
+                >
+                  Decline
+                </AppButton>
+                <AppButton
+                  variant="plain"
+                  className="m3-btn m3-btn--primary"
+                  onClick={async () => {
+                    const req = reconnectPrompt
+                    setReconnectPrompt(null)
+                    if (req.origin) safeStorage.setItem('amethyst.pc_host', req.origin)
+                    await respondReconnectRequest(req.requestId, true, req.origin).catch(() => {})
+                    manualDisconnectRef.current = false
+                    setManualDisconnect(false)
+                    tmRef.current?.startAutoProbe?.(20000)
+                    tmRef.current?.probe?.().catch(() => {})
+                    ensureNativePhoneRelayRunning({ activeHost: req.origin }).catch(() => {})
+                    reconnectRemoteSocket({ force: true })
+                    handleUpdatePc({ connected: true })
+                    commitPhase3((prev) => ({
+                      ...prev,
+                      connection: { ...prev.connection, status: 'connected', attempt: 0, lastError: '' },
+                    }))
+                    showToast(`Connected to ${req.pcName}`)
+                  }}
+                >
+                  Approve
+                </AppButton>
               </div>
             </div>
           </div>
