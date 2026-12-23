@@ -96,16 +96,66 @@ export function decodeAndValidateQr(raw) {
   }
 }
 
+let _cachedDeviceName = ''
+
+function isGenericDeviceLabel(name) {
+  const lower = String(name || '').trim().toLowerCase()
+  return (
+    !lower ||
+    lower === 'phone' ||
+    lower === 'android phone' ||
+    lower === 'mobile phone' ||
+    lower === 'mobile companion' ||
+    lower === 'paired phone' ||
+    lower === 'unnamed device'
+  )
+}
+
 /**
  * Get human-readable device label without logging sensitive details.
  */
 export function getDeviceLabel() {
+  if (_cachedDeviceName && !isGenericDeviceLabel(_cachedDeviceName)) return _cachedDeviceName
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('amethyst.device_label') : ''
+    if (stored && !isGenericDeviceLabel(stored)) {
+      _cachedDeviceName = stored.trim()
+      return _cachedDeviceName
+    }
+  } catch {}
   if (typeof navigator === 'undefined') return 'Mobile Phone'
   const ua = navigator.userAgent || ''
   if (/iPhone/i.test(ua)) return 'iPhone'
   if (/iPad/i.test(ua)) return 'iPad'
   if (/Android/i.test(ua)) return 'Android Phone'
   return 'Mobile Phone'
+}
+
+/**
+ * Resolve the real OS device name on native Android (e.g. "Pixel 8" or "Galaxy S24").
+ */
+export async function resolveDeviceLabel() {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await Pairing.getDeviceName?.()
+      const name = String(res?.name || '').trim()
+      if (name && !isGenericDeviceLabel(name)) {
+        _cachedDeviceName = name
+        try { localStorage.setItem('amethyst.device_label', name) } catch {}
+        return name
+      }
+    } catch {}
+    try {
+      const cap = await window.Capacitor?.Plugins?.NativePhone?.getCapabilities?.()
+      const name = String(cap?.deviceName || cap?.model || '').trim()
+      if (name && !isGenericDeviceLabel(name)) {
+        _cachedDeviceName = name
+        try { localStorage.setItem('amethyst.device_label', name) } catch {}
+        return name
+      }
+    } catch {}
+  }
+  return getDeviceLabel()
 }
 
 /**
@@ -143,7 +193,7 @@ async function sendPairingAck({ host, port, apiPort, token, deviceId }) {
  * 5. Returns and saves bundle on approval.
  */
 export async function pairDevice({ qrPayload, deviceLabel, onStatusChange }) {
-  const label = deviceLabel || getDeviceLabel()
+  const label = !isGenericDeviceLabel(deviceLabel) ? deviceLabel.trim() : await resolveDeviceLabel()
   const { hosts, port, token, fp } = qrPayload
 
   onStatusChange?.('connecting')

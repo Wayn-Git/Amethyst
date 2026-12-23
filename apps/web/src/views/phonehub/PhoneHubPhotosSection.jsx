@@ -71,6 +71,7 @@ function PhotosPanel() {
   const [thumbs, setThumbs] = useState({})
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [mediaAccessState, setMediaAccessState] = useState('unknown')
   const [selectedIds, setSelectedIds] = useState([])
   const [saving, setSaving] = useState(false)
   const [previewId, setPreviewId] = useState('')
@@ -99,13 +100,15 @@ function PhotosPanel() {
     setLoading(true)
     setLoadError('')
     try {
-      const payload = wantedAlbum ? { limit: 72, album: wantedAlbum } : { limit: 72 }
+      const payload = wantedAlbum ? { limit: 240, album: wantedAlbum } : { limit: 240 }
       const res = await runNativePhoneCommand(nativeId, 'photos.list', payload, 12000)
       if (res?.requiresPermission) {
         setItems([])
-        setLoadError('Photos and media access is off on your phone.')
+        setMediaAccessState('denied')
+        setLoadError('Photos and videos access is off on your phone. Open Amethyst on your phone -> Permissions -> Photos and videos -> Always allow all.')
         return
       }
+      setMediaAccessState(res?.limited ? 'limited' : 'full')
       if (Array.isArray(res?.items)) setItems(res.items)
       if (Array.isArray(res?.albums)) setAlbums(res.albums)
       if (typeof res?.total === 'number') setTotal(res.total)
@@ -367,16 +370,51 @@ function PhotosPanel() {
         </div>
       )}
 
-      {phonePerms && !phonePerms.media && (
+      {(mediaAccessState === 'denied' || (phonePerms && !phonePerms.media)) && (
         <div className="phx-select-bar" style={{ marginBottom: 10 }}>
-          <span>Photos and media access is off on your phone.</span>
-          <button
-            type="button"
-            className="phx-b phx-btn-sm"
-            onClick={() => askPermission('media', 'Allow media permission to view photos.')}
-          >
-            Prompt phone
-          </button>
+          <span>
+            Photos access is off on {activeDevice?.label || 'your phone'}. Prompt the phone and set Photos and videos to Always allow all.
+          </span>
+          <div className="phx-row-actions">
+            <button
+              type="button"
+              className="phx-p phx-btn-sm"
+              onClick={() => askPermission('media', 'Open Amethyst App Settings -> Permissions -> Photos and videos -> Always allow all.')}
+            >
+              Prompt phone
+            </button>
+            <button
+              type="button"
+              className="phx-b phx-btn-sm"
+              onClick={() => loadPhotos(album)}
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(mediaAccessState === 'limited' || phonePerms?.mediaLimited) && (
+        <div className="phx-select-bar" style={{ marginBottom: 10 }}>
+          <span>
+            Limited photo access on {activeDevice?.label || 'your phone'}: only selected photos appear. Switch to Always allow all in phone settings.
+          </span>
+          <div className="phx-row-actions">
+            <button
+              type="button"
+              className="phx-b phx-btn-sm"
+              onClick={() => askPermission('media', 'Switch Photos and videos to Always allow all so all photos appear on PC.')}
+            >
+              Allow all on phone
+            </button>
+            <button
+              type="button"
+              className="phx-b phx-btn-sm"
+              onClick={() => loadPhotos(album)}
+            >
+              Refresh
+            </button>
+          </div>
         </div>
       )}
 

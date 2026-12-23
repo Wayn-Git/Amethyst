@@ -58,7 +58,7 @@ export default function PhoneHubSettingsSection() {
   const ctx = usePhoneHub()
   const {
     settingsCategory, setSettingsCategory, uiPrefs, updateUiPrefs, apiSettings,
-    updateBackendSetting, devices, disconnectDevice, navigate, setNotice, setError,
+    updateBackendSetting, devices, disconnectDevice, unpairDevice, navigate, setNotice, setError,
     copyText, soundPrefs, updateSoundPrefs, notifications,
     refreshShared, refreshTransfers, shared, transfers, clips, clearClipHistory,
     clearTimeline, appVersion, apiHealth, openAdvanced, phonePerms,
@@ -225,7 +225,7 @@ export default function PhoneHubSettingsSection() {
   const unpair = async (device) => {
     setBusyDevice(device.key || device.id)
     try {
-      await disconnectDevice?.(device)
+      await (unpairDevice || disconnectDevice)?.(device)
       setNotice(`Unpaired ${device.name}`)
     } catch (err) {
       setError(err.message || 'Could not unpair device')

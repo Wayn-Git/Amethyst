@@ -32,25 +32,30 @@
                 <data android:scheme="amethyst" android:host="pair" />
                 <data android:scheme="amethyst-link" android:host="pair" />
             </intent-filter>
+        </activity>
 
-            <!-- Android Share Target for images, photos, screenshots -->
+        <!-- Android Share Target: Send to Library (images/media) -->
+        <activity-alias
+            android:name=".SendToLibraryImageActivity"
+            android:targetActivity=".MainActivity"
+            android:label="Send to Library"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
-
-            <!-- Android Share Target for multiple images/files -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
-        <!-- Ephemeral translucent share receiver for text, URLs, notes, reels -->
+        <!-- Ephemeral translucent share receiver: Send to Library (text, URLs, notes) -->
         <activity
             android:name=".ShareReceiverActivity"
+            android:label="Send to Library"
             android:theme="@style/Theme.Amethyst.TranslucentShare"
             android:exported="true"
             android:noHistory="true"
@@ -63,6 +68,27 @@
             </intent-filter>
         </activity>
 
+        <!-- Ephemeral translucent share receiver: Send to Device (text, URLs, images, files -> PC) -->
+        <activity
+            android:name=".SendToDeviceActivity"
+            android:label="Send to Device"
+            android:theme="@style/Theme.Amethyst.TranslucentShare"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".ShareSaveService"
             android:exported="false"
@@ -72,6 +98,20 @@
             android:name=".ScreenCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- Accessibility service entry for Android Accessibility settings -->
+        <service
+            android:name=".AmethystAccessibilityService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
         <!-- The desktop's notification mirror. The system permission is the
              guard: only the notification-listener role can bind this. -->
@@ -109,6 +149,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />

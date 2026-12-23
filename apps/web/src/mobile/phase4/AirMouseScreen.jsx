@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Crosshair, Lock, Maximize2, Move, RotateCcw, Unlock } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
-import { Input } from '../../components/ui/input'
+import NotchSlider from '../components/NotchSlider'
 import { Phase3SkyShell } from '../phase3/Phase3Chrome'
 import { RemoteModeTabs } from './RemoteScreen'
 import { startNativeGyro } from '../liveBridge'
@@ -213,16 +213,15 @@ export function AirMouseScreen({
             </AppButton>
           </div>
         </div>
-        <Input
-          type="range"
+        <NotchSlider
+          variant="compact"
+          ticks
+          showValue={false}
           min={20}
           max={100}
           value={speed}
-          aria-label="Pointer speed"
-          className="m4-range-input"
-          onChange={(e) =>
-            onUpdateRemote({ airMouseSpeed: Number(e.target.value) })
-          }
+          label="Pointer speed"
+          onChange={(v) => onUpdateRemote({ airMouseSpeed: v })}
         />
       </div>
 

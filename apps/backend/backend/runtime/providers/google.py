@@ -268,9 +268,18 @@ class GeminiClient:
                         arguments=fc.get("args") or {},
                     )
                 )
+        combined_text = "\n".join(t for t in text_parts if t) or None
+        if not calls and combined_text:
+            from backend.runtime.providers.openai_compat import extract_text_tool_calls
+
+            cleaned_text, extracted = extract_text_tool_calls(combined_text)
+            if extracted:
+                combined_text = cleaned_text or None
+                calls = extracted
+
         usage = data.get("usageMetadata") or {}
         resp = ModelResponse(
-            text="\n".join(t for t in text_parts if t) or None,
+            text=combined_text,
             tool_calls=calls,
             stop_reason=candidate.get("finishReason"),
             input_tokens=usage.get("promptTokenCount"),

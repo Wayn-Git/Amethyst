@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react'
 import AppButton from '../../components/ui/AppButton'
+import NotchSlider from '../components/NotchSlider'
 import {
   execute,
   getCameraCapabilities,
@@ -660,16 +661,19 @@ export function CameraScreen({
             ))}
           </div>
           <div className="m4-zoom-slider-row">
-            <input
-              type="range"
-              className="m4-zoom-slider"
-              aria-label="Zoom level"
-              min={minZoom}
-              max={Math.max(minZoom + 0.1, maxZoom)}
-              step={0.1}
-              value={zoomValue}
-              onChange={(e) => onUpdateCamera({ zoom: Number(e.target.value) })}
-            />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <NotchSlider
+                variant="compact"
+                ticks={false}
+                showValue={false}
+                label="Zoom level"
+                min={minZoom}
+                max={Math.max(minZoom + 0.1, maxZoom)}
+                step={0.1}
+                value={zoomValue}
+                onChange={(v) => onUpdateCamera({ zoom: v })}
+              />
+            </div>
             <span className="m4-zoom-readout">{formatZoomLabel(zoomValue)}</span>
           </div>
         </div>

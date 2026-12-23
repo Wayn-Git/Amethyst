@@ -1323,6 +1323,91 @@ def _frame(event_type: str, **data: Any) -> str:
 _active_turns: dict[str, asyncio.Event] = {}
 
 
+class _TurnStreamHub:
+    """Broadcasts live turn SSE frames and allows seamless re-attach on drop."""
+
+    def __init__(self) -> None:
+        self.frames: list[str] = []
+        self.subscribers: set[asyncio.Queue[str | None]] = set()
+        self.closed: bool = False
+
+    def publish(self, frame: str, *, replayable: bool = True) -> None:
+        if self.closed:
+            return
+        if replayable:
+            self.frames.append(frame)
+        for q in list(self.subscribers):
+            q.put_nowait(frame)
+
+    def subscribe(self, after: int = 0) -> asyncio.Queue[str | None]:
+        q: asyncio.Queue[str | None] = asyncio.Queue()
+        start = len(self.frames) if after < 0 else max(0, min(after, len(self.frames)))
+        for frame in self.frames[start:]:
+            q.put_nowait(frame)
+        if self.closed:
+            q.put_nowait(None)
+        else:
+            self.subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[str | None]) -> None:
+        self.subscribers.discard(q)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        for q in list(self.subscribers):
+            q.put_nowait(None)
+
+
+_active_turn_streams: dict[str, _TurnStreamHub] = {}
+SSE_WIRE_KEEPALIVE_SECONDS = 4.0
+
+
+def _sse_stream_response(
+    hub: _TurnStreamHub,
+    *,
+    after: int,
+    conversation_id: str,
+    pump_task: asyncio.Task | None = None,
+) -> StreamingResponse:
+    """Serve an SSE stream backed by `_TurnStreamHub` with frequent wire keepalives."""
+    q = hub.subscribe(after=after)
+
+    async def stream():
+        try:
+            while True:
+                try:
+                    frame = await asyncio.wait_for(q.get(), timeout=SSE_WIRE_KEEPALIVE_SECONDS)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if frame is None:
+                    break
+                yield frame
+        except asyncio.CancelledError:
+            status = (
+                "running"
+                if (pump_task is not None and not pump_task.done())
+                else ("closed" if hub.closed else "running")
+            )
+            log.info(
+                "[CLIENT DETACHED] %s: stream reader dropped; turn continues server-side (pump task %s)",
+                conversation_id,
+                status if pump_task is None or not pump_task.done() else str(pump_task.exception() or "done"),
+            )
+            raise
+        finally:
+            hub.unsubscribe(q)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 class PendingConfirmation(BaseModel):
     id: str
     tool_name: str
@@ -3929,6 +4014,7 @@ def conversation_run(conversation_id: str) -> dict[str, Any]:
         "link": state.link,
         "error": state.error,
         "pending": state.pending,
+        "todos": state.todos,
         "updated_at": state.updated_at,
     }
 
@@ -4381,21 +4467,11 @@ async def run_turn(
         if _active_turns.get(conversation_id) is cancel:
             del _active_turns[conversation_id]
 
-    # The turn's lifetime is decoupled from the socket that asked for it.
-    # Previously the director loop ran *inside* the SSE generator, so whenever
-    # the client's TCP connection dropped mid-turn (page navigation, an OS
-    # sleep, a stale bundle auto-reloading the page) Starlette cancelled the
-    # generator and the turn died with it -- recorded as "the turn was
-    # cancelled" and blamed in the interface on "the model stream", when in
-    # fact the model had done nothing wrong. The turn now runs in its own
-    # task, pushing frames into a queue; the generator below is only a reader.
-    # A client that vanishes ends the reader and nothing else: the turn keeps
-    # running to its natural end, settles its run row and history, and the
-    # answer is waiting when the page comes back.
-    frames: asyncio.Queue[str | None] = asyncio.Queue()
+    hub = _TurnStreamHub()
+    _active_turn_streams[conversation_id] = hub
 
-    def push(frame: str) -> None:
-        frames.put_nowait(frame)
+    def push(frame: str, *, replayable: bool = True) -> None:
+        hub.publish(frame, replayable=replayable)
 
     async def pump():
         global _connectors_warm
@@ -4437,7 +4513,7 @@ async def run_turn(
                     done, _ = await asyncio.wait({build}, timeout=HEARTBEAT_SECONDS)
                     if done:
                         break
-                    push(_frame("ping"))
+                    push(_frame("ping"), replayable=False)
                 if cancel.is_set():
                     settled = True
                     release()
@@ -4507,8 +4583,11 @@ async def run_turn(
                     # the user's to unblock. Tagged so an interface can say so
                     # instead of spinning.
                     waiting = _waiting_on(conversation_id)
-                    push(": keepalive\n\n")
-                    push(_frame("ping", **({"waiting_on": waiting} if waiting else {})))
+                    push(": keepalive\n\n", replayable=False)
+                    push(
+                        _frame("ping", **({"waiting_on": waiting} if waiting else {})),
+                        replayable=False,
+                    )
                     continue
                 if settled and event.type == "error":
                     continue
@@ -4582,43 +4661,26 @@ async def run_turn(
             # deregistered when *this* task ends, not when the response does,
             # since the two can now end minutes apart.
             release()
-            # Tell the reader (if any still listens) that the turn is over,
-            # which it only is once the pump says so. Nothing after this can
-            # reach a client, so it is deliberately the last statement.
-            push(None)
+            if _active_turn_streams.get(conversation_id) is hub:
+                del _active_turn_streams[conversation_id]
+            hub.close()
 
     pump_task = asyncio.create_task(pump())
-
-    async def stream():
-        # Only the frames move through here; the turn does not. When the
-        # client's connection drops mid-turn, Starlette cancels exactly this
-        # generator: the reader ends, the pump task above is untouched, and the
-        # turn plays out server-side. (`GET /api/conversations/*/run` and the
-        # control stream serve the settled outcome to whoever reconnects.)
-        try:
-            while True:
-                frame = await frames.get()
-                if frame is None:
-                    break
-                yield frame
-        except asyncio.CancelledError:
-            # Named for the same reason the cancel path is: what used to be an
-            # invisible cancellation that ended the turn and read like a
-            # provider failure is now one info line and a turn that survives it.
-            log.info(
-                "[CLIENT DETACHED] %s: stream reader dropped; turn continues server-side (pump task %s)",
-                conversation_id,
-                "running" if not pump_task.done() else str(pump_task.exception() or "done"),
-            )
-            raise
-
-    return StreamingResponse(
-        stream(),
-        media_type="text/event-stream",
-        # Proxies that buffer a response defeat streaming entirely; the answer
-        # then lands in one lump when the turn ends.
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return _sse_stream_response(
+        hub,
+        after=0,
+        conversation_id=conversation_id,
+        pump_task=pump_task,
     )
+
+
+@app.get("/api/conversations/{conversation_id}/turn/stream")
+async def attach_turn_stream(conversation_id: str, after: int = 0) -> StreamingResponse:
+    """Re-attach a live SSE reader to an already-running turn without restarting it."""
+    hub = _active_turn_streams.get(conversation_id)
+    if hub is None:
+        raise HTTPException(404, "no active turn stream for this conversation")
+    return _sse_stream_response(hub, after=after, conversation_id=conversation_id)
 
 
 @app.post("/api/conversations/{conversation_id}/turn/stop")
@@ -8620,20 +8682,27 @@ def update_preferences(body: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/devices")
 def list_devices() -> dict[str, Any]:
     from backend.db.connection import get_connection
+    from backend.phone import sync_hub
     from backend.sync import devices as sync_devices
 
     conn = get_connection()
-    return {
-        "devices": [
+    rows = []
+    for d in sync_devices.live(conn):
+        presence = sync_hub.device_presence(d.id)
+        rows.append(
             {
                 "id": d.id,
                 "name": d.name,
                 "role": d.role,
                 "last_seen_at": d.last_seen_at,
+                "last_seen_ts": presence["last_seen"],
+                "online": presence["online"],
+                "channels": presence["channels"],
                 "permissions": d.permissions,
             }
-            for d in sync_devices.live(conn)
-        ],
+        )
+    return {
+        "devices": rows,
         "app_url": sync_devices.app_url(conn),
         "host_url": sync_devices.host_url(),
     }
@@ -8840,9 +8909,44 @@ def set_app_url(body: dict[str, Any]) -> dict[str, Any]:
     return {"app_url": sync_devices.app_url(conn)}
 
 
+@app.post("/api/devices/{device_id}/reconnect-request")
+async def request_device_reconnect(device_id: str) -> dict[str, Any]:
+    import socket
+    from backend.db.connection import get_connection
+    from backend.phone import sync_hub
+    from backend.sync import devices as sync_devices
+
+    conn = get_connection()
+    dev = sync_devices.get_device(conn, device_id)
+    if not dev or dev.revoked_at is not None:
+        raise HTTPException(404, "no live device has that id")
+    if sync_hub.is_device_online(device_id):
+        return {"ok": True, "already_online": True, "device_id": device_id}
+    req = sync_hub.create_reconnect_request(device_id, pc_name=socket.gethostname() or "Desktop PC")
+    return {"ok": True, "already_online": False, "request": req}
+
+
+@app.post("/api/devices/{device_id}/disconnect")
+async def disconnect_device(device_id: str) -> dict[str, Any]:
+    from backend.db.connection import get_connection
+    from backend.phone import sync_hub
+    from backend.remote.router import close_all_device_sockets
+    from backend.sync import devices as sync_devices
+
+    conn = get_connection()
+    dev = sync_devices.get_device(conn, device_id)
+    if not dev or dev.revoked_at is not None:
+        raise HTTPException(404, "no live device has that id")
+    sync_hub.mark_device_offline(device_id, reason="host_disconnect")
+    await close_all_device_sockets(device_id, reason="host_disconnect")
+    return {"disconnected": device_id}
+
+
 @app.delete("/api/devices/{device_id}")
-def revoke_device(device_id: str) -> dict[str, Any]:
+async def revoke_device(device_id: str) -> dict[str, Any]:
     from backend.db.connection import get_connection, transaction
+    from backend.phone import sync_hub
+    from backend.remote.router import close_all_device_sockets
     from backend.sync import devices as sync_devices
 
     conn = get_connection()
@@ -8850,6 +8954,8 @@ def revoke_device(device_id: str) -> dict[str, Any]:
         gone = sync_devices.revoke(conn, device_id)
     if not gone:
         raise HTTPException(404, "no live device has that id")
+    sync_hub.mark_device_revoked(device_id)
+    await close_all_device_sockets(device_id, reason="revoked")
     return {"revoked": device_id}
 
 

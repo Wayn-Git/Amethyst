@@ -474,6 +474,15 @@ export function AppProvider({ children }) {
   const [overlay, setOverlay] = useState(null) // 'palette' | 'shortcuts' | null
 
   const [conversations, setConversations] = useState([])
+  const [runningTurnIds, setRunningTurnIds] = useState([])
+  const setConversationTurnRunning = useCallback((cid, running) => {
+    if (!cid) return
+    setRunningTurnIds((prev) => {
+      const has = prev.includes(cid)
+      if (running) return has ? prev : [...prev, cid]
+      return has ? prev.filter((x) => x !== cid) : prev
+    })
+  }, [])
   const [activeId, setActiveIdRaw] = useState((prefs.restoreTabs !== false) ? prefs.activeId || null : null)
   const [userProfile, setUserProfile] = useState(() => {
     try {
@@ -584,10 +593,16 @@ export function AppProvider({ children }) {
     savePrefs({ autoHideTopBar: Boolean(value) })
   }, [])
 
-  const [defaultGuard, setDefaultGuardRaw] = useState(prefs.defaultGuard || 'guard')
+function normalizeGuard(value) {
+  if (!value) return 'guard'
+  return value === 'full' ? 'full-access' : value
+}
+
+  const [defaultGuard, setDefaultGuardRaw] = useState(() => normalizeGuard(prefs.defaultGuard))
   const setDefaultGuard = useCallback((value) => {
-    setDefaultGuardRaw(value)
-    savePrefs({ defaultGuard: value })
+    const normalized = normalizeGuard(value)
+    setDefaultGuardRaw(normalized)
+    savePrefs({ defaultGuard: normalized })
   }, [])
 
   const [defaultEffort, setDefaultEffortRaw] = useState(prefs.defaultEffort || 'high')
@@ -1253,6 +1268,9 @@ export function AppProvider({ children }) {
     if (changed.thinkingStyle !== undefined) {
       setThinkingStyleRaw(changed.thinkingStyle)
     }
+    if (changed.defaultGuard !== undefined) {
+      setDefaultGuardRaw(normalizeGuard(changed.defaultGuard))
+    }
   }, [])
   useSync(server.phase !== 'ready' || isPhone, onSyncedPrefs)
 
@@ -1274,6 +1292,9 @@ export function AppProvider({ children }) {
       }
       if (adopted.thinkingStyle !== undefined) {
         setThinkingStyleRaw(adopted.thinkingStyle)
+      }
+      if (adopted.defaultGuard !== undefined) {
+        setDefaultGuardRaw(normalizeGuard(adopted.defaultGuard))
       }
     })
     return () => { cancelled = true }
@@ -1435,6 +1456,7 @@ export function AppProvider({ children }) {
     toast,
     overlay, setOverlay,
     conversations, refreshConvs, updateConversationOptimistic,
+    runningTurnIds, setConversationTurnRunning,
     activeId, setActiveId,
     renaming, setRenaming, renameConversation, deleteConversation, deleteAllConversations,
     caps, refreshCaps, setCapEnabled, busyCap,
@@ -1490,7 +1512,7 @@ export function AppProvider({ children }) {
   }), [
     appMode, setAppMode,
     view, setView, navigate, server, health, healthError, refreshHealth, toast, overlay,
-    conversations, refreshConvs, updateConversationOptimistic, activeId, setActiveId, caps, refreshCaps,
+    conversations, refreshConvs, updateConversationOptimistic, runningTurnIds, setConversationTurnRunning, activeId, setActiveId, caps, refreshCaps,
     setCapEnabled, busyCap, workspace, setWorkspace, sidebar, setSidebar,
     compact, railOpen, toggleRail, closeRail, panel, setPanel, togglePanel,
     panelWidth, setPanelWidth, panelExpanded, setPanelExpanded, togglePanelExpanded,

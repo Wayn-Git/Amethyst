@@ -143,6 +143,7 @@ RESULT_CACHE_MAX = 128
 #:   asking precisely because the answer may have changed.
 NEVER_CACHE = frozenset({
     "ask_user",
+    "todowrite",
     "collect_jobs",
     "list_today_items",
     "dispatch_parallel_jobs",
@@ -187,6 +188,8 @@ WRITE_ACTION_KEYWORDS: frozenset[str] = frozenset({
 
 def is_write_action(name: str, tool: Tool | None = None) -> bool:
     """Whether a tool or tool name represents a mutating/write operation."""
+    if name == "todowrite":
+        return False
     tokens = set(name.lower().replace("-", "_").split("_"))
     if tokens & WRITE_ACTION_KEYWORDS:
         return True
@@ -807,6 +810,10 @@ class ToolRegistry:
                 return hit[1]
 
         timeout = tool.timeout if tool.timeout is not None else TOOL_TIMEOUT_SECONDS
+        if timeout is not None and isinstance(arguments, dict):
+            req_timeout = arguments.get("timeout_seconds")
+            if isinstance(req_timeout, (int, float)) and not isinstance(req_timeout, bool) and req_timeout > 0:
+                timeout = max(timeout, min(float(req_timeout) + 5.0, 305.0))
         if timeout is not None and timeout <= 0:
             timeout = None
         started = time.monotonic()
@@ -1090,6 +1097,7 @@ def build_default_registry(
         task,
         tasks,
         today,
+        todos,
         web,
         workers,
     )
@@ -1100,6 +1108,7 @@ def build_default_registry(
     registry.register_all(desktop.tools())
     registry.register_all(tasks.tools())
     registry.register_all(today.tools())
+    registry.register_all(todos.tools())
     registry.register_all(mail.tools())
     registry.register_all(memory.tools())
     registry.register_all(skills.tools())

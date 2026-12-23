@@ -42,6 +42,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Blobatar } from "@blobatar/react"
 import "blobatar/motion.css"
 import ClaudeActivity from '../components/agents/claude-activity/ClaudeActivity.jsx'
+import { TodoList } from '../components/agents/todo-list'
 import ToolApprovalCard from '../components/agents/ToolApprovalCard.jsx'
 import { ApprovalCard } from '../components/agents/approval-card/index.tsx'
 import {
@@ -361,6 +362,25 @@ function foldTraces(items) {
   return consolidated
 }
 
+export function stripLeakedToolMarkup(text) {
+  if (!text || typeof text !== 'string') return text ?? ''
+  if (
+    !text.includes('<|tool_call:') &&
+    !text.includes('<|tool_arg:') &&
+    !text.includes('<tool_call') &&
+    !text.includes('<function=')
+  ) {
+    return text
+  }
+  return text
+    .replace(/<\|tool_call:start\|>[\s\S]*?(?:<\|tool_call:end\|>|$)/g, '')
+    .replace(/<\|tool_arg:start\|>[\s\S]*?(?:<\|tool_arg:end\|>|$)/g, '')
+    .replace(/<\|(?:tool_call|tool_arg):(?:start|value|end)\|>/g, '')
+    .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, '')
+    .replace(/<function=[^>]+>[\s\S]*?(?:<\/function>|$)/gi, '')
+    .trim()
+}
+
 function historyToItems(rows) {
   return rows.flatMap((m) => {
     // `rowId` is the database id, which is what a pin is written against.
@@ -395,16 +415,18 @@ function historyToItems(rows) {
         return outItems
       }
 
+      const cleanContent = stripLeakedToolMarkup(m.content ?? '')
+
       // A widget was persisted as a fenced block in its own message, because
       // the message table has no column for one. This is what rebuilds it when
       // the conversation is reopened; `null` for every ordinary answer.
-      const widget = parseWidgetEnvelope(m.content ?? '')
-      const blocks = parseContentBlocks(m.content ?? '')
+      const widget = parseWidgetEnvelope(cleanContent)
+      const blocks = parseContentBlocks(cleanContent)
       return [{
         id: nextId(),
         rowId: m.id,
         kind: 'assistant',
-        text: widget ? '' : (m.content ?? ''),
+        text: widget ? '' : cleanContent,
         widget,
         blocks,
         pinned: Boolean(m.pinned),
@@ -998,13 +1020,15 @@ export function resolveModelContextWindow(modelId = '', provider = '') {
 export default function Chat() {
   const {
     health, refreshHealth, setView, setOverlay, toast, registerChat,
-    conversations, refreshConvs, updateConversationOptimistic, activeId, setActiveId, setRenaming,
+    conversations, refreshConvs, updateConversationOptimistic,
+    setConversationTurnRunning,
+    activeId, setActiveId, setRenaming,
     caps, setCapEnabled, refreshCaps, setCapabilitiesTab,
     workspace, setWorkspace, notify,
     panel, setPanel, compact, view,
     panelExpanded, setPanelExpanded, togglePanelExpanded,
     pendingPrompt, setPendingPrompt,
-    defaultGuard, defaultEffort, agentLoader,
+    defaultGuard, setDefaultGuard, defaultEffort, agentLoader,
     userProfile,
     terminalOpen, toggleTerminal,
   } = useApp()
@@ -1127,8 +1151,32 @@ export default function Chat() {
      mutating tools withheld. A boolean would do, but the field is what the
      backend takes and a third mode has been added before. */
   const [mode, setMode] = useState('chat')
-  const [guard, setGuard] = useState(defaultGuard || 'guard')
+  const guard = defaultGuard === 'full' ? 'full-access' : (defaultGuard || 'guard')
+  const setGuard = useCallback((next) => {
+    setDefaultGuard(next === 'full' ? 'full-access' : (next || 'guard'))
+  }, [setDefaultGuard])
   const [effort, setEffort] = useState(defaultEffort || 'high')
+  const [todosByCid, setTodosByCid] = useState({})
+  const todos = activeId ? (todosByCid[activeId] ?? null) : null
+  const updateTodosForCid = useCallback((cid, nextTodos) => {
+    if (!cid) return
+    setTodosByCid((prev) => {
+      const hasItems = Boolean(nextTodos && Array.isArray(nextTodos.items) && nextTodos.items.length > 0)
+      if (!hasItems) {
+        if (!(cid in prev)) return prev
+        const copy = { ...prev }
+        delete copy[cid]
+        return copy
+      }
+      return {
+        ...prev,
+        [cid]: {
+          title: nextTodos.title || 'To-dos',
+          items: nextTodos.items,
+        },
+      }
+    })
+  }, [])
   const [variantInfo, setVariantInfo] = useState(null)
   const [modelCaps, setModelCaps] = useState(null)
   const [guardOpen, setGuardOpen] = useState(false)
@@ -1194,18 +1242,22 @@ export default function Chat() {
     })
   }, [])
 
-  const abortRef = useRef(null)
   const scrollRef = useRef(null)
   const textareaRef = useRef(null)
   const fileRef = useRef(null)
   const acTimerRef = useRef(null)
-  const liveRef = useRef({ buffer: '', reasoning: '', reasoningStart: 0, tool: null, status: null, turnEvents: [], completedReasoning: '', completedReasoningMs: 0 })
-  // One counter per turn. The stream outlives the answer -- memory extraction
-  // runs after `done` -- so a turn that has already been superseded must not be
-  // allowed to reset the composer when its stream finally closes.
-  const turnTokenRef = useRef(0)
-  const runningRef = useRef(null)
-  const settledRef = useRef(true)
+  const activeIdRef = useRef(activeId)
+  activeIdRef.current = activeId
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const liveRef = useRef({ buffer: '', reasoning: '', reasoningStart: 0, tool: null, status: null, turnEvents: [], completedReasoning: '', completedReasoningMs: 0, lastEventAt: 0 })
+  // Per-conversation active & background turn sessions so switching conversations
+  // or toggling between Chat and Home mode never cancels an active response.
+  const turnsRef = useRef(new Map())
+  const pendingAnchorRef = useRef(null)
+  const prevPendingIdsRef = useRef('')
+  const prevPromptItemIdsRef = useRef('')
+  const runPollTimerRef = useRef(null)
 
   const providers = health?.providers ?? []
   const defaults = health?.provider_defaults ?? {}
@@ -1243,6 +1295,63 @@ export default function Chat() {
   const setStatus = useCallback((next) => { liveRef.current.status = next; setLiveStatus(next) }, [])
   const setReasoning = useCallback((t) => { liveRef.current.reasoning = t; setLiveReasoning(t) }, [])
 
+  const syncGlobalTurnFlag = useCallback(() => {
+    let anyRunning = false
+    for (const s of turnsRef.current.values()) {
+      if (s.status === 'running') {
+        anyRunning = true
+        break
+      }
+    }
+    window.__AMETHYST_TURN_ACTIVE = anyRunning
+    return anyRunning
+  }, [])
+
+  const applySessionToVisible = useCallback((session) => {
+    if (!session) return
+    liveRef.current = {
+      buffer: session.buffer,
+      reasoning: session.reasoning,
+      reasoningStart: session.reasoningStart,
+      tool: session.tool,
+      status: session.liveStatus,
+      turnEvents: [...session.turnEvents],
+      completedReasoning: session.completedReasoning,
+      completedReasoningMs: session.completedReasoningMs,
+      lastEventAt: session.lastEventAt,
+    }
+    itemsRef.current = session.items
+    setItems(session.items)
+    setTurnState(session.status)
+    setStopping(session.stopping)
+    setLiveTool(session.tool)
+    setLiveStatus(session.liveStatus)
+    setLiveBuffer(session.buffer)
+    setLiveReasoning(session.reasoning)
+    setPending(session.pending)
+    setElsewhere(session.elsewhere)
+  }, [])
+
+  const mutateActiveItems = useCallback((updater) => {
+    const cid = activeIdRef.current
+    setItems((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      itemsRef.current = next
+      if (cid) {
+        const s = turnsRef.current.get(cid)
+        if (s) s.items = next
+      }
+      return next
+    })
+  }, [])
+
+  const stopBackgroundRunPoll = useCallback(() => {
+    if (runPollTimerRef.current) {
+      clearTimeout(runPollTimerRef.current)
+      runPollTimerRef.current = null
+    }
+  }, [])
+
   /* Loading a transcript has three outcomes, and two of them used to render
      identically. A conversation with no rows and a conversation whose rows
      could not be fetched both ended as `items = []`, which draws the landing
@@ -1250,16 +1359,22 @@ export default function Chat() {
      click had bounced back to the front page. The error is kept so the
      transcript can say which of the three happened. */
   const loadMessages = useCallback(async (cid) => {
+    stopBackgroundRunPoll()
     setLoadError(null)
-    if (!cid) { setItems([]); return }
+    if (!cid) { itemsRef.current = []; setItems([]); return }
     try {
-      const rows = historyToItems(await api.messages(cid))
+      const [rawMsgs, run] = await Promise.all([
+        api.messages(cid),
+        api.runState(cid).catch(() => null),
+      ])
+      if (activeIdRef.current !== cid || turnsRef.current.has(cid)) return
+      updateTodosForCid(cid, run?.todos || null)
+      const rows = historyToItems(rawMsgs)
       /* How the last turn ended, asked of the server rather than remembered.
          A turn whose process was killed wrote nothing here before -- it just
          stopped -- and one that failed with half an answer lost its "Continue
          the answer" button on reload, because the flag only ever existed on the
          terminal frame. The run row is the source of truth for both. */
-      const run = await api.runState(cid).catch(() => null)
       if (run?.resumable) {
         let errText = run.phase === 'interrupted'
           ? 'This turn stopped when AMETHYST did. The answer above is unfinished.'
@@ -1275,13 +1390,46 @@ export default function Chat() {
           resumable: true,
         })
       }
+      itemsRef.current = rows
       setItems(rows)
+
+      const activePhases = new Set([
+        'preparing', 'reasoning', 'acting',
+        'awaiting_approval', 'awaiting_input', 'awaiting_connection',
+      ])
+      if (run?.phase && activePhases.has(run.phase) && activeIdRef.current === cid && !turnsRef.current.has(cid)) {
+        setStatus({ state: run.phase, tool: run.tool || undefined })
+        setConversationTurnRunning(cid, true)
+        const pollRun = async () => {
+          if (activeIdRef.current !== cid || turnsRef.current.has(cid)) return
+          const nextRun = await api.runState(cid).catch(() => null)
+          if (activeIdRef.current !== cid || turnsRef.current.has(cid)) return
+          if (nextRun?.todos) updateTodosForCid(cid, nextRun.todos)
+          if (!nextRun || !activePhases.has(nextRun.phase)) {
+            setStatus(null)
+            setConversationTurnRunning(cid, false)
+            await loadMessages(cid)
+            refreshConvs()
+            return
+          }
+          setStatus({ state: nextRun.phase, tool: nextRun.tool || undefined })
+          const freshMsgs = await api.messages(cid).catch(() => null)
+          if (freshMsgs && activeIdRef.current === cid && !turnsRef.current.has(cid)) {
+            const nextRows = historyToItems(freshMsgs)
+            itemsRef.current = nextRows
+            setItems(nextRows)
+          }
+          runPollTimerRef.current = setTimeout(pollRun, 1500)
+        }
+        runPollTimerRef.current = setTimeout(pollRun, 1500)
+      }
     } catch (err) {
       toast(err.message, 'bad')
+      itemsRef.current = []
       setItems([])
       setLoadError(err.message)
     }
-  }, [toast])
+  }, [toast, stopBackgroundRunPoll, updateTodosForCid, setStatus, setConversationTurnRunning, refreshConvs])
 
   /* Artifacts from an earlier session. The stream fills these in as they are
      written, but a conversation reopened tomorrow has to fetch its own -- the
@@ -1329,67 +1477,72 @@ export default function Chat() {
     return () => { live = false }
   }, [activeArtifact, artifacts])
 
-  // A reload lands here with a conversation id from the last session, so the
-  // transcript has to be fetched before anything is typed.
-  //
-  // Never underneath a running turn, though. Sending the first message of a new
-  // conversation sets the id, which fires this, which used to race the stream
-  // and replace the message that had just been typed with whatever the database
-  // had a moment ago -- the "sometimes the prompt does nothing" case.
-  useEffect(() => {
-    // Only the running turn's *own* conversation is protected from the
-    // refetch. Skipping it for any id at all meant that leaving a conversation
-    // mid-turn moved the highlight in the sidebar and left the transcript
-    // showing the conversation you had just left.
-    if (runningRef.current && runningRef.current === activeId) return
-    loadMessages(activeId)
-    loadArtifacts(activeId)
-    refreshCaps(activeId)
-  }, [activeId, loadMessages, loadArtifacts, refreshCaps])
-
-  /* Leaving a conversation stops the turn it was running, rather than being
-     refused because of it.
-
-     Refusing is what these did, and a refusal that surfaces only as a toast is
-     indistinguishable from a dead row in the sidebar -- which is exactly how it
-     was reported: "the sidebar doesn't take you to the conversation". A turn
-     that has gone quiet holds the refusal for the full three minutes of the
-     silence watchdog, so the window for it is not small. Clicking another
-     conversation is not an ambiguous gesture: it says stop showing me this one.
-
-     `stop` is defined further down and captured through a ref rather than
-     moved, because `notifyDone` lists `selectConversation` in its dependencies
-     above where `stop` exists. */
-  const stopRef = useRef(null)
-
-  const leaveTurn = useCallback(() => {
-    if (turnState === 'idle') return
-    const cid = runningRef.current || activeId
-    if (cid) {
-      api.stopTurn(cid).catch(() => {})
-    }
-    abortRef.current?.abort()
-    runningRef.current = null
-    settledRef.current = true
-    setTurnState('idle')
-    setStopping(false)
-    setTool(null)
-    setStatus(null)
-  }, [turnState, activeId, setTool, setStatus])
-
+  const conversationsRef = useRef(conversations)
+  conversationsRef.current = conversations
   const selectConversation = useCallback((cid) => {
-    if (cid === activeId) return
-    leaveTurn()
+    if (cid === activeIdRef.current) return
     setActiveId(cid)
-  }, [activeId, leaveTurn, setActiveId])
+  }, [setActiveId])
 
   const startFresh = useCallback(() => {
-    leaveTurn()
     setActiveId(null)
+    itemsRef.current = []
     setItems([])
     setInput('')
     setTimeout(() => textareaRef.current?.focus(), 0)
-  }, [leaveTurn, setActiveId])
+  }, [setActiveId])
+
+  // Switch between conversations freely without cancelling running turns.
+  useEffect(() => {
+    stopBackgroundRunPoll()
+    if (!activeId) {
+      liveRef.current = {
+        buffer: '', reasoning: '', reasoningStart: 0, tool: null, status: null,
+        turnEvents: [], completedReasoning: '', completedReasoningMs: 0, lastEventAt: 0,
+      }
+      itemsRef.current = []
+      setItems([])
+      setTurnState('idle')
+      setStopping(false)
+      setLiveTool(null)
+      setLiveStatus(null)
+      setLiveBuffer('')
+      setLiveReasoning('')
+      setPending([])
+      setElsewhere([])
+      loadArtifacts(null)
+      return
+    }
+    const session = turnsRef.current.get(activeId)
+    if (session) {
+      applySessionToVisible(session)
+      if (session.status === 'idle') {
+        turnsRef.current.delete(activeId)
+      }
+      loadArtifacts(activeId)
+      refreshCaps(activeId)
+      return
+    }
+    liveRef.current = {
+      buffer: '', reasoning: '', reasoningStart: 0, tool: null, status: null,
+      turnEvents: [], completedReasoning: '', completedReasoningMs: 0, lastEventAt: 0,
+    }
+    setTurnState('idle')
+    setStopping(false)
+    setLiveTool(null)
+    setLiveStatus(null)
+    setLiveBuffer('')
+    setLiveReasoning('')
+    setPending([])
+    setElsewhere([])
+    loadMessages(activeId)
+    loadArtifacts(activeId)
+    refreshCaps(activeId)
+  }, [activeId, applySessionToVisible, loadMessages, loadArtifacts, refreshCaps, stopBackgroundRunPoll])
+
+  useEffect(() => () => stopBackgroundRunPoll(), [stopBackgroundRunPoll])
+
+  const stopRef = useRef(null)
 
   const cycleEffort = useCallback(() => {
     if (!variantInfo?.supported?.length) return
@@ -1404,495 +1557,636 @@ export default function Chat() {
     }
   }, [variantInfo, effort, activeId, active?.model])
 
-  const pushAssistant = useCallback(() => {
-    const { buffer, reasoning, reasoningStart, turnEvents = [], completedReasoning, completedReasoningMs } = liveRef.current
-    const r = reasoning || completedReasoning || ''
-    const rMs = reasoningStart ? (Date.now() - reasoningStart) : (completedReasoningMs || 0)
-
-    const events = turnEvents && turnEvents.length ? [...turnEvents] : []
-    if (r && !events.some((e) => e.type === 'thought' && e.text === r)) {
-      events.unshift({ type: 'thought', text: r, ms: rMs })
-    }
-
-    if (buffer) {
-      setItems((prev) => [...prev, {
-        id: nextId(),
-        kind: 'assistant',
-        text: buffer,
-        callsRaw: [],
-        traceEvents: events.length ? events : undefined,
-        traceReasoning: r || undefined,
-        traceMs: rMs || undefined,
-      }])
-      liveRef.current.buffer = ''
-      setBuffer('')
-    } else if (events.length) {
-      const hasTools = events.some((e) => e.type === 'tool' || e.call)
-      if (hasTools) {
-        setItems((prev) => [...prev, { id: nextId(), kind: 'trace', events, ms: rMs }])
-      } else if (r) {
-        setItems((prev) => [...prev, { id: nextId(), kind: 'reasoning', text: r, ms: rMs }])
-      }
-    }
-
-    liveRef.current.reasoning = ''
-    liveRef.current.reasoningStart = 0
-    liveRef.current.turnEvents = []
-    liveRef.current.completedReasoning = ''
-    liveRef.current.completedReasoningMs = 0
-    setReasoning('')
-  }, [setBuffer, setReasoning])
-
-  const pushNote = useCallback((tone, text, extras) => {
-    pushAssistant()
-    setItems((prev) => [...prev, { id: nextId(), kind: 'note', tone, text: text ?? '', ...extras }])
-  }, [pushAssistant])
-
-  /* The stream is closed. Everything it said is already on screen.
-
-     This deliberately does not refetch the transcript. It used to, and the
-     refetch is what made every finished turn flicker and then lose its own
-     thinking: reasoning, warnings and the memory note are stream-only events
-     that were never written to the database, so replacing the local transcript
-     with the stored one silently deleted them a second after they appeared. */
-  const finish = useCallback(() => {
-    settledRef.current = true
-    pushAssistant()
-    setTurnState('idle')
-    setStopping(false)
-    setTool(null)
-    // `settle` clears this and `done` always goes through `settle` -- but a
-    // stream that closes with no terminal frame lands here instead, and used
-    // to leave the last status ("Running view_file") behind a finished turn.
-    setStatus(null)
-    setPending([])
-    setElsewhere([])
-    refreshConvs()
-    // A turn is when connectors reconcile, so the tool count and any connector
-    // failure only become knowable once one has run.
-    refreshHealth()
-    refreshCaps()
-  }, [pushAssistant, refreshConvs, refreshHealth, refreshCaps, setTool, setStatus])
-
-  /* `done`, `guard` and `error` end the turn as far as anyone typing is
-     concerned, even though the stream stays open behind them: memory extraction
-     is a second model call that runs after `done`. Waiting for the stream to
-     close before releasing the composer is what put a second "thinking" line
-     under a finished answer and left the field disabled for seconds after the
-     reply had arrived. */
-  const settle = useCallback(() => {
-    settledRef.current = true
-    pushAssistant()
-    setTool(null)
-    setStatus(null)
-    setTurnState('idle')
-    setStopping(false)
-    refreshConvs()
-  }, [pushAssistant, setTool, setStatus, refreshConvs])
-
-  /* One desktop notification for a finished turn, titled by the conversation it
-     belongs to. The store decides whether to actually show it (opted in,
-     permission granted, tab in the background) -- here we only say what it says
-     and what clicking it does: come back to this conversation. */
-  const notifyDone = useCallback((title, body) => {
-    const cid = runningRef.current
-    const conv = conversations.find((c) => c.id === cid)
+  const notifyTurnDone = useCallback((cid, title, body) => {
+    const conv = conversationsRef.current.find((c) => c.id === cid)
     const heading = conv?.title ? `${title} — ${conv.title}` : title
     notify(heading, body || '', () => { if (cid) selectConversation(cid) })
-  }, [notify, conversations, selectConversation])
-
-  const onEvent = useCallback((evt) => {
-    liveRef.current.lastEventAt = Date.now()
-    switch (evt.type) {
-      case 'assistant_delta':
-        if (liveRef.current.reasoning) {
-          const r = liveRef.current.reasoning
-          const rMs = liveRef.current.reasoningStart ? Date.now() - liveRef.current.reasoningStart : 0
-          liveRef.current.completedReasoning = r
-          liveRef.current.completedReasoningMs = rMs
-          if (!liveRef.current.turnEvents) liveRef.current.turnEvents = []
-          if (!liveRef.current.turnEvents.some((e) => e.type === 'thought' && e.text === r)) {
-            liveRef.current.turnEvents.unshift({ type: 'thought', text: r, ms: rMs })
-          }
-          liveRef.current.reasoning = ''
-          liveRef.current.reasoningStart = 0
-          setReasoning('')
-        }
-        liveRef.current.buffer += evt.text ?? ''
-        setBuffer(liveRef.current.buffer)
-        break
-      case 'reasoning_delta':
-        if (!liveRef.current.reasoningStart) liveRef.current.reasoningStart = Date.now()
-        liveRef.current.reasoning += evt.text ?? ''
-        setReasoning(liveRef.current.reasoning)
-        break
-      case 'assistant_text':
-        setBuffer(evt.text ?? '')
-        break
-      // The turn answered with UI instead of prose. It streamed no deltas, so
-      // there is nothing in the buffer to flush into -- the item is pushed
-      // whole, the way a tool result is.
-      case 'widget': {
-        pushAssistant()
-        const textContent = evt.text || ''
-        const blocks = textContent ? parseContentBlocks(textContent) : []
-        setItems((prev) => [...prev, {
-          id: nextId(),
-          kind: 'assistant',
-          text: textContent,
-          widget: evt.widget,
-          blocks: blocks.length > 0 ? blocks : undefined,
-          callsRaw: [],
-        }])
-        break
-      }
-      case 'tool_call':
-        if (liveRef.current.buffer) {
-          pushAssistant()
-        }
-        if (evt.name !== 'ask_user' && evt.name !== 'ask_question') {
-          setTool({ name: evt.name, arguments: evt.arguments ?? {}, status: 'running' })
-        }
-        break
-      case 'tool_result': {
-        const t = liveRef.current.tool
-        if (evt.name !== 'ask_user' && evt.name !== 'ask_question' && t?.name !== 'ask_user' && t?.name !== 'ask_question') {
-          const toolName = t?.name ?? evt.name
-          const toolArgs = t?.arguments ?? {}
-          const isError = Boolean(evt.is_error)
-          const toolContent = evt.content ?? ''
-
-          if (!liveRef.current.turnEvents) liveRef.current.turnEvents = []
-          liveRef.current.turnEvents.push({
-            type: 'tool',
-            call: {
-              name: toolName,
-              arguments: toolArgs,
-              content: toolContent,
-              status: isError ? 'error' : 'done',
-            },
-            status: isError ? 'error' : 'done',
-          })
-
-          const auth = extractComposioAuth(toolContent, toolName)
-          if (auth) {
-            setItems((prev) => [...prev, {
-              id: nextId(),
-              kind: 'tool',
-              name: toolName,
-              arguments: toolArgs,
-              content: toolContent,
-              isError,
-            }])
-          }
-        }
-        setTool(null)
-        break
-      }
-      // The model asking before it builds the wrong thing. The turn is
-      // suspended on the other end of this, so the card is the only thing that
-      // can resume it.
-      case 'question_required':
-        pushAssistant()
-        // The turn is now parked on this card. Say so in the status line from
-        // the first moment rather than at the next heartbeat: everything that
-        // follows is silence, and silence alone reads as a turn still working.
-        setStatus({ state: 'awaiting_input' })
-        setItems((prev) => (prev.some((it) => it.askId === evt.id) ? prev : [...prev, {
-          id: nextId(),
-          kind: 'question',
-          askId: evt.id,
-          questions: evt.questions ?? [],
-          settled: null,
-        }]))
-        break
-      // It stopped waiting -- answered here, answered elsewhere, or timed out.
-      // Marked settled either way so a stale card cannot be submitted into a
-      // future nothing is holding.
-      case 'question_settled':
-        setItems((prev) => prev.map((it) => (
-          it.askId === evt.id && !it.settled ? { ...it, settled: (evt.answers && evt.answers.length > 0) ? evt.answers : (it.settled || []) } : it
-        )))
-        // Suspended no more. The loop's own `status` frame overwrites this as
-        // soon as it has one; until then the line should not still be claiming
-        // an answer is owed.
-        setStatus(null)
-        break
-      case 'confirmation_required':
-        // The turn is suspended until this is answered. The frame carries the
-        // request id, which polling cannot supply unambiguously when two calls
-        // to the same tool are pending.
-        setStatus({ state: 'awaiting_approval' })
-        setPending((p) => (p.some((x) => x.id === evt.request_id) ? p : [...p, {
-          id: evt.request_id,
-          tool_name: evt.tool_name,
-          operation_key: evt.operation_key,
-          risk: evt.risk,
-          reason: evt.reason,
-          arguments: evt.arguments ?? {},
-        }]))
-        break
-      case 'connection_required':
-        // A call failed for want of a connected app and the turn parked on it.
-        // The card is the resume; the status line says so from the first
-        // moment, for the same reason the question card does.
-        setStatus({ state: 'awaiting_connection' })
-        setItems((prev) => (prev.some((it) => it.waitId === evt.wait_id) ? prev : [...prev, {
-          id: nextId(),
-          kind: 'connection',
-          waitId: evt.wait_id,
-          toolkit: evt.toolkit,
-          service: evt.service,
-          settled: null,
-        }]))
-        break
-      case 'memory': {
-        const created = evt.created ?? []
-        const superseded = evt.superseded ?? []
-        const parts = []
-        if (created.length) parts.push(created.join(' · '))
-        if (superseded.length) parts.push(`${superseded.length} retired`)
-        setItems((prev) => [...prev, { id: nextId(), kind: 'memory', text: parts.join(' — ') }])
-        break
-      }
-      // The plan itself, as data. Rendered as steps with Approve and Discard
-      // rather than as prose, which is the whole reason it is a tool call.
-      case 'plan':
-        pushAssistant()
-        setItems((prev) => [...prev, {
-          id: nextId(),
-          kind: 'plan',
-          summary: evt.summary ?? '',
-          steps: evt.steps ?? [],
-          settled: false,
-        }])
-        break
-      // What the turn is doing right now. Every one of these already happened
-      // inside the loop and none of it was visible: the composer said
-      // "Thinking" from the moment a turn opened until the first token, whether
-      // the wait was retrieval, a cold connector or a provider retry.
-      case 'status':
-        setStatus(evt.state ? { state: evt.state, tool: evt.tool, server: evt.server, provider: evt.provider, message: evt.message } : null)
-        break
-      // Progress through an approved plan, as the model reported it. Applied to
-      // the last plan card, which is the one that was approved.
-      case 'step_started':
-        setItems((prev) => markPlan(prev, (plan) => ({ ...plan, runningStep: evt.number })))
-        break
-      case 'step_done':
-        setItems((prev) => markPlan(prev, (plan) => ({
-          ...plan,
-          runningStep: plan.runningStep === evt.number ? null : plan.runningStep,
-          doneSteps: [...(plan.doneSteps ?? []), evt.number],
-        })))
-        break
-      case 'done':
-        if (evt.text) {
-          setItems((prev) => {
-            const last = prev[prev.length - 1]
-            if (last && last.kind === 'assistant' && (!last.text || !last.blocks?.length)) {
-              const blocks = parseContentBlocks(evt.text)
-              return [
-                ...prev.slice(0, -1),
-                {
-                  ...last,
-                  text: evt.text,
-                  blocks: blocks.length > 0 ? blocks : last.blocks,
-                  widget: last.widget || parseWidgetEnvelope(evt.text),
-                },
-              ]
-            }
-            return prev
-          })
-        }
-        // `execution_logs.duration_ms` has held this since logging shipped and
-        // nothing ever read it. Asked immediately or not at all.
-        if (evt.duration_ms != null) {
-          setItems((prev) => [...prev, {
-            id: nextId(),
-            kind: 'cost',
-            steps: evt.steps ?? evt.iterations ?? 0,
-            tools: evt.tools ?? 0,
-            durationMs: evt.duration_ms,
-          }])
-        }
-        // If the provider/model changed (fallback), refresh the conversation list
-        // so the model picker shows the model that actually answered.
-        if (evt.provider && evt.model) {
-          refreshConvs()
-        }
-        // A widget turn's text is the fenced payload it was persisted as, which
-        // is not something to read out in a desktop notification.
-        notifyDone('Reply ready', parseWidgetEnvelope(evt.text) ? 'An interactive answer is ready.' : evt.text)
-        settle()
-        break
-      case 'guard': pushNote('guard', evt.reason); notifyDone('Turn stopped', evt.reason); settle(); break
-      case 'error': {
-        const errMessage = evt.message || 'The model connection was interrupted. Please try again.'
-        pushNote('error', errMessage, {
-          resumable: Boolean(evt.resumable),
-          hasPartial: Boolean(evt.has_partial),
-          statusCode: evt.status_code,
-          provider: evt.provider,
-          providerMessage: evt.provider_message,
-        })
-        notifyDone('Turn failed', errMessage)
-        settle()
-        break
-      }
-      // Not terminal: the loop is continuing a turn that came back empty or
-      // truncated, and the composer stays disabled while it does.
-      case 'warning': pushNote('warning', evt.message); break
-      // A keepalive during a long tool call. Nothing to render -- its whole job
-      // is done by having arrived: the `beat()` wrapping onEvent has already
-      // reset the silence watchdog, and the byte kept the socket alive.
-      //
-      // Except when it says what the silence is for. A turn parked on the gate
-      // or on a question goes quiet for exactly the reason a turn buried in a
-      // long tool call does, and only one of those is the reader's to unblock,
-      // so the tag is what turns a spinner into an ask. The reverse matters as
-      // much: a heartbeat with no tag after an answer means the turn moved on,
-      // and leaving "Waiting for your answer" up would be the interface asking
-      // again for something it already has.
-      case 'ping': {
-        const held = evt.waiting_on
-          ? {
-              state:
-                evt.waiting_on === 'approval' ? 'awaiting_approval'
-                  : evt.waiting_on === 'connection' ? 'awaiting_connection'
-                    : 'awaiting_input',
-            }
-          : null
-        const now = liveRef.current.status
-        if (held) setStatus(held)
-        else if (now && (now.state === 'awaiting_approval' || now.state === 'awaiting_input' || now.state === 'awaiting_connection')) setStatus(null)
-        break
-      }
-
-      /* The document, as it is written. `artifact_open` arrives before the
-         tool runs, so the panel shows a file that may still be refused at the
-         permission gate; `artifact_done` is what says whether it reached the
-         disk, and carries the version the row ended up with. */
-      case 'artifact_open': {
-        const opened = {
-          id: evt.id,
-          path: evt.path,
-          title: evt.title,
-          media_type: evt.media_type,
-          language: evt.language,
-          text: '',
-          version: 1,
-          bytes: 0,
-        }
-        setArtifacts((prev) => {
-          const at = prev.findIndex((a) => a.id === evt.id)
-          // Rewriting the same path is a new version of one artifact, not a
-          // second one -- the server decides ids on exactly that basis.
-          if (at === -1) return [...prev, opened]
-          const next = [...prev]
-          /* Metadata is refreshed; text is not thrown away. An open for a
-             document that already has content means the same file is being
-             announced twice, and `opened.text` is empty -- taking it would
-             blank a document mid-read and then refill it from the next delta. */
-          next[at] = {
-            ...next[at],
-            ...opened,
-            text: next[at].text ?? opened.text,
-            version: next[at].version,
-          }
-          return next
-        })
-        setActiveArtifact(evt.id)
-        setStreamingArtifact(evt.id)
-        setFreshArtifact(evt.id)
-        setPanel(true)
-        break
-      }
-      case 'artifact_delta':
-        setArtifacts((prev) => prev.map((a) => (
-          a.id === evt.id ? { ...a, text: (a.text ?? '') + (evt.text ?? '') } : a
-        )))
-        break
-      case 'artifact_done':
-        setArtifacts((prev) => prev.map((a) => (
-          a.id === evt.id
-            ? {
-                ...a,
-                bytes: evt.bytes ?? (a.text ?? '').length,
-                version: evt.version || a.version,
-                error: evt.is_error ? (evt.message || 'The file was not written') : null,
-                is_error: Boolean(evt.is_error),
-              }
-            : a
-        )))
-        setStreamingArtifact((id) => (id === evt.id ? null : id))
-        if (evt.is_error) {
-          setFreshArtifact((id) => (id === evt.id ? null : id))
-        }
-        break
-
-      default:
-        /* A frame added on the server used to vanish here without trace, which
-           is how you spend an afternoon wondering why the backend's new event
-           "does not arrive". It arrives. */
-        console.warn('[amethyst] unhandled turn frame', evt.type, evt) // eslint-disable-line no-console
-        break
-    }
-  }, [pushAssistant, pushNote, settle, setBuffer, setReasoning, setTool, setStatus, notifyDone, setPanel])
+  }, [notify, selectConversation])
 
   const openTurn = useCallback(async (cid, message, mode = 'chat', files = [], opts = {}) => {
-    const token = ++turnTokenRef.current
-    /* The one signal the rest of the interface needs before it is allowed to
-       throw the page away: view chunk loads fail in rebuild windows, and the
-       auto-reload that recovers them would kill this turn's own SSE fetch
-       with it -- logged server-side as a client disconnect and then blamed on
-       a provider that never failed. Set while a turn owns the page; the
-       chunk-retry reload in views/registry.js defers until it clears. */
-    window.__AMETHYST_TURN_ACTIVE = true
-    runningRef.current = cid
-    settledRef.current = false
-    liveRef.current.turnEvents = []
-    liveRef.current.completedReasoning = ''
-    liveRef.current.completedReasoningMs = 0
-    liveRef.current.reasoning = ''
-    liveRef.current.reasoningStart = 0
-    liveRef.current.buffer = ''
-    liveRef.current.tool = null
-    setBuffer('')
-    setReasoning('')
-    setTool(null)
-    setItems((prev) => [...prev, { id: nextId(), kind: 'user', text: message }])
-    setTurnState('running')
-    setAtBottom(true)
+    const prev = turnsRef.current.get(cid)
+    if (prev) {
+      prev.superseded = true
+      clearTimeout(prev.watchdog)
+      clearTimeout(prev.fallbackTimer)
+      prev.controller?.abort()
+    }
+
     const controller = new AbortController()
-    abortRef.current = controller
+    const baseItems = Array.isArray(opts.baseItems)
+      ? opts.baseItems
+      : (cid === activeIdRef.current ? itemsRef.current : [])
 
-    /* A wedged stream used to be unrecoverable without reloading the page.
-       `reader.read()` has no timeout, so a server-side loop stuck on a dead
-       socket left turnState 'running' forever: the composer disabled,
-       conversation switching refused, and Stop disabled too once pressed.
+    const session = {
+      cid,
+      token: Date.now() + Math.random(),
+      controller,
+      superseded: false,
+      status: 'running',
+      stopping: false,
+      settled: false,
+      items: [...baseItems, { id: (opts.userItemId || nextId()), kind: 'user', text: message }],
+      tool: null,
+      liveStatus: null,
+      buffer: '',
+      reasoning: '',
+      reasoningStart: 0,
+      turnEvents: [],
+      completedReasoning: '',
+      completedReasoningMs: 0,
+      lastEventAt: Date.now(),
+      pending: [],
+      elsewhere: [],
+      watchdog: null,
+      fallbackTimer: null,
+    }
+    turnsRef.current.set(cid, session)
+    setConversationTurnRunning(cid, true)
+    syncGlobalTurnFlag()
 
-       The watchdog is deliberately generous and reset by *every* frame, not
-       just text -- a tool call can legitimately take minutes and say nothing
-       while it does. It fires only when the connection has gone quiet
-       entirely, which is the one case the server can no longer report. */
-    let watchdog = null
+    const isCurrent = () => activeIdRef.current === cid && turnsRef.current.get(cid) === session
+
+    const setSessionItems = (updater) => {
+      const next = typeof updater === 'function' ? updater(session.items) : updater
+      session.items = next
+      if (isCurrent()) {
+        itemsRef.current = next
+        setItems(next)
+      }
+    }
+
+    const setSessionTool = (t) => {
+      session.tool = t
+      if (isCurrent()) setTool(t)
+    }
+
+    const setSessionStatus = (st) => {
+      session.liveStatus = st
+      if (isCurrent()) setStatus(st)
+    }
+
+    const setSessionBuffer = (b) => {
+      session.buffer = b
+      if (isCurrent()) setBuffer(b)
+    }
+
+    const setSessionReasoning = (r) => {
+      session.reasoning = r
+      if (isCurrent()) setReasoning(r)
+    }
+
+    const pushSessionAssistant = () => {
+      const r = session.reasoning || session.completedReasoning || ''
+      const rMs = session.reasoningStart ? (Date.now() - session.reasoningStart) : (session.completedReasoningMs || 0)
+      const events = session.turnEvents.length ? [...session.turnEvents] : []
+      if (r && !events.some((e) => e.type === 'thought' && e.text === r)) {
+        events.unshift({ type: 'thought', text: r, ms: rMs })
+      }
+      const cleanBuf = stripLeakedToolMarkup(session.buffer)
+      if (cleanBuf) {
+        setSessionItems((curr) => [...curr, {
+          id: nextId(),
+          kind: 'assistant',
+          text: cleanBuf,
+          callsRaw: [],
+          traceEvents: events.length ? events : undefined,
+          traceReasoning: r || undefined,
+          traceMs: rMs || undefined,
+        }])
+        setSessionBuffer('')
+      } else {
+        if (session.buffer) setSessionBuffer('')
+        if (events.length) {
+          const hasTools = events.some((e) => e.type === 'tool' || e.call)
+          if (hasTools) {
+            setSessionItems((curr) => [...curr, { id: nextId(), kind: 'trace', events, ms: rMs }])
+          } else if (r) {
+            setSessionItems((curr) => [...curr, { id: nextId(), kind: 'reasoning', text: r, ms: rMs }])
+          }
+        }
+      }
+      session.reasoning = ''
+      session.reasoningStart = 0
+      session.turnEvents = []
+      session.completedReasoning = ''
+      session.completedReasoningMs = 0
+      if (isCurrent()) {
+        liveRef.current.turnEvents = []
+        liveRef.current.completedReasoning = ''
+        liveRef.current.completedReasoningMs = 0
+        liveRef.current.reasoningStart = 0
+        setReasoning('')
+      }
+    }
+
+    const pushSessionNote = (tone, text, extras) => {
+      pushSessionAssistant()
+      setSessionItems((curr) => [...curr, { id: nextId(), kind: 'note', tone, text: text ?? '', ...extras }])
+    }
+
+    const settleSession = () => {
+      session.settled = true
+      pushSessionAssistant()
+      setSessionTool(null)
+      setSessionStatus(null)
+      session.status = 'idle'
+      session.stopping = false
+      setConversationTurnRunning(cid, false)
+      syncGlobalTurnFlag()
+      if (isCurrent()) {
+        setTurnState('idle')
+        setStopping(false)
+      }
+      refreshConvs()
+    }
+
+    const finishSession = () => {
+      clearTimeout(session.watchdog)
+      clearTimeout(session.fallbackTimer)
+      session.settled = true
+      pushSessionAssistant()
+      session.status = 'idle'
+      session.stopping = false
+      session.tool = null
+      session.liveStatus = null
+      session.pending = []
+      session.elsewhere = []
+      setConversationTurnRunning(cid, false)
+      syncGlobalTurnFlag()
+      if (isCurrent()) {
+        setTurnState('idle')
+        setStopping(false)
+        setTool(null)
+        setStatus(null)
+        setPending([])
+        setElsewhere([])
+        turnsRef.current.delete(cid)
+      }
+      refreshConvs()
+      refreshHealth()
+      refreshCaps()
+    }
+
+    const handleSessionEvent = (evt) => {
+      if (session.superseded) return
+      session.lastEventAt = Date.now()
+      if (isCurrent()) liveRef.current.lastEventAt = session.lastEventAt
+      switch (evt.type) {
+        case 'assistant_delta':
+          if (session.reasoning) {
+            const r = session.reasoning
+            const rMs = session.reasoningStart ? Date.now() - session.reasoningStart : 0
+            session.completedReasoning = r
+            session.completedReasoningMs = rMs
+            if (!session.turnEvents.some((e) => e.type === 'thought' && e.text === r)) {
+              session.turnEvents.unshift({ type: 'thought', text: r, ms: rMs })
+            }
+            session.reasoning = ''
+            session.reasoningStart = 0
+            if (isCurrent()) {
+              liveRef.current.completedReasoning = r
+              liveRef.current.completedReasoningMs = rMs
+              liveRef.current.turnEvents = [...session.turnEvents]
+              liveRef.current.reasoning = ''
+              liveRef.current.reasoningStart = 0
+              setReasoning('')
+            }
+          }
+          setSessionBuffer(session.buffer + (evt.text ?? ''))
+          break
+        case 'reasoning_delta':
+          if (!session.reasoningStart) session.reasoningStart = Date.now()
+          if (isCurrent() && !liveRef.current.reasoningStart) liveRef.current.reasoningStart = session.reasoningStart
+          setSessionReasoning(session.reasoning + (evt.text ?? ''))
+          break
+        case 'assistant_text':
+          setSessionBuffer(stripLeakedToolMarkup(evt.text ?? ''))
+          break
+        case 'todos':
+          updateTodosForCid(cid, {
+            title: evt.title || 'To-dos',
+            items: Array.isArray(evt.items) ? evt.items : [],
+          })
+          break
+        case 'widget': {
+          pushSessionAssistant()
+          const textContent = evt.text || ''
+          const blocks = textContent ? parseContentBlocks(textContent) : []
+          setSessionItems((curr) => [...curr, {
+            id: nextId(),
+            kind: 'assistant',
+            text: textContent,
+            widget: evt.widget,
+            blocks: blocks.length > 0 ? blocks : undefined,
+            callsRaw: [],
+          }])
+          break
+        }
+        case 'tool_call':
+          if (session.buffer) {
+            pushSessionAssistant()
+          }
+          if (evt.name !== 'ask_user' && evt.name !== 'ask_question') {
+            setSessionTool({ name: evt.name, arguments: evt.arguments ?? {}, status: 'running' })
+          }
+          break
+        case 'tool_result': {
+          const t = session.tool
+          if (evt.name !== 'ask_user' && evt.name !== 'ask_question' && t?.name !== 'ask_user' && t?.name !== 'ask_question') {
+            const toolName = t?.name ?? evt.name
+            const toolArgs = t?.arguments ?? {}
+            const isError = Boolean(evt.is_error)
+            const toolContent = evt.content ?? ''
+
+            session.turnEvents.push({
+              type: 'tool',
+              call: {
+                name: toolName,
+                arguments: toolArgs,
+                content: toolContent,
+                status: isError ? 'error' : 'done',
+              },
+              status: isError ? 'error' : 'done',
+            })
+            if (isCurrent()) {
+              liveRef.current.turnEvents = [...session.turnEvents]
+            }
+
+            const auth = extractComposioAuth(toolContent, toolName)
+            if (auth) {
+              setSessionItems((curr) => [...curr, {
+                id: nextId(),
+                kind: 'tool',
+                name: toolName,
+                arguments: toolArgs,
+                content: toolContent,
+                isError,
+              }])
+            }
+          }
+          setSessionTool(null)
+          break
+        }
+        case 'question_required':
+          pushSessionAssistant()
+          setSessionStatus({ state: 'awaiting_input' })
+          setSessionItems((curr) => (curr.some((it) => it.askId === evt.id) ? curr : [...curr, {
+            id: nextId(),
+            kind: 'question',
+            askId: evt.id,
+            questions: evt.questions ?? [],
+            settled: null,
+          }]))
+          break
+        case 'question_settled':
+          setSessionItems((curr) => curr.map((it) => (
+            it.askId === evt.id && !it.settled ? { ...it, settled: (evt.answers && evt.answers.length > 0) ? evt.answers : (it.settled || []) } : it
+          )))
+          setSessionStatus(null)
+          break
+        case 'confirmation_required': {
+          setSessionStatus({ state: 'awaiting_approval' })
+          const req = {
+            id: evt.request_id,
+            tool_name: evt.tool_name,
+            operation_key: evt.operation_key,
+            risk: evt.risk,
+            reason: evt.reason,
+            arguments: evt.arguments ?? {},
+          }
+          if (!session.pending.some((x) => x.id === evt.request_id)) {
+            session.pending = [...session.pending, req]
+          }
+          if (isCurrent()) {
+            setPending(session.pending)
+          }
+          break
+        }
+        case 'connection_required':
+          setSessionStatus({ state: 'awaiting_connection' })
+          setSessionItems((curr) => (curr.some((it) => it.waitId === evt.wait_id) ? curr : [...curr, {
+            id: nextId(),
+            kind: 'connection',
+            waitId: evt.wait_id,
+            toolkit: evt.toolkit,
+            service: evt.service,
+            settled: null,
+          }]))
+          break
+        case 'memory': {
+          const created = evt.created ?? []
+          const superseded = evt.superseded ?? []
+          const parts = []
+          if (created.length) parts.push(created.join(' · '))
+          if (superseded.length) parts.push(`${superseded.length} retired`)
+          setSessionItems((curr) => [...curr, { id: nextId(), kind: 'memory', text: parts.join(' — ') }])
+          break
+        }
+        case 'plan':
+          pushSessionAssistant()
+          setSessionItems((curr) => [...curr, {
+            id: nextId(),
+            kind: 'plan',
+            summary: evt.summary ?? '',
+            steps: evt.steps ?? [],
+            settled: false,
+          }])
+          break
+        case 'status':
+          setSessionStatus(evt.state ? { state: evt.state, tool: evt.tool, server: evt.server, provider: evt.provider, message: evt.message } : null)
+          break
+        case 'step_started':
+          setSessionItems((curr) => markPlan(curr, (plan) => ({ ...plan, runningStep: evt.number })))
+          break
+        case 'step_done':
+          setSessionItems((curr) => markPlan(curr, (plan) => ({
+            ...plan,
+            runningStep: plan.runningStep === evt.number ? null : plan.runningStep,
+            doneSteps: [...(plan.doneSteps ?? []), evt.number],
+          })))
+          break
+        case 'done': {
+          const cleanDone = stripLeakedToolMarkup(evt.text ?? '')
+          if (cleanDone) {
+            setSessionItems((curr) => {
+              const last = curr[curr.length - 1]
+              if (last && last.kind === 'assistant' && (!last.text || !last.blocks?.length)) {
+                const blocks = parseContentBlocks(cleanDone)
+                return [
+                  ...curr.slice(0, -1),
+                  {
+                    ...last,
+                    text: cleanDone,
+                    blocks: blocks.length > 0 ? blocks : last.blocks,
+                    widget: last.widget || parseWidgetEnvelope(cleanDone),
+                  },
+                ]
+              }
+              return curr
+            })
+          }
+          if (evt.duration_ms != null) {
+            setSessionItems((curr) => [...curr, {
+              id: nextId(),
+              kind: 'cost',
+              steps: evt.steps ?? evt.iterations ?? 0,
+              tools: evt.tools ?? 0,
+              durationMs: evt.duration_ms,
+            }])
+          }
+          if (evt.provider && evt.model) {
+            refreshConvs()
+          }
+          notifyTurnDone(cid, 'Reply ready', parseWidgetEnvelope(cleanDone) ? 'An interactive answer is ready.' : cleanDone)
+          settleSession()
+          break
+        }
+        case 'guard':
+          pushSessionNote('guard', evt.reason)
+          notifyTurnDone(cid, 'Turn stopped', evt.reason)
+          settleSession()
+          break
+        case 'error': {
+          const errMessage = evt.message || 'The model connection was interrupted. Please try again.'
+          pushSessionNote('error', errMessage, {
+            resumable: Boolean(evt.resumable),
+            hasPartial: Boolean(evt.has_partial),
+            statusCode: evt.status_code,
+            provider: evt.provider,
+            providerMessage: evt.provider_message,
+          })
+          notifyTurnDone(cid, 'Turn failed', errMessage)
+          settleSession()
+          break
+        }
+        case 'warning':
+          pushSessionNote('warning', evt.message)
+          break
+        case 'ping': {
+          const held = evt.waiting_on
+            ? {
+                state:
+                  evt.waiting_on === 'approval' ? 'awaiting_approval'
+                    : evt.waiting_on === 'connection' ? 'awaiting_connection'
+                      : 'awaiting_input',
+              }
+            : null
+          const now = session.liveStatus
+          if (held) setSessionStatus(held)
+          else if (now && (now.state === 'awaiting_approval' || now.state === 'awaiting_input' || now.state === 'awaiting_connection')) setSessionStatus(null)
+          break
+        }
+        case 'artifact_open': {
+          if (!isCurrent()) break
+          const opened = {
+            id: evt.id,
+            path: evt.path,
+            title: evt.title,
+            media_type: evt.media_type,
+            language: evt.language,
+            text: '',
+            version: 1,
+            bytes: 0,
+          }
+          setArtifacts((curr) => {
+            const at = curr.findIndex((a) => a.id === evt.id)
+            if (at === -1) return [...curr, opened]
+            const next = [...curr]
+            next[at] = {
+              ...next[at],
+              ...opened,
+              text: next[at].text ?? opened.text,
+              version: next[at].version,
+            }
+            return next
+          })
+          setActiveArtifact(evt.id)
+          setStreamingArtifact(evt.id)
+          setFreshArtifact(evt.id)
+          setPanel(true)
+          break
+        }
+        case 'artifact_delta':
+          if (!isCurrent()) break
+          setArtifacts((curr) => curr.map((a) => (
+            a.id === evt.id ? { ...a, text: (a.text ?? '') + (evt.text ?? '') } : a
+          )))
+          break
+        case 'artifact_done':
+          if (!isCurrent()) break
+          setArtifacts((curr) => curr.map((a) => (
+            a.id === evt.id
+              ? {
+                  ...a,
+                  bytes: evt.bytes ?? (a.text ?? '').length,
+                  version: evt.version || a.version,
+                  error: evt.is_error ? (evt.message || 'The file was not written') : null,
+                  is_error: Boolean(evt.is_error),
+                }
+              : a
+          )))
+          setStreamingArtifact((id) => (id === evt.id ? null : id))
+          if (evt.is_error) {
+            setFreshArtifact((id) => (id === evt.id ? null : id))
+          }
+          break
+        default:
+          console.warn('[amethyst] unhandled turn frame', evt.type, evt) // eslint-disable-line no-console
+          break
+      }
+    }
+
+    if (isCurrent()) {
+      applySessionToVisible(session)
+      setAtBottom(true)
+    }
+
     const beat = (evt) => {
-      clearTimeout(watchdog)
-      const now = liveRef.current.status
+      clearTimeout(session.watchdog)
+      const now = session.liveStatus
       if (now?.state === 'awaiting_approval' || now?.state === 'awaiting_input' || now?.state === 'awaiting_connection' || evt?.waiting_on) {
         return
       }
-      watchdog = setTimeout(() => {
-        if (turnTokenRef.current !== token || settledRef.current) return
-        pushNote('error', `No response from the server for ${SILENCE_LIMIT_MS / 1000}s. The connection is closed and the turn stops with it; reload to see where it got.`)
-        settledRef.current = true
-        setTurnState('idle')
-        setStopping(false)
+      session.watchdog = setTimeout(() => {
+        if (session.superseded || session.settled) return
+        pushSessionNote('error', `No response from the server for ${SILENCE_LIMIT_MS / 1000}s. The connection is closed and the turn stops with it; reload to see where it got.`)
+        session.settled = true
+        session.status = 'idle'
+        session.stopping = false
+        setConversationTurnRunning(cid, false)
+        syncGlobalTurnFlag()
+        if (isCurrent()) {
+          setTurnState('idle')
+          setStopping(false)
+        }
         controller.abort()
       }, SILENCE_LIMIT_MS)
     }
     beat()
+
+    const activeTurnPhases = new Set([
+      'preparing', 'reasoning', 'acting',
+      'awaiting_approval', 'awaiting_input', 'awaiting_connection',
+    ])
+    const userItemId = session.items[session.items.length - 1]?.id
+    let seenNonPingFrames = 0
+    const trackedOnEvent = (evt) => {
+      if (evt && evt.type !== 'ping') seenNonPingFrames += 1
+      beat(evt)
+      handleSessionEvent(evt)
+    }
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+    const syncCompletedFromServer = async (run) => {
+      try {
+        const freshMsgs = await api.messages(cid)
+        if (session.superseded) return
+        if (run?.todos) updateTodosForCid(cid, run.todos)
+        const rows = historyToItems(freshMsgs)
+        if (run?.resumable) {
+          let errText = run.phase === 'interrupted'
+            ? 'This turn stopped when AMETHYST did. The answer above is unfinished.'
+            : run.error || 'This turn ended before it finished answering.'
+          if (typeof errText === 'string' && errText.toLowerCase().includes('input stream')) {
+            errText = 'The model stream was interrupted by the provider. Please try again.'
+          }
+          rows.push({ id: nextId(), kind: 'note', tone: 'error', text: errText, resumable: true })
+        }
+        setSessionItems(rows)
+      } catch {
+        /* ignore reload error */
+      }
+    }
+
+    const reconcileServerTurn = async ({ initial409 = false, origError }) => {
+      let afterCursor = seenNonPingFrames
+      if (initial409) {
+        // Server rejected duplicate start because turn is already running:
+        // remove optimistic duplicate message, sync persisted items, and tail live events.
+        setSessionItems((curr) => curr.filter((it) => it.id !== userItemId).map((it) => (it.resumable ? { ...it, resumable: false } : it)))
+        const run0 = await api.runState(cid).catch(() => null)
+        await syncCompletedFromServer(run0)
+        afterCursor = -1
+      }
+
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        if (session.superseded || session.settled || controller.signal.aborted) return
+        try {
+          if (attempt > 0) await sleep(Math.min(400 * attempt, 1600))
+          await api.attachTurnStream({
+            conversationId: cid,
+            after: attempt === 0 ? afterCursor : seenNonPingFrames,
+            onEvent: (evt) => {
+              if (afterCursor < 0 && evt && evt.type !== 'ping') {
+                afterCursor = 0
+              }
+              trackedOnEvent(evt)
+            },
+            signal: controller.signal,
+          })
+          if (session.settled) return
+          const runAfter = await api.runState(cid).catch(() => null)
+          if (runAfter?.phase === 'completed') {
+            await syncCompletedFromServer(runAfter)
+            session.settled = true
+            return
+          }
+          if (!runAfter || !activeTurnPhases.has(runAfter.phase)) break
+        } catch (reErr) {
+          if (reErr.name === 'AbortError' || controller.signal.aborted || session.superseded) return
+          if (reErr.status === 404) break
+        }
+      }
+
+      // If SSE attach ended without a terminal frame (e.g. finished in between or tunnel still dropping),
+      // keep syncing via runState until the server-side turn genuinely settles.
+      while (!session.superseded && !session.settled && !controller.signal.aborted) {
+        const latestRun = await api.runState(cid).catch(() => null)
+        if (!latestRun) break
+        if (latestRun.todos) updateTodosForCid(cid, latestRun.todos)
+        if (activeTurnPhases.has(latestRun.phase)) {
+          setSessionStatus({ state: latestRun.phase, tool: latestRun.tool || undefined })
+          try {
+            const freshMsgs = await api.messages(cid)
+            if (!session.superseded && Array.isArray(freshMsgs)) {
+              setSessionItems(historyToItems(freshMsgs))
+            }
+          } catch { /* ignore transient poll read error */ }
+          await sleep(1400)
+          continue
+        }
+        if (latestRun.phase === 'completed') {
+          await syncCompletedFromServer(latestRun)
+          session.settled = true
+          return
+        }
+        await syncCompletedFromServer(latestRun)
+        if (!latestRun.resumable) {
+          pushSessionNote('error', latestRun.error || origError?.message || 'This turn ended before finishing.')
+        }
+        session.settled = true
+        return
+      }
+
+      if (!session.settled && !session.superseded && !controller.signal.aborted) {
+        let errMsg = origError?.message || ''
+        const low = typeof errMsg === 'string' ? errMsg.toLowerCase() : ''
+        if (low.includes('input stream')) {
+          pushSessionNote('error', 'The model stream was interrupted by the provider. Please try again.', {
+            resumable: true,
+            hasPartial: Boolean(session.buffer || session.turnEvents.length > 0),
+          })
+        } else if (low.includes('network error') || low.includes('networkerror')) {
+          pushSessionNote('warning', 'The connection to the server was lost. Reopen this conversation in a moment to see the finished response.', {
+            hasPartial: Boolean(session.buffer || session.turnEvents.length > 0),
+          })
+        } else {
+          pushSessionNote('error', errMsg || 'Something went wrong with this turn.')
+        }
+        session.settled = true
+      }
+    }
 
     try {
       await api.turn({
@@ -1906,66 +2200,38 @@ export default function Chat() {
         variant: opts.variant,
         model: opts.model,
         goal: opts.goal || null,
-        onEvent: (evt) => { beat(evt); onEvent(evt) },
+        onEvent: trackedOnEvent,
         signal: controller.signal,
       })
     } catch (err) {
-      if (turnTokenRef.current !== token) return
-      // An abort after the answer landed is this interface letting go of a
-      // stream it no longer needs, not a turn someone interrupted.
+      if (session.superseded) return
       if (err.name === 'AbortError') {
-        if (!settledRef.current) pushNote('warning', 'Stopped.')
+        if (!session.settled) pushSessionNote('warning', 'Stopped.')
+        session.settled = true
+      } else if (err.status === 409 || String(err.message || '').startsWith('409:')) {
+        await reconcileServerTurn({ initial409: true, origError: err })
+      } else if (err.status && err.status >= 400 && err.status < 500) {
+        pushSessionNote('error', err.message || 'Could not start turn.')
+        session.settled = true
       } else {
-        let errMsg = err.message || ''
-        const low = typeof errMsg === 'string' ? errMsg.toLowerCase() : ''
-        if (low.includes('input stream')) {
-          // Words the backend only ever reports for a provider transport
-          // failure -- the model stream itself died mid-chunk.
-          errMsg = 'The model stream was interrupted by the provider. Please try again.'
-          pushNote('error', errMsg, {
-            resumable: true,
-            hasPartial: Boolean(liveRef.current.buffer || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0)),
-          })
-        } else if (low.includes('network error') || low.includes('networkerror')) {
-          // The fetch died, not the model. Since the turn now runs detached
-          // from the socket (backend/api/main.py), this is almost always this
-          // page's own connection dropping -- and the turn finishes server-side
-          // either way, so "the provider failed" would be a lie, and "try
-          // again" would restart a turn that never stopped.
-          errMsg = 'The connection to the server was lost. The turn keeps running — reopen this conversation in a moment to see how it ended.'
-          pushNote('warning', errMsg, {
-            hasPartial: Boolean(liveRef.current.buffer || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0)),
-          })
-        } else {
-          pushNote('error', errMsg || 'Something went wrong with this turn.')
-        }
+        await reconcileServerTurn({ initial409: false, origError: err })
       }
-      /* Whatever went wrong has now been said once. Without this the `finally`
-         below added "The turn ended without a result" underneath it, so a
-         single dropped connection printed two red rows that described the same
-         event -- and the second one implied a turn that had run and returned
-         nothing, which is not what happened. */
-      settledRef.current = true
+      session.settled = true
     } finally {
-      clearTimeout(watchdog)
-      window.__AMETHYST_TURN_ACTIVE = false
-      // The chunk-retry reload parked on this exact signal reads the turn as
-      // over only when the page itself has ownership clear -- otherwise a
-      // fast follow-up turn races the pending reload into the same trap.
-      window.dispatchEvent(new Event('amethyst:turn-settled'))
-      if (turnTokenRef.current === token) {
-        /* A clean close with no terminal frame used to push nothing at all:
-           the composer re-enabled, the thinking indicator vanished, and if
-           nothing had streamed the turn simply evaporated. Silence is not an
-           answer, so say so. */
-        if (!settledRef.current) {
-          pushNote('error', 'The turn ended without a result. Nothing was returned.')
+      clearTimeout(session.watchdog)
+      if (!session.superseded) {
+        if (!session.settled) {
+          pushSessionNote('error', 'The turn ended without a result. Nothing was returned.')
         }
-        runningRef.current = null
-        finish()
+        finishSession()
+        window.dispatchEvent(new Event('amethyst:turn-settled'))
       }
     }
-  }, [workspace, onEvent, finish, pushNote])
+  }, [
+    workspace, applySessionToVisible, setConversationTurnRunning, syncGlobalTurnFlag,
+    setTool, setStatus, setBuffer, setReasoning, updateTodosForCid, refreshConvs,
+    notifyTurnDone, setPanel, refreshHealth, refreshCaps,
+  ])
 
   // A browser cannot hand the agent a path, so the file is uploaded and the
   // message carries where it landed -- which the ordinary file tools can read.
@@ -2104,25 +2370,29 @@ export default function Chat() {
   const approvePlan = useCallback(async (itemId) => {
     if (turnState !== 'idle' || !activeId) return
     let message = PLAN_APPROVAL
-    setItems((prev) => prev.map((it) => {
+    const updatedItems = itemsRef.current.map((it) => {
       if (it.id !== itemId) return it
       if (it.edited) {
-        // An edited plan travels with the approval. The model's original is
-        // already in the transcript, so approving without sending the edit
-        // would approve the plan the user just changed.
         const steps = it.steps.map((st, i) => `${i + 1}. ${st.title}`).join('\n')
         message = `Approved, with this as the plan. Carry it out, and call \`begin_step\` before each step.\n\n${steps}`
       }
       return { ...it, settled: 'approved' }
-    }))
+    })
+    mutateActiveItems(updatedItems)
     try {
-      abortRef.current?.abort()
-      await openTurn(activeId, message, 'chat')
+      await openTurn(activeId, message, 'chat', [], {
+        baseItems: updatedItems,
+        guard,
+        effort,
+        variant: effort,
+        model: draftModel,
+        goal: activeGoal.trim() || null,
+      })
     } catch (err) {
       toast(err.message, 'bad')
       setTurnState('idle')
     }
-  }, [turnState, activeId, openTurn, toast])
+  }, [turnState, activeId, mutateActiveItems, openTurn, guard, effort, draftModel, activeGoal, toast])
 
   /* Finish an answer the provider cut in half.
 
@@ -2131,22 +2401,30 @@ export default function Chat() {
      same ordinary turn the user was typing by hand, minus the typing. */
   const resumeAnswer = useCallback(async () => {
     if (turnState !== 'idle' || !activeId) return
+    const clearedItems = itemsRef.current.map((it) => (it.resumable ? { ...it, resumable: false } : it))
+    mutateActiveItems(clearedItems)
     try {
-      abortRef.current?.abort()
-      await openTurn(activeId, 'continue', mode)
+      await openTurn(activeId, 'continue', mode, [], {
+        baseItems: clearedItems,
+        guard,
+        effort,
+        variant: effort,
+        model: draftModel,
+        goal: activeGoal.trim() || null,
+      })
     } catch (err) {
       toast(err.message, 'bad')
       setTurnState('idle')
     }
-  }, [turnState, activeId, openTurn, toast, mode])
+  }, [turnState, activeId, mutateActiveItems, openTurn, mode, guard, effort, draftModel, activeGoal, toast])
 
   const editPlanStep = useCallback((itemId, index, title) => {
-    setItems((prev) => prev.map((it) => (
+    mutateActiveItems((prev) => prev.map((it) => (
       it.id === itemId
         ? { ...it, steps: it.steps.map((st, i) => (i === index ? { ...st, title } : st)), edited: true }
         : it
     )))
-  }, [])
+  }, [mutateActiveItems])
 
   const send = useCallback(async (overrideText, overrideFiles) => {
     const raw = overrideText !== undefined ? overrideText : input
@@ -2222,6 +2500,7 @@ export default function Chat() {
     setLastSent(typed || promptWithQuote)
     setAcItems([])
     let cid = activeId
+    let baseItems
     try {
       if (!cid) {
         if (!draftProvider) { toast('No provider is configured in providers.yaml', 'bad'); return }
@@ -2231,11 +2510,13 @@ export default function Chat() {
           (typed || sending[0]?.name || 'untitled').slice(0, 56),
         )
         cid = id
+        baseItems = []
+        activeIdRef.current = id
         setActiveId(id)
         refreshConvs()
       }
-      abortRef.current?.abort()
       await openTurn(cid, message, mode, sending, {
+        baseItems,
         guard,
         effort,
         variant: effort,
@@ -2264,7 +2545,7 @@ export default function Chat() {
         const val = Array.isArray(a.selectedValues) ? a.selectedValues.join(', ') : a.selectedValue || a.customText || ''
         return val ? `Question ${i + 1}: ${val}` : ''
       }).filter(Boolean).join('\n')
-      setItems((prev) => prev.map((it) => (
+      mutateActiveItems((prev) => prev.map((it) => (
         it.askId === askId ? { ...it, settled: answers } : it
       )))
       if (answersText) {
@@ -2274,7 +2555,7 @@ export default function Chat() {
     }
     try {
       await api.answerQuestion(askId, answers)
-      setItems((prev) => prev.map((it) => (
+      mutateActiveItems((prev) => prev.map((it) => (
         it.askId === askId ? { ...it, settled: answers } : it
       )))
     } catch (err) {
@@ -2282,11 +2563,11 @@ export default function Chat() {
       // and carried on, or the user pressed Stop. Say so and settle the card,
       // rather than leaving a button that will never work.
       toast(err.message, 'bad')
-      setItems((prev) => prev.map((it) => (
+      mutateActiveItems((prev) => prev.map((it) => (
         it.askId === askId ? { ...it, settled: answers } : it
       )))
     }
-  }, [toast, send])
+  }, [toast, send, mutateActiveItems])
 
   /* Declining a question. The turn is still holding the future, so the card is
      settled here exactly as an answer would be -- what differs is what the
@@ -2300,10 +2581,10 @@ export default function Chat() {
     } catch (err) {
       toast(err.message, 'bad')
     }
-    setItems((prev) => prev.map((it) => (
+    mutateActiveItems((prev) => prev.map((it) => (
       it.askId === askId ? { ...it, settled: [] } : it
     )))
-  }, [toast])
+  }, [toast, mutateActiveItems])
 
   /* What the connection card reports back. `settled` alone clears the status
      line -- the turn resumes the moment the resolve lands, and its own next
@@ -2311,17 +2592,20 @@ export default function Chat() {
      card stays in the transcript as the record of what unblocked the answer;
      a re-render turns the live card into its settled row. */
   const settleConnection = useCallback((waitId, settled = 'connected') => {
-    setItems((prev) => prev.map((it) => (
+    mutateActiveItems((prev) => prev.map((it) => (
       it.waitId === waitId ? { ...it, settled } : it
     )))
+    const cid = activeIdRef.current
+    const s = cid ? turnsRef.current.get(cid) : null
+    if (s) s.liveStatus = null
     setStatus(null)
-  }, [])
+  }, [mutateActiveItems, setStatus])
 
   const discardPlan = useCallback((itemId) => {
     // Local only. Nothing ran, so there is nothing to undo on the server, and
     // the plan stays in the transcript because the model said it.
-    setItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, settled: 'discarded' } : it)))
-  }, [])
+    mutateActiveItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, settled: 'discarded' } : it)))
+  }, [mutateActiveItems])
 
   const handleSaveMessageEdit = useCallback(async (msgItem, newText) => {
     if (!activeId || !newText || newText === msgItem.text) {
@@ -2435,30 +2719,49 @@ export default function Chat() {
   }, [turnState, queuedMessages, send])
 
   const stop = useCallback(async () => {
-    if (!activeId) {
-      abortRef.current?.abort()
-      finish()
+    const targetCid = activeIdRef.current
+    const session = targetCid ? turnsRef.current.get(targetCid) : null
+    if (!targetCid || !session || session.status !== 'running') {
+      setTurnState('idle')
+      setStopping(false)
       return
     }
-    if (stopping) {
-      abortRef.current?.abort()
-      finish()
+    const isCurrent = () => activeIdRef.current === targetCid && turnsRef.current.get(targetCid) === session
+    const forceAbort = () => {
+      clearTimeout(session.fallbackTimer)
+      clearTimeout(session.watchdog)
+      session.controller?.abort()
+      session.settled = true
+      session.status = 'idle'
+      session.stopping = false
+      session.tool = null
+      session.liveStatus = null
+      setConversationTurnRunning(targetCid, false)
+      syncGlobalTurnFlag()
+      if (isCurrent()) {
+        setTurnState('idle')
+        setStopping(false)
+        setTool(null)
+        setStatus(null)
+        setPending([])
+        setElsewhere([])
+        turnsRef.current.delete(targetCid)
+      }
+    }
+    if (session.stopping) {
+      forceAbort()
       return
     }
-    setStopping(true)
-    const fallbackTimer = setTimeout(() => {
-      abortRef.current?.abort()
-      finish()
-    }, 1500)
+    session.stopping = true
+    if (isCurrent()) setStopping(true)
+    session.fallbackTimer = setTimeout(forceAbort, 1500)
     try {
-      await api.stopTurn(activeId)
+      await api.stopTurn(targetCid)
     } catch (err) {
-      clearTimeout(fallbackTimer)
       toast(err.message, 'bad')
-      abortRef.current?.abort()
-      finish()
+      forceAbort()
     }
-  }, [activeId, stopping, finish, toast])
+  }, [setConversationTurnRunning, syncGlobalTurnFlag, setTool, setStatus, toast])
 
   useEffect(() => { stopRef.current = stop }, [stop])
 
@@ -2721,6 +3024,11 @@ export default function Chat() {
       } catch (err) {
         console.error('Failed to decide confirmation:', err)
       }
+    }
+    const cid = activeIdRef.current
+    if (cid) {
+      const s = turnsRef.current.get(cid)
+      if (s) s.pending = s.pending.filter((x) => x.id !== id)
     }
     setPending((p) => p.filter((x) => x.id !== id))
   }, [])
@@ -3009,6 +3317,34 @@ export default function Chat() {
     el.scrollTo({ top: el.scrollHeight, behavior: turnState === 'running' ? 'auto' : 'smooth' })
   }, [rendered.length, turnState, liveTool, liveBuffer, liveReasoning, atBottom])
 
+  // Always bring permission approval / question / connection / plan cards into view,
+  // even when the user had scrolled up earlier during the turn.
+  useEffect(() => {
+    const pendingKey = pending.map((p) => p.id).join(',')
+    const hadNewPending = Boolean(pendingKey && pendingKey !== prevPendingIdsRef.current)
+    prevPendingIdsRef.current = pendingKey
+
+    const promptKey = items
+      .filter((it) => (it.kind === 'question' || it.kind === 'connection' || it.kind === 'plan') && !it.settled)
+      .map((it) => it.id)
+      .join(',')
+    const hadNewPrompt = Boolean(promptKey && promptKey !== prevPromptItemIdsRef.current)
+    prevPromptItemIdsRef.current = promptKey
+
+    if (hadNewPending || hadNewPrompt) {
+      setAtBottom(true)
+      requestAnimationFrame(() => {
+        if (pendingAnchorRef.current) {
+          pendingAnchorRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' })
+        } else if (scrollRef.current) {
+          scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+        }
+      })
+    }
+  }, [pending, items])
+
+  const cleanLiveBuffer = useMemo(() => stripLeakedToolMarkup(liveBuffer), [liveBuffer])
+
   const permMeta = useMemo(() => resolvePermissionMeta(guard, mode), [guard, mode])
 
   const handleCompactContext = useCallback(async () => {
@@ -3245,6 +3581,19 @@ export default function Chat() {
           >
             Switch to Kilo Code (Free)
           </HouseButton>
+        </div>
+      )}
+
+      {!isEmpty && Array.isArray(todos?.items) && todos.items.length > 0 && (
+        <div className="mb-2">
+          <TodoList
+            key={activeId || 'todos'}
+            items={todos.items}
+            title={todos.title || 'To-dos'}
+            edge="top"
+            collapseOnComplete={true}
+            maxHeight={220}
+          />
         </div>
       )}
 
@@ -3799,28 +4148,29 @@ export default function Chat() {
                     </div>
                   ))}
                 </MessageGroup>
-                {turnState === 'running' && (liveTool || liveBuffer || liveReasoning || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0)) && (
+                {turnState === 'running' && (liveTool || cleanLiveBuffer || liveReasoning || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0)) && (
                   <div className="msg msg-assistant is-live">
                     {(liveTool || liveReasoning || (liveRef.current.turnEvents && liveRef.current.turnEvents.length > 0) || liveRef.current.completedReasoning) && (
                       <TurnTrace
                         events={liveRef.current.turnEvents || []}
                         live={liveTool}
-                        liveBuffer={liveBuffer}
+                        liveBuffer={cleanLiveBuffer}
                         reasoning={liveReasoning || liveRef.current.completedReasoning}
-                        running={Boolean(liveTool || liveReasoning || !liveBuffer)}
+                        running={Boolean(liveTool || liveReasoning || !cleanLiveBuffer)}
                         status={liveStatus}
                         lastEventAt={liveRef.current.lastEventAt || Date.now()}
                         ms={liveRef.current.reasoningStart ? Date.now() - liveRef.current.reasoningStart : (liveRef.current.completedReasoningMs || 0)}
+                        todos={todos}
                         onOpenArtifact={openArtifacts}
                       />
                     )}
-                    {liveBuffer && (
+                    {cleanLiveBuffer && (
                       <div className="msg-body">
                         <Markdown
-                          text={liveBuffer}
+                          text={cleanLiveBuffer}
                           streaming={true}
                           sources={extractSourcesFromMessage({
-                            text: liveBuffer,
+                            text: cleanLiveBuffer,
                             toolCalls: (liveRef.current.turnEvents || [])
                               .filter((e) => e.type === 'tool' && e.call)
                               .map((e) => e.call),
@@ -3831,7 +4181,7 @@ export default function Chat() {
                   </div>
                 )}
                 {pending.length > 0 && (
-                  <div className="w-full my-3 flex flex-col gap-2 justify-start">
+                  <div ref={pendingAnchorRef} className="w-full my-3 flex flex-col gap-2 justify-start">
                     {pending.map((p) => (
                       <ToolApprovalCard
                         key={p.id}

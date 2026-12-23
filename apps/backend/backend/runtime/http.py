@@ -43,6 +43,8 @@ TRANSIENT_EXCEPTIONS = (
     httpx.WriteError,
     httpx.WriteTimeout,
     httpx.PoolTimeout,
+    httpx.TransportError,
+    httpx.StreamError,
 )
 
 log = logging.getLogger(__name__)
@@ -232,7 +234,7 @@ def _client(timeout: float) -> httpx.AsyncClient:
     if client is None or client.is_closed:
         client = httpx.AsyncClient(
             timeout=_as_timeout(timeout),
-            limits=httpx.Limits(max_keepalive_connections=16, keepalive_expiry=10.0),
+            limits=httpx.Limits(max_keepalive_connections=16, keepalive_expiry=5.0),
         )
         _CLIENTS[key] = client
     return client

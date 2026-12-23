@@ -65,8 +65,10 @@ export function FileThumbOrIcon({
     fileName,
     category,
   })
+  const [localFailed, setLocalFailed] = useState('')
+  const effectiveLocalUrl = localUrl && localFailed !== localUrl ? localUrl : ''
   const hostIconUrl = resolveHostIconCandidate({ lowerExt, path, fileName, isFolder })
-  const fetchTargetUrl = localUrl ? '' : effectiveThumbUrl || hostIconUrl
+  const fetchTargetUrl = effectiveLocalUrl ? '' : effectiveThumbUrl || hostIconUrl
 
   const [fetched, setFetched] = useState({ target: '', url: '', failed: false })
 
@@ -107,8 +109,8 @@ export function FileThumbOrIcon({
   }, [visible, fetchTargetUrl])
 
   const cachedNow = fetchTargetUrl ? getCachedRemoteImageUrl(fetchTargetUrl) : ''
-  const activeUrl = localUrl || cachedNow || (fetched.target === fetchTargetUrl ? fetched.url : '')
-  const failedForTarget = fetched.target === fetchTargetUrl && fetched.failed
+  const activeUrl = effectiveLocalUrl || cachedNow || (fetched.target === fetchTargetUrl ? fetched.url : '')
+  const failedForTarget = Boolean(!effectiveLocalUrl && fetched.target === fetchTargetUrl && fetched.failed)
 
   const boxStyle = {
     width: size,
@@ -143,7 +145,10 @@ export function FileThumbOrIcon({
           alt=""
           loading="lazy"
           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-          onError={() => setFetched({ target: fetchTargetUrl, url: '', failed: true })}
+          onError={() => {
+            if (effectiveLocalUrl) setLocalFailed(effectiveLocalUrl)
+            else setFetched({ target: fetchTargetUrl, url: '', failed: true })
+          }}
         />
         {category === 'video' && (
           <span className="m3-thumb-play" aria-hidden="true">
@@ -167,7 +172,10 @@ export function FileThumbOrIcon({
           alt=""
           loading="lazy"
           style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
-          onError={() => setFetched({ target: fetchTargetUrl, url: '', failed: true })}
+          onError={() => {
+            if (effectiveLocalUrl) setLocalFailed(effectiveLocalUrl)
+            else setFetched({ target: fetchTargetUrl, url: '', failed: true })
+          }}
         />
       </span>
     )
@@ -252,7 +260,7 @@ export function FilePreviewSheet({
           return
         }
 
-        if (item?.localUrl && (category === 'image' || category === 'video' || category === 'audio')) {
+        if (item?.localUrl && !String(item.localUrl).startsWith('blob:') && (category === 'image' || category === 'video' || category === 'audio')) {
           if (active) {
             setAsyncPreview({
               key: itemKey,

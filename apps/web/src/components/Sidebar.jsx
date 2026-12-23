@@ -38,7 +38,7 @@ function bucketOf(iso) {
 }
 
 
-function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
+function ConvItem({ conv, active, running, onOpen, onRename, onDelete, onTogglePin }) {
   const [menu, setMenu] = useState(false)
   const [up, setUp] = useState(false)
   const ref = useRef(null)
@@ -54,7 +54,7 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
   }, [])
 
   return (
-    <div className={`sb-conv-item${active ? ' is-active' : ''}${menu ? ' menu-open' : ''}`} ref={ref}>
+    <div className={`sb-conv-item${active ? ' is-active' : ''}${running ? ' is-running' : ''}${menu ? ' menu-open' : ''}`} ref={ref}>
       <HouseButton
         type="button"
         className={`sb-conv-btn${conv.pinned ? ' has-pinned-icon' : ''}`}
@@ -62,6 +62,9 @@ function ConvItem({ conv, active, onOpen, onRename, onDelete, onTogglePin }) {
         onDoubleClick={onRename}
         title={`${conv.title || 'untitled'} (${fmtDate(conv.updated_at || conv.created_at)})`}
       >
+        {running && (
+          <span className="sb-conv-running-dot" title="Response running" aria-label="Response running" />
+        )}
         {Boolean(conv.pinned) && (
           <span className="sb-conv-icon--pinned">
             <Icon name="star" size={12} filled={true} />
@@ -181,7 +184,7 @@ export default function Sidebar() {
     view, setView, navigate, setOverlay, health, healthError,
     compact, railOpen, toggleRail, closeRail,
     sidebar, setSidebar,
-    conversations, activeId, chat,
+    conversations, activeId, runningTurnIds, chat,
     renaming, setRenaming, renameConversation, deleteConversation,
     theme, setTheme, refreshConvs, toast,
     userProfile, updateUserProfile,
@@ -207,6 +210,7 @@ export default function Sidebar() {
       .catch(() => {})
   }, [])
 
+  const runningTurnSet = useMemo(() => new Set(runningTurnIds || []), [runningTurnIds])
   const isCollapsed = compact ? !railOpen : !sidebar
 
   const handleToggle = useCallback(() => {
@@ -811,6 +815,7 @@ export default function Sidebar() {
                           key={c.id}
                           conv={c}
                           active={c.id === activeId && view === 'chat'}
+                          running={runningTurnSet.has(c.id)}
                           onOpen={leave(() => {
                             setView('chat')
                             chat.selectConversation?.(c.id)
@@ -857,6 +862,7 @@ export default function Sidebar() {
                             key={c.id}
                             conv={c}
                             active={c.id === activeId && view === 'chat'}
+                            running={runningTurnSet.has(c.id)}
                             onOpen={leave(() => {
                               setView('chat')
                               chat.selectConversation?.(c.id)

@@ -162,6 +162,8 @@ class AgentState:
     degraded: bool = False
     blind_noted: bool = False
     step_open: int | None = None
+    #: Live checklist published via `todowrite` during this turn.
+    todos: dict[str, Any] | None = None
 
     # -- tool calls and results, by reference. The arguments and the results are
     # already rows in `messages` and `execution_logs`; what is missing without

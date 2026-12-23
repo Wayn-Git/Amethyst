@@ -1,19 +1,20 @@
 import { Capacitor } from '@capacitor/core'
 import { api, appendAuthToken, copyText, getApiOrigin, getAuthHeaders, getBase } from '../api.js'
 import { isNativeMobile, saveIdentity, storedIdentity } from '../lib/credentials.js'
-import { isNativePhone, startRelay } from '../lib/phone/native.js'
+import { isNativePhone, startRelay, stopRelay } from '../lib/phone/native.js'
 import {
   ensureLinkTunnel,
   getCachedTunnelUrl,
   getDeviceLinkEndpointId,
   getSavedPcEndpointId,
   setSavedPcEndpointId,
+  stopLinkTunnel,
 } from '../lib/phone/link.js'
 import { safeStorage } from '../lib/storage.js'
 import { getTransportManager } from '../lib/sync/transportManager.js'
 import { clearBundle, getBundle, saveBundle } from './bundle.js'
 import { chatWithLlm } from './llmClient.js'
-import { decodeAndValidateQr, getDeviceLabel, pairDevice } from './pairingClient.js'
+import { decodeAndValidateQr, getDeviceLabel, pairDevice, resolveDeviceLabel } from './pairingClient.js'
 import { getSecureKey, removeSecureKey, setSecureKey } from './secureStorage.js'
 
 function getNativePhone() {
@@ -29,8 +30,194 @@ export function isLiveBackendAvailable() {
   return false
 }
 
+const MANUAL_DISCONNECT_KEY = 'amethyst.manual_disconnect'
+let _manualDisconnect = false
+try {
+  _manualDisconnect = safeStorage.getItem(MANUAL_DISCONNECT_KEY) === '1'
+} catch {}
+
+export function isManuallyDisconnected() {
+  if (_manualDisconnect) return true
+  try {
+    if (safeStorage.getItem(MANUAL_DISCONNECT_KEY) === '1') {
+      _manualDisconnect = true
+      return true
+    }
+  } catch {}
+  return false
+}
+
+export function setManualDisconnect(disconnected) {
+  _manualDisconnect = Boolean(disconnected)
+  try {
+    if (_manualDisconnect) {
+      safeStorage.setItem(MANUAL_DISCONNECT_KEY, '1')
+    } else {
+      safeStorage.removeItem(MANUAL_DISCONNECT_KEY)
+    }
+  } catch {}
+}
+
+function teardownRemoteSocket({ sendDisconnect = false } = {}) {
+  if (_wsReconnectTimer) {
+    clearTimeout(_wsReconnectTimer)
+    _wsReconnectTimer = null
+  }
+  if (_wsPingTimer) {
+    clearInterval(_wsPingTimer)
+    _wsPingTimer = null
+  }
+  clearPongWatchdog()
+  const ws = _remoteWs
+  _remoteWs = null
+  if (ws) {
+    ws.onclose = null
+    ws.onerror = null
+    ws.onmessage = null
+    if (sendDisconnect && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: 'client_disconnect' })) } catch {}
+    }
+    try { ws.close(1000, 'manual_disconnect') } catch {}
+  }
+}
+
+export async function pollReconnectRequest() {
+  const id = storedIdentity()
+  const token = id?.token || ''
+  if (!token) return null
+  let storedHosts = []
+  let lastHosts = []
+  try {
+    const raw = JSON.parse(safeStorage.getItem('amethyst.pc_hosts') || '[]')
+    if (Array.isArray(raw)) storedHosts = raw
+  } catch {}
+  try {
+    const raw = JSON.parse(safeStorage.getItem('amethyst.last_pc_hosts') || '[]')
+    if (Array.isArray(raw)) lastHosts = raw
+  } catch {}
+  const origins = Array.from(
+    new Set(
+      [
+        getApiOrigin(),
+        safeStorage.getItem('amethyst.pc_host'),
+        id?.hostUrl,
+        ...(Array.isArray(id?.hosts) ? id.hosts : []),
+        ...storedHosts,
+        ...lastHosts,
+        getCachedTunnelUrl(),
+      ]
+        .map((u) => String(u || '').trim().replace(/\/+$/, ''))
+        .filter((u) => Boolean(u) && (!isNativeMobile() || !u.includes('127.0.0.1')))
+    )
+  )
+  if (origins.length === 0) return null
+  try {
+    return await Promise.any(
+      origins.map(async (origin) => {
+        const c = new AbortController()
+        const t = setTimeout(() => c.abort(), 900)
+        try {
+          const r = await fetch(`${origin}/api/remote/reconnect-pending`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: c.signal,
+            cache: 'no-store',
+          })
+          if (!r.ok) throw new Error(`HTTP ${r.status}`)
+          const data = await r.json().catch(() => null)
+          if (data?.pending && data?.request_id) {
+            return { ...data, origin }
+          }
+          throw new Error('No pending reconnect')
+        } finally {
+          clearTimeout(t)
+        }
+      })
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function respondReconnectRequest(requestId, approved, origin = '') {
+  const id = storedIdentity()
+  const token = id?.token || ''
+  const targetOrigin = String(origin || getApiOrigin() || safeStorage.getItem('amethyst.pc_host') || id?.hostUrl || '').trim().replace(/\/+$/, '')
+  if (!token || !targetOrigin) return false
+  const c = new AbortController()
+  const t = setTimeout(() => c.abort(), 2000)
+  try {
+    const r = await fetch(`${targetOrigin}/api/remote/reconnect-response`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ request_id: requestId || '', approved: Boolean(approved) }),
+      signal: c.signal,
+    })
+    return r.ok
+  } catch {
+    return false
+  } finally {
+    clearTimeout(t)
+  }
+}
+
+export async function disconnectFromPc() {
+  setManualDisconnect(true)
+  const tm = getTransportManager?.()
+  const tmHost = tm?.getState?.()?.hostUrl || ''
+  tm?.stopAutoProbe?.()
+  const online = typeof navigator !== 'undefined' ? Boolean(navigator.onLine) : false
+  tm?.forcePath?.(online ? 'standalone' : 'offline')
+
+  const id = storedIdentity()
+  const token = id?.token || ''
+  const candidateOrigins = Array.from(
+    new Set(
+      [
+        getApiOrigin(),
+        tmHost,
+        safeStorage.getItem('amethyst.pc_host'),
+        id?.hostUrl,
+        ...(Array.isArray(id?.hosts) ? id.hosts : []),
+        getCachedTunnelUrl(),
+      ]
+        .map((u) => String(u || '').trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    )
+  )
+  if (token && candidateOrigins.length > 0) {
+    await Promise.any(
+      candidateOrigins.map(async (origin) => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 1500)
+        try {
+          const res = await fetch(`${origin}/api/remote/disconnect`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: '{}',
+            signal: controller.signal,
+          })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          return true
+        } finally {
+          clearTimeout(timer)
+        }
+      })
+    ).catch(() => {})
+  }
+  teardownRemoteSocket({ sendDisconnect: true })
+  await stopRelay({ clearConfig: false }).catch(() => {})
+  await stopLinkTunnel().catch(() => {})
+}
+
 export async function ensureNativePhoneRelayRunning({ activeHost = '' } = {}) {
   if (!isNativePhone()) return { started: false }
+  if (isManuallyDisconnected()) return { started: false, reason: 'manual-disconnect' }
   const id = storedIdentity()
   let pcEndpointId = id?.linkEndpointId || getSavedPcEndpointId()
   if (!pcEndpointId) {
@@ -172,13 +359,18 @@ export async function pairFromQrCode(rawCode, { onStatusChange } = {}) {
       { code: 'UNSUPPORTED_QR' },
     )
   }
+  const deviceLabel = await resolveDeviceLabel()
   const bundle = await pairDevice({
     qrPayload: decoded.payload,
-    deviceLabel: getDeviceLabel(),
+    deviceLabel,
     onStatusChange,
   })
-  await importBundleSecrets(bundle)
-  await ensureNativePhoneRelayRunning()
+  setManualDisconnect(false)
+  const quickHost = storedIdentity()?.hostUrl || safeStorage.getItem('amethyst.pc_host') || ''
+  startRelay({ activeHost: quickHost, skipTunnel: true }).catch(() => {})
+  importBundleSecrets(bundle)
+    .then(() => ensureNativePhoneRelayRunning({ activeHost: quickHost }))
+    .catch(() => {})
   return bundle
 }
 
@@ -254,7 +446,8 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
   if (!resolvedHost && isNativeMobile()) {
     throw new Error('Could not find your PC on Wi-Fi. Enter your PC IP (e.g. 192.168.1.5) or scan the QR code.')
   }
-  const claim = await api.claimPairingCode(clean, getDeviceLabel(), resolvedHost || undefined)
+  const deviceLabel = await resolveDeviceLabel()
+  const claim = await api.claimPairingCode(clean, deviceLabel, resolvedHost || undefined)
   if (claim?.status !== 'waiting_approval' && !claim?.ok) {
     throw new Error(claim?.error || 'Could not claim pairing code.')
   }
@@ -295,11 +488,14 @@ export async function pairFromCode(rawCode, { customHost = '', onStatusChange, s
         token: bundle.token,
         hostUrl,
         hosts: allHosts,
-        name: getDeviceLabel(),
+        name: deviceLabel,
         permissions: { library: true, agent: true, terminal: true, pc: true },
       })
-      await importBundleSecrets(bundle)
-      await ensureNativePhoneRelayRunning()
+      setManualDisconnect(false)
+      startRelay({ activeHost: hostUrl, skipTunnel: true }).catch(() => {})
+      importBundleSecrets(bundle)
+        .then(() => ensureNativePhoneRelayRunning({ activeHost: hostUrl }))
+        .catch(() => {})
       return bundle
     }
     if (status?.status === 'denied') {
@@ -434,26 +630,69 @@ export async function probeBackendHealth() {
 }
 
 export async function unpairFromBackend() {
-  try {
-    if (isPairedWithPc()) {
-      await api.post('/remote/revoke', {})
-    }
-  } catch {
-    // Proceed with local wipe even if PC is unreachable
-  }
+  setManualDisconnect(true)
+  teardownRemoteSocket({ sendDisconnect: true })
+  getTransportManager?.()?.stopAutoProbe?.()
+  const id = storedIdentity()
   const b = await getBundle()
-  if (b?.device_id) {
-    try {
-      await api.revokeDeviceV2(b.device_id)
-    } catch {
-      // Ignore if remote or already gone
-    }
+  const token = id?.token || b?.token || ''
+  const candidateOrigins = Array.from(
+    new Set(
+      [
+        getApiOrigin(),
+        safeStorage.getItem('amethyst.pc_host'),
+        id?.hostUrl,
+        ...(Array.isArray(id?.hosts) ? id.hosts : []),
+        getCachedTunnelUrl(),
+      ]
+        .map((u) => String(u || '').trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    )
+  )
+
+  if (token && candidateOrigins.length > 0) {
+    await Promise.any(
+      candidateOrigins.map(async (origin) => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 2500)
+        try {
+          const res = await fetch(`${origin}/api/remote/revoke`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: '{}',
+            signal: controller.signal,
+          })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          return true
+        } finally {
+          clearTimeout(timer)
+        }
+      })
+    ).catch(() => {})
+  } else if (isPairedWithPc()) {
+    await api.post('/remote/revoke', {}).catch(() => {})
   }
+
+  if (b?.device_id) {
+    await api.revokeDeviceV2(b.device_id).catch(() => {})
+  }
+  await stopRelay({ clearConfig: true }).catch(() => {})
+  await stopLinkTunnel().catch(() => {})
+  setSavedPcEndpointId('')
+  _linkRegisteredForSession = false
   await clearBundle()
   const { forget } = await import('../lib/sync/client.js')
   await forget()
   safeStorage.removeItem('amethyst.pc_host')
+  safeStorage.removeItem('amethyst.pc_hosts')
+  safeStorage.removeItem('amethyst.last_pc_hosts')
+  safeStorage.removeItem('amethyst.onboarding_seen')
+  setManualDisconnect(false)
   await removeSecureKey('GEMINI_API_KEY').catch(() => {})
+  await removeSecureKey('COMPOSIO_API_KEY').catch(() => {})
 }
 
 export function buildWsUrl(path = '/api/remote/ws') {
@@ -469,11 +708,17 @@ export function buildWsUrl(path = '/api/remote/ws') {
 
 function resolveRemoteArtUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return null
-  if (rawUrl.startsWith('/api/')) {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('/api/')) {
     const origin = getApiOrigin() || ''
-    return appendAuthToken(`${origin}${rawUrl}`)
+    return appendAuthToken(`${origin}${trimmed}`)
   }
-  return appendAuthToken(rawUrl)
+  const origin = getApiOrigin() || ''
+  if (origin && trimmed.startsWith(origin)) {
+    return appendAuthToken(trimmed)
+  }
+  return trimmed
 }
 
 function normalizeAudioSource(s) {
@@ -497,6 +742,10 @@ export function normalizeMediaPayload(m) {
     activePlayer: p.active_player || '',
     appName: p.app_name || p.active_player || 'Media',
     appIcon: p.app_icon || '',
+    pageUrl: p.page_url || '',
+    siteDomain: p.site_domain || '',
+    siteName: p.site_name || '',
+    siteIconUrl: resolveRemoteArtUrl(p.site_icon_url),
     sessionLabel: p.session_label || p.app_name || p.active_player || 'Media',
     title: p.title || 'Nothing playing',
     artist: p.artist || (Array.isArray(p.artists) ? p.artists.join(', ') : '') || p.app_name || 'PC audio',
@@ -1150,6 +1399,79 @@ export async function openPhoneSharedFolder() {
   return executeNativePhoneOp('files.openSharedFolder', {})
 }
 
+export async function openExternalMediaUrl(rawUrl) {
+  const cleaned = String(rawUrl || '').trim()
+  if (!/^https?:\/\//i.test(cleaned)) {
+    throw new Error('Only http(s) URLs can open on phone')
+  }
+  if (isNativePhone()) {
+    try {
+      const res = await executeNativePhoneOp('system.openUrl', { url: cleaned })
+      if (res?.ok) return res
+    } catch {
+      // Fall back to standard browser window open when native plugin rejects.
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(cleaned, '_blank', 'noopener,noreferrer')
+    return { ok: true }
+  }
+  return { ok: false }
+}
+
+export async function fetchPlayableMediaStream({ pageUrl = '', title = '' } = {}) {
+  if (!isLiveBackendAvailable()) return { ok: false, error: 'PC offline' }
+  const params = new URLSearchParams()
+  if (pageUrl) params.set('url', String(pageUrl))
+  if (title) params.set('title', String(title))
+  try {
+    const res = await api.get(`/remote/media/playable?${params.toString()}`)
+    const streams = Array.isArray(res?.streams)
+      ? res.streams
+          .filter((s) => s && s.url)
+          .map((s) => ({
+            ...s,
+            url: resolveRemoteAssetUrl(s.url),
+          }))
+      : []
+    return {
+      ok: Boolean(res?.ok && streams.length > 0),
+      title: res?.title || title || 'Media',
+      duration: typeof res?.duration === 'number' ? res.duration : null,
+      posterUrl: res?.poster_url ? resolveRemoteAssetUrl(res.poster_url) : '',
+      pageUrl: res?.page_url || pageUrl || '',
+      youtubeEmbedId: res?.youtube_embed_id || '',
+      defaultUrl: streams[0]?.url || (res?.default_url ? resolveRemoteAssetUrl(res.default_url) : ''),
+      streams,
+      error: res?.error || '',
+    }
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to resolve media stream', streams: [] }
+  }
+}
+
+export async function sendNativePhotoToPc(photoItem) {
+  if (!photoItem) throw new Error('No photo selected')
+  if (!isLiveBackendAvailable()) throw new Error('PC offline')
+  const fileName = photoItem.fileName || `photo_${Date.now()}.jpg`
+  if (isNativePhone() && photoItem.nativeId) {
+    const nat = await executeNativePhoneOp('photos.read', { id: String(photoItem.nativeId) })
+    if (nat?.ok && nat?.base64) {
+      const bin = atob(nat.base64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+      const blob = new Blob([bytes], { type: nat.mime || photoItem.mime || 'image/jpeg' })
+      return uploadFileToPc(blob, nat.name || fileName)
+    }
+  }
+  if (photoItem.thumbUrl && photoItem.thumbUrl.startsWith('data:')) {
+    const res = await fetch(photoItem.thumbUrl)
+    const blob = await res.blob()
+    return uploadFileToPc(blob, fileName)
+  }
+  throw new Error('Could not read photo bytes from device')
+}
+
 export async function fetchRemoteMediaBlobUrl(item, { inline = true } = {}) {
   const url = getRemoteFileDownloadUrl(item, { inline })
   if (!url) return ''
@@ -1507,7 +1829,7 @@ function sendWsPing(ws) {
 }
 
 function ensureRemoteSocket() {
-  if (typeof WebSocket === 'undefined' || !isLiveBackendAvailable()) return null
+  if (typeof WebSocket === 'undefined' || !isLiveBackendAvailable() || isManuallyDisconnected()) return null
   if (_remoteWs && _remoteWs.readyState === WebSocket.OPEN) return _remoteWs
   if (_remoteWs && _remoteWs.readyState === WebSocket.CONNECTING) return _remoteWs
   try {
@@ -1516,12 +1838,21 @@ function ensureRemoteSocket() {
     const ws = new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     ws.onopen = () => {
+      if (isManuallyDisconnected()) {
+        try { ws.close(1000, 'manual_disconnect') } catch {}
+        return
+      }
       if (_wsReconnectTimer) {
         clearTimeout(_wsReconnectTimer)
         _wsReconnectTimer = null
       }
       try {
-        ws.send(JSON.stringify({ type: 'auth_hello', client: 'app.amethyst.companion', protocol: 'amethyst-link/2' }))
+        ws.send(JSON.stringify({
+          type: 'auth_hello',
+          client: 'app.amethyst.companion',
+          protocol: 'amethyst-link/2',
+          device_name: getDeviceLabel(),
+        }))
       } catch {}
       sendWsPing(ws)
       if (_wsPingTimer) clearInterval(_wsPingTimer)
@@ -1547,6 +1878,23 @@ function ensureRemoteSocket() {
           emitSyncEvent({ type: 'sync_event', event: 'latency', data: { latencyMs: rtt } })
           return
         }
+        if (msg?.type === 'host_disconnect') {
+          setManualDisconnect(true)
+          teardownRemoteSocket({ sendDisconnect: false })
+          const tm = getTransportManager?.()
+          tm?.stopAutoProbe?.()
+          const online = typeof navigator !== 'undefined' ? Boolean(navigator.onLine) : false
+          tm?.forcePath?.(online ? 'standalone' : 'offline')
+          stopRelay({ clearConfig: false }).catch(() => {})
+          stopLinkTunnel().catch(() => {})
+          emitSyncEvent({ type: 'sync_event', event: 'host_disconnect', data: msg })
+          return
+        }
+        if (msg?.type === 'host_revoked') {
+          emitSyncEvent({ type: 'sync_event', event: 'host_revoked', data: msg })
+          unpairFromBackend().catch(() => {})
+          return
+        }
         if (msg?.type === 'sync_event') {
           emitSyncEvent(msg)
         }
@@ -1561,23 +1909,25 @@ function ensureRemoteSocket() {
         clearInterval(_wsPingTimer)
         _wsPingTimer = null
       }
-      if (_syncListeners.size > 0 && !_wsReconnectTimer) {
+      if (_syncListeners.size > 0 && !_wsReconnectTimer && !isManuallyDisconnected()) {
         _wsReconnectTimer = setTimeout(async () => {
           _wsReconnectTimer = null
+          if (isManuallyDisconnected()) return
           if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
             try {
               const tm = getTransportManager?.()
-              if (tm) {
+              if (tm && !isManuallyDisconnected()) {
                 const cur = tm.getState()
                 const fresh = (cur?.path === 'direct' || cur?.path === 'relayed') && (Date.now() - (cur?.lastProbe || 0) < 3000)
                 if (!fresh) {
                   await tm.probe()
                 }
+                if (isManuallyDisconnected()) return
                 const st = tm.getState()
                 if (st?.path === 'direct' && st?.hostUrl) safeStorage.setItem('amethyst.pc_host', st.hostUrl)
               }
             } catch {}
-            ensureRemoteSocket()
+            if (!isManuallyDisconnected()) ensureRemoteSocket()
           }
         }, 300)
       }
@@ -1623,6 +1973,7 @@ export function sendRemoteWsBinary(bytes) {
 }
 
 export function reconnectRemoteSocket({ force = false } = {}) {
+  if (isManuallyDisconnected()) return null
   const targetWsOrigin = (getApiOrigin() || '').replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
   const wrongOrigin = Boolean(_remoteWs && targetWsOrigin && !_remoteWs.url?.startsWith(targetWsOrigin))
   if (_remoteWs && (force || wrongOrigin || _remoteWs.readyState === WebSocket.CONNECTING)) {
@@ -2161,11 +2512,11 @@ export async function syncAppearanceToBackend(appearance) {
   }
 }
 
-export async function fetchLivePhotos(limit = 24) {
+export async function fetchLivePhotosMeta(limit = 160) {
   try {
     const res = await executeNativePhoneOp('photos.list', { limit })
-    const items = Array.isArray(res?.items) ? res.items : null
-    if (!items) return null
+    if (!res) return null
+    const items = Array.isArray(res?.items) ? res.items : []
     const enriched = await Promise.all(
       items.slice(0, limit).map(async (item, idx) => {
         let thumbUrl = ''
@@ -2176,13 +2527,20 @@ export async function fetchLivePhotos(limit = 24) {
           } catch {}
         }
         const hue = ['#1E3A5F', '#0D2F6E', '#236AD8', '#3B82F6'][idx % 4]
+        const bucketLow = String(item.bucket || '').toLowerCase()
+        const category =
+          item.kind === 'video'
+            ? 'videos'
+            : bucketLow.includes('screenshot')
+              ? 'screenshots'
+              : 'camera'
         return {
           id: item.id ? `native-photo-${item.id}` : `native-photo-${idx}`,
           nativeId: item.id ? String(item.id) : '',
           fileName: item.name || `Photo_${idx + 1}.jpg`,
-          mime: 'image/jpeg',
-          type: 'photo',
-          category: 'camera',
+          mime: item.kind === 'video' ? 'video/mp4' : 'image/jpeg',
+          type: item.kind === 'video' ? 'video' : 'photo',
+          category,
           dateLabel: 'Recent',
           bytes: Number(item.size || 0),
           modifiedAt: Number(item.modified || Date.now()),
@@ -2193,10 +2551,21 @@ export async function fetchLivePhotos(limit = 24) {
         }
       })
     )
-    return enriched
+    return {
+      items: enriched,
+      total: typeof res?.total === 'number' ? res.total : enriched.length,
+      requiresPermission: res?.requiresPermission || null,
+      limited: Boolean(res?.limited),
+      mediaFull: res?.mediaFull !== false && !res?.requiresPermission,
+    }
   } catch {
     return null
   }
+}
+
+export async function fetchLivePhotos(limit = 160) {
+  const meta = await fetchLivePhotosMeta(limit)
+  return meta ? meta.items : null
 }
 
 const _remoteImgCache = new Map()
@@ -2246,7 +2615,7 @@ export async function fetchRemoteImageUrl(url) {
   if (cached) return cached
   const resolvedUrl = resolveRemoteAssetUrl(url)
   if (!resolvedUrl) return ''
-  if (!isNativeMobile() && !resolvedUrl.includes('/api/')) return resolvedUrl
+  if (!resolvedUrl.includes('/api/')) return resolvedUrl
   if (_remoteImgInflight.has(key)) return _remoteImgInflight.get(key)
   const task = _enqueueRemoteImgFetch(async () => {
     try {

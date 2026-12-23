@@ -262,6 +262,42 @@ def get_device(conn: sqlite3.Connection, device_id: str) -> Device | None:
     )
 
 
+GENERIC_DEVICE_NAMES = frozenset({
+    "",
+    "phone",
+    "android phone",
+    "mobile phone",
+    "mobile companion",
+    "paired phone",
+    "unnamed device",
+})
+
+
+def is_generic_name(name: str | None) -> bool:
+    return str(name or "").strip().lower() in GENERIC_DEVICE_NAMES
+
+
+def rename_if_generic(conn: sqlite3.Connection, device_id: str, new_name: str | None) -> str | None:
+    """Replace placeholder device labels (e.g. 'Android Phone') with the real device name."""
+    clean = " ".join(str(new_name or "").strip().split())[:64]
+    if not clean or is_generic_name(clean):
+        return None
+    _ensure_schema(conn)
+    row = conn.execute(
+        "SELECT name FROM devices WHERE id = ? AND revoked_at IS NULL",
+        (device_id,),
+    ).fetchone()
+    if not row or not is_generic_name(row[0]):
+        return None
+    conn.execute(
+        "UPDATE devices SET name = ? WHERE id = ? AND revoked_at IS NULL",
+        (clean, device_id),
+    )
+    conn.commit()
+    invalidate_auth_cache(device_id)
+    return clean
+
+
 def update_permissions(conn: sqlite3.Connection, device_id: str, permissions: dict[str, bool]) -> bool:
     _ensure_schema(conn)
     dev = get_device(conn, device_id)

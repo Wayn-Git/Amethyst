@@ -59,6 +59,7 @@ CORE_TOOLS: frozenset[str] = frozenset({
     "create_artifact",
     "run_shell_command",
     "ask_user",
+    "todowrite",
     "dispatch_parallel_jobs",
     "collect_jobs",
     "task",

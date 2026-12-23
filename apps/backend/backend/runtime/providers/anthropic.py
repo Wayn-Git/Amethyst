@@ -9,6 +9,7 @@ max_tokens -- a provider quirk absorbed here and invisible above (ADR-0001).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -17,9 +18,17 @@ from typing import Any
 
 from backend.agent.trace import record_llm_call
 from backend.config import ProviderConfig
-from backend.runtime.failures import classify_stream_error
-from backend.runtime.http import MAX_RETRIES, ProviderStreamError, post_json, stream_sse
-from backend.runtime.providers.openai_compat import _describe_provider_error
+from backend.runtime.failures import FailureKind, classify_stream_error, looks_like_quota, should_retry
+from backend.runtime.http import (
+    MAX_RETRIES,
+    ProviderError,
+    ProviderStreamError,
+    evict_client,
+    post_json,
+    stream_backoff,
+    stream_sse,
+)
+from backend.runtime.providers.openai_compat import _describe_provider_error, extract_text_tool_calls
 from backend.runtime.types import (
     Capabilities,
     ModelParameters,
@@ -352,63 +361,88 @@ class AnthropicClient:
         _stream_start = time.perf_counter()
         _ttft_ms: float | None = None
 
-        async for raw in stream_sse(
-            f"{self.base_url}/messages",
-            headers=self._headers(),
-            payload=payload,
-            timeout=self.timeout,
-            max_retries=self.max_retries,
-            provider="anthropic",
-            client_instance=self,
-        ):
+        effective_stream_retries = min(self.max_retries, 2)
+        for stream_attempt in range(effective_stream_retries + 1):
+            text_parts.clear()
+            thinking_parts.clear()
+            blocks.clear()
+            stop_reason = None
+            usage.clear()
             try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
+                async for raw in stream_sse(
+                    f"{self.base_url}/messages",
+                    headers=self._headers(),
+                    payload=payload,
+                    timeout=self.timeout,
+                    max_retries=self.max_retries,
+                    provider="anthropic",
+                    client_instance=self,
+                ):
+                    try:
+                        event = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
 
-            kind = event.get("type")
-            index = event.get("index", 0)
+                    kind = event.get("type")
+                    index = event.get("index", 0)
 
-            if kind == "error":
-                # Anthropic can fail over an already-open 200 the same way an
-                # OpenAI-compatible endpoint can. This branch did not exist, so
-                # an `overloaded_error` mid-stream matched nothing and was
-                # dropped -- surfacing as a truncated answer with no message, or
-                # as a redundant non-streaming retry into the same overload.
-                error = event.get("error")
-                raise ProviderStreamError(
-                    _describe_provider_error(error), kind=classify_stream_error(error)
-                )
+                    if kind == "error":
+                        # Anthropic can fail over an already-open 200 the same way an
+                        # OpenAI-compatible endpoint can. This branch did not exist, so
+                        # an `overloaded_error` mid-stream matched nothing and was
+                        # dropped -- surfacing as a truncated answer with no message, or
+                        # as a redundant non-streaming retry into the same overload.
+                        error = event.get("error")
+                        raise ProviderStreamError(
+                            _describe_provider_error(error), kind=classify_stream_error(error)
+                        )
 
-            if kind == "content_block_start":
-                if _ttft_ms is None:
-                    _ttft_ms = (time.perf_counter() - _stream_start) * 1000.0
-                block = event.get("content_block") or {}
-                if block.get("type") == "tool_use":
-                    blocks[index] = {
-                        "id": block.get("id"),
-                        "name": block.get("name"),
-                        "arguments": "",
-                    }
-            elif kind == "content_block_delta":
-                if _ttft_ms is None:
-                    _ttft_ms = (time.perf_counter() - _stream_start) * 1000.0
-                delta = event.get("delta") or {}
-                delta_type = delta.get("type")
-                if delta_type == "text_delta" and delta.get("text"):
-                    text_parts.append(delta["text"])
-                    yield StreamEvent(type="text", text=delta["text"])
-                elif delta_type == "thinking_delta" and delta.get("thinking"):
-                    thinking_parts.append(delta["thinking"])
-                    yield StreamEvent(type="reasoning", text=delta["thinking"])
-                elif delta_type == "input_json_delta" and index in blocks:
-                    blocks[index]["arguments"] += delta.get("partial_json", "")
-            elif kind == "message_delta":
-                stop_reason = (event.get("delta") or {}).get("stop_reason") or stop_reason
-                if event.get("usage"):
-                    usage.update(event["usage"])
-            elif kind == "message_start":
-                usage.update((event.get("message") or {}).get("usage") or {})
+                    if kind == "content_block_start":
+                        if _ttft_ms is None:
+                            _ttft_ms = (time.perf_counter() - _stream_start) * 1000.0
+                        block = event.get("content_block") or {}
+                        if block.get("type") == "tool_use":
+                            blocks[index] = {
+                                "id": block.get("id"),
+                                "name": block.get("name"),
+                                "arguments": "",
+                            }
+                    elif kind == "content_block_delta":
+                        if _ttft_ms is None:
+                            _ttft_ms = (time.perf_counter() - _stream_start) * 1000.0
+                        delta = event.get("delta") or {}
+                        delta_type = delta.get("type")
+                        if delta_type == "text_delta" and delta.get("text"):
+                            text_parts.append(delta["text"])
+                            yield StreamEvent(type="text", text=delta["text"])
+                        elif delta_type == "thinking_delta" and delta.get("thinking"):
+                            thinking_parts.append(delta["thinking"])
+                            yield StreamEvent(type="reasoning", text=delta["thinking"])
+                        elif delta_type == "input_json_delta" and index in blocks:
+                            blocks[index]["arguments"] += delta.get("partial_json", "")
+                    elif kind == "message_delta":
+                        stop_reason = (event.get("delta") or {}).get("stop_reason") or stop_reason
+                        if event.get("usage"):
+                            usage.update(event["usage"])
+                    elif kind == "message_start":
+                        usage.update((event.get("message") or {}).get("usage") or {})
+                break
+            except ProviderError as exc:
+                if (
+                    not text_parts
+                    and not blocks
+                    and (should_retry(exc.kind) or exc.kind in (FailureKind.UPSTREAM_UNHEALTHY, FailureKind.RETRYABLE))
+                    and exc.kind != FailureKind.NON_RETRYABLE_RATE_LIMIT
+                    and not looks_like_quota(str(exc))
+                    and stream_attempt < effective_stream_retries
+                ):
+                    try:
+                        evict_client(self.timeout)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(min(max(stream_backoff(stream_attempt), exc.retry_after or 0), 2.0))
+                    continue
+                raise
 
         calls = []
         for _, block in sorted(blocks.items()):
@@ -446,6 +480,12 @@ class AnthropicClient:
             cache_read_tokens=usage.get("cache_read_input_tokens"),
             cache_write_tokens=usage.get("cache_creation_input_tokens"),
         )
+
+        if not calls and text_parts:
+            cleaned_text, extracted = extract_text_tool_calls("".join(text_parts))
+            if extracted:
+                calls = extracted
+                text_parts = [cleaned_text] if cleaned_text else []
 
         yield StreamEvent(
             type="done",

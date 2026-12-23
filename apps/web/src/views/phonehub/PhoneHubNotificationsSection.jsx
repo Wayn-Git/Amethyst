@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { usePhoneHub } from './PhoneHubContext.jsx'
-import { EmptyState, Segmented, Switch } from './PhoneHubChrome.jsx'
+import { EmptyState, Switch } from './PhoneHubChrome.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
 import { AppIconBadge, usePhoneAppIcons } from './AppIconBadge.jsx'
 import { formatNotifyTime } from './phonehubUtils.js'
@@ -40,6 +40,7 @@ export default function PhoneHubNotificationsSection() {
   const [search, setSearch] = useState('')
   const [selectMode, setSelectMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState([])
+  const [expandedIds, setExpandedIds] = useState({})
   const [syncing, setSyncing] = useState(false)
   const [lastSyncedAt, setLastSyncedAt] = useState(() => Date.now())
   const [replyId, setReplyId] = useState('')
@@ -99,11 +100,24 @@ export default function PhoneHubNotificationsSection() {
     for (const [app, value] of Object.entries(uiPrefs.appRules || {})) map.set(app, value)
     return map
   }, [uiPrefs.appRules])
+  const appPkgMap = useMemo(() => {
+    const map = new Map()
+    for (const n of ruleNotifications) {
+      const label = appLabel(n)
+      if (!map.has(label) && n.package) map.set(label, n.package)
+    }
+    return map
+  }, [ruleNotifications])
+
   const ruleApps = useMemo(() => {
     const names = new Set(ruleKeys.keys())
     for (const n of ruleNotifications) names.add(appLabel(n))
     return Array.from(names).sort((a, b) => a.localeCompare(b))
   }, [ruleKeys, ruleNotifications])
+
+  const toggleExpandNotif = (id) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
 
   const rules = Array.isArray(uiPrefs.rules) && uiPrefs.rules.length > 0 ? uiPrefs.rules : DEFAULT_RULES
   const batteryRule = rules.find((r) => r.trigger === 'battery_low')
@@ -206,61 +220,83 @@ export default function PhoneHubNotificationsSection() {
     <div className="phx-view">
       <div className="phx-lay phx-lay--wide">
         <section className="phx-sec" aria-label="Notification history">
-          <div className="phx-tabs" role="tablist" aria-label="Notification folders" style={{ marginBottom: 10 }}>
-            <button type="button" role="tab" aria-selected={tab === 'inbox'} className={tab === 'inbox' ? 'is-sel' : ''} onClick={() => setTab('inbox')}>
-              Inbox
-              <span className="phx-count">{inbox.length}</span>
-            </button>
-            <button type="button" role="tab" aria-selected={tab === 'archived'} className={tab === 'archived' ? 'is-sel' : ''} onClick={() => setTab('archived')}>
-              Archived
-              <span className="phx-count">{archived.length}</span>
-            </button>
+          <div className="phx-notif-bar">
+            <div className="phx-tabs" role="tablist" aria-label="Notification folders">
+              <button type="button" role="tab" aria-selected={tab === 'inbox'} className={tab === 'inbox' ? 'is-sel' : ''} onClick={() => setTab('inbox')}>
+                Inbox
+                <span className="phx-count">{inbox.length}</span>
+              </button>
+              <button type="button" role="tab" aria-selected={tab === 'archived'} className={tab === 'archived' ? 'is-sel' : ''} onClick={() => setTab('archived')}>
+                Archived
+                <span className="phx-count">{archived.length}</span>
+              </button>
+            </div>
+
+            <div className="phx-notif-bar-right">
+              <div className="phx-search-wrap phx-search-wrap--compact">
+                <Icon name="search" size={14} />
+                <input
+                  className="phx-srch"
+                  aria-label="Search notifications"
+                  placeholder="Search notifications"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                {search && (
+                  <button type="button" className="phx-ib is-sm phx-search-clear" aria-label="Clear search" onClick={() => setSearch('')}>
+                    <Icon name="x" size={13} />
+                  </button>
+                )}
+              </div>
+              <button type="button" className="phx-b phx-btn-sm" disabled={syncing || loading} onClick={handleSync}>
+                <Icon name={syncing ? 'loader' : 'refresh'} size={13} /> {syncing ? 'Syncing…' : 'Sync'}
+              </button>
+              <button
+                type="button"
+                className={`phx-b phx-btn-sm${selectMode ? ' is-on' : ''}`}
+                aria-pressed={selectMode}
+                disabled={visible.length === 0 && !selectMode}
+                onClick={() => (selectMode ? leaveSelect() : setSelectMode(true))}
+              >
+                <Icon name={selectMode ? 'x' : 'check'} size={13} /> {selectMode ? 'Cancel' : 'Select'}
+              </button>
+              <button
+                type="button"
+                className="phx-b phx-btn-sm"
+                disabled={unreadInbox === 0 || tab !== 'inbox'}
+                onClick={() => {
+                  markAllNotificationsRead()
+                  ctx.setNotice?.('Marked all notifications as read')
+                }}
+              >
+                <Icon name="check_all" size={13} /> Read all
+              </button>
+            </div>
           </div>
 
           {base.length > 0 && (
-            <div className="phx-chip-row" role="group" aria-label="Filter by app" style={{ marginBottom: 10 }}>
-              <button type="button" className={`phx-filter-chip${channel === 'all' ? ' is-on' : ''}`} aria-pressed={channel === 'all'} onClick={() => setChannel('all')}>
-                All <span className="phx-cnt">{base.length}</span>
-              </button>
-              {channelCounts.map(([name, count]) => (
-                <button
-                  key={name}
-                  type="button"
-                  className={`phx-filter-chip${channel === name ? ' is-on' : ''}`}
-                  aria-pressed={channel === name}
-                  onClick={() => setChannel(name)}
-                >
-                  {name} <span className="phx-cnt">{count}</span>
+            <div className="phx-notif-filters">
+              <div className="phx-chip-row" role="group" aria-label="Filter by app">
+                <button type="button" className={`phx-filter-chip${channel === 'all' ? ' is-on' : ''}`} aria-pressed={channel === 'all'} onClick={() => setChannel('all')}>
+                  All <span className="phx-cnt">{base.length}</span>
                 </button>
-              ))}
+                {channelCounts.map(([name, count]) => (
+                  <button
+                    key={name}
+                    type="button"
+                    className={`phx-filter-chip${channel === name ? ' is-on' : ''}`}
+                    aria-pressed={channel === name}
+                    onClick={() => setChannel(name)}
+                  >
+                    <AppIconBadge app={name} pkg={appPkgMap.get(name) || ''} icons={appIcons} size={15} radius={4} />
+                    <span>{name}</span>
+                    <span className="phx-cnt">{count}</span>
+                  </button>
+                ))}
+              </div>
+              <span className="phx-sync-label" key={`${lastSyncedAt}-${tick}`}>{syncLabel(lastSyncedAt)}</span>
             </div>
           )}
-
-          <div className="phx-toolbar">
-            <button type="button" className="phx-b phx-btn-sm" disabled={syncing || loading} onClick={handleSync}>
-              <Icon name={syncing ? 'loader' : 'refresh'} size={14} /> {syncing ? 'Syncing…' : 'Sync'}
-            </button>
-            <button
-              type="button"
-              className={`phx-b phx-btn-sm${selectMode ? ' is-on' : ''}`}
-              aria-pressed={selectMode}
-              disabled={visible.length === 0 && !selectMode}
-              onClick={() => (selectMode ? leaveSelect() : setSelectMode(true))}
-            >
-              <Icon name={selectMode ? 'x' : 'check'} size={14} /> {selectMode ? 'Cancel' : 'Select'}
-            </button>
-            <button
-              type="button"
-              className="phx-b phx-btn-sm"
-              disabled={unreadInbox === 0 || tab !== 'inbox'}
-              onClick={() => {
-                markAllNotificationsRead()
-                ctx.setNotice?.('Marked all notifications as read')
-              }}
-            >
-              <Icon name="check_all" size={14} /> Mark all read
-            </button>
-          </div>
 
           {selectMode && (
             <div className="phx-select-bar" role="status">
@@ -300,24 +336,6 @@ export default function PhoneHubNotificationsSection() {
             </div>
           )}
 
-          <p className="phx-sync-label" key={`${lastSyncedAt}-${tick}`}>{syncLabel(lastSyncedAt)}</p>
-
-          <div className="phx-search-wrap">
-            <Icon name="search" size={16} />
-            <input
-              className="phx-srch"
-              aria-label="Search notifications"
-              placeholder="Search notifications"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            {search && (
-              <button type="button" className="phx-ib is-sm phx-search-clear" aria-label="Clear search" onClick={() => setSearch('')}>
-                <Icon name="x" size={14} />
-              </button>
-            )}
-          </div>
-
           {noDevice && !notifications.length ? (
             <EmptyState
               icon="bell"
@@ -338,38 +356,114 @@ export default function PhoneHubNotificationsSection() {
               {visible.map((n) => {
                 const read = n._read
                 const selected = selectedSet.has(n.id)
+                const isExpanded = Boolean(expandedIds[n.id])
+                const bodyText = String(n.body || '')
+                const isLongBody = bodyText.length > 110
                 return (
-                  <article className={`phx-bcard is-interactive phx-notif-row${read ? ' is-read' : ''}`} key={n.id} style={{ padding: 14, borderRadius: 'var(--phx-r-md)' }}>
-                    {selectMode && (
-                      <button
-                        type="button"
-                        className={`phx-check${selected ? ' is-checked' : ''}`}
-                        role="checkbox"
-                        aria-checked={selected}
-                        aria-label={`Select notification from ${appLabel(n)}`}
-                        onClick={() => toggleSelect(n.id)}
-                      >
-                        <Icon name="check" size={14} strokeWidth={2.2} />
-                      </button>
-                    )}
-                    <AppIconBadge
-                      app={appLabel(n)}
-                      pkg={n.package}
-                      icons={appIcons}
-                      size={34}
-                      radius={9}
-                    />
-                    <div className="phx-notif-main">
+                  <article className={`phx-bcard is-interactive phx-notif-row phx-notif-card${read ? ' is-read' : ''}`} key={n.id}>
+                    <div className="phx-notif-head">
+                      <div className="phx-notif-source">
+                        {selectMode && (
+                          <button
+                            type="button"
+                            className={`phx-check${selected ? ' is-checked' : ''}`}
+                            role="checkbox"
+                            aria-checked={selected}
+                            aria-label={`Select notification from ${appLabel(n)}`}
+                            onClick={() => toggleSelect(n.id)}
+                          >
+                            <Icon name="check" size={14} strokeWidth={2.2} />
+                          </button>
+                        )}
+                        <AppIconBadge
+                          app={appLabel(n)}
+                          pkg={n.package}
+                          icons={appIcons}
+                          size={30}
+                          radius={8}
+                        />
+                        <div className="phx-notif-source-meta">
+                          <span className="phx-notif-app">{appLabel(n)}</span>
+                          <span className="phx-notif-time">{formatNotifyTime(n.postTime)}</span>
+                        </div>
+                      </div>
+                      <div className="phx-notif-actions">
+                        {canReply(n) && (
+                          <button
+                            type="button"
+                            className="phx-b phx-btn-sm"
+                            aria-label={`Reply to ${n.title || appLabel(n)}`}
+                            aria-pressed={replyId === n.id}
+                            onClick={() => {
+                              setReplyId((cur) => (cur === n.id ? '' : n.id))
+                              setReplyDraft('')
+                            }}
+                          >
+                            <Icon name="reply" size={13} /> Reply
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="phx-ib"
+                          aria-label={read ? 'Mark unread' : 'Mark read'}
+                          title={read ? 'Mark unread' : 'Mark read'}
+                          onClick={() => setNotificationRead(n.id, !read)}
+                        >
+                          <Icon name={read ? 'mail' : 'mail_open'} size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="phx-ib"
+                          aria-label={tab === 'inbox' ? 'Archive notification' : 'Restore notification'}
+                          title={tab === 'inbox' ? 'Archive' : 'Restore'}
+                          onClick={() => archiveItems([n], tab === 'inbox')}
+                        >
+                          <Icon name={tab === 'inbox' ? 'archive' : 'restore'} size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="phx-ib is-danger"
+                          aria-label="Delete notification"
+                          title="Dismiss from phone"
+                          onClick={() => deleteItems([n])}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="phx-notif-content">
                       <div className="phx-notif-title-line">
                         {!read && <i className="phx-ud" aria-label="Unread" />}
-                        <b>{n.title}</b>
+                        <b>{n.title || appLabel(n)}</b>
                       </div>
-                      {n.body ? <div className="phx-notif-body">{n.body}</div> : null}
-                      <div className="phx-notif-meta">
-                        <span>{appLabel(n)}</span>
-                        <span>{formatNotifyTime(n.postTime)}</span>
-                        {n.otp && <span className="phx-code">{n.otp}</span>}
-                      </div>
+                      {bodyText ? (
+                        <div className={`phx-notif-body${isExpanded ? ' is-expanded' : ''}`}>
+                          {bodyText}
+                        </div>
+                      ) : null}
+                      {(n.otp || isLongBody) && (
+                        <div className="phx-notif-foot">
+                          {n.otp && (
+                            <button
+                              type="button"
+                              className="phx-b phx-btn-sm phx-notif-otp-btn"
+                              onClick={() => copyText(n.otp, `Copied ${n.otp}`)}
+                            >
+                              <Icon name="copy" size={12} /> Copy {n.otp}
+                            </button>
+                          )}
+                          {isLongBody && (
+                            <button
+                              type="button"
+                              className="phx-lnk phx-notif-expand"
+                              onClick={() => toggleExpandNotif(n.id)}
+                            >
+                              {isExpanded ? 'Show less' : 'Read full message'}
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {replyId === n.id && (
                         <form className="phx-inline-reply" onSubmit={(e) => submitInlineReply(e, n)}>
                           <input
@@ -388,55 +482,6 @@ export default function PhoneHubNotificationsSection() {
                           </button>
                         </form>
                       )}
-                    </div>
-                    <div className="phx-notif-actions">
-                      {n.otp && (
-                        <button type="button" className="phx-ib" aria-label={`Copy code ${n.otp}`} title="Copy code" onClick={() => copyText(n.otp, `Copied ${n.otp}`)}>
-                          <Icon name="copy" size={15} />
-                        </button>
-                      )}
-                      {canReply(n) && (
-                        <button
-                          type="button"
-                          className="phx-ib"
-                          aria-label={`Reply to ${n.title || appLabel(n)}`}
-                          aria-pressed={replyId === n.id}
-                          title="Reply"
-                          onClick={() => {
-                            setReplyId((cur) => (cur === n.id ? '' : n.id))
-                            setReplyDraft('')
-                          }}
-                        >
-                          <Icon name="reply" size={15} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="phx-ib"
-                        aria-label={read ? 'Mark unread' : 'Mark read'}
-                        title={read ? 'Mark unread' : 'Mark read'}
-                        onClick={() => setNotificationRead(n.id, !read)}
-                      >
-                        <Icon name={read ? 'mail' : 'mail_open'} size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="phx-ib"
-                        aria-label={tab === 'inbox' ? 'Archive notification' : 'Restore notification'}
-                        title={tab === 'inbox' ? 'Archive' : 'Restore'}
-                        onClick={() => archiveItems([n], tab === 'inbox')}
-                      >
-                        <Icon name={tab === 'inbox' ? 'archive' : 'restore'} size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="phx-ib is-danger"
-                        aria-label="Delete notification"
-                        title="Dismiss from phone"
-                        onClick={() => deleteItems([n])}
-                      >
-                        <Icon name="trash" size={15} />
-                      </button>
                     </div>
                   </article>
                 )
@@ -514,22 +559,23 @@ export default function PhoneHubNotificationsSection() {
               ) : (
                 ruleApps.map((app) => (
                   <div className="phx-rule-row" key={app}>
-                    <div className="phx-t" style={{ flex: '1 1 80px' }}>
+                    <AppIconBadge app={app} pkg={appPkgMap.get(app) || ''} icons={appIcons} size={24} radius={6} />
+                    <div className="phx-t" style={{ flex: '1 1 80px', minWidth: 0 }}>
                       <b>{app}</b>
                       <span className="phx-mut">
-                        {ruleKeys.get(app) === 'block' ? 'Hidden from Phone Hub' : ruleKeys.get(app) === 'silent' ? 'Shown without pop-ups' : 'Show normally'}
+                        {ruleKeys.get(app) === 'block' ? 'Hidden' : ruleKeys.get(app) === 'silent' ? 'No pop-ups' : 'Normal'}
                       </span>
                     </div>
-                    <Segmented
-                      label={`${app} notification rule`}
-                      options={[
-                        { value: 'show', label: 'Show' },
-                        { value: 'silent', label: 'Silent' },
-                        { value: 'block', label: 'Block' },
-                      ]}
+                    <select
+                      className="phx-rule-sel"
+                      aria-label={`${app} notification rule`}
                       value={ruleKeys.get(app) || 'show'}
-                      onChange={(value) => setRule(app, value)}
-                    />
+                      onChange={(e) => setRule(app, e.target.value)}
+                    >
+                      <option value="show">Show</option>
+                      <option value="silent">Silent</option>
+                      <option value="block">Block</option>
+                    </select>
                   </div>
                 ))
               )}

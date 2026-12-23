@@ -17,6 +17,14 @@ export default function QrScanner({
   const streamRef = useRef(null)
   const animFrameRef = useRef(null)
   const torchSupportedRef = useRef(false)
+  const onScanRef = useRef(onScan)
+  const onErrorRef = useRef(onError)
+  const onTorchSupportRef = useRef(onTorchSupport)
+  const torchRef = useRef(torch)
+  onScanRef.current = onScan
+  onErrorRef.current = onError
+  onTorchSupportRef.current = onTorchSupport
+  torchRef.current = torch
 
   const stop = useCallback(() => {
     if (animFrameRef.current) {
@@ -68,7 +76,7 @@ export default function QrScanner({
           )
           err.code = isHttp ? 'INSECURE_CONTEXT' : 'UNSUPPORTED'
           setErrorMsg(err.message)
-          onError?.(err)
+          onErrorRef.current?.(err)
         }
         return
       }
@@ -95,7 +103,7 @@ export default function QrScanner({
           customErr.code = isDenied ? 'PERMISSION_DENIED' : 'NO_CAMERA'
           customErr.original = err
           setErrorMsg(customErr.message)
-          onError?.(customErr)
+          onErrorRef.current?.(customErr)
         }
         return
       }
@@ -112,8 +120,8 @@ export default function QrScanner({
           const caps = track.getCapabilities?.() || {}
           if (caps.torch) {
             torchSupportedRef.current = true
-            onTorchSupport?.(true)
-            if (torch) {
+            onTorchSupportRef.current?.(true)
+            if (torchRef.current) {
               track.applyConstraints({ advanced: [{ torch: true }] }).catch(() => {})
             }
           }
@@ -244,7 +252,7 @@ export default function QrScanner({
               } catch {}
             }
             stop()
-            onScan(detectedValue)
+            onScanRef.current?.(detectedValue)
             return
           }
         }
@@ -263,11 +271,11 @@ export default function QrScanner({
       cancelled = true
       stop()
     }
-  }, [onScan, onError, stop, onTorchSupport, torch])
+  }, [stop])
 
   if (inline) {
     return (
-      <div style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', background: '#0a0d14' }}>
+      <div style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', background: showReticle ? '#0a0d14' : 'transparent' }}>
         <video
           ref={videoRef}
           style={{
@@ -286,62 +294,64 @@ export default function QrScanner({
         />
         {/* Reticle brackets matching OnbScan.dc.html */}
         {showReticle ? (
-          <div
-            style={{
-              position: 'absolute',
-              top: 'calc(max(48px, env(safe-area-inset-top, 24px)) + 148px)',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              width: 260,
-              height: 260,
-              pointerEvents: 'none',
-              zIndex: 2,
-            }}
-            aria-hidden="true"
-          >
-            <div style={{ position: 'absolute', inset: 0, borderRadius: 28, background: 'rgba(255,255,255,0.06)', overflow: 'hidden' }}>
-              <i className="scanline" />
-            </div>
-            <svg style={{ position: 'absolute', top: -6, left: -6 }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-              <path d="M4 28V12a8 8 0 018-8h16" />
-            </svg>
-            <svg style={{ position: 'absolute', top: -6, right: -6, transform: 'rotate(90deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-              <path d="M4 28V12a8 8 0 018-8h16" />
-            </svg>
-            <svg style={{ position: 'absolute', bottom: -6, right: -6, transform: 'rotate(180deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-              <path d="M4 28V12a8 8 0 018-8h16" />
-            </svg>
-            <svg style={{ position: 'absolute', bottom: -6, left: -6, transform: 'rotate(270deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
-              <path d="M4 28V12a8 8 0 018-8h16" />
-            </svg>
-            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#5E6068', opacity: 0.6 }}>
-              <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="4" y="4" width="6" height="6" rx="1" />
-                <rect x="14" y="4" width="6" height="6" rx="1" />
-                <rect x="4" y="14" width="6" height="6" rx="1" />
-                <path d="M14 14h3v3M20 14v.01M14 20h.01M17 20h3v-3" />
+          <>
+            <div
+              style={{
+                position: 'absolute',
+                top: 'calc(max(48px, env(safe-area-inset-top, 24px)) + 148px)',
+                left: '50%',
+                transform: 'translateX(-50%)',
+                width: 260,
+                height: 260,
+                pointerEvents: 'none',
+                zIndex: 2,
+              }}
+              aria-hidden="true"
+            >
+              <div style={{ position: 'absolute', inset: 0, borderRadius: 28, background: 'rgba(255,255,255,0.06)', overflow: 'hidden' }}>
+                <i className="scanline" />
+              </div>
+              <svg style={{ position: 'absolute', top: -6, left: -6 }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+                <path d="M4 28V12a8 8 0 018-8h16" />
               </svg>
+              <svg style={{ position: 'absolute', top: -6, right: -6, transform: 'rotate(90deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+                <path d="M4 28V12a8 8 0 018-8h16" />
+              </svg>
+              <svg style={{ position: 'absolute', bottom: -6, right: -6, transform: 'rotate(180deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+                <path d="M4 28V12a8 8 0 018-8h16" />
+              </svg>
+              <svg style={{ position: 'absolute', bottom: -6, left: -6, transform: 'rotate(270deg)' }} width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round">
+                <path d="M4 28V12a8 8 0 018-8h16" />
+              </svg>
+              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#5E6068', opacity: 0.6 }}>
+                <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="4" y="4" width="6" height="6" rx="1" />
+                  <rect x="14" y="4" width="6" height="6" rx="1" />
+                  <rect x="4" y="14" width="6" height="6" rx="1" />
+                  <path d="M14 14h3v3M20 14v.01M14 20h.01M17 20h3v-3" />
+                </svg>
+              </div>
             </div>
-          </div>
-        ) : null}
 
-        <div
-          style={{
-            position: 'absolute',
-            top: 'calc(max(48px, env(safe-area-inset-top, 24px)) + 430px)',
-            left: 0,
-            right: 0,
-            textAlign: 'center',
-            fontSize: 17,
-            fontWeight: 600,
-            color: errorMsg ? '#f87171' : '#ffffff',
-            textShadow: '0 1px 4px rgba(0,0,0,0.8)',
-            zIndex: 3,
-            padding: '0 20px',
-          }}
-        >
-          {errorMsg || 'Point at the code on your PC'}
-        </div>
+            <div
+              style={{
+                position: 'absolute',
+                top: 'calc(max(48px, env(safe-area-inset-top, 24px)) + 430px)',
+                left: 0,
+                right: 0,
+                textAlign: 'center',
+                fontSize: 17,
+                fontWeight: 600,
+                color: errorMsg ? '#f87171' : '#ffffff',
+                textShadow: '0 1px 4px rgba(0,0,0,0.8)',
+                zIndex: 3,
+                padding: '0 20px',
+              }}
+            >
+              {errorMsg || 'Point at the code on your PC'}
+            </div>
+          </>
+        ) : null}
       </div>
     )
   }

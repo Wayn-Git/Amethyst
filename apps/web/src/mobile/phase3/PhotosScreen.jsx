@@ -13,6 +13,8 @@ export default function PhotosScreen({
   onBack,
   onChangeStripLocation,
   onRequestPhotoPermission,
+  onOpenPhotoSettings,
+  onRefreshPhotos,
   onSendSelectedPhotos,
   onOpenDisconnected,
   onToast,
@@ -24,16 +26,15 @@ export default function PhotosScreen({
   const longPressRef = useRef(null)
 
   const filteredPhotos = useMemo(() => {
-    const base = photosAccess === 'limited' ? photos.slice(0, 8) : photos
-    if (filter === 'all') return base
-    return base.filter((p) => p.category === filter)
-  }, [photos, photosAccess, filter])
+    if (filter === 'all') return photos
+    return photos.filter((p) => p.category === filter)
+  }, [photos, filter])
 
   const handleFilterChange = (nextFilter) => {
     setFilter(nextFilter)
     // Preserve selection only for items visible in the next filter per SPEC.md
     const nextVisible = new Set(
-      (photosAccess === 'limited' ? photos.slice(0, 8) : photos)
+      photos
         .filter((p) => nextFilter === 'all' || p.category === nextFilter)
         .map((p) => p.id)
     )
@@ -129,11 +130,11 @@ export default function PhotosScreen({
 
       {(photosAccess === 'unasked' || photosAccess === 'denied') && (
         <PermissionGateCard
-          title="Photos and videos access needed"
-          body="Choose photos and clips to send to your PC without uploading to the cloud."
+          title="Allow Photos and videos on this phone"
+          body="Open Android App Settings -> Permissions -> Photos and videos and select Always allow all so every photo shows here and on your PC."
           denied={photosAccess === 'denied'}
           onGrant={onRequestPhotoPermission}
-          onOpenSettings={onRequestPhotoPermission}
+          onOpenSettings={onOpenPhotoSettings || onRequestPhotoPermission}
         />
       )}
 
@@ -142,11 +143,22 @@ export default function PhotosScreen({
           <ImageIcon size={18} strokeWidth={1.8} color="#0A5FE0" style={{ flex: 'none' }} />
           <span className="m3-banner-copy">
             <b>Limited photo access</b>
-            <span>Showing the 8 photos you selected for Amethyst.</span>
+            <span>Only selected photos are visible. Set Photos and videos to Always allow all in phone settings.</span>
           </span>
-          <AppButton variant="plain" className="m3-row-trail" onClick={onRequestPhotoPermission}>
-            Manage
-          </AppButton>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            {onRefreshPhotos && (
+              <AppButton variant="plain" className="m3-row-trail" onClick={onRefreshPhotos}>
+                Refresh
+              </AppButton>
+            )}
+            <AppButton
+              variant="plain"
+              className="m3-row-trail"
+              onClick={onOpenPhotoSettings || onRequestPhotoPermission}
+            >
+              Allow all
+            </AppButton>
+          </div>
         </div>
       )}
 

@@ -1,5 +1,9 @@
 package app.amethyst.companion;
 
+import android.content.ContentResolver;
+import android.content.Context;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 
 import com.getcapacitor.JSArray;
@@ -43,6 +47,57 @@ public class PairingPlugin extends Plugin {
 
     private static final String TAG = "PairingPlugin";
 
+    private static boolean isGenericLabel(String value) {
+        if (value == null) return true;
+        String lower = value.trim().toLowerCase();
+        return lower.isEmpty()
+            || lower.equals("phone")
+            || lower.equals("android phone")
+            || lower.equals("mobile phone")
+            || lower.equals("mobile companion")
+            || lower.equals("paired phone")
+            || lower.equals("unnamed device");
+    }
+
+    public static String resolveDeviceName(Context context) {
+        if (context != null) {
+            try {
+                ContentResolver cr = context.getContentResolver();
+                String globalName = Settings.Global.getString(cr, "device_name");
+                if (!isGenericLabel(globalName)) {
+                    return globalName.trim();
+                }
+            } catch (Exception ignored) {}
+            try {
+                ContentResolver cr = context.getContentResolver();
+                String btName = Settings.Secure.getString(cr, "bluetooth_name");
+                if (!isGenericLabel(btName)) {
+                    return btName.trim();
+                }
+            } catch (Exception ignored) {}
+        }
+        String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+        if (!manufacturer.isEmpty() && !model.isEmpty()) {
+            if (model.toLowerCase().startsWith(manufacturer.toLowerCase())) {
+                return model;
+            }
+            String prettyMfg = manufacturer.substring(0, 1).toUpperCase() + manufacturer.substring(1);
+            return prettyMfg + " " + model;
+        }
+        if (!model.isEmpty()) return model;
+        return "Android Phone";
+    }
+
+    @PluginMethod
+    public void getDeviceName(PluginCall call) {
+        JSObject out = new JSObject();
+        out.put("name", resolveDeviceName(getContext()));
+        out.put("model", Build.MODEL != null ? Build.MODEL : "");
+        out.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+        call.resolve(out);
+    }
+
     @PluginMethod
     public void pair(PluginCall call) {
         getBridge().execute(() -> {
@@ -51,7 +106,10 @@ public class PairingPlugin extends Plugin {
                 int port = call.getInt("port", 0);
                 String fp = call.getString("fp", "");
                 String token = call.getString("token", "");
-                String deviceLabel = call.getString("deviceLabel", "Mobile Phone");
+                String rawDeviceLabel = call.getString("deviceLabel", "");
+                String deviceLabel = isGenericLabel(rawDeviceLabel)
+                    ? resolveDeviceName(getContext())
+                    : rawDeviceLabel.trim();
                 int connectTimeoutMs = call.getInt("connectTimeoutMs", 8000);
                 int readTimeoutMs = call.getInt("readTimeoutMs", 120000);
 

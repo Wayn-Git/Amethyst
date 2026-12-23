@@ -353,9 +353,15 @@ async function verifyOrWake() {
 async function reviewedRemoteAction(path, body) {
   const draft = await j(path, json('POST', body))
   const { confirm } = await import('./components/ui/confirmStore.js')
+  const actionName = String(draft.action || 'action').replace(/[_-]+/g, ' ').trim()
+  const args = draft.arguments && typeof draft.arguments === 'object' ? draft.arguments : null
+  const entries = args ? Object.entries(args).filter(([, v]) => v !== undefined && v !== null && v !== '') : []
+  const description = entries.length > 0
+    ? entries.map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(' · ')
+    : `Confirm running “${actionName}” on this PC?`
   const approved = await confirm({
-    title: `Review ${draft.action}`,
-    description: JSON.stringify(draft.arguments),
+    title: `Review ${actionName}`,
+    description,
     confirmLabel: 'Approve action', required: true, danger: true,
   })
   const result = await j(`/remote/actions/${encodeURIComponent(draft.draft_id)}/decision`, json('POST', { approved }))
@@ -446,6 +452,47 @@ async function j(url, opts) {
 }
 
 const json = (method, body) => ({ method, body: body === undefined ? undefined : JSON.stringify(body) })
+
+async function readTurnSse(res, onEvent) {
+  if (!res.ok || !res.body) {
+    let detail = res.statusText
+    try { detail = (await res.json()).detail || detail } catch { /* ignore */ }
+    const err = new Error(`${res.status}: ${detail}`)
+    err.status = res.status
+    throw err
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let done = false
+  while (!done) {
+    const { value, done: streamDone } = await reader.read()
+    done = streamDone
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
+    let idx
+    while ((idx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, idx).trim()
+      buffer = buffer.slice(idx + 1)
+      if (!line.startsWith('data: ')) continue
+
+      let evt = null
+      try {
+        evt = JSON.parse(line.slice(6))
+      } catch {
+        /* malformed frame, skip */
+        continue
+      }
+
+      if (evt) {
+        try {
+          onEvent(evt)
+        } catch (err) {
+          console.error('Error processing SSE event:', err, evt)
+        }
+      }
+    }
+  }
+}
 
 export const api = {
   get: (url) => j(url),
@@ -585,6 +632,8 @@ export const api = {
   rejectPending: (requestId) =>
     j(`/devices/pending/${encodeURIComponent(requestId)}/reject`, json('POST')),
   pairDevice: (name) => j('/devices/pair', json('POST', { name })),
+  requestDeviceReconnect: (id) => j(`/devices/${encodeURIComponent(id)}/reconnect-request`, json('POST', {})),
+  disconnectDevice: (id) => j(`/devices/${encodeURIComponent(id)}/disconnect`, json('POST', {})),
   revokeDevice: (id) => j(`/devices/${id}`, json('DELETE')),
   updateDevicePermissions: (deviceId, permissions) =>
     j(`/devices/${encodeURIComponent(deviceId)}/permissions`, json('PATCH', { permissions })),
@@ -873,42 +922,27 @@ export const api = {
       throw err
     }
     
-    if (!res.ok || !res.body) {
-      let detail = res.statusText
-      try { detail = (await res.json()).detail || detail } catch { /* ignore */ }
-      throw new Error(`${res.status}: ${detail}`)
-    }
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let done = false
-    while (!done) {
-      const { value, done: streamDone } = await reader.read()
-      done = streamDone
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
-      let idx
-      while ((idx = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, idx).trim()
-        buffer = buffer.slice(idx + 1)
-        if (!line.startsWith('data: ')) continue
-        
-        let evt = null
-        try {
-          evt = JSON.parse(line.slice(6))
-        } catch { 
-          /* malformed frame, skip */ 
-          continue
-        }
-        
-        if (evt) {
-          try {
-            onEvent(evt)
-          } catch (err) {
-            console.error("Error processing SSE event:", err, evt)
-          }
-        }
+    await readTurnSse(res, onEvent)
+  },
+
+  attachTurnStream: async ({ conversationId, after = 0, onEvent, signal }) => {
+    let res
+    try {
+      res = await fetch(
+        `${getBase()}/conversations/${conversationId}/turn/stream?after=${encodeURIComponent(after)}`,
+        {
+          method: 'GET',
+          headers: { ...getAuthHeaders() },
+          signal,
+        },
+      )
+    } catch (err) {
+      if (err instanceof TypeError) {
+        verifyOrWake()
       }
+      throw err
     }
+    await readTurnSse(res, onEvent)
   },
 
   // The graceful stop: the loop ends on its own guard frame and the partial

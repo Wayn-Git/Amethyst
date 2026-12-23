@@ -200,7 +200,7 @@ function useGlobalKeys() {
       if (combo === 'escape') {
         if (overlay) { e.preventDefault(); setOverlay(null); return }
         if (compact && railOpen) { e.preventDefault(); closeRail(); return }
-        if (chat.turnRunning) { e.preventDefault(); chat.stop?.(); return }
+        if (view === 'chat' && chat.turnRunning) { e.preventDefault(); chat.stop?.(); return }
         return
       }
 
@@ -1086,7 +1086,7 @@ export default function App() {
       <>
         <PhoneApp
           paired={paired}
-          onPaired={() => setPaired(true)}
+          onPaired={(next = true) => setPaired(Boolean(next))}
           onDesktop={() => {
             safeStorage.setItem(DESKTOP_KEY, '1')
             setForceDesktop(true)
