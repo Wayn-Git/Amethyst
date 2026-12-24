@@ -159,6 +159,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
           formats={['JPG', 'PNG', 'WEBP', 'AVIF', 'GIF', 'TIFF', 'BMP']}
           accept="image/*"
           buttonLabel="Select Image"
+          deferOnFiles
           onFiles={(files) => {
             if (files?.[0]) handleFileSelect(files[0])
           }}

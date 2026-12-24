@@ -90,7 +90,26 @@ function groupToolsByGroup(tools) {
 const STUDIO_NAV_CATEGORIES = STUDIO_CATEGORIES.filter((c) => !['all', 'files'].includes(c.id))
 
 export default function Converter() {
-  const { toast } = useApp()
+  const { toast, sidebar, setSidebar, compact, closeRail } = useApp()
+
+  // Auto-collapse the main Amethyst navbar when entering File Converter,
+  // and restore it on exit if it was open before.
+  const railStateRef = useRef({ sidebar, setSidebar, compact, closeRail })
+  railStateRef.current = { sidebar, setSidebar, compact, closeRail }
+  useEffect(() => {
+    const { sidebar: wasOpen, setSidebar: setMainSidebar, compact: isCompact, closeRail: closeDrawer } = railStateRef.current
+    if (isCompact) {
+      closeDrawer?.()
+      return undefined
+    }
+    if (wasOpen) {
+      setMainSidebar?.(false)
+      return () => {
+        railStateRef.current.setSidebar?.(true)
+      }
+    }
+    return undefined
+  }, [])
 
   // Navigation state:
   // selectedCategory: 'all' | 'files' | 'image' | 'pdf' | 'media' | 'developer' | 'utilities'
