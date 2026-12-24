@@ -198,6 +198,7 @@ export default function VideoToolsTool({ initialTab = '' }) {
               subtext={activeTab === 'audio-converter' ? 'MP3, WAV, AAC, FLAC, OGG · up to 500 MB' : 'MP4, WebM, MKV, MOV, AVI · up to 500 MB'}
               accept={activeTab === 'audio-converter' ? 'audio/*' : 'video/*,audio/*'}
               compact
+              deferOnFiles
               onFiles={(files) => {
                 if (files?.[0]) handleFileSelect(files[0])
               }}

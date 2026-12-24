@@ -77,7 +77,13 @@
   background: var(--fc-sidebar-bg);
   border-right: 1px solid var(--fc-border);
   box-sizing: border-box;
+  overflow: hidden;
   z-index: 20;
+  transition: width 0.24s var(--fc-ease);
+}
+
+.fc-sidebar.is-collapsed {
+  width: 60px;
 }
 
 .fc-sidebar-backdrop {
@@ -85,7 +91,133 @@
 }
 
 .fc-sidebar-brand {
-  padding: 18px 16px 12px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 12px 12px 16px;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-brand {
+  padding: 14px 0 10px;
+  justify-content: center;
+}
+
+.fc-sidebar-brand-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 1;
+  transition: opacity 0.16s ease, width 0.24s var(--fc-ease);
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-brand-text {
+  display: none;
+}
+
+.fc-sidebar-toggle {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fc-text-dim);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.fc-sidebar-toggle:hover {
+  background: var(--fc-surface-hover);
+  color: var(--fc-text);
+  border-color: var(--fc-border);
+}
+
+.fc-sidebar-search-btn {
+  width: 38px;
+  height: 34px;
+  margin: 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid var(--fc-border);
+  background: var(--fc-surface-2);
+  color: var(--fc-text-dim);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.fc-sidebar-search-btn:hover {
+  background: var(--fc-surface-3);
+  color: var(--fc-text);
+  border-color: var(--fc-border-strong);
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-search {
+  margin: 0 0 10px;
+  justify-content: center;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-scroll {
+  padding: 4px 10px 14px;
+  align-items: center;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-group {
+  width: 100%;
+  align-items: center;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-divider {
+  width: 28px;
+  margin: 8px 0;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-section-label,
+.fc-sidebar.is-collapsed .fc-sidebar-item-label,
+.fc-sidebar.is-collapsed .fc-engine-status-label {
+  display: none;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-item {
+  position: relative;
+  width: 38px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-count {
+  display: none;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-count.is-accent {
+  display: inline-flex;
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  line-height: 1;
+}
+
+.fc-sidebar.is-collapsed .fc-sidebar-footer {
+  padding: 12px 0;
+  display: flex;
+  justify-content: center;
+}
+
+.fc-sidebar.is-collapsed .fc-engine-status {
+  justify-content: center;
 }
 
 .fc-sidebar-brand-title {
@@ -1118,6 +1250,366 @@
 }
 
 /* ==========================================================================
+   Stretchy Liquid-Pill Dropzone (Pinterest micro-interaction)
+   ========================================================================== */
+.fc-sdrop-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 40px 24px 32px;
+  border-radius: 14px;
+  background-color: var(--fc-surface);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in oklch, var(--fc-text) 14%, transparent) 1.15px,
+    transparent 1.15px
+  );
+  background-size: 16px 16px;
+  background-position: 8px 8px;
+  border: 1px dashed var(--fc-border-strong);
+  text-align: center;
+  transition: border-color 0.2s var(--fc-ease), background-color 0.2s var(--fc-ease);
+}
+
+.fc-sdrop-wrap.is-compact {
+  padding: 26px 16px 20px;
+  gap: 12px;
+}
+
+.fc-sdrop-wrap.is-dragover {
+  border-color: color-mix(in oklch, var(--fc-live) 55%, var(--fc-border));
+  background-color: color-mix(in oklch, var(--fc-live) 5%, var(--fc-surface));
+  background-image: radial-gradient(
+    circle,
+    color-mix(in oklch, var(--fc-live) 28%, transparent) 1.2px,
+    transparent 1.2px
+  );
+}
+
+.fc-sdrop-stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 62px;
+  padding: 26px 0 22px;
+  max-width: 100%;
+}
+
+.fc-sdrop-pct {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  transition: color 0.18s ease;
+  z-index: 5;
+}
+
+.fc-sdrop-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 280px;
+  max-width: min(440px, 84vw);
+  height: 58px;
+  padding: 6px;
+  border-radius: 9999px;
+  border: none;
+  background: transparent;
+  color: var(--fc-text);
+  cursor: pointer;
+  overflow: visible;
+  transition: min-width 0.34s var(--fc-ease);
+}
+
+.fc-sdrop-pill.is-compact {
+  min-width: 232px;
+  height: 50px;
+}
+
+/* Single continuous SVG elastic membrane */
+.fc-sdrop-svg {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.fc-sdrop-svg-path {
+  fill: var(--fc-surface-2);
+  stroke: var(--fc-border-strong);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.18));
+  transition: fill 0.2s var(--fc-ease), stroke 0.2s var(--fc-ease), filter 0.2s var(--fc-ease);
+}
+
+.fc-sdrop-pill:hover .fc-sdrop-svg-path {
+  stroke: color-mix(in oklch, var(--fc-accent) 70%, var(--fc-border-strong));
+  filter: drop-shadow(0 6px 16px color-mix(in oklch, var(--fc-accent) 26%, transparent));
+}
+
+.fc-sdrop-pill.is-dragover .fc-sdrop-svg-path {
+  fill: var(--fc-live-soft);
+  stroke: var(--fc-live);
+  stroke-dasharray: 6 5;
+  filter: drop-shadow(0 0 12px color-mix(in oklch, var(--fc-live) 28%, transparent));
+}
+
+.fc-sdrop-pill.is-progress .fc-sdrop-svg-path {
+  fill: var(--fc-surface-2);
+  stroke: var(--fc-border-strong);
+  stroke-dasharray: none;
+}
+
+.fc-sdrop-pill.is-progress {
+  min-width: 300px;
+}
+
+.fc-sdrop-pill.is-liquid .fc-sdrop-svg-path,
+.fc-sdrop-pill.is-done .fc-sdrop-svg-path {
+  fill: var(--fc-live);
+  stroke: var(--fc-live);
+  stroke-dasharray: none;
+  filter: drop-shadow(0 8px 20px color-mix(in oklch, var(--fc-live) 48%, transparent));
+}
+
+.fc-sdrop-pill.is-liquid,
+.fc-sdrop-pill.is-done {
+  color: #ffffff;
+}
+
+.fc-sdrop-pill.is-done {
+  min-width: 144px;
+  padding: 6px 18px;
+}
+
+.fc-sdrop-pill.is-drain .fc-sdrop-svg-path {
+  fill: var(--fc-surface-2);
+  stroke: var(--fc-border-strong);
+  stroke-dasharray: none;
+}
+
+/* Clipping wrapper for liquid wave fill */
+.fc-sdrop-liquid-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.fc-sdrop-liquid {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--fc-live) 88%, #000000) 0%,
+    var(--fc-live) 60%,
+    color-mix(in oklch, var(--fc-live) 82%, #ffffff) 100%
+  );
+  pointer-events: none;
+}
+
+/* Travelling mini file card inside track */
+.fc-sdrop-ghost-file {
+  position: absolute;
+  top: 50%;
+  width: 30px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  border-radius: 6px;
+  background: var(--fc-surface);
+  border: 1px solid var(--fc-border-strong);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: 4px;
+  box-sizing: border-box;
+  pointer-events: none;
+  opacity: 0.72;
+  z-index: 2;
+}
+
+.fc-sdrop-ghost-lines {
+  position: absolute;
+  top: 8px;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--fc-border-strong);
+  box-shadow: 0 5px 0 var(--fc-border-strong);
+}
+
+.fc-sdrop-ghost-badge {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--fc-accent);
+  color: #ffffff;
+  font-size: 6.5px;
+  font-weight: 800;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.02em;
+}
+
+/* Inner foreground content */
+.fc-sdrop-content {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding-right: 14px;
+  box-sizing: border-box;
+}
+
+.fc-sdrop-pill.is-done .fc-sdrop-content,
+.fc-sdrop-pill.is-liquid .fc-sdrop-content {
+  justify-content: center;
+  padding-right: 0;
+}
+
+.fc-sdrop-icon-bubble {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: var(--fc-surface);
+  border: 1px solid var(--fc-border);
+  color: var(--fc-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s var(--fc-ease);
+}
+
+.fc-sdrop-pill.is-compact .fc-sdrop-icon-bubble {
+  width: 36px;
+  height: 36px;
+}
+
+.fc-sdrop-pill:hover .fc-sdrop-icon-bubble {
+  background: var(--fc-accent);
+  border-color: var(--fc-accent);
+  color: #ffffff;
+  transform: scale(1.04);
+}
+
+.fc-sdrop-pill.is-dragover .fc-sdrop-icon-bubble {
+  background: var(--fc-live);
+  border-color: var(--fc-live);
+  color: #ffffff;
+  transform: translateY(-2px);
+}
+
+.fc-sdrop-label {
+  flex: 1;
+  text-align: center;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-sdrop-filename {
+  flex: 1;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fc-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 6px var(--fc-surface);
+}
+
+.fc-sdrop-done-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #ffffff;
+}
+
+.fc-sdrop-check {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Rising bubbles on completion */
+.fc-sdrop-bubbles {
+  position: absolute;
+  top: 4px;
+  right: -6px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.fc-sdrop-bubble {
+  position: absolute;
+  border-radius: 9999px;
+  border: 1.5px solid var(--fc-live);
+  background: color-mix(in oklch, var(--fc-live) 20%, transparent);
+}
+
+.fc-sdrop-bubble.is-lg {
+  width: 10px;
+  height: 10px;
+  top: 0;
+  right: 0;
+}
+
+.fc-sdrop-bubble.is-sm {
+  width: 6px;
+  height: 6px;
+  top: 6px;
+  right: -6px;
+}
+
+.fc-sdrop-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.fc-sdrop-subtext {
+  font-size: 12.5px;
+  color: var(--fc-text-dim);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-sdrop-pill,
+  .fc-sdrop-bulge,
+  .fc-sdrop-liquid,
+  .fc-sdrop-ghost-file,
+  .fc-sdrop-bubble {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ==========================================================================
    Universal Converter Queue
    ========================================================================== */
 .fc-queue-section {
@@ -1637,6 +2129,201 @@
   flex: 1;
 }
 
+/* ==========================================================================
+   Full-Card Parachute Arrow Processing -> Pop -> Complete Animation
+   ========================================================================== */
+.fc-pr-root {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: stretch;
+  min-height: 360px;
+  height: 100%;
+}
+
+.fc-pr-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 28px 24px;
+  border-radius: 12px;
+  background: var(--fc-surface-2);
+  border: 1px solid var(--fc-border);
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.fc-pr-stage.is-active {
+  background: color-mix(in oklch, var(--fc-accent) 6%, var(--fc-surface-2));
+  border-color: color-mix(in oklch, var(--fc-accent) 28%, var(--fc-border));
+}
+
+.fc-pr-circle {
+  width: 60px;
+  height: 60px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--fc-border-strong);
+  color: var(--fc-text-dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--fc-surface);
+}
+
+.fc-pr-hint {
+  font-size: 13px;
+  color: var(--fc-text-faint);
+}
+
+.fc-pr-status {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  color: var(--fc-text-dim);
+}
+
+.fc-pr-status.is-done {
+  color: var(--fc-live);
+}
+
+.fc-pr-arena {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 262px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: visible;
+}
+
+.fc-pr-launch-arrow,
+.fc-pr-chute-rig {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: var(--fc-accent);
+  transform-origin: center top;
+}
+
+.fc-pr-canopy {
+  display: block;
+  margin-bottom: -5px;
+  color: var(--fc-accent);
+}
+
+.fc-pr-arrow-body {
+  display: block;
+  color: var(--fc-text);
+}
+
+/* Pop burst effect when the parachute lands */
+.fc-pr-pop-burst {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.fc-pr-pop-ring {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  margin-top: -22px;
+  border-radius: 9999px;
+  border: 2.5px solid var(--fc-live);
+}
+
+.fc-pr-pop-ray {
+  position: absolute;
+  left: -1.5px;
+  top: -12px;
+  width: 3px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--fc-live);
+  transform-origin: center 12px;
+}
+
+.fc-pr-complete-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 58px;
+  height: 58px;
+  margin-bottom: 14px;
+  border-radius: 9999px;
+  background: var(--fc-live-soft);
+  border: 2px solid var(--fc-live-line);
+  color: var(--fc-live);
+  box-shadow: 0 0 24px color-mix(in oklch, var(--fc-live) 32%, transparent);
+}
+
+.fc-pr-track-wrap {
+  width: 100%;
+  max-width: 360px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fc-pr-bow-svg {
+  width: 100%;
+  height: 26px;
+  color: var(--fc-accent);
+}
+
+.fc-pr-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--fc-border-strong);
+  overflow: hidden;
+}
+
+.fc-pr-track-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--fc-accent);
+  transition: width 0.14s linear, background-color 0.25s ease;
+}
+
+.fc-pr-track-fill.is-done {
+  background: var(--fc-live);
+}
+
+.fc-pr-pct {
+  font-size: 13px;
+  font-weight: 700;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--fc-text-dim);
+}
+
+.fc-pr-pct.is-done {
+  color: var(--fc-live);
+}
+
+.fc-pr-result-reveal {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-pr-track-fill {
+    transition: none !important;
+  }
+}
+
 .fc-ocr-loading {
   position: absolute;
   inset: 0;
@@ -1799,14 +2486,27 @@
 }
 
 @media (max-width: 900px) {
-  .fc-sidebar {
+  .fc-sidebar,
+  .fc-sidebar.is-collapsed {
     position: absolute;
     top: 0;
     left: 0;
     bottom: 0;
+    width: 248px;
     transform: translateX(-100%);
     transition: transform 0.2s var(--fc-ease);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  }
+
+  .fc-sidebar.is-collapsed .fc-sidebar-brand-text,
+  .fc-sidebar.is-collapsed .fc-sidebar-section-label,
+  .fc-sidebar.is-collapsed .fc-sidebar-item-label,
+  .fc-sidebar.is-collapsed .fc-engine-status-label {
+    display: revert;
+  }
+
+  .fc-sidebar.is-collapsed .fc-sidebar-toggle {
+    display: none;
   }
 
   .fc-sidebar.is-open {

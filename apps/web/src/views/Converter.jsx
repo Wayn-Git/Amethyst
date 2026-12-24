@@ -90,7 +90,26 @@ function groupToolsByGroup(tools) {
 const STUDIO_NAV_CATEGORIES = STUDIO_CATEGORIES.filter((c) => !['all', 'files'].includes(c.id))
 
 export default function Converter() {
-  const { toast } = useApp()
+  const { toast, sidebar, setSidebar, compact, closeRail } = useApp()
+
+  // Auto-collapse the main Amethyst navbar when entering File Converter,
+  // and restore it on exit if it was open before.
+  const railStateRef = useRef({ sidebar, setSidebar, compact, closeRail })
+  railStateRef.current = { sidebar, setSidebar, compact, closeRail }
+  useEffect(() => {
+    const { sidebar: wasOpen, setSidebar: setMainSidebar, compact: isCompact, closeRail: closeDrawer } = railStateRef.current
+    if (isCompact) {
+      closeDrawer?.()
+      return undefined
+    }
+    if (wasOpen) {
+      setMainSidebar?.(false)
+      return () => {
+        railStateRef.current.setSidebar?.(true)
+      }
+    }
+    return undefined
+  }, [])
 
   // Navigation state:
   // selectedCategory: 'all' | 'files' | 'image' | 'pdf' | 'media' | 'developer' | 'utilities'
@@ -101,6 +120,32 @@ export default function Converter() {
   const [gridSearch, setGridSearch] = useState('')
   const [gridTagFilter, setGridTagFilter] = useState('all')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem('amethyst.converter.sidebarCollapsed') === '1'
+    } catch {
+      return false
+    }
+  })
+  const sidebarSearchRef = useRef(null)
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('amethyst.converter.sidebarCollapsed', next ? '1' : '0')
+      } catch {}
+      return next
+    })
+  }, [])
+
+  const handleCollapsedSearchClick = useCallback(() => {
+    setSidebarCollapsed(false)
+    try {
+      window.localStorage.setItem('amethyst.converter.sidebarCollapsed', '0')
+    } catch {}
+    window.setTimeout(() => sidebarSearchRef.current?.focus(), 220)
+  }, [])
 
   // Backend capabilities
   const [capabilities, setCapabilities] = useState(null)
@@ -531,36 +576,67 @@ export default function Converter() {
       )}
 
       {/* 1. Secondary Sub-Sidebar for File Converter */}
-      <aside className={`fc-sidebar${mobileNavOpen ? ' is-open' : ''}`} aria-label="File Converter navigation">
+      <aside
+        className={`fc-sidebar${mobileNavOpen ? ' is-open' : ''}${sidebarCollapsed ? ' is-collapsed' : ''}`}
+        aria-label="File Converter navigation"
+        aria-expanded={!sidebarCollapsed}
+      >
         <div className="fc-sidebar-brand">
-          <div className="fc-sidebar-brand-title">File Studio</div>
-          <div className="fc-sidebar-brand-sub">Local tools on this device.</div>
+          <div className="fc-sidebar-brand-text">
+            <div className="fc-sidebar-brand-title">File Studio</div>
+            <div className="fc-sidebar-brand-sub">Local tools on this device.</div>
+          </div>
+          <button
+            type="button"
+            className="fc-sidebar-toggle"
+            onClick={toggleSidebarCollapsed}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={sidebarCollapsed ? 'Expand File Converter sidebar' : 'Collapse File Converter sidebar'}
+            aria-pressed={sidebarCollapsed}
+          >
+            <Icon name="sidebar" size={16} />
+          </button>
         </div>
 
         <div className="fc-sidebar-search">
-          <Icon name="search" size={14} className="fc-sidebar-search-icon" />
-          <input
-            type="text"
-            className="fc-sidebar-search-input"
-            placeholder="Search all tools…"
-            value={sidebarSearch}
-            onChange={(e) => setSidebarSearch(e.target.value)}
-            aria-label="Search converter tools"
-          />
-          {sidebarSearch && (
+          {sidebarCollapsed ? (
             <button
               type="button"
-              className="fc-sidebar-search-clear"
-              onClick={() => setSidebarSearch('')}
-              aria-label="Clear search"
+              className="fc-sidebar-search-btn"
+              onClick={handleCollapsedSearchClick}
+              title="Search all tools"
+              aria-label="Search all tools"
             >
-              <Icon name="x" size={12} />
+              <Icon name="search" size={15} />
             </button>
+          ) : (
+            <>
+              <Icon name="search" size={14} className="fc-sidebar-search-icon" />
+              <input
+                ref={sidebarSearchRef}
+                type="text"
+                className="fc-sidebar-search-input"
+                placeholder="Search all tools…"
+                value={sidebarSearch}
+                onChange={(e) => setSidebarSearch(e.target.value)}
+                aria-label="Search converter tools"
+              />
+              {sidebarSearch && (
+                <button
+                  type="button"
+                  className="fc-sidebar-search-clear"
+                  onClick={() => setSidebarSearch('')}
+                  aria-label="Clear search"
+                >
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </>
           )}
         </div>
 
         <div className="fc-sidebar-scroll">
-          {sidebarSearch.trim() ? (
+          {!sidebarCollapsed && sidebarSearch.trim() ? (
             <div className="fc-sidebar-group">
               <div className="fc-sidebar-section-label">Matches</div>
               {sidebarMatches.length === 0 ? (
@@ -575,6 +651,7 @@ export default function Converter() {
                       openTool(tool)
                       setSidebarSearch('')
                     }}
+                    title={tool.title}
                   >
                     <Icon name={tool.icon} size={15} />
                     <span className="fc-sidebar-item-label">{tool.title}</span>
@@ -590,8 +667,10 @@ export default function Converter() {
                   type="button"
                   className={`fc-sidebar-item${selectedCategory === 'all' && !activeToolId ? ' is-active' : ''}`}
                   onClick={() => openCategory('all')}
+                  title={`All tools (${CATEGORY_TOOL_COUNTS.all})`}
+                  aria-label="All tools"
                 >
-                  <Icon name="grid" size={15} />
+                  <Icon name="grid" size={16} />
                   <span className="fc-sidebar-item-label">All tools</span>
                   <span className="fc-sidebar-count">{CATEGORY_TOOL_COUNTS.all}</span>
                 </button>
@@ -599,8 +678,10 @@ export default function Converter() {
                   type="button"
                   className={`fc-sidebar-item${selectedCategory === 'files' ? ' is-active' : ''}`}
                   onClick={() => openCategory('files')}
+                  title={queue.length > 0 ? `Universal Converter (${queue.length} queued)` : 'Universal Converter'}
+                  aria-label="Universal Converter"
                 >
-                  <Icon name="convert" size={15} />
+                  <Icon name="convert" size={16} />
                   <span className="fc-sidebar-item-label">Universal Converter</span>
                   {queue.length > 0 && (
                     <span className="fc-sidebar-count is-accent">{queue.length}</span>
@@ -618,8 +699,10 @@ export default function Converter() {
                     type="button"
                     className={`fc-sidebar-item${selectedCategory === cat.id ? ' is-active' : ''}`}
                     onClick={() => openCategory(cat.id)}
+                    title={`${cat.label} (${CATEGORY_TOOL_COUNTS[cat.id] || 0})`}
+                    aria-label={cat.label}
                   >
-                    <Icon name={cat.icon} size={15} />
+                    <Icon name={cat.icon} size={16} />
                     <span className="fc-sidebar-item-label">{cat.label}</span>
                     <span className="fc-sidebar-count">{CATEGORY_TOOL_COUNTS[cat.id] || 0}</span>
                   </button>
@@ -630,9 +713,18 @@ export default function Converter() {
         </div>
 
         <div className="fc-sidebar-footer">
-          <div className="fc-engine-status">
+          <div
+            className="fc-engine-status"
+            title={
+              loadingCaps
+                ? 'Checking local engines…'
+                : engineStats.total > 0
+                  ? `${engineStats.available}/${engineStats.total} local engines ready`
+                  : 'Local engine status unavailable'
+            }
+          >
             <span className={`fc-status-dot${engineStats.total > 0 && engineStats.available === engineStats.total ? ' is-live' : ''}`} />
-            <span>
+            <span className="fc-engine-status-label">
               {loadingCaps
                 ? 'Checking local engines…'
                 : engineStats.total > 0
