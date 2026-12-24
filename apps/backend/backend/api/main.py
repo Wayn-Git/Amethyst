@@ -12248,11 +12248,33 @@ def _find_dist_and_root() -> tuple[Path, Path]:
         if cand_front.is_dir():
             return cand_front, parent
     # Default fallback to repo root
-    repo = here.parents[3] if len(here.parents) > 3 and (here.parents[3] / "pyproject.toml").is_file() else here.parents[2]
+    repo = here.parents[3]
+    for parent in here.parents:
+        if (parent / "apps" / "web").is_dir() or (parent / "frontend").is_dir() or (parent / "pyproject.toml").is_file():
+            repo = parent
+            break
     dist = repo / "apps" / "web" / "dist" if (repo / "apps" / "web").is_dir() else repo / "frontend" / "dist"
     return dist, repo
 
 _DIST, _REPO_ROOT = _find_dist_and_root()
+
+
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+def favicon() -> Response:
+    """Serve a real icon (or 204) so browsers never get a JSON 404 for /favicon.ico."""
+    for candidate, media_type in [
+        (_DIST / "favicon.ico", "image/x-icon"),
+        (_DIST / "favicon.svg", "image/svg+xml"),
+        (_REPO_ROOT / "apps" / "web" / "public" / "favicon.ico", "image/x-icon"),
+        (_REPO_ROOT / "apps" / "web" / "public" / "favicon.svg", "image/svg+xml"),
+    ]:
+        if candidate.is_file():
+            return FileResponse(
+                candidate,
+                media_type=media_type,
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+    return Response(status_code=204)
 
 
 @app.api_route("/amethyst-companion.apk", methods=["GET", "HEAD"], include_in_schema=False)

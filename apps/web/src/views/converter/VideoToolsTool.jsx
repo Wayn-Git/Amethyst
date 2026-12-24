@@ -1,28 +1,34 @@
 import { Button as HouseButton, Input as HouseInput, Select as HouseSelect } from '../../components/ui/bento/index.jsx'
-import { useCallback, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
-import { AnimatePresence, motion } from 'framer-motion'
+import { formatBytes } from './catalog.js'
+import ToolDropzone from './components/ToolDropzone.jsx'
+import ResultCard from './components/ResultCard.jsx'
 
-function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
-}
-
-export default function VideoToolsTool() {
+export default function VideoToolsTool({ initialTab = '' }) {
   const { toast } = useApp()
-  const fileInputRef = useRef(null)
 
-  const [activeTab, setActiveTab] = useState('convert-video') // 'convert-video' | 'to-gif' | 'extract-audio' | 'compress-video' | 'audio-converter'
+  const [activeTab, setActiveTab] = useState(initialTab || 'convert-video') // 'convert-video' | 'to-gif' | 'extract-audio' | 'compress-video' | 'audio-converter'
   const [file, setFile] = useState(null)
   const [filePreview, setFilePreview] = useState(null)
   const [thumbnailUrl, setThumbnailUrl] = useState(null)
   const [uploadedFileId, setUploadedFileId] = useState(null)
   const [hasAudio, setHasAudio] = useState(true)
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab)
+      setResult(null)
+    }
+  }, [initialTab])
+
+  useEffect(() => {
+    return () => {
+      if (filePreview) URL.revokeObjectURL(filePreview)
+    }
+  }, [filePreview])
 
   // Options
   const [targetVideoFmt, setTargetVideoFmt] = useState('mp4')
@@ -186,36 +192,17 @@ export default function VideoToolsTool() {
           </p>
 
           {!file ? (
-            <div
-              className="fc-dropzone-shell cursor-pointer mb-4"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <div className="fc-dropzone-core py-8 flex flex-col items-center gap-3">
-                <HouseInput
-                  ref={fileInputRef}
-                  type="file"
-                  accept={activeTab === 'audio-converter' ? 'audio/*' : 'video/*,audio/*'}
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    if (e.target.files?.[0]) {
-                      handleFileSelect(e.target.files[0])
-                      e.target.value = ''
-                    }
-                  }}
-                />
-                <div className="fc-drop-featured-icon">
-                  <Icon name={activeTab === 'audio-converter' ? 'speaker' : 'video'} size={24} />
-                </div>
-                <div className="flex flex-col items-center text-center gap-1">
-                  <span className="text-sm font-semibold text-[var(--fc-text)]">
-                    {activeTab === 'audio-converter' ? 'Choose or drop audio file' : 'Choose or drop media file'}
-                  </span>
-                  <span className="text-xs text-[var(--fc-text-faint)]">
-                    {activeTab === 'audio-converter' ? 'MP3, WAV, AAC, FLAC, OGG' : 'MP4, WebM, MKV, MOV, AVI up to 500 MB'}
-                  </span>
-                </div>
-              </div>
-            </div>
+            <ToolDropzone
+              icon={activeTab === 'audio-converter' ? 'speaker' : 'video'}
+              heading={activeTab === 'audio-converter' ? 'Drop audio file or click to browse' : 'Drop media file or click to browse'}
+              subtext={activeTab === 'audio-converter' ? 'MP3, WAV, AAC, FLAC, OGG · up to 500 MB' : 'MP4, WebM, MKV, MOV, AVI · up to 500 MB'}
+              accept={activeTab === 'audio-converter' ? 'audio/*' : 'video/*,audio/*'}
+              compact
+              deferOnFiles
+              onFiles={(files) => {
+                if (files?.[0]) handleFileSelect(files[0])
+              }}
+            />
           ) : (
             <div className="flex flex-col gap-4">
               <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--fc-surface-2)] border border-[var(--fc-border)] text-xs">
@@ -228,8 +215,14 @@ export default function VideoToolsTool() {
                   type="button"
                   className="fc-btn fc-btn-danger-ghost text-xs"
                   onClick={() => {
+                    if (uploadedFileId) {
+                      api.converterDelete(uploadedFileId).catch(() => {})
+                    }
                     setFile(null)
                     setFilePreview(null)
+                    setThumbnailUrl(null)
+                    setUploadedFileId(null)
+                    setHasAudio(true)
                     setResult(null)
                   }}
                 >
@@ -381,29 +374,11 @@ export default function VideoToolsTool() {
             )}
           </div>
 
-          {result && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mt-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col gap-3"
-            >
-              <div className="flex items-center gap-2 text-emerald-400 text-sm font-semibold">
-                <Icon name="check-circle" size={18} />
-                <span className="truncate">{result.filename}</span>
-              </div>
-              <div className="text-xs text-[var(--fc-text)] font-mono">
-                Size: {formatBytes(result.size)} · Completed in {(result.elapsed_ms / 1000).toFixed(2)}s
-              </div>
-              <a
-                href={api.converterDownloadUrl(result.job_id)}
-                download={result.filename}
-                className="fc-btn fc-btn-success w-full"
-              >
-                <Icon name="download" size={15} />
-                <span>Download Result</span>
-              </a>
-            </motion.div>
-          )}
+          <ResultCard
+            result={result}
+            originalSize={file?.size || 0}
+            downloadLabel="Download Result"
+          />
         </div>
       </div>
     </div>

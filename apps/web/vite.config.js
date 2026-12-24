@@ -2,7 +2,13 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import http from 'node:http'
 import tailwindcss from '@tailwindcss/vite'
+import { existsSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
+
+const resolvePkg = (pkg) => {
+  const local = fileURLToPath(new URL(`./node_modules/${pkg}`, import.meta.url))
+  return existsSync(local) ? local : fileURLToPath(new URL(`../../node_modules/${pkg}`, import.meta.url))
+}
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -18,8 +24,8 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
-      'react': fileURLToPath(new URL('./node_modules/react', import.meta.url)),
-      'react-dom': fileURLToPath(new URL('./node_modules/react-dom', import.meta.url)),
+      'react': resolvePkg('react'),
+      'react-dom': resolvePkg('react-dom'),
     },
   },
   server: {

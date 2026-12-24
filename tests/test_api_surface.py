@@ -63,6 +63,14 @@ def test_an_unknown_api_path_is_a_json_404_not_the_single_page(client):
     assert response.json()["detail"].startswith("no such endpoint")
 
 
+def test_favicon_is_served_instead_of_json_404(client):
+    """Firefox blocks a JSON 404 for /favicon.ico with OpaqueResponseBlocking."""
+    response = client.get("/favicon.ico")
+    assert response.status_code in (200, 204)
+    if response.status_code == 200:
+        assert response.headers["content-type"].startswith(("image/svg+xml", "image/x-icon"))
+
+
 # ------------------------------------------------- connector environment vars
 
 

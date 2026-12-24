@@ -1,12 +1,22 @@
-import { Button as HouseButton, Select as HouseSelect, Input as HouseInput } from '../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { FileIcon } from '@untitledui/file-icons'
+import { Button as HouseButton, Input as HouseInput, Select as HouseSelect } from '../components/ui/bento/index.jsx'
 import Icon from '../components/Icon.jsx'
 import { useApp } from '../store.jsx'
 import { api } from '../api.js'
-import { AnimatePresence, motion } from 'framer-motion'
-import { FileIcon } from '@untitledui/file-icons'
 
-// Import all dedicated sub-tools
+import {
+  CATEGORY_TOOL_COUNTS,
+  formatBytes,
+  getMissingEngines,
+  MAX_UPLOAD_MB,
+  STUDIO_CATEGORIES,
+  TOOLS_CATALOG,
+} from './converter/catalog.js'
+import ToolDropzone from './converter/components/ToolDropzone.jsx'
+
+// Dedicated tool views
 import ImageResizerTool from './converter/ImageResizerTool.jsx'
 import PdfToolsTool from './converter/PdfToolsTool.jsx'
 import VideoToolsTool from './converter/VideoToolsTool.jsx'
@@ -17,337 +27,218 @@ import TimeZoneTool from './converter/TimeZoneTool.jsx'
 import ColorConverterTool from './converter/ColorConverterTool.jsx'
 import CodeFormatterTool from './converter/CodeFormatterTool.jsx'
 import TextToolsTool from './converter/TextToolsTool.jsx'
-import {
-  CATALOG_CACHE_KEY,
-  computeFileHashes,
-  consumeHandoff,
-  eraseAllHandoffStorage,
-  findTool,
-  getCachedCatalogTools,
-  purgeExpiredHandoff,
-  saveHandoffFile,
-  STUDIO_ROUTE_MAP,
-  suggestForFile,
-} from './converter/handoff.js'
-
-function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
-}
 
 function getFileCategory(ext) {
-  ext = (ext || '').toLowerCase().replace(/^\./, '')
-  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif', 'ico', 'avif', 'svg', 'heic'].includes(ext)) return 'image'
-  if (ext === 'pdf') return 'pdf'
-  if (['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'txt', 'md', 'csv', 'html', 'rtf', 'odt'].includes(ext)) return 'document'
-  if (['mp4', 'webm', 'mkv', 'mov', 'avi', 'wmv', 'flv', 'm4v'].includes(ext)) return 'video'
-  if (['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'wma'].includes(ext)) return 'audio'
-  if (['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar'].includes(ext)) return 'archive'
+  const e = (ext || '').toLowerCase().replace(/^\./, '')
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif', 'ico', 'avif', 'svg', 'heic'].includes(e)) return 'image'
+  if (e === 'pdf') return 'pdf'
+  if (['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'txt', 'md', 'csv', 'html', 'rtf', 'odt'].includes(e)) return 'document'
+  if (['mp4', 'webm', 'mkv', 'mov', 'avi', 'wmv', 'flv', 'm4v'].includes(e)) return 'video'
+  if (['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'wma'].includes(e)) return 'audio'
+  if (['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar'].includes(e)) return 'archive'
   return 'other'
 }
 
 function getUntitledIconType(ext) {
-  ext = (ext || '').toLowerCase().replace(/^\./, '')
-  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'ico', 'avif', 'svg', 'heic'].includes(ext)) return 'image'
-  if (ext === 'pdf') return 'pdf'
-  if (['doc', 'docx', 'rtf', 'odt'].includes(ext)) return 'document'
-  if (['xls', 'xlsx', 'csv'].includes(ext)) return 'spreadsheet'
-  if (['ppt', 'pptx'].includes(ext)) return 'presentation'
-  if (['mp4', 'webm', 'mkv', 'mov', 'avi', 'wmv'].includes(ext)) return 'video'
-  if (['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'].includes(ext)) return 'audio'
-  if (['zip', 'tar', 'gz', 'rar', '7z'].includes(ext)) return 'archive'
+  const e = (ext || '').toLowerCase().replace(/^\./, '')
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'ico', 'avif', 'svg', 'heic'].includes(e)) return 'image'
+  if (e === 'pdf') return 'pdf'
+  if (['doc', 'docx', 'rtf', 'odt'].includes(e)) return 'document'
+  if (['xls', 'xlsx', 'csv'].includes(e)) return 'spreadsheet'
+  if (['ppt', 'pptx'].includes(e)) return 'presentation'
+  if (['mp4', 'webm', 'mkv', 'mov', 'avi', 'wmv'].includes(e)) return 'video'
+  if (['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'].includes(e)) return 'audio'
+  if (['zip', 'tar', 'gz', 'rar', '7z'].includes(e)) return 'archive'
   return 'file'
 }
 
-const CATEGORY_TABS = [
-  { id: 'all', label: 'All Studios', icon: 'grid' },
-  { id: 'image', label: 'Images', icon: 'image' },
-  { id: 'pdf', label: 'PDF & Docs', icon: 'file' },
-  { id: 'media', label: 'Media & Audio', icon: 'video' },
-  { id: 'developer', label: 'Developer', icon: 'code' },
-  { id: 'utilities', label: 'Utilities', icon: 'wrench' },
-]
+function getQuickTargets(cat) {
+  switch (cat) {
+    case 'image': return ['webp', 'png', 'jpg', 'avif', 'ico', 'pdf']
+    case 'document':
+    case 'pdf': return ['pdf', 'docx', 'png', 'txt']
+    case 'video': return ['mp4', 'webm', 'gif', 'mp3']
+    case 'audio': return ['mp3', 'wav', 'aac', 'flac']
+    case 'archive': return ['zip', 'tar.gz', 'tar']
+    default: return ['pdf', 'txt']
+  }
+}
 
-const ALL_TOOLS_CATALOG = [
-  {
-    id: 'files',
-    category: 'all',
-    categoryLabel: 'Universal Studio',
-    title: 'Universal File Converter',
-    desc: 'Multi-format on-device transcode pipeline. Losslessly convert images, audio, video, documents, and archives with hardware acceleration.',
-    inputs: ['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG', 'WEBP', 'MP4', 'MP3', 'WAV', 'CSV'],
-    outputs: ['PDF', 'DOCX', 'PNG', 'JPG', 'WEBP', 'MP4', 'MP3', 'WAV', 'TXT'],
-    highlights: ['100% Local Engine', 'Multi-File Batch', 'Zero Cloud'],
-    actionText: 'Open Workbench',
-    tags: ['PDF', 'DOCX', 'PNG', 'MP4', 'MP3', 'WEBP'],
-    icon: 'convert',
-    isUniversal: true,
-    accent: '#7132f5',
-  },
-  {
-    id: 'pdf-tools',
-    category: 'pdf',
-    categoryLabel: 'PDF Suite',
-    title: 'PDF Tools Hub',
-    desc: 'Local document suite: merge multi-page PDFs, extract custom page slices, compress document weights, and convert to Word DOCX.',
-    inputs: ['PDF', 'DOCX', 'PNG', 'JPG', 'WebP'],
-    outputs: ['PDF', 'DOCX', 'PNG', 'JPG'],
-    highlights: ['Merge & Split', 'Lossless Compress', 'Word Transcode'],
-    actionText: 'Launch PDF Hub',
-    tags: ['MERGE', 'SPLIT', 'COMPRESS', 'WORD', 'PAGES'],
-    icon: 'file',
-    component: 'pdf-tools',
-    accent: '#ec4899',
-  },
-  {
-    id: 'image-resizer',
-    category: 'image',
-    categoryLabel: 'Image Studio',
-    title: 'Image Resizer & Compress',
-    desc: 'Pixel-perfect dimension scaling, aspect locking, WebP/AVIF quality tuning, and preset social media format export.',
-    inputs: ['JPG', 'PNG', 'WebP', 'AVIF', 'GIF', 'TIFF', 'BMP'],
-    outputs: ['PNG', 'JPG', 'WebP', 'AVIF', 'ICO', 'PDF'],
-    highlights: ['Aspect Ratio Lock', 'Preset Dimensions', 'Quality Tuning'],
-    actionText: 'Launch Resizer',
-    tags: ['RESIZE', 'COMPRESS', 'PRESETS', 'WEBP'],
-    icon: 'expand',
-    component: 'image-resizer',
-    accent: '#10b981',
-  },
-  {
-    id: 'video-tools',
-    category: 'media',
-    categoryLabel: 'Media Workshop',
-    title: 'Video & Audio Workshop',
-    desc: 'FFmpeg transcode engine for MP4/WebM/MKV, frame-accurate animated GIF generation, and lossless audio extraction.',
-    inputs: ['MP4', 'WebM', 'MKV', 'MOV', 'AVI', 'MP3', 'WAV'],
-    outputs: ['MP4', 'WebM', 'GIF', 'MP3', 'WAV', 'AAC'],
-    highlights: ['Hardware FFmpeg', 'Frame-Accurate GIF', 'Stem Extraction'],
-    actionText: 'Launch Media Workshop',
-    tags: ['MP4', 'WEBM', 'GIF', 'AUDIO', 'FFMPEG'],
-    icon: 'video',
-    component: 'video-tools',
-    accent: '#f59e0b',
-  },
-  {
-    id: 'ocr',
-    category: 'utilities',
-    categoryLabel: 'OCR Scanner',
-    title: 'OCR & Document Text Scanner',
-    desc: 'Extract machine-readable structured text from scanned imagery, invoices, receipts, and multi-page documents.',
-    inputs: ['PNG', 'JPG', 'WebP', 'PDF', 'DOCX', 'TIFF'],
-    outputs: ['Plain Text', 'Live Clipboard', 'TXT File'],
-    highlights: ['Multi-Language', 'Table Recognition', 'Instant Copy'],
-    actionText: 'Launch OCR',
-    tags: ['OCR', 'TEXT', 'SCAN', 'DOCUMENTS'],
-    icon: 'type',
-    component: 'ocr',
-    accent: '#06b6d4',
-  },
-  {
-    id: 'qr-code',
-    category: 'utilities',
-    categoryLabel: 'QR Generator',
-    title: 'QR Code Generator',
-    desc: 'Generate crisp, vector-scalable QR codes for URLs, Wi-Fi network credentials, vCards, and plain text with SVG download.',
-    inputs: ['URL', 'Wi-Fi Network', 'Email', 'vCard', 'Text'],
-    outputs: ['PNG Raster', 'SVG Vector'],
-    highlights: ['Lossless Vector SVG', 'Error Correction', 'Instant Save'],
-    actionText: 'Launch QR Generator',
-    tags: ['QR', 'WIFI', 'VCARD', 'VECTOR', 'SVG'],
-    icon: 'grid',
-    component: 'qr-code',
-    accent: '#14b8a6',
-  },
-  {
-    id: 'color-converter',
-    category: 'developer',
-    categoryLabel: 'Developer Lab',
-    title: 'Color Converter & Contrast',
-    desc: 'Two-way HEX, RGB, HSL, and CMYK transforms with WCAG AA/AAA contrast verification and dynamic harmonic palettes.',
-    inputs: ['HEX', 'RGB', 'HSL', 'CMYK', 'Color Picker'],
-    outputs: ['Harmonized Palettes', 'WCAG AA/AAA Ratio'],
-    highlights: ['Two-Way Transforms', 'WCAG AA/AAA Check', 'Tonal Steps'],
-    actionText: 'Launch Color Lab',
-    tags: ['HEX', 'RGB', 'HSL', 'WCAG', 'CONTRAST'],
-    icon: 'palette',
-    component: 'color-converter',
-    accent: '#d946ef',
-  },
-  {
-    id: 'code-formatter',
-    category: 'developer',
-    categoryLabel: 'Developer Lab',
-    title: 'Code Formatter & Minifier',
-    desc: 'AST beautifier and minifier for JSON, HTML, CSS, JavaScript, SQL, and XML with syntax validation and indent controls.',
-    inputs: ['JSON', 'HTML', 'CSS', 'JavaScript', 'SQL', 'XML'],
-    outputs: ['Beautified Code', 'Minified Payload'],
-    highlights: ['Multi-Language AST', 'Configurable Indent', 'Instant Copy'],
-    actionText: 'Launch Formatter',
-    tags: ['JSON', 'HTML', 'CSS', 'SQL', 'JS', 'AST'],
-    icon: 'code',
-    component: 'code-formatter',
-    accent: '#eab308',
-  },
-  {
-    id: 'text-tools',
-    category: 'developer',
-    categoryLabel: 'Developer Lab',
-    title: 'Text & String Utilities',
-    desc: 'Casing transformers (camel, kebab, snake, pascal), line deduplication, regex pattern match, and real-time text telemetry.',
-    inputs: ['Plain Text', 'Raw Strings', 'Log Snippets'],
-    outputs: ['Transformed Casing', 'Deduplicated Lines', 'Statistics'],
-    highlights: ['Case Transforms', 'Line Deduplication', 'Character Stats'],
-    actionText: 'Launch Text Tools',
-    tags: ['CASE', 'DEDUPE', 'STATISTICS', 'REGEX'],
-    icon: 'type',
-    component: 'text-tools',
-    accent: '#84cc16',
-  },
-  {
-    id: 'unit-converter',
-    category: 'utilities',
-    categoryLabel: 'Physical Units',
-    title: 'Unit Precision Converter',
-    desc: 'High-precision conversion across length, digital storage, mass, temperature, speed, volume, and pressure.',
-    inputs: ['Length', 'Weight', 'Storage', 'Speed', 'Volume', 'Temp'],
-    outputs: ['Live Equivalents Grid', '12 Dimensions'],
-    highlights: ['64-bit Precision', 'Real-time Matrix', 'One-Click Copy'],
-    actionText: 'Launch Unit Converter',
-    tags: ['LENGTH', 'STORAGE', 'WEIGHT', 'VOLUME'],
-    icon: 'arrows-left-right',
-    component: 'unit-converter',
-    accent: '#f97316',
-  },
-  {
-    id: 'timezone',
-    category: 'utilities',
-    categoryLabel: 'World Clock',
-    title: 'Time Zones & World Clock',
-    desc: 'Live multi-city timezone matrix with real-time UTC offsets, DST computation, and international meeting schedule planning.',
-    inputs: ['Global Cities', 'Custom UTC Offsets'],
-    outputs: ['Live Clock Matrix', 'Day/Night Indicator'],
-    highlights: ['Real-time UTC', 'DST Calculation', 'Meeting Grid'],
-    actionText: 'Launch World Clock',
-    tags: ['WORLD CLOCK', 'UTC', 'OFFSETS', 'TIME'],
-    icon: 'clock',
-    component: 'timezone',
-    accent: '#0ea5e9',
-  },
-]
+function getAvailableTargets(item) {
+  const all = {
+    image: ['png', 'jpg', 'webp', 'avif', 'gif', 'ico', 'tiff', 'bmp', 'pdf'],
+    document: ['pdf', 'docx', 'txt', 'html'],
+    pdf: ['docx', 'png', 'jpg', 'webp', 'txt'],
+    video: ['mp4', 'webm', 'gif', 'mp3', 'wav'],
+    audio: ['mp3', 'wav', 'aac', 'ogg', 'flac'],
+    archive: ['zip', 'tar.gz', 'tar'],
+    other: ['txt', 'pdf'],
+  }
+  return (all[item.category] || ['pdf', 'txt']).filter((t) => t !== item.ext)
+}
 
-const PRIMARY_NAV_ITEMS = [
-  { id: 'files', label: 'Universal Converter', icon: 'convert' },
-  { id: 'all', label: 'Studios Directory', icon: 'grid' },
-  { id: 'pdf-tools', label: 'PDF Suite', icon: 'file' },
-  { id: 'image-resizer', label: 'Image Studio', icon: 'expand' },
-  { id: 'video-tools', label: 'Media Workshop', icon: 'video' },
-]
+function groupToolsByGroup(tools) {
+  const map = new Map()
+  for (const t of tools) {
+    const key = t.group || 'Tools'
+    if (!map.has(key)) map.set(key, [])
+    map.get(key).push(t)
+  }
+  return Array.from(map.entries())
+}
+
+const STUDIO_NAV_CATEGORIES = STUDIO_CATEGORIES.filter((c) => !['all', 'files'].includes(c.id))
 
 export default function Converter() {
-  const { toast } = useApp()
-  const fileInputRef = useRef(null)
+  const { toast, sidebar, setSidebar, compact, closeRail } = useApp()
 
-  // Active View
-  const [activeView, setActiveView] = useState('files')
+  // Auto-collapse the main Amethyst navbar when entering File Converter,
+  // and restore it on exit if it was open before.
+  const railStateRef = useRef({ sidebar, setSidebar, compact, closeRail })
+  railStateRef.current = { sidebar, setSidebar, compact, closeRail }
+  useEffect(() => {
+    const { sidebar: wasOpen, setSidebar: setMainSidebar, compact: isCompact, closeRail: closeDrawer } = railStateRef.current
+    if (isCompact) {
+      closeDrawer?.()
+      return undefined
+    }
+    if (wasOpen) {
+      setMainSidebar?.(false)
+      return () => {
+        railStateRef.current.setSidebar?.(true)
+      }
+    }
+    return undefined
+  }, [])
 
-  // Capabilities
+  // Navigation state:
+  // selectedCategory: 'all' | 'files' | 'image' | 'pdf' | 'media' | 'developer' | 'utilities'
+  // activeToolId: null (shows directory / studio overview / workbench) | tool.id (opens dedicated tool)
+  const [selectedCategory, setSelectedCategory] = useState('all')
+  const [activeToolId, setActiveToolId] = useState(null)
+  const [sidebarSearch, setSidebarSearch] = useState('')
+  const [gridSearch, setGridSearch] = useState('')
+  const [gridTagFilter, setGridTagFilter] = useState('all')
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem('amethyst.converter.sidebarCollapsed') === '1'
+    } catch {
+      return false
+    }
+  })
+  const sidebarSearchRef = useRef(null)
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('amethyst.converter.sidebarCollapsed', next ? '1' : '0')
+      } catch {}
+      return next
+    })
+  }, [])
+
+  const handleCollapsedSearchClick = useCallback(() => {
+    setSidebarCollapsed(false)
+    try {
+      window.localStorage.setItem('amethyst.converter.sidebarCollapsed', '0')
+    } catch {}
+    window.setTimeout(() => sidebarSearchRef.current?.focus(), 220)
+  }, [])
+
+  // Backend capabilities
   const [capabilities, setCapabilities] = useState(null)
   const [loadingCaps, setLoadingCaps] = useState(true)
 
-  // Filters & Search for Directory
-  const [activeCategory, setActiveCategory] = useState('all')
-  const [searchQuery, setSearchQuery] = useState('')
-
-  // Drag and Drop
-  const [isDragging, setIsDragging] = useState(false)
-
-  // Queue of active and processed files
+  // Universal converter queue
   const [queue, setQueue] = useState([])
+  const queueRef = useRef(queue)
+  queueRef.current = queue
 
-  // Modal Preview
   const [previewItem, setPreviewItem] = useState(null)
   const [batchMerging, setBatchMerging] = useState(false)
+  const addMoreInputRef = useRef(null)
 
-  // Client-side "Drop anything" router & IndexedDB handoff state
-  const [handoffMatch, setHandoffMatch] = useState(null)
-  const [activeHandoffSlug, setActiveHandoffSlug] = useState('')
-  const [activeHandoffTab, setActiveHandoffTab] = useState('')
-  const [clientUtilityResult, setClientUtilityResult] = useState(null)
-
-  // Purge expired handoff records & warm catalog cache on mount
+  // Fetch capabilities on mount
   useEffect(() => {
-    purgeExpiredHandoff()
-    api.converterCatalogTools?.()
-      .then((res) => {
-        if (Array.isArray(res?.tools)) {
-          try {
-            window.sessionStorage?.setItem(CATALOG_CACHE_KEY, JSON.stringify(res.tools))
-          } catch {}
-        }
-      })
-      .catch(() => {})
-  }, [])
-
-  // Load capabilities on mount
-  useEffect(() => {
+    let cancelled = false
     api.converterCapabilities()
       .then((data) => {
-        setCapabilities(data)
-        setLoadingCaps(false)
+        if (!cancelled) {
+          setCapabilities(data)
+          setLoadingCaps(false)
+        }
       })
       .catch((err) => {
         console.warn('Converter capabilities error:', err)
-        setLoadingCaps(false)
+        if (!cancelled) setLoadingCaps(false)
       })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
+  // Revoke any remaining object URLs on unmount
+  useEffect(() => {
+    return () => {
+      for (const item of queueRef.current) {
+        if (item.localThumb) URL.revokeObjectURL(item.localThumb)
+      }
+    }
+  }, [])
 
-  // Filter tools based on category tab & search query
-  const filteredTools = useMemo(() => {
-    return ALL_TOOLS_CATALOG.filter((t) => {
-      const matchCat = activeCategory === 'all' || t.category === activeCategory
-      const matchQuery = !searchQuery.trim() ||
-        t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.desc.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.tags.some((tag) => tag.toLowerCase().includes(searchQuery.toLowerCase()))
-      return matchCat && matchQuery
-    })
-  }, [activeCategory, searchQuery])
+  const activeTool = useMemo(
+    () => (activeToolId ? TOOLS_CATALOG.find((t) => t.id === activeToolId) || null : null),
+    [activeToolId]
+  )
 
-  // Handle incoming native files
-  const addFilesToQueue = useCallback((fileList, presetOp = null) => {
+  const currentCategoryMeta = useMemo(
+    () => STUDIO_CATEGORIES.find((c) => c.id === selectedCategory) || STUDIO_CATEGORIES[0],
+    [selectedCategory]
+  )
+
+  const engineStats = useMemo(() => {
+    const engines = capabilities?.engines || {}
+    const keys = Object.keys(engines)
+    const available = keys.filter((k) => engines[k]).length
+    return { available, total: keys.length, engines }
+  }, [capabilities])
+
+  const openCategory = useCallback((catId) => {
+    setSelectedCategory(catId)
+    setActiveToolId(null)
+    setGridTagFilter('all')
+    setMobileNavOpen(false)
+  }, [])
+
+  const openTool = useCallback((tool) => {
+    if (!tool) return
+    if (tool.view === 'files') {
+      setSelectedCategory('files')
+      setActiveToolId(null)
+    } else {
+      setSelectedCategory(tool.category)
+      setActiveToolId(tool.id)
+    }
+    setMobileNavOpen(false)
+  }, [])
+
+  // Add files to Universal Converter queue
+  const addFilesToQueue = useCallback((fileList) => {
     if (!fileList || fileList.length === 0) return
 
     const newItems = Array.from(fileList).map((file) => {
       const ext = file.name.split('.').pop()?.toLowerCase() || ''
       const cat = getFileCategory(ext)
 
-      let op = presetOp || 'convert'
+      let op = 'convert'
       let targetFormat = 'pdf'
-
-      if (cat === 'image') {
-        op = presetOp || 'convert'
-        targetFormat = ext === 'png' ? 'webp' : 'png'
-      } else if (cat === 'pdf') {
-        op = presetOp === 'extract_text' ? 'extract_text' : (presetOp || 'pdf_to_images')
-        targetFormat = 'png'
-      } else if (cat === 'document') {
-        op = presetOp === 'extract_text' ? 'extract_text' : (presetOp || 'convert')
-        targetFormat = 'pdf'
-      } else if (cat === 'video') {
-        op = presetOp || 'convert'
-        targetFormat = ext === 'mp4' ? 'webm' : 'mp4'
-      } else if (cat === 'audio') {
-        op = presetOp || 'convert'
-        targetFormat = ext === 'mp3' ? 'wav' : 'mp3'
-      } else if (cat === 'archive') {
-        op = presetOp || 'convert'
-        targetFormat = ext === 'zip' ? 'tar.gz' : 'zip'
-      }
+      if (cat === 'image') targetFormat = ext === 'png' ? 'webp' : 'png'
+      else if (cat === 'pdf') { op = 'pdf_to_images'; targetFormat = 'png' }
+      else if (cat === 'video') targetFormat = ext === 'mp4' ? 'webm' : 'mp4'
+      else if (cat === 'audio') targetFormat = ext === 'mp3' ? 'wav' : 'mp3'
+      else if (cat === 'archive') targetFormat = ext === 'zip' ? 'tar.gz' : 'zip'
 
       let localThumb = null
       if (file.type?.startsWith('image/')) {
@@ -357,7 +248,7 @@ export default function Converter() {
       }
 
       return {
-        id: Math.random().toString(36).substring(2, 10),
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         file,
         name: file.name,
         size: file.size,
@@ -386,136 +277,81 @@ export default function Converter() {
     })
 
     setQueue((prev) => [...prev, ...newItems])
-    // Switch to files workbench when files added
-    if (activeView === 'all') {
-      setActiveView('files')
-    }
-  }, [activeView])
+    setSelectedCategory('files')
+    setActiveToolId(null)
+  }, [])
 
-  const handleUniversalFile = useCallback(async (file) => {
-    if (!file) return
-    const info = suggestForFile(file)
-    const catalogTools = getCachedCatalogTools()
-    let staged = false
-
-    try {
-      await saveHandoffFile(file, info.tools)
-      staged = true
-      toast('File staged locally — pick a tool to open it', 'good')
-    } catch {
-      staged = false
-      toast('Browser storage unavailable — please choose the file inside the tool', 'bad')
-    }
-
-    const tools = info.tools.map((slug) => findTool(slug, catalogTools, staged))
-    setHandoffMatch({
-      label: info.label,
-      name: file.name,
-      size: file.size,
-      staged,
-      tools,
-      file,
-    })
-    setClientUtilityResult(null)
-  }, [toast])
-
-  // Clipboard Paste Listener (Cmd+V / Ctrl+V anywhere to drop file)
+  // Paste listener when on converter view
   useEffect(() => {
     const handlePaste = (e) => {
       const activeTag = document.activeElement?.tagName
-      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return
       const items = e.clipboardData?.items
-      let pastedFile = null
+      const files = []
       if (items?.length) {
         for (const item of items) {
           if (item.kind === 'file') {
-            pastedFile = item.getAsFile()
-            if (pastedFile) break
+            const f = item.getAsFile()
+            if (f) files.push(f)
           }
         }
       }
-      if (!pastedFile && e.clipboardData?.files?.length) {
-        pastedFile = e.clipboardData.files[0]
+      if (files.length === 0 && e.clipboardData?.files?.length) {
+        files.push(...Array.from(e.clipboardData.files))
       }
-      if (pastedFile) {
-        handleUniversalFile(pastedFile)
-        addFilesToQueue([pastedFile])
+      if (files.length > 0) {
+        addFilesToQueue(files)
+        toast(`Added ${files.length} pasted file${files.length > 1 ? 's' : ''} to queue`, 'good')
       }
     }
     document.addEventListener('paste', handlePaste)
     return () => document.removeEventListener('paste', handlePaste)
-  }, [addFilesToQueue, handleUniversalFile])
-
-  const removeItem = useCallback((id) => {
-    setQueue((prev) => prev.filter((item) => item.id !== id))
-  }, [])
+  }, [addFilesToQueue, toast])
 
   const updateItem = useCallback((id, patch) => {
-    setQueue((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
-    )
+    setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)))
+  }, [])
+
+  const removeItem = useCallback((id) => {
+    setQueue((prev) => {
+      const target = prev.find((i) => i.id === id)
+      if (target?.localThumb) URL.revokeObjectURL(target.localThumb)
+      if (target?.uploadedId) api.converterDelete(target.uploadedId).catch(() => {})
+      if (target?.result?.job_id) api.converterDelete(target.result.job_id).catch(() => {})
+      return prev.filter((item) => item.id !== id)
+    })
   }, [])
 
   const clearQueue = useCallback(() => {
-    setQueue([])
+    setQueue((prev) => {
+      for (const item of prev) {
+        if (item.localThumb) URL.revokeObjectURL(item.localThumb)
+        if (item.uploadedId) api.converterDelete(item.uploadedId).catch(() => {})
+        if (item.result?.job_id) api.converterDelete(item.result.job_id).catch(() => {})
+      }
+      return []
+    })
   }, [])
 
-  // Drag & drop handlers
-  const handleDragEnter = useCallback((e) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragging(true)
-  }, [])
-
-  const handleDragOver = useCallback((e) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragging(true)
-  }, [])
-
-  const handleDragLeave = useCallback((e) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragging(false)
-  }, [])
-
-  const handleDrop = useCallback((e) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragging(false)
-    if (e.dataTransfer.files?.length) {
-      handleUniversalFile(e.dataTransfer.files[0])
-      addFilesToQueue(e.dataTransfer.files)
-    }
-  }, [addFilesToQueue, handleUniversalFile])
-
-  // Conversion process single item
   const processItem = useCallback(async (id) => {
-    const item = queue.find((i) => i.id === id)
+    const item = queueRef.current.find((i) => i.id === id)
     if (!item) return
 
     updateItem(id, { status: 'uploading', uploadProgress: 15, error: null })
-
     try {
       let uploadedId = item.uploadedId
       if (!uploadedId) {
         const uploadRes = await api.converterUpload([item.file], (prog) => {
           updateItem(id, { uploadProgress: Math.min(prog, 90) })
         })
-        if (!uploadRes.uploaded?.length) {
-          throw new Error('Local upload failed')
-        }
+        if (!uploadRes.uploaded?.length) throw new Error('Local upload failed')
         uploadedId = uploadRes.uploaded[0].file_id
         updateItem(id, { uploadedId, uploadProgress: 95 })
       }
 
       updateItem(id, { status: 'processing', uploadProgress: 100 })
 
-      let payload = {
-        file_id: uploadedId,
-        operation: item.operation,
-      }
-
+      const payload = { file_id: uploadedId, operation: item.operation }
       if (item.operation === 'convert') {
         payload.target_format = item.targetFormat
       } else if (item.operation === 'resize') {
@@ -550,587 +386,569 @@ export default function Converter() {
       updateItem(id, { status: 'completed', result: res })
       toast(`Converted ${item.name} → ${res.filename}`, 'good')
     } catch (err) {
-      console.error(err)
       updateItem(id, { status: 'error', error: err.message || 'Operation failed' })
       toast(`Failed: ${err.message}`, 'bad')
     }
-  }, [queue, updateItem, toast])
+  }, [updateItem, toast])
 
-  // Convert all items in queue
   const processAll = useCallback(async () => {
-    const readyItems = queue.filter((i) => i.status === 'ready' || i.status === 'error')
-    for (const item of readyItems) {
-      await processItem(item.id)
+    const readyIds = queueRef.current
+      .filter((i) => i.status === 'ready' || i.status === 'error')
+      .map((i) => i.id)
+    for (const id of readyIds) {
+      await processItem(id)
     }
-  }, [queue, processItem])
+  }, [processItem])
 
-  // Merge all PDFs in queue
   const handleMergePdfs = useCallback(async () => {
-    const pdfItems = queue.filter((i) => i.category === 'pdf')
+    const pdfItems = queueRef.current.filter((i) => i.category === 'pdf')
     if (pdfItems.length < 2) {
-      toast('Please add at least 2 PDF files to merge', 'bad')
+      toast('Add at least 2 PDF files to merge', 'bad')
       return
     }
-
     setBatchMerging(true)
     try {
       const uploadRes = await api.converterUpload(pdfItems.map((i) => i.file))
       const fileIds = uploadRes.uploaded.map((u) => u.file_id)
-
       const res = await api.converterProcess({
         file_ids: fileIds,
         operation: 'pdf_merge',
         options: { output_name: 'merged_document.pdf' },
       })
-
       setPreviewItem(res)
-      toast('Merged PDFs successfully!', 'good')
+      toast('Merged PDFs successfully', 'good')
     } catch (err) {
-      console.error(err)
       toast(`Merge failed: ${err.message}`, 'bad')
     } finally {
       setBatchMerging(false)
     }
-  }, [queue, toast])
+  }, [toast])
 
-  // Quick target format options based on category
-  const getQuickTargets = (cat) => {
-    switch (cat) {
-      case 'image':
-        return ['webp', 'png', 'jpg', 'avif', 'ico', 'pdf']
-      case 'document':
-      case 'pdf':
-        return ['pdf', 'docx', 'png', 'txt']
-      case 'video':
-        return ['mp4', 'webm', 'gif', 'mp3']
-      case 'audio':
-        return ['mp3', 'wav', 'aac', 'flac']
-      case 'archive':
-        return ['zip', 'tar.gz', 'tar']
-      default:
-        return ['pdf', 'txt']
-    }
-  }
-
-  // Full available targets for dropdown
-  const getAvailableTargets = (item) => {
-    const all = {
-      image: ['png', 'jpg', 'webp', 'avif', 'gif', 'ico', 'tiff', 'bmp', 'pdf'],
-      document: ['pdf', 'docx', 'txt', 'html'],
-      pdf: ['docx', 'png', 'jpg', 'webp', 'txt'],
-      video: ['mp4', 'webm', 'gif', 'mp3', 'wav'],
-      audio: ['mp3', 'wav', 'aac', 'ogg', 'flac'],
-      archive: ['zip', 'tar.gz', 'tar'],
-      other: ['txt', 'pdf'],
-    }
-    return (all[item.category] || ['pdf', 'txt']).filter((t) => t !== item.ext)
-  }
-
-  // Set all items target format
   const setAllTargets = useCallback((target) => {
     setQueue((prev) =>
-      prev.map((item) => {
-        if (item.status === 'ready') {
-          return { ...item, targetFormat: target, operation: 'convert' }
-        }
-        return item
-      })
+      prev.map((item) => (item.status === 'ready' ? { ...item, targetFormat: target, operation: 'convert' } : item))
     )
-    toast(`Set batch format to .${target} for eligible files`, 'info')
+    toast(`Set batch target to .${target}`, 'info')
   }, [toast])
 
-  // 60fps GPU compositor spotlight tracking
-  const handleCardPointerMove = useCallback((e) => {
-    const card = e.currentTarget
-    const rect = card.getBoundingClientRect()
-    card.style.setProperty('--mouse-x', `${e.clientX - rect.left}px`)
-    card.style.setProperty('--mouse-y', `${e.clientY - rect.top}px`)
+  // Filtering for directory & sidebar search
+  const effectiveSearch = (sidebarSearch || gridSearch).trim().toLowerCase()
+
+  const featuredTools = useMemo(() => TOOLS_CATALOG.filter((t) => t.featured), [])
+  const popularTools = useMemo(() => TOOLS_CATALOG.filter((t) => t.popular).slice(0, 6), [])
+
+  const availableTags = useMemo(() => {
+    const set = new Set()
+    for (const t of TOOLS_CATALOG) {
+      if (t.tag) set.add(t.tag)
+    }
+    return ['all', ...Array.from(set)]
   }, [])
 
-  const handleOpenTool = (toolId) => {
-    const tool = ALL_TOOLS_CATALOG.find((t) => t.id === toolId)
-    if (tool?.component) {
-      setActiveView(tool.component)
-    } else if (tool?.isUniversal) {
-      setActiveView('files')
-    } else {
-      setActiveView(toolId)
-    }
-  }
+  const filteredDirectoryTools = useMemo(() => {
+    return TOOLS_CATALOG.filter((t) => {
+      const matchTag = gridTagFilter === 'all' || t.tag === gridTagFilter
+      const matchSearch = !effectiveSearch ||
+        t.title.toLowerCase().includes(effectiveSearch) ||
+        t.shortDesc.toLowerCase().includes(effectiveSearch) ||
+        t.tag.toLowerCase().includes(effectiveSearch) ||
+        t.category.toLowerCase().includes(effectiveSearch)
+      return matchTag && matchSearch
+    })
+  }, [gridTagFilter, effectiveSearch])
 
-  const handleOpenHandoffTool = useCallback(async (tool) => {
-    const route = STUDIO_ROUTE_MAP[tool.slug] || { view: 'files' }
-    if (handoffMatch?.staged) {
-      const url = new URL(window.location.href)
-      url.searchParams.set('handoff', '1')
-      window.history.replaceState({}, '', url.toString())
-    }
+  const studioTools = useMemo(() => {
+    return TOOLS_CATALOG.filter((t) => t.category === selectedCategory)
+  }, [selectedCategory])
 
-    if (
-      route.view === 'client-hash' ||
-      route.view === 'client-inspector' ||
-      route.view === 'client-zip-extract' ||
-      route.view === 'client-zip-create'
-    ) {
-      const consumed = handoffMatch?.staged ? await consumeHandoff(tool.slug) : null
-      const targetFile = consumed || handoffMatch?.file
-      if (!targetFile) {
-        toast('Staged file expired or unavailable — select the file again', 'bad')
-        return
-      }
-      if (route.view === 'client-hash') {
-        try {
-          const hashes = await computeFileHashes(targetFile)
-          setClientUtilityResult({
-            type: 'hash',
-            title: `File Hash · ${targetFile.name}`,
-            size: targetFile.size,
-            sha256: hashes.sha256,
-            sha1: hashes.sha1,
-          })
-          toast('Computed SHA-256 & SHA-1 locally', 'good')
-        } catch (err) {
-          toast(`Hash failed: ${err.message}`, 'bad')
-        }
-      } else if (route.view === 'client-inspector') {
-        setClientUtilityResult({
-          type: 'inspector',
-          title: `File Inspector · ${targetFile.name}`,
-          name: targetFile.name,
-          size: targetFile.size,
-          mime: targetFile.type || 'application/octet-stream',
-          lastModified: targetFile.lastModified
-            ? new Date(targetFile.lastModified).toLocaleString()
-            : 'Unknown',
-        })
-      } else {
-        const op = route.view === 'client-zip-extract' ? 'zip_extract' : 'zip_create'
-        try {
-          const uploadRes = await api.converterUpload([targetFile])
-          const fid = uploadRes?.uploaded?.[0]?.file_id
-          if (!fid) throw new Error('Upload failed')
-          const res = await api.converterProcess({ file_id: fid, operation: op })
-          setPreviewItem(res)
-          toast(op === 'zip_extract' ? 'ZIP archive inspected & extracted' : 'ZIP archive created', 'good')
-        } catch (err) {
-          toast(`${op} failed: ${err.message}`, 'bad')
-        }
-      }
-      return
-    }
+  const studioGroups = useMemo(() => groupToolsByGroup(studioTools), [studioTools])
 
-    setActiveHandoffSlug(tool.slug)
-    setActiveHandoffTab(route.tab || route.lang || '')
-    setActiveView(route.view)
-  }, [handoffMatch, toast])
-
-  const handleEraseAllHandoff = useCallback(async () => {
-    await eraseAllHandoffStorage()
-    setHandoffMatch(null)
-    setClientUtilityResult(null)
-    setActiveHandoffSlug('')
-    const url = new URL(window.location.href)
-    url.searchParams.delete('handoff')
-    window.history.replaceState({}, '', url.toString())
-    toast('Cleared local handoff storage', 'info')
-  }, [toast])
+  const sidebarMatches = useMemo(() => {
+    if (!sidebarSearch.trim()) return []
+    const q = sidebarSearch.trim().toLowerCase()
+    return TOOLS_CATALOG.filter((t) =>
+      t.title.toLowerCase().includes(q) ||
+      t.shortDesc.toLowerCase().includes(q) ||
+      t.tag.toLowerCase().includes(q)
+    ).slice(0, 8)
+  }, [sidebarSearch])
 
   const pdfItems = queue.filter((i) => i.category === 'pdf')
-  const canMergePdfs = pdfItems.length >= 2
   const totalQueueBytes = queue.reduce((acc, i) => acc + (i.size || 0), 0)
   const completedCount = queue.filter((i) => i.status === 'completed').length
-  const isWorkingCount = queue.filter((i) => i.status === 'uploading' || i.status === 'processing').length
+  const workingCount = queue.filter((i) => i.status === 'uploading' || i.status === 'processing').length
+
+  const isStudioMode = STUDIO_NAV_CATEGORIES.some((c) => c.id === selectedCategory)
+
+  const renderToolCard = (tool, variant = 'standard') => {
+    const missing = getMissingEngines(tool, capabilities)
+    const isUnavailable = missing.length > 0
+
+    if (variant === 'featured') {
+      return (
+        <button
+          key={tool.id}
+          type="button"
+          className={`fc-featured-card${isUnavailable ? ' is-missing-engine' : ''}`}
+          onClick={() => openTool(tool)}
+        >
+          <div className="fc-featured-card-top">
+            <span>{tool.tag}</span>
+            <span>FEATURED</span>
+          </div>
+          <div className="fc-featured-card-art">
+            <div className="fc-featured-art-icon">
+              <Icon name={tool.icon} size={28} />
+            </div>
+          </div>
+          <div className="fc-featured-card-body">
+            <div className="fc-featured-card-title-row">
+              <span className="fc-card-icon-sm"><Icon name={tool.icon} size={15} /></span>
+              <span className="fc-featured-card-title">{tool.title}</span>
+            </div>
+            <p className="fc-card-desc">{tool.shortDesc}</p>
+            <div className="fc-featured-card-foot">
+              {isUnavailable ? (
+                <span className="fc-engine-missing-pill">Needs {missing.join(', ')}</span>
+              ) : (
+                <span className="fc-featured-open">OPEN <Icon name="arrow-right" size={12} /></span>
+              )}
+            </div>
+          </div>
+        </button>
+      )
+    }
+
+    if (variant === 'compact') {
+      return (
+        <button
+          key={tool.id}
+          type="button"
+          className={`fc-popular-card${isUnavailable ? ' is-missing-engine' : ''}`}
+          onClick={() => openTool(tool)}
+        >
+          <span className="fc-card-icon-sm"><Icon name={tool.icon} size={15} /></span>
+          <span className="fc-popular-card-text">
+            <span className="fc-card-title">{tool.title}</span>
+            <span className="fc-card-desc">{tool.shortDesc}</span>
+          </span>
+        </button>
+      )
+    }
+
+    return (
+      <button
+        key={tool.id}
+        type="button"
+        className={`fc-tool-card${isUnavailable ? ' is-missing-engine' : ''}`}
+        onClick={() => openTool(tool)}
+      >
+        <div className="fc-tool-card-head">
+          <span className="fc-card-icon"><Icon name={tool.icon} size={18} /></span>
+          <div className="fc-tool-card-head-right">
+            {isUnavailable ? (
+              <span className="fc-engine-missing-pill">Needs {missing.join(', ')}</span>
+            ) : (
+              <span className="fc-tool-card-tag">{tool.tag}</span>
+            )}
+            <span className="fc-tool-card-arrow">
+              <Icon name="arrow-up-right" size={14} />
+            </span>
+          </div>
+        </div>
+        <div className="fc-tool-card-body">
+          <span className="fc-card-title">{tool.title}</span>
+          <p className="fc-card-desc">{tool.shortDesc}</p>
+        </div>
+      </button>
+    )
+  }
 
   return (
-    <div className="fc-page">
-      <div className="fc-container">
-        {/* 1. Header Section */}
-        <div className="fc-header">
-          <div className="fc-eyebrow-row">
-            <div className="fc-badge-pill">
-              <span className="fc-live-pulse-dot" />
-              <span>100% On-Device · Hardware Accelerated</span>
-            </div>
-            <div className="fc-engine-stats">
-              <span className="fc-engine-chip">
-                <Icon name="check" size={12} className="text-emerald-400" />
-                FFmpeg & Sharp Native
-              </span>
-              <span className="fc-engine-chip">Zero Cloud Telemetry</span>
-            </div>
+    <div className="fc-shell">
+      {/* Mobile overlay backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fc-sidebar-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* 1. Secondary Sub-Sidebar for File Converter */}
+      <aside
+        className={`fc-sidebar${mobileNavOpen ? ' is-open' : ''}${sidebarCollapsed ? ' is-collapsed' : ''}`}
+        aria-label="File Converter navigation"
+        aria-expanded={!sidebarCollapsed}
+      >
+        <div className="fc-sidebar-brand">
+          <div className="fc-sidebar-brand-text">
+            <div className="fc-sidebar-brand-title">File Studio</div>
+            <div className="fc-sidebar-brand-sub">Local tools on this device.</div>
           </div>
-          <h1 className="fc-title">File Studio & Universal Converter</h1>
-          <p className="fc-subtitle">
-            Local workstation pipeline for images, documents, audio, and video. Process files instantly with full offline privacy and zero quality loss.
-          </p>
+          <button
+            type="button"
+            className="fc-sidebar-toggle"
+            onClick={toggleSidebarCollapsed}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={sidebarCollapsed ? 'Expand File Converter sidebar' : 'Collapse File Converter sidebar'}
+            aria-pressed={sidebarCollapsed}
+          >
+            <Icon name="sidebar" size={16} />
+          </button>
         </div>
 
-        {/* 2. Top Segmented Navigation Dock */}
-        <div className="fc-nav-container">
-          <div className="fc-subnav-dock">
-            {PRIMARY_NAV_ITEMS.map((item) => {
-              const isActive = activeView === item.id
-              return (
-                <HouseButton
-                  key={item.id}
+        <div className="fc-sidebar-search">
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              className="fc-sidebar-search-btn"
+              onClick={handleCollapsedSearchClick}
+              title="Search all tools"
+              aria-label="Search all tools"
+            >
+              <Icon name="search" size={15} />
+            </button>
+          ) : (
+            <>
+              <Icon name="search" size={14} className="fc-sidebar-search-icon" />
+              <input
+                ref={sidebarSearchRef}
+                type="text"
+                className="fc-sidebar-search-input"
+                placeholder="Search all tools…"
+                value={sidebarSearch}
+                onChange={(e) => setSidebarSearch(e.target.value)}
+                aria-label="Search converter tools"
+              />
+              {sidebarSearch && (
+                <button
                   type="button"
-                  className={`fc-subnav-btn${isActive ? ' is-active' : ''}`}
-                  onClick={() => setActiveView(item.id)}
+                  className="fc-sidebar-search-clear"
+                  onClick={() => setSidebarSearch('')}
+                  aria-label="Clear search"
                 >
-                  {isActive && (
-                    <motion.div
-                      layoutId="converterNavIndicator"
-                      className="fc-subnav-pill"
-                      transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-                    />
-                  )}
-                  <Icon name={item.icon} size={15} />
-                  <span>{item.label}</span>
-                </HouseButton>
-              )
-            })}
-          </div>
-
-          <div className="fc-nav-quick-actions">
-            <HouseSelect
-              className="fc-studio-quick-select"
-              value={activeView}
-              onChange={(e) => setActiveView(e.target.value)}
-              aria-label="Quick jump to studio"
-            >
-              <option value="files">Universal Converter</option>
-              <option value="all">All Studios Directory</option>
-              <optgroup label="Dedicated Studios">
-                <option value="pdf-tools">PDF Tools Hub</option>
-                <option value="image-resizer">Image Resizer & Studio</option>
-                <option value="video-tools">Video & Audio Workshop</option>
-                <option value="ocr">OCR Document Scanner</option>
-                <option value="qr-code">QR Vector Generator</option>
-                <option value="unit-converter">Unit Converter</option>
-                <option value="timezone">Time Zones & World Clock</option>
-                <option value="color-converter">Color & Contrast Lab</option>
-                <option value="code-formatter">Code Formatter</option>
-                <option value="text-tools">Text & String Tools</option>
-              </optgroup>
-            </HouseSelect>
-          </div>
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </>
+          )}
         </div>
 
-        {/* 3. Breadcrumb Bar when in a dedicated sub-view */}
-        {activeView !== 'all' && activeView !== 'files' && (
-          <div className="fc-breadcrumb-bar">
-            <div className="fc-breadcrumb-left">
-              <HouseButton
-                type="button"
-                className="fc-back-btn"
-                onClick={() => setActiveView('all')}
-              >
-                <Icon name="arrow-left" size={14} />
-                <span>All Studios</span>
-              </HouseButton>
-              <div className="fc-breadcrumb-trail">
-                <span className="fc-crumb-dim">Studios /</span>
-                <span className="fc-crumb-active">
-                  {ALL_TOOLS_CATALOG.find((s) => s.component === activeView || s.id === activeView)?.title || 'Dedicated Studio'}
-                </span>
-              </div>
-            </div>
-
-            <HouseSelect
-              className="fc-studio-quick-select"
-              value={activeView}
-              onChange={(e) => setActiveView(e.target.value)}
-            >
-              <option value="files">Universal Converter</option>
-              <option value="all">All Studios Directory</option>
-              <optgroup label="Dedicated Studios">
-                <option value="pdf-tools">PDF Tools Hub</option>
-                <option value="image-resizer">Image Resizer & Studio</option>
-                <option value="video-tools">Video & Audio Workshop</option>
-                <option value="ocr">OCR Document Scanner</option>
-                <option value="qr-code">QR Vector Generator</option>
-                <option value="unit-converter">Unit Converter</option>
-                <option value="timezone">Time Zones & World Clock</option>
-                <option value="color-converter">Color & Contrast Lab</option>
-                <option value="code-formatter">Code Formatter</option>
-                <option value="text-tools">Text & String Tools</option>
-              </optgroup>
-            </HouseSelect>
-          </div>
-        )}
-
-        {/* 4. Dedicated Tool Workspaces */}
-        {activeView === 'image-resizer' && <ImageResizerTool handoffSlug={activeHandoffSlug} />}
-        {activeView === 'pdf-tools' && <PdfToolsTool handoffSlug={activeHandoffSlug} initialTab={activeHandoffTab} />}
-        {activeView === 'video-tools' && <VideoToolsTool />}
-        {activeView === 'ocr' && <OcrTool />}
-        {activeView === 'qr-code' && <QrGeneratorTool />}
-        {activeView === 'unit-converter' && <UnitConverterTool />}
-        {activeView === 'timezone' && <TimeZoneTool />}
-        {activeView === 'color-converter' && <ColorConverterTool />}
-        {activeView === 'code-formatter' && <CodeFormatterTool handoffSlug={activeHandoffSlug} initialLang={activeHandoffTab} />}
-        {activeView === 'text-tools' && <TextToolsTool handoffSlug={activeHandoffSlug} />}
-
-        {/* 5. Universal File Converter & Dropzone (when 'all' or 'files') */}
-        {(activeView === 'all' || activeView === 'files') && (
-          <>
-            {/* Precision Dropzone */}
-            <div className="fc-upload-section">
-              <div
-                className={`fc-dropzone-shell${isDragging ? ' is-dragging' : ''}`}
-                data-jk-universal-drop=""
-                data-cat="text"
-                data-over={isDragging ? '1' : undefined}
-                onDragEnter={handleDragEnter}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <div className="fc-dropzone-core">
-                  <HouseInput
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    data-jk-universal-input=""
-                    className="sr-only"
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      if (e.target.files?.length) {
-                        handleUniversalFile(e.target.files[0])
-                        addFilesToQueue(e.target.files)
-                        e.target.value = ''
-                      }
+        <div className="fc-sidebar-scroll">
+          {!sidebarCollapsed && sidebarSearch.trim() ? (
+            <div className="fc-sidebar-group">
+              <div className="fc-sidebar-section-label">Matches</div>
+              {sidebarMatches.length === 0 ? (
+                <div className="fc-sidebar-empty">No tools found</div>
+              ) : (
+                sidebarMatches.map((tool) => (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    className={`fc-sidebar-item${activeToolId === tool.id ? ' is-active' : ''}`}
+                    onClick={() => {
+                      openTool(tool)
+                      setSidebarSearch('')
                     }}
-                  />
-
-                  <div className="fc-drop-featured-icon">
-                    <Icon name="upload" size={26} />
-                  </div>
-
-                  <div className="fc-drop-prompt-group">
-                    <h2 className="fc-drop-heading">
-                      {isDragging ? 'Release files to stage in converter' : 'Drop files here or click to browse'}
-                    </h2>
-                    <p className="fc-drop-subtext">
-                      Instant on-device conversion · Multi-file batch processing · Zero file size limits
-                    </p>
-                  </div>
-
-                  <div className="fc-drop-format-tags">
-                    {['PDF', 'PNG', 'JPG', 'WEBP', 'AVIF', 'DOCX', 'XLSX', 'MP4', 'MP3', 'WAV', 'ZIP'].map((fmt) => (
-                      <span key={fmt} className="fc-format-tag-pill">.{fmt}</span>
-                    ))}
-                  </div>
-
-                  <div className="fc-drop-action-row">
-                    <HouseButton
-                      type="button"
-                      className="fc-btn fc-btn-primary fc-btn-pill"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        fileInputRef.current?.click()
-                      }}
-                    >
-                      <Icon name="folder-plus" size={15} />
-                      <span>Select Files</span>
-                      <div className="fc-btn-icon-bubble">
-                        <Icon name="arrow-right" size={13} />
-                      </div>
-                    </HouseButton>
-                      <span className="fc-drop-paste-hint">or press <kbd>Ctrl+V</kbd> to paste · 0 bytes uploaded · runs on this device</span>
-                    </div>
-                  </div>
-                </div>
-
-                {handoffMatch && (
-                  <div
-                    className="fc-workbench-toolbar"
-                    data-jk-universal-match=""
-                    style={{ marginTop: 12, flexWrap: 'wrap', gap: 10 }}
+                    title={tool.title}
                   >
-                    <div className="fc-workbench-meta" style={{ flexWrap: 'wrap', gap: 8 }}>
-                      <span className="fc-meta-pill is-done">
-                        {handoffMatch.staged
-                          ? `Detected ${handoffMatch.label}: ${handoffMatch.name} (${formatBytes(handoffMatch.size)}) — staged for 2 min`
-                          : `Detected ${handoffMatch.label}: ${handoffMatch.name} — local storage unavailable; select file manually on tool page`}
+                    <Icon name={tool.icon} size={15} />
+                    <span className="fc-sidebar-item-label">{tool.title}</span>
+                    <span className="fc-sidebar-count">{tool.tag}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="fc-sidebar-group">
+                <button
+                  type="button"
+                  className={`fc-sidebar-item${selectedCategory === 'all' && !activeToolId ? ' is-active' : ''}`}
+                  onClick={() => openCategory('all')}
+                  title={`All tools (${CATEGORY_TOOL_COUNTS.all})`}
+                  aria-label="All tools"
+                >
+                  <Icon name="grid" size={16} />
+                  <span className="fc-sidebar-item-label">All tools</span>
+                  <span className="fc-sidebar-count">{CATEGORY_TOOL_COUNTS.all}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`fc-sidebar-item${selectedCategory === 'files' ? ' is-active' : ''}`}
+                  onClick={() => openCategory('files')}
+                  title={queue.length > 0 ? `Universal Converter (${queue.length} queued)` : 'Universal Converter'}
+                  aria-label="Universal Converter"
+                >
+                  <Icon name="convert" size={16} />
+                  <span className="fc-sidebar-item-label">Universal Converter</span>
+                  {queue.length > 0 && (
+                    <span className="fc-sidebar-count is-accent">{queue.length}</span>
+                  )}
+                </button>
+              </div>
+
+              <div className="fc-sidebar-divider" />
+              <div className="fc-sidebar-section-label">Studios</div>
+
+              <div className="fc-sidebar-group">
+                {STUDIO_NAV_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`fc-sidebar-item${selectedCategory === cat.id ? ' is-active' : ''}`}
+                    onClick={() => openCategory(cat.id)}
+                    title={`${cat.label} (${CATEGORY_TOOL_COUNTS[cat.id] || 0})`}
+                    aria-label={cat.label}
+                  >
+                    <Icon name={cat.icon} size={16} />
+                    <span className="fc-sidebar-item-label">{cat.label}</span>
+                    <span className="fc-sidebar-count">{CATEGORY_TOOL_COUNTS[cat.id] || 0}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="fc-sidebar-footer">
+          <div
+            className="fc-engine-status"
+            title={
+              loadingCaps
+                ? 'Checking local engines…'
+                : engineStats.total > 0
+                  ? `${engineStats.available}/${engineStats.total} local engines ready`
+                  : 'Local engine status unavailable'
+            }
+          >
+            <span className={`fc-status-dot${engineStats.total > 0 && engineStats.available === engineStats.total ? ' is-live' : ''}`} />
+            <span className="fc-engine-status-label">
+              {loadingCaps
+                ? 'Checking local engines…'
+                : engineStats.total > 0
+                  ? `${engineStats.available}/${engineStats.total} local engines ready`
+                  : 'Local engine status unavailable'}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* 2. Scrollable Main Workspace */}
+      <main className="fc-main">
+        <div className="fc-main-inner">
+          {/* Mobile menu trigger */}
+          <div className="fc-mobile-bar">
+            <button
+              type="button"
+              className="fc-btn fc-btn-secondary"
+              onClick={() => setMobileNavOpen(true)}
+            >
+              <Icon name="grid" size={15} />
+              <span>Tools & Studios</span>
+            </button>
+          </div>
+
+          {/* VIEW A: Active Dedicated Tool */}
+          {activeTool ? (
+            <section className="fc-workspace-view">
+              <div className="fc-breadcrumb">
+                <button
+                  type="button"
+                  className="fc-breadcrumb-back"
+                  onClick={() => setActiveToolId(null)}
+                >
+                  <Icon name="arrow-left" size={14} />
+                  <span>{currentCategoryMeta.studioTitle || currentCategoryMeta.label}</span>
+                </button>
+                <span className="fc-breadcrumb-sep">/</span>
+                <span className="fc-breadcrumb-current">{activeTool.title}</span>
+              </div>
+
+              <div className="fc-page-header">
+                <h1 className="fc-page-title">{activeTool.title}</h1>
+                <p className="fc-page-sub">{activeTool.shortDesc}</p>
+              </div>
+
+              {(() => {
+                const missing = getMissingEngines(activeTool, capabilities)
+                if (missing.length === 0) return null
+                return (
+                  <div className="fc-engine-warning" role="alert">
+                    <Icon name="alert" size={15} />
+                    <span>
+                      Missing local engine{missing.length > 1 ? 's' : ''}: <strong>{missing.join(', ')}</strong>. Install to enable processing in this tool.
+                    </span>
+                  </div>
+                )
+              })()}
+
+              {activeTool.view === 'image-resizer' && <ImageResizerTool />}
+              {activeTool.view === 'pdf-tools' && <PdfToolsTool initialTab={activeTool.tab || ''} />}
+              {activeTool.view === 'video-tools' && <VideoToolsTool initialTab={activeTool.tab || ''} />}
+              {activeTool.view === 'ocr' && <OcrTool />}
+              {activeTool.view === 'qr-code' && <QrGeneratorTool />}
+              {activeTool.view === 'unit-converter' && <UnitConverterTool />}
+              {activeTool.view === 'timezone' && <TimeZoneTool />}
+              {activeTool.view === 'color-converter' && <ColorConverterTool />}
+              {activeTool.view === 'code-formatter' && <CodeFormatterTool />}
+              {activeTool.view === 'text-tools' && <TextToolsTool />}
+            </section>
+          ) : selectedCategory === 'files' ? (
+            /* VIEW B: Universal File Converter Workbench */
+            <section className="fc-workspace-view">
+              <div className="fc-page-header">
+                <div className="fc-page-eyebrow">
+                  <span className="fc-status-dot is-live" />
+                  <span>Everything runs locally</span>
+                </div>
+                <h1 className="fc-page-title">Universal Converter</h1>
+                <p className="fc-page-sub">
+                  Drop images, PDFs, Office docs, video, audio, or archives to convert formats in batch. Max {MAX_UPLOAD_MB} MB per file.
+                </p>
+              </div>
+
+              <ToolDropzone
+                icon="upload"
+                heading="Drop files here or click to browse"
+                subtext={`Up to ${MAX_UPLOAD_MB} MB per file · Paste with Ctrl+V · 100% on-device`}
+                formats={['PDF', 'PNG', 'JPG', 'WEBP', 'AVIF', 'DOCX', 'XLSX', 'MP4', 'MP3', 'WAV', 'ZIP']}
+                multiple
+                buttonLabel="Select Files"
+                onFiles={addFilesToQueue}
+                dataDropAttr
+              />
+
+              {queue.length > 0 && (
+                <div className="fc-queue-section">
+                  <div className="fc-workbench-toolbar">
+                    <div className="fc-workbench-meta">
+                      <h2 className="fc-workbench-title">Queue</h2>
+                      <span className="fc-meta-pill">
+                        {queue.length} {queue.length === 1 ? 'file' : 'files'} · {formatBytes(totalQueueBytes)}
                       </span>
+                      {completedCount > 0 && (
+                        <span className="fc-meta-pill is-done">
+                          <Icon name="check" size={12} />
+                          {completedCount} done
+                        </span>
+                      )}
+                      {workingCount > 0 && (
+                        <span className="fc-meta-pill is-working">
+                          <Icon name="loader" size={12} />
+                          {workingCount} working
+                        </span>
+                      )}
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                      {handoffMatch.tools.map((tool) => (
+
+                    <div className="fc-workbench-actions">
+                      <div className="fc-batch-target-picker">
+                        <span>Batch:</span>
+                        <div className="fc-target-chips">
+                          {['pdf', 'webp', 'jpg', 'png', 'mp3', 'docx'].map((tgt) => (
+                            <button
+                              key={tgt}
+                              type="button"
+                              className="fc-target-chip"
+                              onClick={() => setAllTargets(tgt)}
+                            >
+                              .{tgt.toUpperCase()}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {pdfItems.length >= 2 && (
                         <HouseButton
-                          key={tool.slug}
                           type="button"
                           className="fc-btn fc-btn-secondary"
-                          data-handoff-path={tool.path}
-                          onClick={() => handleOpenHandoffTool(tool)}
+                          disabled={batchMerging}
+                          onClick={handleMergePdfs}
                         >
-                          <span>{tool.name} →</span>
+                          <Icon name="layers" size={14} />
+                          <span>{batchMerging ? 'Merging…' : `Merge ${pdfItems.length} PDFs`}</span>
                         </HouseButton>
-                      ))}
-                      <HouseButton
-                        type="button"
-                        className="fc-btn fc-btn-ghost"
-                        data-jk-erase-all=""
-                        onClick={handleEraseAllHandoff}
-                      >
-                        <span>Clear staged</span>
-                      </HouseButton>
-                    </div>
-                  </div>
-                )}
+                      )}
 
-                {clientUtilityResult && (
-                  <div className="fc-workbench-toolbar" style={{ marginTop: 10, flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
-                    <div className="fc-workbench-meta">
-                      <strong>{clientUtilityResult.title}</strong>
-                    </div>
-                    {clientUtilityResult.type === 'hash' ? (
-                      <div style={{ fontSize: 12, fontFamily: 'monospace', wordBreak: 'break-all', display: 'grid', gap: 4 }}>
-                        <div>SHA-256: {clientUtilityResult.sha256}</div>
-                        <div>SHA-1: {clientUtilityResult.sha1}</div>
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                        <span>Size: {formatBytes(clientUtilityResult.size)}</span>
-                        <span>MIME: {clientUtilityResult.mime}</span>
-                        <span>Modified: {clientUtilityResult.lastModified}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                      {queue.some((i) => i.status === 'ready' || i.status === 'error') && (
+                        <HouseButton
+                          type="button"
+                          className="fc-btn fc-btn-primary"
+                          onClick={processAll}
+                        >
+                          <Icon name="convert" size={14} />
+                          <span>Convert All ({queue.filter((i) => i.status === 'ready' || i.status === 'error').length})</span>
+                        </HouseButton>
+                      )}
 
-            {/* Active Queue Workbench */}
-            {queue.length > 0 && (
-              <div className="fc-queue-section">
-                <div className="fc-workbench-toolbar">
-                  <div className="fc-workbench-meta">
-                    <h2 className="fc-workbench-title">Workspace Queue</h2>
-                    <span className="fc-meta-pill">
-                      {queue.length} {queue.length === 1 ? 'file' : 'files'} · {formatBytes(totalQueueBytes)}
-                    </span>
-                    {completedCount > 0 && (
-                      <span className="fc-meta-pill is-done">
-                        <Icon name="check" size={12} />
-                        {completedCount} converted
-                      </span>
-                    )}
-                    {isWorkingCount > 0 && (
-                      <span className="fc-meta-pill text-amber-400">
-                        <Icon name="loader" size={12} className="animate-spin" />
-                        {isWorkingCount} processing
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="fc-workbench-actions">
-                    <div className="fc-batch-target-picker">
-                      <span>Batch target:</span>
-                      <div className="fc-target-chips">
-                        {['pdf', 'webp', 'jpg', 'png', 'mp3', 'docx'].map((tgt) => (
-                          <HouseButton
-                            key={tgt}
-                            type="button"
-                            className="fc-target-chip uppercase"
-                            onClick={() => setAllTargets(tgt)}
-                            title={`Set all eligible files to .${tgt}`}
-                          >
-                            .{tgt}
-                          </HouseButton>
-                        ))}
-                      </div>
-                    </div>
-
-                    {canMergePdfs && (
+                      <input
+                        ref={addMoreInputRef}
+                        type="file"
+                        multiple
+                        className="fc-sr-only"
+                        onChange={(e) => {
+                          if (e.target.files?.length) {
+                            addFilesToQueue(e.target.files)
+                            e.target.value = ''
+                          }
+                        }}
+                      />
                       <HouseButton
                         type="button"
                         className="fc-btn fc-btn-secondary"
-                        disabled={batchMerging}
-                        onClick={handleMergePdfs}
-                        title="Combine all staged PDFs into a single unified document"
+                        onClick={() => addMoreInputRef.current?.click()}
                       >
-                        <Icon name="layers" size={14} />
-                        <span>{batchMerging ? 'Merging…' : `Merge ${pdfItems.length} PDFs`}</span>
+                        <Icon name="plus" size={14} />
+                        <span>Add More</span>
                       </HouseButton>
-                    )}
 
-                    {queue.some((i) => i.status === 'ready' || i.status === 'error') && (
                       <HouseButton
                         type="button"
-                        className="fc-btn fc-btn-primary"
-                        onClick={processAll}
+                        className="fc-btn fc-btn-danger-ghost"
+                        onClick={clearQueue}
                       >
-                        <Icon name="convert" size={14} />
-                        <span>Convert All ({queue.filter((i) => i.status === 'ready' || i.status === 'error').length})</span>
+                        <Icon name="trash" size={14} />
+                        <span>Clear</span>
                       </HouseButton>
-                    )}
-
-                    <HouseButton
-                      type="button"
-                      className="fc-btn fc-btn-secondary"
-                      onClick={() => fileInputRef.current?.click()}
-                      title="Add more files to queue"
-                    >
-                      <Icon name="plus" size={14} />
-                      <span>Add More</span>
-                    </HouseButton>
-
-                    <HouseButton
-                      type="button"
-                      className="fc-btn fc-btn-danger-ghost"
-                      onClick={clearQueue}
-                      title="Clear all workspace files"
-                    >
-                      <Icon name="trash" size={14} />
-                      <span>Clear All</span>
-                    </HouseButton>
+                    </div>
                   </div>
-                </div>
 
-                <div className="fc-queue-list">
-                  <AnimatePresence>
-                    {queue.map((item) => {
-                      const isWorking = item.status === 'uploading' || item.status === 'processing'
-                      const isDone = item.status === 'completed'
-                      const hasError = item.status === 'error'
-                      const quickTargets = getQuickTargets(item.category)
+                  <div className="fc-queue-list">
+                    <AnimatePresence>
+                      {queue.map((item) => {
+                        const isWorking = item.status === 'uploading' || item.status === 'processing'
+                        const isDone = item.status === 'completed'
+                        const hasError = item.status === 'error'
+                        const quickTargets = getQuickTargets(item.category)
 
-                      return (
-                        <motion.div
-                          key={item.id}
-                          layout="position"
-                          initial={{ opacity: 0, y: 8, scale: 0.98 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, scale: 0.96 }}
-                          transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
-                          className={`fc-file-item${isDone ? ' is-success' : ''}${hasError ? ' is-error' : ''}`}
-                        >
-                          <div className="fc-file-core">
+                        return (
+                          <motion.div
+                            key={item.id}
+                            layout="position"
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.98 }}
+                            transition={{ duration: 0.16 }}
+                            className={`fc-file-item${isDone ? ' is-success' : ''}${hasError ? ' is-error' : ''}`}
+                          >
                             <div className="fc-file-top-row">
                               <div className="fc-file-identity">
                                 {item.localThumb ? (
-                                  <img
-                                    src={item.localThumb}
-                                    alt={item.name}
-                                    className="fc-file-thumb"
-                                  />
+                                  <img src={item.localThumb} alt={item.name} className="fc-file-thumb" />
                                 ) : (
                                   <div className="fc-file-icon-box">
-                                    <FileIcon type={getUntitledIconType(item.ext)} theme="dark" size={22} />
+                                    <FileIcon type={getUntitledIconType(item.ext)} size={22} />
                                   </div>
                                 )}
-
                                 <div className="fc-file-meta">
-                                  <span className="fc-file-name" title={item.name}>
-                                    {item.name}
-                                  </span>
+                                  <span className="fc-file-name" title={item.name}>{item.name}</span>
                                   <div className="fc-file-specs">
                                     <span>{formatBytes(item.size)}</span>
                                     <span>·</span>
                                     <span className="fc-file-format-badge">.{item.ext || 'FILE'}</span>
                                     <span>·</span>
-                                    <span className="capitalize">{item.category}</span>
+                                    <span>{item.category}</span>
                                   </div>
                                 </div>
                               </div>
@@ -1147,12 +965,11 @@ export default function Converter() {
                                     <span>{isWorking ? (item.status === 'uploading' ? 'Uploading…' : 'Converting…') : 'Convert'}</span>
                                   </HouseButton>
                                 )}
-
                                 <HouseButton
                                   type="button"
                                   className="fc-btn fc-btn-danger-ghost"
                                   onClick={() => removeItem(item.id)}
-                                  title="Remove from queue"
+                                  aria-label={`Remove ${item.name}`}
                                 >
                                   <Icon name="x" size={15} />
                                 </HouseButton>
@@ -1164,25 +981,21 @@ export default function Converter() {
                                 <div className="fc-pipeline-strip">
                                   <div className="fc-pipeline-flow">
                                     <span className="fc-pipeline-source">.{item.ext?.toUpperCase() || 'FILE'}</span>
-                                    <span className="fc-pipeline-arrow">
-                                      <Icon name="arrow-right" size={13} />
-                                    </span>
-
+                                    <span className="fc-pipeline-arrow"><Icon name="arrow-right" size={13} /></span>
                                     <div className="fc-target-chips">
                                       {quickTargets.map((fmt) => (
-                                        <HouseButton
+                                        <button
                                           key={fmt}
                                           type="button"
-                                          className={`fc-target-chip uppercase${item.targetFormat === fmt && item.operation === 'convert' ? ' is-active' : ''}`}
+                                          className={`fc-target-chip${item.targetFormat === fmt && item.operation === 'convert' ? ' is-active' : ''}`}
                                           onClick={() => updateItem(item.id, { targetFormat: fmt, operation: 'convert' })}
                                         >
-                                          .{fmt}
-                                        </HouseButton>
+                                          .{fmt.toUpperCase()}
+                                        </button>
                                       ))}
                                     </div>
-
                                     <HouseSelect
-                                      className="fc-select uppercase font-mono"
+                                      className="fc-select fc-pipeline-select"
                                       value={item.operation === 'convert' ? item.targetFormat : item.operation}
                                       onChange={(e) => {
                                         const val = e.target.value
@@ -1193,30 +1006,28 @@ export default function Converter() {
                                         }
                                       }}
                                     >
-                                      <optgroup label="All Formats">
+                                      <optgroup label="Formats">
                                         {getAvailableTargets(item).map((fmt) => (
-                                          <option key={fmt} value={fmt}>
-                                            .{fmt}
-                                          </option>
+                                          <option key={fmt} value={fmt}>.{fmt}</option>
                                         ))}
                                       </optgroup>
                                       {item.category === 'image' && (
                                         <optgroup label="Operations">
-                                          <option value="resize">Resize Dimensions</option>
-                                          <option value="compress">Compress / Optimize</option>
-                                          <option value="rotate">Rotate Angle</option>
+                                          <option value="resize">Resize</option>
+                                          <option value="compress">Compress</option>
+                                          <option value="rotate">Rotate</option>
                                           <option value="grayscale">Grayscale</option>
                                         </optgroup>
                                       )}
                                       {item.category === 'pdf' && (
-                                        <optgroup label="PDF Tools">
+                                        <optgroup label="PDF">
                                           <option value="pdf_to_images">Render Images</option>
                                           <option value="extract_text">Extract Text</option>
                                           <option value="pdf_compress">Compress PDF</option>
                                         </optgroup>
                                       )}
                                       {item.category === 'video' && (
-                                        <optgroup label="Video Tools">
+                                        <optgroup label="Video">
                                           <option value="video_compress">Compress Video</option>
                                           <option value="video_to_gif">Animated GIF</option>
                                           <option value="video_to_audio">Extract Audio</option>
@@ -1226,14 +1037,14 @@ export default function Converter() {
                                   </div>
 
                                   {['image', 'video', 'pdf'].includes(item.category) && (
-                                    <HouseButton
+                                    <button
                                       type="button"
                                       className="fc-pipeline-options-btn"
                                       onClick={() => updateItem(item.id, { showOptions: !item.showOptions })}
                                     >
                                       <Icon name="sliders" size={13} />
                                       <span>Options {item.showOptions ? '▴' : '▾'}</span>
-                                    </HouseButton>
+                                    </button>
                                   )}
                                 </div>
 
@@ -1241,25 +1052,20 @@ export default function Converter() {
                                   <div className="fc-options-drawer">
                                     {item.operation === 'resize' && (
                                       <div className="fc-option-item">
-                                        <span>Resize scale:</span>
+                                        <span>Scale:</span>
                                         <HouseSelect
-                                          className="fc-select font-mono"
+                                          className="fc-select"
                                           value={item.options.percentage || 50}
-                                          onChange={(e) =>
-                                            updateItem(item.id, {
-                                              options: { ...item.options, percentage: Number(e.target.value) },
-                                            })
-                                          }
+                                          onChange={(e) => updateItem(item.id, { options: { ...item.options, percentage: Number(e.target.value) } })}
                                         >
-                                          <option value="25">25% (Thumbnail)</option>
-                                          <option value="50">50% (Half Size)</option>
-                                          <option value="75">75% (Three-Quarter)</option>
-                                          <option value="150">150% (Enlarge)</option>
-                                          <option value="200">200% (Double)</option>
+                                          <option value="25">25%</option>
+                                          <option value="50">50%</option>
+                                          <option value="75">75%</option>
+                                          <option value="150">150%</option>
+                                          <option value="200">200%</option>
                                         </HouseSelect>
                                       </div>
                                     )}
-
                                     <div className="fc-option-item">
                                       <span>Quality:</span>
                                       <HouseInput
@@ -1268,30 +1074,21 @@ export default function Converter() {
                                         max="100"
                                         className="fc-range-slider"
                                         value={item.options.quality || 85}
-                                        onChange={(e) =>
-                                          updateItem(item.id, {
-                                            options: { ...item.options, quality: Number(e.target.value) },
-                                          })
-                                        }
+                                        onChange={(e) => updateItem(item.id, { options: { ...item.options, quality: Number(e.target.value) } })}
                                       />
-                                      <span className="font-mono text-xs">{item.options.quality || 85}%</span>
+                                      <span className="fc-mono">{item.options.quality || 85}%</span>
                                     </div>
-
                                     {item.category === 'image' && (
                                       <div className="fc-option-item">
                                         <span>Rotate:</span>
                                         <HouseSelect
                                           className="fc-select"
                                           value={item.options.angle || 0}
-                                          onChange={(e) =>
-                                            updateItem(item.id, {
-                                              options: { ...item.options, angle: Number(e.target.value) },
-                                            })
-                                          }
+                                          onChange={(e) => updateItem(item.id, { options: { ...item.options, angle: Number(e.target.value) } })}
                                         >
                                           <option value="0">None</option>
                                           <option value="90">90° CW</option>
-                                          <option value="180">180° Flip</option>
+                                          <option value="180">180°</option>
                                           <option value="270">270° CCW</option>
                                         </HouseSelect>
                                       </div>
@@ -1304,18 +1101,11 @@ export default function Converter() {
                             {isWorking && (
                               <div className="fc-progress-wrap">
                                 <div className="fc-progress-meta">
-                                  <span>
-                                    {item.status === 'uploading'
-                                      ? `Staging to local memory… ${item.uploadProgress}%`
-                                      : 'Processing via local engine…'}
-                                  </span>
+                                  <span>{item.status === 'uploading' ? `Uploading… ${item.uploadProgress}%` : 'Processing locally…'}</span>
                                   <span>{item.uploadProgress || 10}%</span>
                                 </div>
                                 <div className="fc-progress-bar-wrap">
-                                  <div
-                                    className="fc-progress-bar-fill"
-                                    style={{ width: `${item.uploadProgress || 20}%` }}
-                                  />
+                                  <div className="fc-progress-bar-fill" style={{ width: `${item.uploadProgress || 20}%` }} />
                                 </div>
                               </div>
                             )}
@@ -1323,22 +1113,17 @@ export default function Converter() {
                             {isDone && item.result && (
                               <div className="fc-result-banner">
                                 <div className="fc-result-info">
-                                  <Icon name="check" size={16} />
+                                  <Icon name="check" size={15} />
                                   <span className="fc-result-name">{item.result.filename}</span>
                                   <span className="fc-result-delta">
                                     {formatBytes(item.result.size)}
                                     {item.size > 0 && item.result.size !== item.size && (
-                                      <span className="ml-1 opacity-90">
-                                        ({Math.round(((item.result.size - item.size) / item.size) * 100)}%)
-                                      </span>
+                                      <span> ({Math.round(((item.result.size - item.size) / item.size) * 100)}%)</span>
                                     )}
                                   </span>
-                                  <span className="fc-result-speed">
-                                    in {(item.result.elapsed_ms / 1000).toFixed(2)}s
-                                  </span>
+                                  <span className="fc-result-speed">{(item.result.elapsed_ms / 1000).toFixed(2)}s</span>
                                 </div>
-
-                                <div className="flex items-center gap-2">
+                                <div className="fc-result-actions">
                                   <HouseButton
                                     type="button"
                                     className="fc-btn fc-btn-secondary"
@@ -1347,7 +1132,6 @@ export default function Converter() {
                                     <Icon name="eye" size={14} />
                                     <span>Preview</span>
                                   </HouseButton>
-
                                   <a
                                     href={api.converterDownloadUrl(item.result.job_id)}
                                     download={item.result.filename}
@@ -1362,226 +1146,250 @@ export default function Converter() {
 
                             {hasError && (
                               <div className="fc-error-banner">
-                                <div className="flex items-center gap-2">
-                                  <Icon name="alert" size={16} />
+                                <div className="fc-error-text">
+                                  <Icon name="alert" size={15} />
                                   <span>{item.error}</span>
                                 </div>
                                 <HouseButton
                                   type="button"
-                                  className="fc-btn fc-btn-secondary text-xs"
+                                  className="fc-btn fc-btn-secondary"
                                   onClick={() => processItem(item.id)}
                                 >
                                   Retry
                                 </HouseButton>
                               </div>
                             )}
-                          </div>
-                        </motion.div>
-                      )
-                    })}
-                  </AnimatePresence>
+                          </motion.div>
+                        )
+                      })}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              )}
+            </section>
+          ) : isStudioMode ? (
+            /* VIEW C: Studio Overview (Image Studio / PDF Studio / etc.) */
+            <section className="fc-studio-view">
+              <div className="fc-studio-hero">
+                <div>
+                  <div className="fc-page-eyebrow">
+                    <Icon name={currentCategoryMeta.icon} size={13} />
+                    <span>Studio</span>
+                  </div>
+                  <h1 className="fc-page-title">
+                    {currentCategoryMeta.studioTitle || currentCategoryMeta.label}
+                  </h1>
+                  <p className="fc-page-sub">
+                    {currentCategoryMeta.studioDescription || currentCategoryMeta.description}
+                  </p>
+                </div>
+                <span className="fc-count-pill">
+                  {studioTools.length} working {studioTools.length === 1 ? 'tool' : 'tools'}
+                </span>
+              </div>
+
+              {studioGroups.map(([groupName, groupTools]) => (
+                <div key={groupName} className="fc-section">
+                  <div className="fc-section-head">
+                    <h2 className="fc-section-label">{groupName}</h2>
+                    <span className="fc-section-count">{groupTools.length} {groupTools.length === 1 ? 'tool' : 'tools'}</span>
+                  </div>
+                  <div className="fc-card-grid">
+                    {groupTools.map((tool) => renderToolCard(tool, 'standard'))}
+                  </div>
+                </div>
+              ))}
+            </section>
+          ) : (
+            /* VIEW D: All Tools Home (ihatetool-inspired Featured + Popular + Directory) */
+            <section className="fc-home-view">
+              <div className="fc-page-header">
+                <h1 className="fc-page-title">File Converter</h1>
+                <p className="fc-page-sub">
+                  Edit, convert, optimize, and inspect files locally. Nothing leaves this device.
+                </p>
+                <div className="fc-header-meta">
+                  <span className="fc-count-badge">{TOOLS_CATALOG.length} TOOLS</span>
+                  <span className="fc-local-badge">
+                    <span className="fc-status-dot is-live" />
+                    EVERYTHING RUNS LOCALLY
+                  </span>
                 </div>
               </div>
-            )}
 
-            {/* Gapless Bento Tool Directory (Always visible on workbench and directory views) */}
-            {(activeView === 'all' || activeView === 'files') && (
-              <div className="fc-tools-section">
-                <div className="fc-section-title-row">
-                  <h2 className="fc-section-title">Specialized Tool Studios</h2>
-                  <span className="fc-tools-count">{filteredTools.length} studios</span>
+              {/* Top Row: Featured (left) + Popular (right) */}
+              <div className="fc-top-split">
+                <div className="fc-featured-col">
+                  <div className="fc-section-head-line">
+                    <h2 className="fc-section-heading">Featured</h2>
+                  </div>
+                  <div className="fc-featured-grid">
+                    {featuredTools.map((tool) => renderToolCard(tool, 'featured'))}
+                  </div>
                 </div>
 
-                <div className="fc-toolbar">
-                  <div className="fc-cat-tabs">
-                    {CATEGORY_TABS.map((tab) => (
-                      <HouseButton
-                        key={tab.id}
-                        type="button"
-                        className={`fc-cat-tab${activeCategory === tab.id ? ' is-active' : ''}`}
-                        onClick={() => setActiveCategory(tab.id)}
-                      >
-                        <Icon name={tab.icon} size={15} />
-                        <span>{tab.label}</span>
-                      </HouseButton>
-                    ))}
+                <div className="fc-popular-col">
+                  <div className="fc-section-head-line">
+                    <h2 className="fc-section-heading">Popular</h2>
                   </div>
+                  <div className="fc-popular-grid">
+                    {popularTools.map((tool) => renderToolCard(tool, 'compact'))}
+                  </div>
+                </div>
+              </div>
 
-                  <div className="fc-search-wrap">
-                    <Icon name="search" size={15} className="fc-search-icon" />
-                    <HouseInput
+              {/* Bottom Directory: Filter bar + Tag chips + Grid */}
+              <div className="fc-directory-section">
+                <div className="fc-directory-bar">
+                  <h2 className="fc-section-heading">All Tools</h2>
+                  <div className="fc-directory-rule" />
+                  <div className="fc-directory-search">
+                    <Icon name="search" size={14} className="fc-sidebar-search-icon" />
+                    <input
                       type="text"
-                      className="fc-search-input"
-                      placeholder="Search studios, formats, tags…"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="fc-sidebar-search-input"
+                      placeholder={`Filter ${TOOLS_CATALOG.length} tools…`}
+                      value={gridSearch}
+                      onChange={(e) => setGridSearch(e.target.value)}
+                      aria-label="Filter tools"
                     />
-                    {searchQuery && (
-                      <HouseButton
-                        type="button"
-                        className="fc-search-clear-btn"
-                        onClick={() => setSearchQuery('')}
-                      >
-                        <Icon name="x" size={12} />
-                      </HouseButton>
-                    )}
                   </div>
                 </div>
 
-                <div className="fc-tools-grid">
-                  {filteredTools.map((tool) => (
-                    <div
-                      key={tool.id}
-                      className="fc-tool-card"
-                      onPointerMove={handleCardPointerMove}
-                      onClick={() => handleOpenTool(tool.id)}
+                <div className="fc-tag-chips">
+                  {availableTags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      className={`fc-tag-chip${gridTagFilter === tag ? ' is-active' : ''}`}
+                      onClick={() => setGridTagFilter(tag)}
                     >
-                      <div className="fc-tool-card-top">
-                        <div className="fc-tool-icon-box" style={{ color: tool.accent }}>
-                          <Icon name={tool.icon} size={20} />
-                        </div>
-                        <div className="fc-tool-top-meta">
-                          <span className="fc-tool-cat-tag">{tool.categoryLabel || tool.category}</span>
-                          <div className="fc-tool-arrow-circle">
-                            <Icon name="arrow-up-right" size={13} />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="fc-tool-text-group">
-                        <div className="fc-tool-name">{tool.title}</div>
-                        <div className="fc-tool-desc">{tool.desc}</div>
-                      </div>
-
-                      <div className="fc-tool-tags-row">
-                        {tool.tags?.map((t) => (
-                          <span key={t} className="fc-tool-tag-pill">
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-
-                      <div className="fc-tool-card-footer">
-                        <div className="fc-tool-highlights">
-                          {tool.highlights?.slice(0, 2).map((h) => (
-                            <span key={h} className="fc-tool-highlight-item">
-                              <Icon name="check" size={11} />
-                              {h}
-                            </span>
-                          ))}
-                        </div>
-                        <span className="fc-tool-action-link">
-                          {tool.actionText || 'Open Studio'} →
-                        </span>
-                      </div>
-                    </div>
+                      {tag === 'all' ? 'All' : tag}
+                    </button>
                   ))}
                 </div>
-              </div>
-            )}
-          </>
-        )}
 
-        {/* 6. Preview Modal */}
-        <AnimatePresence>
-          {previewItem && (
-            <div className="fc-modal-backdrop" onClick={() => setPreviewItem(null)}>
-              <motion.div
-                className="fc-modal-card"
-                initial={{ opacity: 0, scale: 0.96, y: 8 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.96, y: 8 }}
-                transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="fc-modal-header">
-                  <span className="fc-modal-title">{previewItem.filename}</span>
-                  <div className="flex items-center gap-2">
-                    <a
-                      href={api.converterDownloadUrl(previewItem.job_id)}
-                      download={previewItem.filename}
-                      className="fc-btn fc-btn-primary"
-                    >
-                      <Icon name="download" size={14} />
-                      <span>Download</span>
-                    </a>
-                    <HouseButton
+                {filteredDirectoryTools.length === 0 ? (
+                  <div className="fc-empty-state">
+                    <Icon name="search" size={20} />
+                    <span>No tools match your current filter.</span>
+                    <button
                       type="button"
-                      className="fc-btn fc-btn-danger-ghost"
-                      onClick={() => setPreviewItem(null)}
+                      className="fc-btn fc-btn-secondary"
+                      onClick={() => {
+                        setGridSearch('')
+                        setSidebarSearch('')
+                        setGridTagFilter('all')
+                      }}
                     >
-                      <Icon name="x" size={16} />
-                    </HouseButton>
+                      Reset filters
+                    </button>
                   </div>
-                </div>
-
-                <div className="fc-modal-body">
-                  {['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(previewItem.ext) && (
-                    <img
-                      src={api.converterPreviewUrl(previewItem.job_id)}
-                      alt={previewItem.filename}
-                      className="max-h-[60vh] max-w-full rounded-lg object-contain shadow-md"
-                    />
-                  )}
-
-                  {['mp4', 'webm', 'mov'].includes(previewItem.ext) && (
-                    <video
-                      controls
-                      src={api.converterPreviewUrl(previewItem.job_id)}
-                      className="max-h-[60vh] max-w-full rounded-lg"
-                    />
-                  )}
-
-                  {['mp3', 'wav', 'aac', 'ogg', 'flac', 'm4a'].includes(previewItem.ext) && (
-                    <div className="flex flex-col items-center gap-4 py-8">
-                      <Icon name="speaker" size={48} className="text-[var(--fc-accent)]" />
-                      <audio controls src={api.converterPreviewUrl(previewItem.job_id)} className="w-80" />
-                    </div>
-                  )}
-
-                  {previewItem.preview_text && (
-                    <div className="w-full flex flex-col gap-2">
-                      <div className="flex items-center justify-between text-xs text-[var(--fc-text-faint)]">
-                        <span>Extracted Content ({previewItem.preview_text.length} characters)</span>
-                        <HouseButton
-                          type="button"
-                          className="fc-btn fc-btn-secondary text-xs py-1 h-7"
-                          onClick={() => {
-                            navigator.clipboard.writeText(previewItem.preview_text)
-                            toast('Copied text to clipboard!', 'good')
-                          }}
-                        >
-                          <Icon name="copy" size={13} />
-                          <span>Copy Text</span>
-                        </HouseButton>
-                      </div>
-                      <pre className="fc-modal-text-content">{previewItem.preview_text}</pre>
-                    </div>
-                  )}
-
-                  {!['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'mp4', 'webm', 'mov', 'mp3', 'wav', 'aac', 'ogg', 'flac', 'm4a'].includes(previewItem.ext) &&
-                    !previewItem.preview_text && (
-                      <div className="flex flex-col items-center gap-3 py-10 text-center">
-                        <Icon name="file" size={42} className="text-[var(--fc-accent)]" />
-                        <p className="text-sm text-[var(--fc-text-dim)]">
-                          Preview not available inline for .{previewItem.ext} files.
-                        </p>
-                        <a
-                          href={api.converterDownloadUrl(previewItem.job_id)}
-                          download={previewItem.filename}
-                          className="fc-btn fc-btn-primary"
-                        >
-                          <Icon name="download" size={14} />
-                          <span>Download File ({formatBytes(previewItem.size)})</span>
-                        </a>
-                      </div>
-                    )}
-                </div>
-              </motion.div>
-            </div>
+                ) : (
+                  <div className="fc-card-grid">
+                    {filteredDirectoryTools.map((tool) => renderToolCard(tool, 'standard'))}
+                  </div>
+                )}
+              </div>
+            </section>
           )}
-        </AnimatePresence>
-      </div>
+        </div>
+      </main>
+
+      {/* 3. Result Preview Modal */}
+      <AnimatePresence>
+        {previewItem && (
+          <div className="fc-modal-backdrop" onClick={() => setPreviewItem(null)}>
+            <motion.div
+              className="fc-modal-card"
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="fc-modal-header">
+                <span className="fc-modal-title">{previewItem.filename}</span>
+                <div className="fc-modal-actions">
+                  <a
+                    href={api.converterDownloadUrl(previewItem.job_id)}
+                    download={previewItem.filename}
+                    className="fc-btn fc-btn-primary"
+                  >
+                    <Icon name="download" size={14} />
+                    <span>Download</span>
+                  </a>
+                  <HouseButton
+                    type="button"
+                    className="fc-btn fc-btn-danger-ghost"
+                    onClick={() => setPreviewItem(null)}
+                    aria-label="Close preview"
+                  >
+                    <Icon name="x" size={16} />
+                  </HouseButton>
+                </div>
+              </div>
+
+              <div className="fc-modal-body">
+                {['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(previewItem.ext) && (
+                  <img
+                    src={api.converterPreviewUrl(previewItem.job_id)}
+                    alt={previewItem.filename}
+                    className="fc-modal-media"
+                  />
+                )}
+                {['mp4', 'webm', 'mov'].includes(previewItem.ext) && (
+                  <video
+                    controls
+                    src={api.converterPreviewUrl(previewItem.job_id)}
+                    className="fc-modal-media"
+                  />
+                )}
+                {['mp3', 'wav', 'aac', 'ogg', 'flac', 'm4a'].includes(previewItem.ext) && (
+                  <div className="fc-modal-audio">
+                    <Icon name="speaker" size={40} />
+                    <audio controls src={api.converterPreviewUrl(previewItem.job_id)} />
+                  </div>
+                )}
+                {previewItem.preview_text && (
+                  <div className="fc-modal-text-wrap">
+                    <div className="fc-modal-text-head">
+                      <span>Extracted Content ({previewItem.preview_text.length} chars)</span>
+                      <HouseButton
+                        type="button"
+                        className="fc-btn fc-btn-secondary"
+                        onClick={() => {
+                          navigator.clipboard.writeText(previewItem.preview_text)
+                          toast('Copied text to clipboard', 'good')
+                        }}
+                      >
+                        <Icon name="copy" size={13} />
+                        <span>Copy</span>
+                      </HouseButton>
+                    </div>
+                    <pre className="fc-modal-text-content">{previewItem.preview_text}</pre>
+                  </div>
+                )}
+                {!['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'mp4', 'webm', 'mov', 'mp3', 'wav', 'aac', 'ogg', 'flac', 'm4a'].includes(previewItem.ext) &&
+                  !previewItem.preview_text && (
+                    <div className="fc-modal-fallback">
+                      <Icon name="file" size={36} />
+                      <p>Preview unavailable for .{previewItem.ext} files.</p>
+                      <a
+                        href={api.converterDownloadUrl(previewItem.job_id)}
+                        download={previewItem.filename}
+                        className="fc-btn fc-btn-primary"
+                      >
+                        <Icon name="download" size={14} />
+                        <span>Download ({formatBytes(previewItem.size)})</span>
+                      </a>
+                    </div>
+                  )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   )
 }
