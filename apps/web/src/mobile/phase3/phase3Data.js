@@ -505,6 +505,7 @@ export function getInitialPhase3State(pcName = 'cavelinux') {
     notifications: INITIAL_NOTIFICATIONS,
     mirroringPaused: false,
     optedInNotificationApps: ['Chat app', 'Bank', 'Delivery', 'Desktop PC', 'Gallery', 'WhatsApp'],
+    mutedNotificationApps: [],
     lockScreenUnlocked: true,
     contacts: INITIAL_CONTACTS,
     conversations: INITIAL_CONVERSATIONS,
@@ -564,6 +565,9 @@ export function loadPhase3State(pcName = 'cavelinux') {
       optedInNotificationApps: Array.isArray(parsed?.optedInNotificationApps)
         ? parsed.optedInNotificationApps
         : seed.optedInNotificationApps,
+      mutedNotificationApps: Array.isArray(parsed?.mutedNotificationApps)
+        ? parsed.mutedNotificationApps
+        : [],
       contacts: Array.isArray(parsed?.contacts) ? parsed.contacts : seed.contacts,
       conversations: Array.isArray(parsed?.conversations) ? parsed.conversations : seed.conversations,
       activeCall: parsed?.activeCall === null ? null : { ...seed.activeCall, ...(parsed?.activeCall || {}) },
@@ -622,6 +626,7 @@ export function getEmptyPhase3State(pcName = 'Desktop PC') {
     bankingPause: false,
     lockScreenUnlocked: true,
     optedInNotificationApps: ['Messages', 'WhatsApp', 'Phone', 'Desktop PC', 'System'],
+    mutedNotificationApps: [],
     contacts: [],
     conversations: [],
     activeCall: null,
@@ -663,6 +668,9 @@ export function loadLivePhase3State(pcName = 'Desktop PC') {
       optedInNotificationApps: Array.isArray(parsed?.optedInNotificationApps)
         ? parsed.optedInNotificationApps
         : empty.optedInNotificationApps,
+      mutedNotificationApps: Array.isArray(parsed?.mutedNotificationApps)
+        ? parsed.mutedNotificationApps
+        : [],
       contacts: Array.isArray(parsed?.contacts) ? parsed.contacts : [],
       conversations: Array.isArray(parsed?.conversations) ? parsed.conversations : [],
       activeCall: parsed?.activeCall || null,

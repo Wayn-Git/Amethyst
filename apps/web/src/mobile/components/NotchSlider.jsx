@@ -38,25 +38,26 @@ export function NotchSlider({
 
   const track = (
     <div className={`m-nslider-track${disabled ? ' is-disabled' : ''}`}>
-      <div
-        className="m-nslider-fill"
-        style={{ transform: `scaleX(${ratio})` }}
-        aria-hidden="true"
-      />
-      {ticks && variant !== 'scrubber' && (
-        <div className="m-nslider-ticks" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </div>
-      )}
-      {variant !== 'scrubber' && pct > 4 && (
+      <div className="m-nslider-rail" aria-hidden="true">
         <div
-          className="m-nslider-thumb"
-          style={{ transform: `translateX(${pct}%)` }}
-          aria-hidden="true"
+          className="m-nslider-fill"
+          style={{ transform: `scaleX(${ratio})` }}
         />
-      )}
+        {ticks && variant !== 'scrubber' && (
+          <div className="m-nslider-ticks">
+            <i />
+            <i />
+            <i />
+          </div>
+        )}
+        {variant !== 'scrubber' && pct > 4 && (
+          <div
+            className="m-nslider-thumb"
+            style={{ transform: `translateX(${pct}%)` }}
+          />
+        )}
+      </div>
+      {/* oxlint-disable-next-line amethyst-ui/no-raw-controls */}
       <input
         type="range"
         className="m-nslider-input"
@@ -68,6 +69,7 @@ export function NotchSlider({
         aria-label={label || title || 'Slider'}
         onChange={(e) => onChange?.(Number(e.target.value))}
         onPointerUp={onRelease ? handleRelease : undefined}
+        onPointerCancel={onRelease ? handleRelease : undefined}
         onTouchEnd={onRelease ? handleRelease : undefined}
         onBlur={onRelease ? handleRelease : undefined}
         onKeyUp={onRelease ? handleRelease : undefined}

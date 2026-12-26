@@ -883,8 +883,14 @@ function normalizeGuard(value) {
 
   // Today is the default home. Explicit deep links still open their destination.
   useEffect(() => {
-    if (location.pathname === '/') navigate('/today', { replace: true })
-  }, [location.pathname, navigate])
+    const hash = location.hash || ''
+    const search = location.search || ''
+    const params = new URLSearchParams(search)
+    const keepRoot = params.get('phoneMirror') === '1' || hash.startsWith('#pair') || hash.includes('s=')
+    if (location.pathname === '/' && !keepRoot) {
+      navigate(`/today${search}${hash}`, { replace: true })
+    }
+  }, [location.pathname, location.search, location.hash, navigate])
 
   const setActiveId = useCallback((next) => {
     setActiveIdRaw(next)

@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
 import android.view.Window;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -24,12 +25,7 @@ public class MainActivity extends BridgeActivity {
 
     public void setWebcamOverlayActive(boolean active) {
         webcamOverlayActive = active;
-        runOnUiThread(() -> {
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                WebView wv = getBridge().getWebView();
-                wv.setBackgroundColor(active ? Color.TRANSPARENT : Color.parseColor("#F2F2F7"));
-            }
-        });
+        runOnUiThread(this::setupEdgeToEdgeAndSystemBars);
     }
 
     public class AndroidBridge {
@@ -70,7 +66,10 @@ public class MainActivity extends BridgeActivity {
 
     private void setupEdgeToEdgeAndSystemBars() {
         Window window = getWindow();
-        int screenBg = isSplashVisible ? Color.parseColor("#1766CF") : Color.parseColor("#F2F2F7");
+        int screenBg = webcamOverlayActive
+            ? Color.BLACK
+            : (isSplashVisible ? Color.parseColor("#1766CF") : Color.parseColor("#F2F2F7"));
+        boolean lightBars = !isSplashVisible && !webcamOverlayActive;
 
         WindowCompat.setDecorFitsSystemWindows(window, false);
         window.getDecorView().setBackgroundColor(screenBg);
@@ -84,13 +83,14 @@ public class MainActivity extends BridgeActivity {
 
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
         if (controller != null) {
-            controller.setAppearanceLightStatusBars(!isSplashVisible);
-            controller.setAppearanceLightNavigationBars(!isSplashVisible);
+            controller.setAppearanceLightStatusBars(lightBars);
+            controller.setAppearanceLightNavigationBars(lightBars);
         }
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView wv = getBridge().getWebView();
             wv.setBackgroundColor(webcamOverlayActive ? Color.TRANSPARENT : screenBg);
+            wv.setLayerType(webcamOverlayActive ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
             WebSettings settings = wv.getSettings();
             if (settings != null) {
                 settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -133,6 +133,7 @@ public class MainActivity extends BridgeActivity {
         } else {
             registerReceiver(spikeReceiver, filter);
         }
+        dispatchNotificationRoute(getIntent());
     }
 
     @Override
@@ -161,6 +162,24 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        dispatchNotificationRoute(intent);
+    }
+
+    private void dispatchNotificationRoute(Intent intent) {
+        if (intent == null) return;
+        String route = intent.getStringExtra("amethystRoute");
+        if (route == null || route.trim().isEmpty()) return;
+        final String cleanRoute = route.trim();
+        intent.removeExtra("amethystRoute");
+        NativePhonePlugin.setPendingRoute(cleanRoute);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            WebView wv = getBridge().getWebView();
+            String safeJson = org.json.JSONObject.quote(cleanRoute);
+            wv.post(() -> wv.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('amethyst:openRoute',{detail:{path:" + safeJson + "}}));",
+                null
+            ));
+        }
     }
 
     @Override

@@ -33,7 +33,8 @@ import { usePhone } from './hooks/useMediaQuery.js'
 import { safeStorage } from './lib/storage.js'
 import Chat from './views/Chat.jsx'
 import MobileNav from './components/MobileNav.jsx'
-import { isNativeMobile, storedIdentity, saveIdentity, removeIdentity } from './lib/credentials.js'
+import { isNativeMobile, initializeCredentials, storedIdentity, saveIdentity, removeIdentity } from './lib/credentials.js'
+import PhoneMirrorWindow from './views/phonehub/PhoneMirrorWindow.jsx'
 import { ToastStack } from './components/arc/toast-stack/toast-stack'
 import { useLiquidGlassManager } from './lib/liquid-glass/index.jsx'
 import MobileOnboarding from './mobile/views/MobileOnboarding.jsx'
@@ -599,8 +600,9 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
 
   useEffect(() => {
     let active = true
+    const hasNativeToken = () => Boolean(storedIdentity()?.token)
 
-    if (paired || isDeepLink) {
+    if (paired || isDeepLink || hasNativeToken()) {
       setFlow('companion')
       checkBundle()
       return () => { active = false }
@@ -612,14 +614,24 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
       return () => { active = false }
     }
 
-    checkBundle().then((b) => {
-      if (!active) return
-      if (b) {
-        setFlow('companion')
-      } else {
-        setFlow('onboarding')
-      }
-    })
+    Promise.resolve(initializeCredentials())
+      .catch(() => null)
+      .then(() => {
+        if (!active) return null
+        if (hasNativeToken()) {
+          setFlow('companion')
+          checkBundle()
+          return null
+        }
+        return checkBundle().then((b) => {
+          if (!active) return
+          if (b) {
+            setFlow('companion')
+          } else {
+            setFlow('onboarding')
+          }
+        })
+      })
 
     return () => { active = false }
   }, [checkBundle, paired, isDeepLink])
@@ -870,8 +882,19 @@ export default function App() {
   // they want to set that up. Held here rather than read on every render
   // because `isPaired` touches localStorage, and because pairing has to move
   // this screen on without a reload.
-  const [paired, setPaired] = useState(isPaired)
+  const [paired, setPaired] = useState(() => isPaired() || Boolean(storedIdentity()?.token))
   const [remoteFirst, setRemoteFirst] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    Promise.resolve(initializeCredentials())
+      .then((id) => {
+        if (!active) return
+        if (id?.token || isPaired()) setPaired(true)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
 
   // Whether this is a handheld, and whether somebody on one has asked for the
   // workbench anyway. See `usePhone` for why this is a media query rather than
@@ -1055,6 +1078,14 @@ export default function App() {
     />
   ) : null
 
+  const isMirrorWindow = typeof window !== 'undefined' && (
+    new URLSearchParams(window.location.search).get('phoneMirror') === '1'
+  )
+
+  if (isMirrorWindow) {
+    return <PhoneMirrorWindow />
+  }
+
   // Any device opening a pairing invite (URL with #s=, #pair, or /pair) gets
   // the Pair view immediately instead of routing to workbench or 404.
   const isPairIntent = typeof window !== 'undefined' && (
@@ -1100,11 +1131,23 @@ export default function App() {
   if (!bootSettled) {
     if (server.phase !== 'ready') {
       if (paired) return <><RemoteOnly />{approvalModal}</>
-      // Offered immediately rather than after the wake gives up: a paired phone
-      // knows what it is, and an unpaired one asking to be paired is not a
-      // failure state worth making somebody wait out.
-      if (server.phase === 'down' || remoteFirst) {
-        return <><Pair onPaired={() => setPaired(true)} />{approvalModal}</>
+      // Show BootScreen on Desktop when amethyst serve is stopped unless the user
+      // explicitly asks to pair remotely or is on a handheld viewport.
+      if (remoteFirst || (server.phase === 'down' && phone)) {
+        return (
+          <>
+            <Pair
+              onPaired={() => setPaired(true)}
+              onBack={remoteFirst ? () => setRemoteFirst(false) : undefined}
+              onSkip={() => {
+                safeStorage.setItem(DESKTOP_KEY, '1')
+                setForceDesktop(true)
+                setRemoteFirst(false)
+              }}
+            />
+            {approvalModal}
+          </>
+        )
       }
     }
     return (

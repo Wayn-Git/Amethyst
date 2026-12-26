@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   Bluetooth,
   Check,
@@ -47,16 +47,9 @@ export function RemoteThumbImg({ url, className, fallback }) {
 
   useEffect(() => {
     let active = true
-    if (!url) {
-      setResolved({ url: '', src: '', failed: false })
+    if (!url || getCachedRemoteImageUrl(url)) {
       return undefined
     }
-    const cached = getCachedRemoteImageUrl(url)
-    if (cached) {
-      setResolved({ url, src: cached, failed: false })
-      return undefined
-    }
-    setResolved({ url, src: '', failed: false })
     fetchRemoteImageUrl(url).then((src) => {
       if (active && src) {
         setResolved({ url, src, failed: false })
@@ -174,6 +167,12 @@ export function MediaConsoleCard({
   const [phonePlayerFullscreen, setPhonePlayerFullscreen] = useState(false)
   const [phoneSettingsOpen, setPhoneSettingsOpen] = useState(false)
   const [phoneHudVisible, setPhoneHudVisible] = useState(true)
+  const osReducedMotion = useReducedMotion()
+  const prefersReduced = Boolean(
+    osReducedMotion ||
+      (typeof document !== 'undefined' && document.documentElement?.dataset?.mobileReducedMotion === 'on')
+  )
+  const tapScale = (scale) => (prefersReduced ? undefined : { scale })
   const videoRef = useRef(null)
   const videoShellRef = useRef(null)
   const pendingSeekRef = useRef(0)
@@ -184,9 +183,10 @@ export function MediaConsoleCard({
     }
   }, [])
 
+  const rawPlayers = media?.players
   const playersList = useMemo(
-    () => (Array.isArray(media?.players) ? media.players : []),
-    [media?.players]
+    () => (Array.isArray(rawPlayers) ? rawPlayers : []),
+    [rawPlayers]
   )
   const hasMediaPlayer = playersList.length > 0
 
@@ -345,8 +345,8 @@ export function MediaConsoleCard({
         </div>
 
         {sourceList.length > 0 && (
-          <button
-            type="button"
+          <AppButton
+            variant="plain"
             className="m4-mic-picker-btn"
             disabled={!pcConnected || !onSelectSource}
             aria-label="Choose default PC microphone"
@@ -364,7 +364,7 @@ export function MediaConsoleCard({
               </span>
             </span>
             <ChevronRight size={17} strokeWidth={2} className="m4-mic-picker-chev" aria-hidden="true" />
-          </button>
+          </AppButton>
         )}
 
         <div className="m4-mic-apps">
@@ -418,7 +418,7 @@ export function MediaConsoleCard({
             <motion.button
               key={grp.appName}
               type="button"
-              whileTap={{ scale: 0.95 }}
+              whileTap={tapScale(0.95)}
               aria-pressed={isSel}
               className={`m4-deck-app-chip ${large ? 'm4-deck-app-chip--lg' : ''} ${
                 isSel ? 'm4-deck-app-chip--active' : ''
@@ -465,8 +465,8 @@ export function MediaConsoleCard({
               key={sess.playerId}
               className={`m4-deck-tab-pill ${isSel ? 'm4-deck-tab-pill--active' : ''}`}
             >
-              <button
-                type="button"
+              <AppButton
+                variant="plain"
                 className="m4-deck-tab-select"
                 aria-pressed={isSel}
                 onClick={() => {
@@ -490,10 +490,10 @@ export function MediaConsoleCard({
                   }
                 />
                 <span className="m4-deck-tab-label">{tabLabel}</span>
-              </button>
+              </AppButton>
               {activeAppSessions.length > 1 && (
-                <button
-                  type="button"
+                <AppButton
+                  variant="plain"
                   className="m4-deck-tab-toggle"
                   aria-label={sess.playing ? `Pause ${tabLabel}` : `Play ${tabLabel}`}
                   onClick={() => onPlayPause?.(sess.playerId, Boolean(sess.playing))}
@@ -503,7 +503,7 @@ export function MediaConsoleCard({
                   ) : (
                     <Play size={11} fill="currentColor" strokeWidth={0} />
                   )}
-                </button>
+                </AppButton>
               )}
             </div>
           )
@@ -519,8 +519,8 @@ export function MediaConsoleCard({
           {hasMediaPlayer && onPauseAll && (
             <motion.button
               type="button"
-              whileTap={{ scale: 0.92 }}
-              animate={pausingAll ? { scale: [1, 0.94, 1] } : {}}
+              whileTap={tapScale(0.92)}
+              animate={prefersReduced || !pausingAll ? {} : { scale: [1, 0.94, 1] }}
               className={`m4-deck-pause-all ${pausingAll ? 'm4-deck-pause-all--pulsing' : ''}`}
               disabled={!pcConnected || liveCount === 0}
               onClick={handlePauseAllClick}
@@ -539,7 +539,7 @@ export function MediaConsoleCard({
         <div className="m4-deck-media-row">
           <motion.button
             type="button"
-            whileTap={{ scale: 0.95 }}
+            whileTap={tapScale(0.95)}
             className="m4-deck-media-art-btn"
             aria-label="Open fullscreen media player"
             onClick={() => setMediaModalOpen(true)}
@@ -554,8 +554,8 @@ export function MediaConsoleCard({
               }
             />
           </motion.button>
-          <button
-            type="button"
+          <AppButton
+            variant="plain"
             className="m4-deck-media-copy-btn"
             onClick={() => setMediaModalOpen(true)}
           >
@@ -569,7 +569,7 @@ export function MediaConsoleCard({
                   ? `${activePlayer?.artist || activePlayer?.appName || 'Player'} · ${effectivePlaying ? 'Playing' : 'Paused'}`
                   : 'Open a player on PC'}
             </p>
-          </button>
+          </AppButton>
           <AppButton
             variant="plain"
             className="m4-deck-media-icon-btn"
@@ -585,7 +585,7 @@ export function MediaConsoleCard({
         <div className="m4-deck-transport-row m4-deck-transport-row--native">
           <motion.button
             type="button"
-            whileTap={{ scale: 0.9 }}
+            whileTap={tapScale(0.9)}
             disabled={!pcConnected || !hasMediaPlayer}
             className="m4-deck-transport-btn"
             aria-label="Previous"
@@ -595,7 +595,7 @@ export function MediaConsoleCard({
           </motion.button>
           <motion.button
             type="button"
-            whileTap={{ scale: 0.91 }}
+            whileTap={tapScale(0.91)}
             disabled={!pcConnected || !hasMediaPlayer}
             className="m4-deck-play-fab"
             aria-label={effectivePlaying ? 'Pause' : 'Play'}
@@ -610,7 +610,7 @@ export function MediaConsoleCard({
           </motion.button>
           <motion.button
             type="button"
-            whileTap={{ scale: 0.9 }}
+            whileTap={tapScale(0.9)}
             disabled={!pcConnected || !hasMediaPlayer}
             className="m4-deck-transport-btn"
             aria-label="Next"
@@ -624,7 +624,7 @@ export function MediaConsoleCard({
           <div className="m4-deck-vol-row">
             <motion.button
               type="button"
-              whileTap={{ scale: 0.92 }}
+              whileTap={tapScale(0.92)}
               disabled={!pcConnected}
               className={`m4-deck-round-btn ${muted ? 'm4-deck-round-btn--muted' : ''}`}
               aria-label={muted ? 'Unmute' : 'Mute'}
@@ -660,10 +660,10 @@ export function MediaConsoleCard({
             {mediaModalOpen && (
               <motion.div
                 key="fullscreen-media"
-                initial={{ opacity: 0, y: 42, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 48, scale: 0.97 }}
-                transition={{ type: 'spring', damping: 28, stiffness: 320 }}
+                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 42, scale: 0.97 }}
+                animate={prefersReduced ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 48, scale: 0.97 }}
+                transition={prefersReduced ? { duration: 0.01 } : { type: 'spring', damping: 28, stiffness: 320 }}
                 className="m4-full-media"
                 role="dialog"
                 aria-modal="true"
@@ -673,7 +673,7 @@ export function MediaConsoleCard({
                   <div className="m4-full-media-top-left">
                     <motion.button
                       type="button"
-                      whileTap={{ scale: 0.92 }}
+                      whileTap={tapScale(0.92)}
                       className="m4-full-media-back"
                       aria-label="Close media player"
                       onClick={() => setMediaModalOpen(false)}
@@ -694,8 +694,8 @@ export function MediaConsoleCard({
                   {hasMediaPlayer && onPauseAll && (
                     <motion.button
                       type="button"
-                      whileTap={{ scale: 0.92 }}
-                      animate={pausingAll ? { scale: [1, 0.92, 1] } : {}}
+                      whileTap={tapScale(0.92)}
+                      animate={prefersReduced || !pausingAll ? {} : { scale: [1, 0.92, 1] }}
                       className={`m4-deck-pause-all m4-deck-pause-all--lg ${
                         pausingAll ? 'm4-deck-pause-all--pulsing' : ''
                       }`}
@@ -895,6 +895,7 @@ export function MediaConsoleCard({
                                 <span className="m4-phone-player-time">
                                   {formatDurationClock(phoneVideoTime)} / {totalDur > 0 ? formatDurationClock(totalDur) : '--:--'}
                                 </span>
+                                {/* oxlint-disable-next-line amethyst-ui/no-raw-controls */}
                                 <input
                                   type="range"
                                   min={0}
@@ -1048,8 +1049,12 @@ export function MediaConsoleCard({
                   return (
                     <motion.div
                       className="m4-full-media-art-box"
-                      animate={{ scale: effectivePlaying ? 1 : 0.96, opacity: effectivePlaying ? 1 : 0.92 }}
-                      transition={{ type: 'spring', damping: 24, stiffness: 260 }}
+                      animate={
+                        prefersReduced
+                          ? { opacity: 1 }
+                          : { scale: effectivePlaying ? 1 : 0.96, opacity: effectivePlaying ? 1 : 0.92 }
+                      }
+                      transition={prefersReduced ? { duration: 0.01 } : { type: 'spring', damping: 24, stiffness: 260 }}
                     >
                       <RemoteThumbImg
                         url={thumbUrl}
@@ -1088,7 +1093,7 @@ export function MediaConsoleCard({
                 <div className="m4-full-media-controls">
                   <motion.button
                     type="button"
-                    whileTap={{ scale: 0.88 }}
+                    whileTap={tapScale(0.88)}
                     disabled={!pcConnected || !hasMediaPlayer}
                     className="m4-deck-transport-btn m4-deck-transport-btn--lg"
                     aria-label="Previous"
@@ -1098,7 +1103,7 @@ export function MediaConsoleCard({
                   </motion.button>
                   <motion.button
                     type="button"
-                    whileTap={{ scale: 0.9 }}
+                    whileTap={tapScale(0.9)}
                     disabled={!pcConnected || !hasMediaPlayer}
                     className="m4-deck-play-fab m4-deck-play-fab--lg"
                     aria-label={effectivePlaying ? 'Pause' : 'Play'}
@@ -1113,7 +1118,7 @@ export function MediaConsoleCard({
                   </motion.button>
                   <motion.button
                     type="button"
-                    whileTap={{ scale: 0.88 }}
+                    whileTap={tapScale(0.88)}
                     disabled={!pcConnected || !hasMediaPlayer}
                     className="m4-deck-transport-btn m4-deck-transport-btn--lg"
                     aria-label="Next"
@@ -1126,7 +1131,7 @@ export function MediaConsoleCard({
                 <div className="m4-deck-vol-row">
                   <motion.button
                     type="button"
-                    whileTap={{ scale: 0.9 }}
+                    whileTap={tapScale(0.9)}
                     disabled={!pcConnected}
                     className={`m4-deck-round-btn ${muted ? 'm4-deck-round-btn--muted' : ''}`}
                     aria-label={muted ? 'Unmute' : 'Mute'}
@@ -1296,9 +1301,9 @@ export function MediaConsoleCard({
                 {sourceList.map((src) => {
                   const isSel = src.name === activeSourceName
                   return (
-                    <button
+                    <AppButton
                       key={src.name}
-                      type="button"
+                      variant="plain"
                       role="radio"
                       aria-checked={isSel}
                       className={`m4-mic-sheet-item ${isSel ? 'is-active' : ''}`}
@@ -1314,7 +1319,7 @@ export function MediaConsoleCard({
                         {src.displayName || src.description || src.name}
                       </span>
                       {isSel && <Check size={17} strokeWidth={2.5} className="m4-mic-sheet-check" />}
-                    </button>
+                    </AppButton>
                   )
                 })}
               </div>

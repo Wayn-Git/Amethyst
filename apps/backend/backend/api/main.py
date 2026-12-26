@@ -8709,20 +8709,35 @@ def list_devices() -> dict[str, Any]:
 
 
 @app.patch("/api/devices/{device_id}/permissions")
-def update_device_permissions(device_id: str, body: dict[str, Any]) -> dict[str, Any]:
+async def update_device_permissions(device_id: str, body: dict[str, Any]) -> dict[str, Any]:
     from backend.db.connection import get_connection, transaction
+    from backend.phone import sync_hub
+    from backend.phone.router import push_device_message as push_phone_device_message
+    from backend.remote.router import push_device_message as push_remote_device_message
     from backend.sync import devices as sync_devices
 
     permissions = body.get("permissions")
     if not isinstance(permissions, dict):
         raise HTTPException(400, "permissions dictionary required")
-    conn = get_connection()
-    with transaction(conn):
-        ok = sync_devices.update_permissions(conn, device_id, permissions)
-    if not ok:
+
+    def _apply() -> dict[str, bool] | None:
+        conn = get_connection()
+        with transaction(conn):
+            ok = sync_devices.update_permissions(conn, device_id, permissions)
+        if not ok:
+            return None
+        sync_devices.invalidate_auth_cache(device_id)
+        dev = sync_devices.get_device(conn, device_id)
+        return dict(dev.permissions) if dev else {}
+
+    perms = await asyncio.to_thread(_apply)
+    if perms is None:
         raise HTTPException(404, "device not found or revoked")
-    dev = sync_devices.get_device(conn, device_id)
-    return {"ok": True, "permissions": dev.permissions if dev else {}}
+    ws_payload = {"type": "permissions_updated", "device_id": device_id, "permissions": perms}
+    await push_remote_device_message(device_id, ws_payload)
+    await push_phone_device_message(device_id, ws_payload)
+    sync_hub.publish("device_permissions", {"permissions": perms}, device_id=device_id)
+    return {"ok": True, "permissions": perms}
 
 
 @app.post("/api/devices/pair")

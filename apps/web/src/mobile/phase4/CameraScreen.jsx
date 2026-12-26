@@ -71,6 +71,9 @@ export function CameraScreen({
   const [showSettings, setShowSettings] = useState(false)
   const [hasLiveVideo, setHasLiveVideo] = useState(false)
   const [cameraError, setCameraError] = useState('')
+  const [nativeWebcamState, setNativeWebcamState] = useState('starting')
+  const [nativeWebcamError, setNativeWebcamError] = useState('')
+  const [nativeRetryNonce, setNativeRetryNonce] = useState(0)
   const [hwZoomRange, setHwZoomRange] = useState(null) // { min, max } when browser track supports zoom
   const [retryNonce, setRetryNonce] = useState(0)
 
@@ -167,9 +170,28 @@ export function CameraScreen({
     }
   }, [camera.active])
 
+  // Listen to native Camera2 lifecycle events from NativeWebcamController
+  useEffect(() => {
+    if (!nativeMode || typeof window === 'undefined') return undefined
+    const handleWebcamState = (evt) => {
+      const detail = evt?.detail && typeof evt.detail === 'object' ? evt.detail : evt
+      const nextState = String(detail?.state || '')
+      if (!nextState) return
+      setNativeWebcamState(nextState)
+      if (nextState === 'error') {
+        setNativeWebcamError(String(detail?.error || 'Could not start camera preview'))
+      } else if (nextState === 'started' || nextState === 'starting') {
+        setNativeWebcamError('')
+      }
+    }
+    window.addEventListener('amethyst:webcamState', handleWebcamState)
+    return () => window.removeEventListener('amethyst:webcamState', handleWebcamState)
+  }, [nativeMode])
+
   // Native Android Camera2 + MediaCodec H.264 pipeline
   useEffect(() => {
     if (!nativeMode || camPerm !== 'granted') return undefined
+    let cancelled = false
     const opts = {
       facing,
       resolution,
@@ -180,12 +202,26 @@ export function CameraScreen({
     }
     if (!nativeStartedRef.current) {
       nativeStartedRef.current = true
-      startNativeWebcam(opts)
+      setNativeWebcamState('starting')
+      setNativeWebcamError('')
+      startNativeWebcam(opts).then((res) => {
+        if (!cancelled && res && res.ok === false) {
+          setNativeWebcamState('error')
+          setNativeWebcamError(res.error || 'Camera bridge unavailable')
+        }
+      }).catch(() => {
+        if (!cancelled) {
+          setNativeWebcamState('error')
+          setNativeWebcamError('Camera bridge unavailable')
+        }
+      })
     } else {
-      updateNativeWebcam(opts)
+      updateNativeWebcam(opts).catch(() => {})
     }
-    return undefined
-  }, [nativeMode, camPerm, facing, resolution, fps, zoomValue, camera.torch, camera.active, pcConnected])
+    return () => {
+      cancelled = true
+    }
+  }, [nativeMode, camPerm, facing, resolution, fps, zoomValue, camera.torch, camera.active, pcConnected, nativeRetryNonce])
 
   useEffect(() => {
     if (!nativeMode) return undefined
@@ -298,6 +334,7 @@ export function CameraScreen({
       }
     }
 
+    const videoEl = videoRef.current
     openCamera()
 
     return () => {
@@ -306,8 +343,8 @@ export function CameraScreen({
         streamRef.current.getTracks().forEach((t) => t.stop())
         streamRef.current = null
       }
-      if (videoRef.current) {
-        videoRef.current.srcObject = null
+      if (videoEl) {
+        videoEl.srcObject = null
       }
       setHasLiveVideo(false)
     }
@@ -463,7 +500,7 @@ export function CameraScreen({
       inFlightRef.current = false
       if (timerId !== null) clearTimeout(timerId)
     }
-  }, [camera.active, hasLiveVideo, pcConnected, facing, resolution, fps, quality, mirrorFront, digitalZoomScale, zoomValue])
+  }, [nativeMode, camera.active, hasLiveVideo, pcConnected, facing, resolution, fps, quality, mirrorFront, digitalZoomScale, zoomValue])
 
   // Clean up on unmount
   useEffect(() => {
@@ -552,7 +589,44 @@ export function CameraScreen({
             </div>
           </div>
         ) : nativeMode ? (
-          <div className="m4-camera-viewport m4-camera-viewport--full m4-camera-viewport--native" data-testid="camera-placeholder" />
+          <div className="m4-camera-viewport m4-camera-viewport--full m4-camera-viewport--native" data-testid="camera-placeholder">
+            {nativeWebcamState !== 'started' && (
+              <div
+                className={`m4-camera-native-status ${nativeWebcamState === 'error' ? 'is-error' : ''}`}
+                role={nativeWebcamState === 'error' ? 'alert' : 'status'}
+                aria-live="polite"
+              >
+                {nativeWebcamState === 'error' ? (
+                  <>
+                    <div className="m4-camera-native-status-head">
+                      <Camera size={18} strokeWidth={2} />
+                      <span>Camera preview unavailable</span>
+                    </div>
+                    <p className="m4-camera-native-status-sub">
+                      {nativeWebcamError || 'Check camera access or close other apps using the camera.'}
+                    </p>
+                    <AppButton
+                      variant="plain"
+                      className="m4-dark-pill-btn m4-dark-pill-btn--primary"
+                      onClick={() => {
+                        nativeStartedRef.current = false
+                        setNativeWebcamState('starting')
+                        setNativeWebcamError('')
+                        setNativeRetryNonce((n) => n + 1)
+                      }}
+                    >
+                      Retry camera
+                    </AppButton>
+                  </>
+                ) : (
+                  <div className="m4-camera-native-pill">
+                    <span className="m4-live-dot m4-live-dot--warn" aria-hidden="true" />
+                    <span>Starting {facing} camera ({resLabel})…</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         ) : (
           <div className="m4-camera-viewport m4-camera-viewport--full" data-testid="camera-placeholder">
             <video

@@ -44,6 +44,7 @@ class LinkService:
         self._endpoint_id: str | None = None
         self._active_pair_secret: str | None = None
         self._active_pair_expires_at: float = 0.0
+        self._stderr_task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
 
     def resolve_binary(self) -> str | None:
@@ -204,10 +205,30 @@ class LinkService:
         except OSError:
             pass
 
+    async def _drain_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        stream = proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").strip()
+                if text:
+                    log.debug("amethyst-link: %s", text)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
     async def start(self, *, target_port: int, api_port: int) -> bool:
         async with self._lock:
             if self.process and self.process.returncode is None:
                 return True
+            if self._stderr_task and not self._stderr_task.done():
+                self._stderr_task.cancel()
+                self._stderr_task = None
             binary = self.resolve_binary()
             if not binary:
                 log.info("amethyst-link binary not found; off-LAN QUIC tunnel inactive")
@@ -229,12 +250,17 @@ class LinkService:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
             )
+            self._stderr_task = asyncio.create_task(self._drain_stderr(self.process))
             return True
 
     async def stop(self) -> None:
         async with self._lock:
             proc = self.process
             self.process = None
+            stderr_task = self._stderr_task
+            self._stderr_task = None
+            if stderr_task and not stderr_task.done():
+                stderr_task.cancel()
             if proc and proc.returncode is None:
                 proc.terminate()
                 try:

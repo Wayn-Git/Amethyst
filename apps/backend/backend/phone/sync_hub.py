@@ -14,11 +14,17 @@ _reconnect_requests: dict[str, dict[str, Any]] = {}
 _subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop | None] = {}
 _clipboard_latest: dict[str, Any] = {"text": "", "source": "", "ts": 0.0}
 _sound_prefs: dict[str, Any] = {"enabled": True, "volume": 100}
+_notification_prefs: dict[str, Any] = {
+    "desktop_notifications": True,
+    "phone_media_panel": True,
+    "blocked_apps": [],
+    "silent_apps": [],
+}
 
 #: Idle timeout for HTTP-only clients that do not hold an open WebSocket.
 HTTP_ONLINE_TTL_SECONDS = 45.0
 #: Grace period before declaring a device offline after a silent WebSocket drop.
-WS_RECONNECT_GRACE_SECONDS = 7.0
+WS_RECONNECT_GRACE_SECONDS = 15.0
 
 
 def _cancel_offline_grace(device_id: str) -> None:
@@ -83,6 +89,45 @@ def set_sound_prefs(*, enabled: bool | None = None, volume: int | None = None) -
         _sound_prefs["volume"] = max(0, min(100, volume))
     out = dict(_sound_prefs)
     publish("sound_prefs", out)
+    return out
+
+
+def _desktop_notifier_available() -> bool:
+    try:
+        from backend import notify as desktop_notify
+
+        return bool(desktop_notify.available())
+    except Exception:
+        return False
+
+
+def get_notification_prefs() -> dict[str, Any]:
+    return {
+        "desktop_notifications": bool(_notification_prefs.get("desktop_notifications", True)),
+        "phone_media_panel": bool(_notification_prefs.get("phone_media_panel", True)),
+        "blocked_apps": list(_notification_prefs.get("blocked_apps") or []),
+        "silent_apps": list(_notification_prefs.get("silent_apps") or []),
+        "desktop_notifier_available": _desktop_notifier_available(),
+    }
+
+
+def set_notification_prefs(
+    *,
+    desktop_notifications: bool | None = None,
+    phone_media_panel: bool | None = None,
+    blocked_apps: list[str] | None = None,
+    silent_apps: list[str] | None = None,
+) -> dict[str, Any]:
+    if isinstance(desktop_notifications, bool):
+        _notification_prefs["desktop_notifications"] = desktop_notifications
+    if isinstance(phone_media_panel, bool):
+        _notification_prefs["phone_media_panel"] = phone_media_panel
+    if isinstance(blocked_apps, list):
+        _notification_prefs["blocked_apps"] = [str(x).strip() for x in blocked_apps if str(x).strip()][:128]
+    if isinstance(silent_apps, list):
+        _notification_prefs["silent_apps"] = [str(x).strip() for x in silent_apps if str(x).strip()][:128]
+    out = get_notification_prefs()
+    publish("notification_prefs", out)
     return out
 
 
@@ -400,6 +445,14 @@ def record_events(device_id: str, events: list[dict[str, Any]]) -> None:
             items = [n for n in slot["notifications"] if str(n.get("key") or "") != key]
             items.insert(0, payload)
             slot["notifications"] = items[:50]
+        elif kind == "notifications_snapshot":
+            items = payload.get("items")
+            if isinstance(items, list):
+                slot["notifications"] = items[:50]
+            if "listenerConnected" in payload:
+                perms = dict(slot.get("permissions") or {})
+                perms["notificationListenerConnected"] = bool(payload["listenerConnected"])
+                slot["permissions"] = perms
         elif kind == "notification_removed":
             key = str(payload.get("key") or "")
             if key:
@@ -471,6 +524,7 @@ def get_snapshot(device_id: str | None = None) -> dict[str, Any]:
             "device": slot,
             "clipboard": dict(_clipboard_latest),
             "sound_prefs": dict(_sound_prefs),
+            "notification_prefs": get_notification_prefs(),
         }
     all_ids = set(_device_states.keys()) | set(_device_channels.keys())
     devices_map = {k: dict(_sync_slot_presence(k)) for k in all_ids}
@@ -478,5 +532,6 @@ def get_snapshot(device_id: str | None = None) -> dict[str, Any]:
         "devices": devices_map,
         "clipboard": dict(_clipboard_latest),
         "sound_prefs": dict(_sound_prefs),
+        "notification_prefs": get_notification_prefs(),
     }
 

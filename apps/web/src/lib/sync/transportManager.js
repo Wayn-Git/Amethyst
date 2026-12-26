@@ -30,6 +30,7 @@ export class TransportManager {
     this._probePromise = null
     this._onOnline = null
     this._onOffline = null
+    this._onVisibility = null
   }
 
   async waitForInitialProbe(timeoutMs = 1200) {
@@ -94,7 +95,7 @@ export class TransportManager {
     const ensurePromise = (!tunnelUrl && typeof this.ensureTunnelUrl === 'function')
       ? Promise.race([
           Promise.resolve(this.ensureTunnelUrl()).catch(() => ''),
-          new Promise((resolve) => setTimeout(() => resolve(''), 1500)),
+          new Promise((resolve) => setTimeout(() => resolve(''), 2200)),
         ]).then((ensured) => String(ensured || this.getTunnelUrl?.() || '').trim().replace(/\/+$/, ''))
       : null
 
@@ -123,7 +124,7 @@ export class TransportManager {
       }
     }
 
-    const lanTimeoutMs = tunnelUrl ? 600 : 1200
+    const lanTimeoutMs = tunnelUrl ? 700 : 1200
     let lanPromise = null
     if (candidates.length > 0) {
       lanPromise = Promise.any(
@@ -160,7 +161,7 @@ export class TransportManager {
           return { kind: 'tunnel_error', error: 'Off-LAN tunnel unavailable' }
         }
         const activeController = tunnelController || new AbortController()
-        const timeout = setTimeout(() => activeController.abort(), 2200)
+        const timeout = setTimeout(() => activeController.abort(), 3500)
         if (typeof timeout?.unref === 'function') timeout.unref()
         const start = typeof performance !== 'undefined' ? performance.now() : Date.now()
         try {
@@ -341,6 +342,14 @@ export class TransportManager {
       window.addEventListener('online', this._onOnline)
       window.addEventListener('offline', this._onOffline)
     }
+    if (typeof document !== 'undefined') {
+      this._onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          this.probe().catch(() => {})
+        }
+      }
+      document.addEventListener('visibilitychange', this._onVisibility)
+    }
   }
 
   stopAutoProbe() {
@@ -357,6 +366,10 @@ export class TransportManager {
         window.removeEventListener('offline', this._onOffline)
         this._onOffline = null
       }
+    }
+    if (typeof document !== 'undefined' && this._onVisibility) {
+      document.removeEventListener('visibilitychange', this._onVisibility)
+      this._onVisibility = null
     }
   }
 }

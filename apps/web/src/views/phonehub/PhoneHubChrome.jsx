@@ -21,7 +21,7 @@ const TABS = [
 export function TopBar() {
   const ctx = usePhoneHub()
   const {
-    view, navigate, openSearch, unreadThreads, activeDevice, online,
+    view, navigate, openSearch, homeSearch, setHomeSearch, unreadThreads, activeDevice, online,
     unreadNotifications, phoneStatus, pingMs,
   } = ctx
   const level = Number(phoneStatus?.battery?.level)
@@ -29,6 +29,7 @@ export function TopBar() {
   const batPct = hasBat ? Math.max(0, Math.min(100, Math.round(level))) : 0
   const connected = Boolean(activeDevice && online)
   const bars = !connected ? 0 : (pingMs && pingMs > 80 ? 2 : 3)
+  const showInlineSearch = view === 'home' && typeof setHomeSearch === 'function'
 
   return (
     <header className="phx-top">
@@ -84,24 +85,59 @@ export function TopBar() {
           )}
         </button>
 
-        <button
-          type="button"
-          className="phx-top-search"
-          onClick={openSearch}
-          aria-label="Search Phone Hub, shortcut Ctrl Alt Space"
-        >
-          <Icon name="search" size={14} />
-          <span>Search</span>
-        </button>
+        {showInlineSearch ? (
+          <div className="phx-top-search-wrap">
+            <Icon name="search" size={14} className="phx-top-search-ico" />
+            <input
+              type="search"
+              className="phx-top-search-input"
+              placeholder="Search"
+              aria-label="Search Phone Hub home"
+              value={homeSearch || ''}
+              onChange={(e) => setHomeSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && homeSearch) {
+                  e.stopPropagation()
+                  setHomeSearch('')
+                } else if (e.key === 'Enter' && homeSearch?.trim()) {
+                  openSearch()
+                }
+              }}
+            />
+            {homeSearch ? (
+              <button
+                type="button"
+                className="phx-top-search-clear"
+                aria-label="Clear search"
+                onClick={() => setHomeSearch('')}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="phx-top-search"
+            onClick={openSearch}
+            aria-label="Search Phone Hub, shortcut Ctrl Alt Space"
+          >
+            <Icon name="search" size={14} />
+            <span>Search</span>
+          </button>
+        )}
 
         <button
           type="button"
           className={`phx-top-icon${view === 'notifications' ? ' is-on' : ''}`}
-          aria-label="Open notifications"
+          aria-label={unreadNotifications > 0 ? `Open notifications (${unreadNotifications} unread)` : 'Open notifications'}
           title="Notifications"
           onClick={() => navigate('notifications')}
         >
           <Icon name="bell" size={16} />
+          {unreadNotifications > 0 && view !== 'notifications' && (
+            <span className="phx-top-icon-dot" aria-hidden="true" />
+          )}
         </button>
 
         <button
@@ -493,7 +529,7 @@ export function NotchSlider({
       onPointerLeave={() => { if (!dragging) setHoverInfo(null) }}
     >
       {activeTip && (
-        <div className="phx-nslider-tip" style={{ left: `${Math.max(4, Math.min(96, activeTip.pct))}%` }} aria-hidden="true">
+        <div className="phx-nslider-tip" style={{ left: `${Math.max(8, Math.min(92, activeTip.pct))}%` }} aria-hidden="true">
           {renderPreviewText(activeTip.value)}
         </div>
       )}
@@ -531,6 +567,7 @@ export function NotchSlider({
           onChange={handleChange}
           onPointerUp={onCommit ? handleCommit : () => setDragging(false)}
           onTouchEnd={onCommit ? handleCommit : () => setDragging(false)}
+          onBlur={() => setDragging(false)}
           onKeyUp={onCommit ? handleCommit : undefined}
         />
       </div>

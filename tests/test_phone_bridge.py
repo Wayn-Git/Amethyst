@@ -399,3 +399,345 @@ def test_apps_limit_and_touch_input_routes(local, phone_token, monkeypatch):
     bad_pkg = local.post("/api/phone/mirror", json={"package": "bad package; rm -rf"})
     assert bad_pkg.status_code == 400
 
+
+def test_phone_notifications_mirror_to_pc_and_respect_rules(local, phone_token, monkeypatch):
+    _, token = phone_token
+    sent: list[dict] = []
+
+    async def fake_notify_phone(title, body, **kwargs):
+        sent.append({"title": title, "body": body, **kwargs})
+        return True
+
+    monkeypatch.setattr("backend.notify.notify_phone", fake_notify_phone)
+
+    # Ensure defaults active
+    local.post(
+        "/api/phone/notifications/prefs",
+        json={"desktop_notifications": True, "phone_media_panel": True, "blocked_apps": [], "silent_apps": []},
+    )
+
+    # 1. Normal chat notification with MessagingStyle messages + OTP arrives natively on PC
+    res = local.post(
+        "/api/phone/events",
+        headers=_phone(token),
+        json={
+            "events": [
+                {
+                    "kind": "notification",
+                    "payload": {
+                        "key": "0|com.whatsapp|1|null|1000",
+                        "package": "com.whatsapp",
+                        "app": "WhatsApp",
+                        "title": "Maya",
+                        "conversationTitle": "Design Crew",
+                        "subtext": "Work",
+                        "category": "msg",
+                        "text": "Verification code 492018",
+                        "messages": [
+                            {"sender": "Maya", "text": "Your verification code 492018", "time": 1000},
+                        ],
+                    },
+                }
+            ]
+        },
+    )
+    assert res.status_code == 200
+    assert len(sent) == 1
+    assert "WhatsApp" in sent[0]["title"]
+    assert "Design Crew" in sent[0]["title"]
+    assert "Code: 492018" in sent[0]["body"]
+    assert sent[0]["category"] == "im.received"
+
+    # 2. Ongoing and companion-own notifications are skipped
+    local.post(
+        "/api/phone/events",
+        headers=_phone(token),
+        json={
+            "events": [
+                {"kind": "notification", "payload": {"key": "k-own", "package": "app.amethyst.companion", "app": "Amethyst", "title": "Bridge", "text": "Connected"}},
+                {"kind": "notification", "payload": {"key": "k-ongoing", "package": "com.spotify.music", "app": "Spotify", "title": "Track", "text": "Playing", "ongoing": True}},
+            ]
+        },
+    )
+    assert len(sent) == 1
+
+    # 3. Blocking or disabling desktop_notifications suppresses mirroring
+    upd = local.post("/api/phone/notifications/prefs", json={"blocked_apps": ["WhatsApp"]})
+    assert upd.status_code == 200
+    local.post(
+        "/api/phone/events",
+        headers=_phone(token),
+        json={"events": [{"kind": "notification", "payload": {"key": "k-blk", "package": "com.whatsapp", "app": "WhatsApp", "title": "Maya", "text": "Hidden"}}]},
+    )
+    assert len(sent) == 1
+
+    # 4. File transfer from phone triggers OS transfer notification
+    local.post("/api/phone/notifications/prefs", json={"desktop_notifications": True, "blocked_apps": []})
+    up = local.post("/api/phone/files", headers=_phone(token), files={"file": ("trip_notif.jpg", b"jpgbytes", "image/jpeg")})
+    assert up.status_code == 200
+    saved_name = up.json()["name"]
+    assert len(sent) == 2
+    assert sent[1]["category"] == "transfer.complete"
+    assert saved_name in sent[1]["body"]
+
+
+def test_phone_ws_pushes_pc_media_on_connect_and_toggle(local, phone_token, monkeypatch):
+    _, token = phone_token
+    from backend.remote.host_hub import host_hub
+
+    prev_media = host_hub._media
+    host_hub._media = {
+        "status": "Playing",
+        "title": "Blue Train",
+        "artist": "John Coltrane",
+        "album": "Blue Train",
+        "app_name": "Spotify",
+        "player_id": "spotify",
+        "art_key": "art123456",
+        "artwork_url": "/api/remote/media/artwork?key=art123456",
+        "duration": 640,
+        "position": 42,
+    }
+    try:
+        local.post("/api/phone/notifications/prefs", json={"phone_media_panel": True})
+        with local.websocket_connect(f"/api/phone/ws?token={token}&client=app.amethyst.companion") as pws:
+            pws.send_json({"type": "media_subscribe"})
+            frame = pws.receive_json()
+            assert frame["type"] == "pc_media"
+            assert frame["enabled"] is True
+            assert frame["media"]["title"] == "Blue Train"
+            assert frame["media"]["artist"] == "John Coltrane"
+
+            # Disabling phone_media_panel immediately pushes disabled pc_media frame
+            local.post("/api/phone/notifications/prefs", json={"phone_media_panel": False})
+            disabled_frame = pws.receive_json()
+            assert disabled_frame["type"] == "pc_media"
+            assert disabled_frame["enabled"] is False
+            assert disabled_frame["media"] is None
+    finally:
+        host_hub._media = prev_media
+        local.post("/api/phone/notifications/prefs", json={"phone_media_panel": True})
+
+
+def test_sync_folder_and_transfer_operations(local, phone_token, tmp_path, monkeypatch):
+    import sys
+    from backend.remote import files as remote_files
+
+    remote_router = sys.modules["backend.remote.router"]
+    device, token = phone_token
+    transfers_dir = (tmp_path / "transfers").resolve()
+    synced_dir = (tmp_path / "synced").resolve()
+    monkeypatch.setattr(remote_files, "TRANSFER_DIR", transfers_dir)
+    monkeypatch.setattr(remote_files, "SYNCED_DIR", synced_dir)
+    monkeypatch.setattr(remote_router, "TRANSFER_DIR", transfers_dir)
+    monkeypatch.setattr(remote_router, "SYNCED_DIR", synced_dir)
+
+    opened_paths = []
+    monkeypatch.setattr(remote_files, "open_folder_on_host", lambda p: opened_paths.append(p) or True)
+    monkeypatch.setattr(remote_router, "open_folder_on_host", lambda p: opened_paths.append(p) or True)
+
+    # 1. Upload transfer file, preview it, and copy it into ~/Amethyst Synced
+    up = local.post(
+        "/api/remote/files/upload",
+        files={"file": ("notes.txt", b"hello sync folder", "text/plain")},
+    )
+    assert up.status_code == 200
+    assert up.json()["name"] == "notes.txt"
+
+    prev = local.get("/api/remote/files/preview/notes.txt")
+    assert prev.status_code == 200
+    assert prev.json()["previewType"] == "text"
+    assert "hello sync folder" in prev.json()["text"]
+
+    promoted = local.post("/api/remote/files/notes.txt/to-shared")
+    assert promoted.status_code == 200
+    assert promoted.json()["name"] == "notes.txt"
+    assert (synced_dir / "notes.txt").read_bytes() == b"hello sync folder"
+
+    missing_copy = local.post("/api/remote/files/missing.txt/to-shared")
+    assert missing_copy.status_code == 404
+
+    # 2. Shared upload replace=true overwrites cleanly; replace=false deduplicates
+    ov = local.post(
+        "/api/remote/shared/upload",
+        data={"replace": "true"},
+        files={"file": ("notes.txt", b"updated copy", "text/plain")},
+    )
+    assert ov.status_code == 200
+    assert ov.json()["name"] == "notes.txt"
+    assert (synced_dir / "notes.txt").read_bytes() == b"updated copy"
+
+    dup = local.post(
+        "/api/remote/shared/upload",
+        data={"replace": "false"},
+        files={"file": ("notes.txt", b"second copy", "text/plain")},
+    )
+    assert dup.status_code == 200
+    assert dup.json()["name"] != "notes.txt"
+
+    # 3. Host folder open endpoints require local caller (reject phone token)
+    assert local.post("/api/remote/files/open", headers=_phone(token)).status_code == 403
+    assert local.post("/api/remote/shared/open", headers=_phone(token)).status_code == 403
+    assert local.post("/api/remote/files/open").json() == {"ok": True, "path": str(transfers_dir)}
+    assert local.post("/api/remote/shared/open").json() == {"ok": True, "path": str(synced_dir)}
+    assert opened_paths == [transfers_dir, synced_dir]
+
+    # 4. Phone command allowlist supports files.listLocal, files.pull, files.uploadShared
+    for op, payload in [
+        ("files.listLocal", {"limit": 50}),
+        ("files.pull", {"url": "/api/remote/shared/download/notes.txt", "name": "notes.txt", "overwrite": True}),
+        ("files.uploadShared", {"path": "Downloads/Amethyst/notes.txt", "name": "notes.txt", "replace": True}),
+    ]:
+        queued = local.post(
+            "/api/phone/commands",
+            json={"device_id": device.id, "op": op, "payload": payload},
+        )
+        assert queued.status_code == 200
+        assert queued.json()["command"]["op"] == op
+
+
+def test_notification_chime_pipewire_isolation_and_icon_mirroring(local, phone_token, tmp_path, monkeypatch):
+    import base64
+    import io
+    import time
+    from PIL import Image
+    from backend import notify as desktop_notify
+    from backend.phone import router as phone_router
+    from backend.remote import audio as remote_audio, media as remote_media
+
+    device, token = phone_token
+    icon_dir = (tmp_path / "phone_icons").resolve()
+    icon_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(phone_router, "_phone_icons_dir", lambda: icon_dir)
+
+    # 1. play_notification_chime tags stream as Notification + enforces cooldown
+    launched_cmds = []
+
+    class DummyProc:
+        def __init__(self, cmd):
+            self.cmd = cmd
+            self.returncode = 0
+
+        def communicate(self, input=None, timeout=None):
+            return (b"", b"")
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(remote_audio.shutil, "which", lambda bin_name: "/usr/bin/pw-play" if bin_name == "pw-play" else None)
+    monkeypatch.setattr(
+        remote_audio.subprocess,
+        "Popen",
+        lambda cmd, **kwargs: launched_cmds.append(cmd) or DummyProc(cmd),
+    )
+    remote_audio._LAST_CHIME_AT = 0.0
+    assert remote_audio.play_notification_chime(80) is True
+    assert len(launched_cmds) == 1
+    assert "--media-role=Notification" in launched_cmds[0]
+    assert any("amethyst-chime" in arg for arg in launched_cmds[0])
+    # Rapid repeat within cooldown is suppressed
+    assert remote_audio.play_notification_chime(80) is False
+
+    # 2. _list_sink_inputs skips PipeWire notification/pw-play streams so pw-play never enters media player
+    pactl_sample = """Sink Input #42
+    Corked: no
+    Mute: no
+    Volume: front-left: 65536 / 100%
+    Properties:
+        application.name = "pw-play"
+        application.process.binary = "pw-play"
+        media.role = "Notification"
+        media.name = "-"
+
+Sink Input #43
+    Corked: no
+    Mute: no
+    Volume: front-left: 65536 / 100%
+    Properties:
+        application.name = "Spotify"
+        application.process.binary = "spotify"
+        media.role = "music"
+        media.name = "Blue Train"
+"""
+    monkeypatch.setattr(remote_media, "_pactl_bin", lambda: "/usr/bin/pactl")
+    monkeypatch.setattr(
+        remote_media.subprocess,
+        "run",
+        lambda *a, **kw: type("R", (), {"returncode": 0, "stdout": pactl_sample})(),
+    )
+    sinks = remote_media._list_sink_inputs()
+    assert len(sinks) == 1
+    assert sinks[0]["app_name"] == "Spotify"
+
+    # 3. Inbound notification caches inline appIcon PNG, deduplicates title, and throttles burst chimes
+    buf = io.BytesIO()
+    Image.new("RGBA", (16, 16), (220, 40, 120, 255)).save(buf, format="PNG")
+    icon_b64 = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    os_calls = []
+
+    async def fake_notify_phone(title, body, **kwargs):
+        os_calls.append({"title": title, "body": body, **kwargs})
+        return True
+
+    chime_calls = []
+    monkeypatch.setattr(desktop_notify, "notify_phone", fake_notify_phone)
+    monkeypatch.setattr(remote_audio, "play_notification_chime", lambda vol=100, **kw: chime_calls.append(vol) or True)
+    local.post("/api/phone/sound", json={"enabled": True, "volume": 75})
+    local.post(
+        "/api/phone/notifications/prefs",
+        json={"desktop_notifications": True, "blocked_apps": [], "silent_apps": []},
+    )
+
+    now_ms = int(time.time() * 1000)
+    res = local.post(
+        "/api/phone/events",
+        headers=_phone(token),
+        json={
+            "events": [
+                {
+                    "kind": "notification",
+                    "payload": {
+                        "key": "ig-1",
+                        "package": "com.instagram.android",
+                        "app": "Instagram",
+                        "title": "wayne._ig",
+                        "conversationTitle": "wayne._ig: Patootie",
+                        "text": "Patootie: Hey!",
+                        "appIcon": icon_b64,
+                    },
+                },
+                {
+                    "kind": "notification_sound",
+                    "payload": {"key": "ig-1", "app": "Instagram", "package": "com.instagram.android", "ts": now_ms - 30_000},
+                },
+                {
+                    "kind": "notification_sound",
+                    "payload": {"key": "ig-1", "app": "Instagram", "package": "com.instagram.android", "ts": now_ms},
+                },
+            ]
+        },
+    )
+    assert res.status_code == 200
+    assert len(os_calls) == 1
+    assert os_calls[0]["title"] == "Instagram · wayne._ig: Patootie"
+    assert os_calls[0]["body"] == "Patootie: Hey!"
+    assert str(os_calls[0]["icon"]).endswith("com.instagram.android.png")
+    assert len(chime_calls) == 1
+    assert chime_calls[0] == 75
+
+    # Cached PNG endpoint returns valid PNG icon
+    icon_res = local.get("/api/phone/app-icon?package=com.instagram.android")
+    assert icon_res.status_code == 200
+    assert icon_res.headers["content-type"].startswith("image/png")
+
+    # notification.action command validates cleanly
+    act = local.post(
+        "/api/phone/commands",
+        json={"device_id": device.id, "op": "notification.action", "payload": {"key": "ig-1", "index": 0}},
+    )
+    assert act.status_code == 200
+    assert act.json()["command"]["op"] == "notification.action"
+    assert (icon_dir / "com.instagram.android.png").is_file()
+
+

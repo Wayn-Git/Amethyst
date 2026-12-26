@@ -109,7 +109,9 @@ export default function SharedFolderScreen({
   }, [refreshShared])
 
   const normalizedFiles = useMemo(() => {
-    const sourceList = syncedFilesState
+    const sourceList = syncedFilesState.length > 0
+      ? syncedFilesState
+      : (Array.isArray(sharedFiles) ? sharedFiles : [])
     return sourceList
       .filter((f) => !f.is_dir)
       .map((f) => {

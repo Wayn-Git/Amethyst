@@ -66,6 +66,7 @@ public class NativeWebcamController {
     private HandlerThread encoderThread;
     private Handler encoderHandler;
 
+    private View backingView;
     private SurfaceView surfaceView;
     private volatile boolean surfaceReady = false;
     private CameraDevice cameraDevice;
@@ -126,6 +127,7 @@ public class NativeWebcamController {
         this.active = true;
 
         ensureThreads();
+        emitWebcamState("starting", null);
         attachPreviewSurface();
         if (this.streaming) {
             ensureRemoteSocket();
@@ -169,6 +171,7 @@ public class NativeWebcamController {
         }
 
         if (needsReopen) {
+            emitWebcamState("starting", null);
             cameraHandler.post(this::openCameraInternal);
         } else {
             cameraHandler.post(this::applyRepeatingControls);
@@ -187,6 +190,7 @@ public class NativeWebcamController {
             closeCameraInternal();
         }
         detachPreviewSurface();
+        emitWebcamState("stopped", null);
     }
 
     private void ensureThreads() {
@@ -212,9 +216,21 @@ public class NativeWebcamController {
                 ((MainActivity) activity).setWebcamOverlayActive(true);
             } else {
                 webView.setBackgroundColor(Color.TRANSPARENT);
+                webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            }
+            ViewGroup parent = (ViewGroup) webView.getParent();
+            if (parent != null && backingView == null) {
+                backingView = new View(activity);
+                backingView.setBackgroundColor(Color.BLACK);
+                FrameLayout.LayoutParams bgLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                );
+                parent.addView(backingView, 0, bgLp);
             }
             if (surfaceView == null) {
                 surfaceView = new SurfaceView(activity);
+                surfaceView.setZOrderMediaOverlay(false);
                 surfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
                     @Override
                     public void surfaceCreated(@NonNull SurfaceHolder holder) {
@@ -240,14 +256,15 @@ public class NativeWebcamController {
                         surfaceReady = false;
                     }
                 });
-                ViewGroup parent = (ViewGroup) webView.getParent();
                 if (parent != null) {
+                    int insertIdx = backingView != null ? 1 : 0;
                     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         Gravity.CENTER
                     );
-                    parent.addView(surfaceView, 0, lp);
+                    parent.addView(surfaceView, Math.min(insertIdx, parent.getChildCount()), lp);
+                    parent.post(this::layoutPreviewSurface);
                 }
             }
             layoutPreviewSurface();
@@ -264,7 +281,12 @@ public class NativeWebcamController {
             if (parent == null || surfaceView == null) return;
             int pw = parent.getWidth();
             int ph = parent.getHeight();
-            if (pw <= 0 || ph <= 0) return;
+            if (pw <= 0 || ph <= 0) {
+                if (active && parent.isAttachedToWindow()) {
+                    parent.post(this::layoutPreviewSurface);
+                }
+                return;
+            }
 
             int displayRot = getDisplayRotationDegrees();
             boolean portraitDisplay = (displayRot == 0 || displayRot == 180);
@@ -298,6 +320,7 @@ public class NativeWebcamController {
                 ((MainActivity) activity).setWebcamOverlayActive(false);
             } else if (webView != null) {
                 webView.setBackgroundColor(Color.parseColor("#F2F2F7"));
+                webView.setLayerType(View.LAYER_TYPE_NONE, null);
             }
             if (surfaceView != null) {
                 ViewGroup parent = (ViewGroup) surfaceView.getParent();
@@ -307,6 +330,13 @@ public class NativeWebcamController {
                 surfaceView = null;
                 surfaceReady = false;
             }
+            if (backingView != null) {
+                ViewGroup parent = (ViewGroup) backingView.getParent();
+                if (parent != null) {
+                    parent.removeView(backingView);
+                }
+                backingView = null;
+            }
         });
     }
 
@@ -314,12 +344,16 @@ public class NativeWebcamController {
     private void openCameraInternal() {
         if (!active) return;
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            emitWebcamState("error", "Camera permission denied");
             return;
         }
         closeCameraInternal();
         try {
             CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
-            if (manager == null) return;
+            if (manager == null) {
+                emitWebcamState("error", "Camera service unavailable");
+                return;
+            }
             int wantedFacing = "front".equals(facing)
                 ? CameraCharacteristics.LENS_FACING_FRONT
                 : CameraCharacteristics.LENS_FACING_BACK;
@@ -335,7 +369,10 @@ public class NativeWebcamController {
                     break;
                 }
             }
-            if (chosenId == null || chosenChars == null) return;
+            if (chosenId == null || chosenChars == null) {
+                emitWebcamState("error", "No matching camera found");
+                return;
+            }
 
             Integer so = chosenChars.get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorOrientation = so != null ? so : 90;
@@ -383,6 +420,7 @@ public class NativeWebcamController {
                 public void onDisconnected(@NonNull CameraDevice camera) {
                     camera.close();
                     if (cameraDevice == camera) cameraDevice = null;
+                    emitWebcamState("error", "Camera disconnected");
                 }
 
                 @Override
@@ -390,10 +428,12 @@ public class NativeWebcamController {
                     camera.close();
                     if (cameraDevice == camera) cameraDevice = null;
                     Log.e(TAG, "Camera2 error: " + error);
+                    emitWebcamState("error", "Camera device error (" + error + ")");
                 }
             }, cameraHandler);
         } catch (Exception e) {
             Log.e(TAG, "openCameraInternal failed", e);
+            emitWebcamState("error", e.getMessage() != null ? e.getMessage() : "Failed to open camera");
         }
     }
 
@@ -428,7 +468,10 @@ public class NativeWebcamController {
         try {
             stopEncoderInternal();
             Surface previewSurface = surfaceView.getHolder().getSurface();
-            if (previewSurface == null || !previewSurface.isValid()) return;
+            if (previewSurface == null || !previewSurface.isValid()) {
+                emitWebcamState("error", "Camera preview surface unavailable");
+                return;
+            }
 
             List<Surface> targets = new ArrayList<>();
             targets.add(previewSurface);
@@ -457,15 +500,18 @@ public class NativeWebcamController {
                     captureSession = session;
                     applyRepeatingControls();
                     sendMeta(true);
+                    emitWebcamState("started", null);
                 }
 
                 @Override
                 public void onConfigureFailed(@NonNull CameraCaptureSession session) {
                     Log.e(TAG, "CaptureSession configure failed");
+                    emitWebcamState("error", "Failed to configure camera session");
                 }
             }, cameraHandler);
         } catch (Exception e) {
             Log.e(TAG, "createCaptureSessionInternal failed", e);
+            emitWebcamState("error", e.getMessage() != null ? e.getMessage() : "Failed to start camera preview");
         }
     }
 
@@ -749,6 +795,32 @@ public class NativeWebcamController {
             obj.put("zoom", zoomRatio);
             obj.put("rotation", computeStreamRotationDegrees());
             sock.sendText(obj.toString());
+        } catch (Exception ignored) {}
+    }
+
+    private void emitWebcamState(String state, String errorMessage) {
+        if (bridge == null) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("state", state);
+            if (errorMessage != null && !errorMessage.isEmpty()) {
+                payload.put("error", errorMessage);
+            }
+            payload.put("facing", facing);
+            payload.put("width", streamWidth);
+            payload.put("height", streamHeight);
+            payload.put("fps", targetFps);
+            String detailJson = payload.toString();
+            Activity activity = bridge.getActivity();
+            if (activity != null) {
+                activity.runOnUiThread(() -> {
+                    try {
+                        bridge.triggerWindowJSEvent("amethyst:webcamState", detailJson);
+                    } catch (Exception ignored) {}
+                });
+            } else {
+                bridge.triggerWindowJSEvent("amethyst:webcamState", detailJson);
+            }
         } catch (Exception ignored) {}
     }
 }

@@ -135,9 +135,29 @@ export function useSync(enabled, onPreferences) {
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('online', tick)
 
+    let appStateHandle = null
+    import('@capacitor/app')
+      .then(({ App }) =>
+        App.addListener('appStateChange', ({ isActive }) => {
+          if (stopped) return
+          if (isActive) {
+            consecutiveErrors = 0
+            tick()
+          } else {
+            clearSchedule()
+          }
+        })
+      )
+      .then((h) => {
+        if (stopped) h?.remove?.()
+        else appStateHandle = h
+      })
+      .catch(() => {})
+
     return () => {
       stopped = true
       clearSchedule()
+      appStateHandle?.remove?.()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('online', tick)
     }

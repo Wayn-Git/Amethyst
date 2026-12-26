@@ -10,7 +10,7 @@ import logging
 import os
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -35,7 +35,10 @@ from backend.remote.camera import (
 )
 from backend.remote.clipboard import get_clipboard, set_clipboard
 from backend.remote.files import (
+    SYNCED_DIR,
+    TRANSFER_DIR,
     add_shared_note,
+    copy_transfer_to_synced,
     delete_shared_note,
     delete_synced_file,
     delete_transfer_file,
@@ -47,6 +50,7 @@ from backend.remote.files import (
     get_transfer_path,
     list_pc_directory,
     list_transfer_files,
+    open_folder_on_host,
     read_file_preview,
     save_synced_file,
     save_transfer_file,
@@ -890,6 +894,9 @@ async def remote_phone_camera_ws(websocket: WebSocket, mode: str = Query("jpeg")
 # -- Files Transfer --
 
 
+_MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+
+
 @router.get("/files")
 def remote_files_list() -> dict[str, Any]:
     return {"files": list_transfer_files()}
@@ -897,10 +904,31 @@ def remote_files_list() -> dict[str, Any]:
 
 @router.post("/files/upload")
 async def remote_files_upload(file: UploadFile = File(...)) -> dict[str, Any]:
-    content = await file.read()
+    content = await file.read(_MAX_UPLOAD_BYTES + 1)
+    if len(content) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File exceeds 64 MB transfer limit")
     saved = await asyncio.to_thread(save_transfer_file, file.filename or "upload.bin", content)
     sync_hub.publish("file_received", saved)
+    sync_hub.publish("files_changed", {"file": saved})
     await broadcast_remote_event("files_changed", {"file": saved})
+    await broadcast_remote_event("shared_changed", {"file": saved})
+    return saved
+
+
+@router.post("/files/open")
+async def remote_files_open_folder(request: Request) -> dict[str, Any]:
+    if request.scope.get("device") is not None:
+        raise HTTPException(403, "Only this machine can open local folders")
+    opened = await asyncio.to_thread(open_folder_on_host, TRANSFER_DIR)
+    return {"ok": opened, "path": str(TRANSFER_DIR)}
+
+
+@router.post("/files/{filename}/to-shared")
+async def remote_file_copy_to_shared(filename: str) -> dict[str, Any]:
+    saved = await asyncio.to_thread(copy_transfer_to_synced, filename)
+    if not saved:
+        raise HTTPException(404, "File not found in Transfers")
+    sync_hub.publish("shared_changed", {"file": saved})
     await broadcast_remote_event("shared_changed", {"file": saved})
     return saved
 
@@ -938,6 +966,7 @@ async def remote_files_delete(filename: str) -> dict[str, Any]:
     ok = delete_transfer_file(filename)
     if not ok:
         raise HTTPException(404, "File not found")
+    sync_hub.publish("files_changed", {"deleted": filename})
     await broadcast_remote_event("files_changed", {"deleted": filename})
     await broadcast_remote_event("shared_changed", {"deleted_file": filename})
     return {"ok": True, "deleted": filename}
@@ -965,11 +994,25 @@ async def remote_shared_snapshot() -> dict[str, Any]:
 
 
 @router.post("/shared/upload")
-async def remote_shared_upload(file: UploadFile = File(...)) -> dict[str, Any]:
-    content = await file.read()
-    saved = await asyncio.to_thread(save_synced_file, file.filename or "synced.bin", content)
+async def remote_shared_upload(
+    file: UploadFile = File(...),
+    replace: bool = Form(default=False),
+) -> dict[str, Any]:
+    content = await file.read(_MAX_UPLOAD_BYTES + 1)
+    if len(content) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File exceeds 64 MB sync limit")
+    saved = await asyncio.to_thread(save_synced_file, file.filename or "synced.bin", content, replace=replace)
+    sync_hub.publish("shared_changed", {"file": saved})
     await broadcast_remote_event("shared_changed", {"file": saved})
     return saved
+
+
+@router.post("/shared/open")
+async def remote_shared_open_folder(request: Request) -> dict[str, Any]:
+    if request.scope.get("device") is not None:
+        raise HTTPException(403, "Only this machine can open local folders")
+    opened = await asyncio.to_thread(open_folder_on_host, SYNCED_DIR)
+    return {"ok": opened, "path": str(SYNCED_DIR)}
 
 
 @router.get("/shared/download/{filename}")
@@ -1005,6 +1048,7 @@ async def remote_shared_delete_file(filename: str) -> dict[str, Any]:
     ok = delete_synced_file(filename)
     if not ok:
         raise HTTPException(404, "File not found")
+    sync_hub.publish("shared_changed", {"deleted_file": filename})
     await broadcast_remote_event("shared_changed", {"deleted_file": filename})
     return {"ok": True, "deleted": filename}
 
@@ -1041,6 +1085,7 @@ async def remote_shared_update_note(note_id: str, req: SharedNotePatchRequest) -
         raise HTTPException(400, str(exc)) from exc
     if not note:
         raise HTTPException(404, "Shared note not found")
+    sync_hub.publish("shared_changed", {"note": note})
     await broadcast_remote_event("shared_changed", {"note": note})
     return {"ok": True, "note": note}
 
@@ -1050,6 +1095,7 @@ async def remote_shared_delete_note(note_id: str) -> dict[str, Any]:
     ok = await asyncio.to_thread(delete_shared_note, note_id)
     if not ok:
         raise HTTPException(404, "Shared note not found")
+    sync_hub.publish("shared_changed", {"deleted_note": note_id})
     await broadcast_remote_event("shared_changed", {"deleted_note": note_id})
     return {"ok": True, "deleted": note_id}
 
@@ -1150,6 +1196,30 @@ async def broadcast_remote_event(event_type: str, data: dict[str, Any] | None = 
             dead.append(ws)
     for ws in dead:
         _connected_remote_websockets.discard(ws)
+
+
+async def push_device_message(device_id: str, payload: dict[str, Any]) -> int:
+    """Push a direct JSON frame to active /api/remote/ws sockets for `device_id`."""
+    sockets = list(_remote_device_sockets.get(device_id, ()))
+    if not sockets:
+        return 0
+    raw = json.dumps(payload, separators=(",", ":"))
+    sent = 0
+    dead: list[WebSocket] = []
+    for ws in sockets:
+        try:
+            await ws.send_text(raw)
+            sent += 1
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        _connected_remote_websockets.discard(ws)
+        bucket = _remote_device_sockets.get(device_id)
+        if bucket is not None:
+            bucket.discard(ws)
+            if not bucket:
+                _remote_device_sockets.pop(device_id, None)
+    return sent
 
 
 async def broadcast_credentials_updated() -> None:
