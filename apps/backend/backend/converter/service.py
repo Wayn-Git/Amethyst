@@ -398,7 +398,9 @@ class ConverterService:
                     source_path, target_clean, job_dir, options,
                 )
             elif operation == "resize":
-                result_file = await self._resize_image(source_path, job_dir, options)
+                result_file = await self._resize_image(
+                    source_path, job_dir, options, target_format=target_format,
+                )
             elif operation == "compress":
                 if source_category == "video":
                     result_file = await self._video_compress(source_path, job_dir, options)
@@ -563,12 +565,36 @@ class ConverterService:
 
         return dest
 
-    async def _resize_image(self, source: Path, job_dir: Path, options: dict[str, Any]) -> Path:
-        dest_path = job_dir / source.name
+    async def _resize_image(
+        self,
+        source: Path,
+        job_dir: Path,
+        options: dict[str, Any],
+        target_format: str | None = None,
+    ) -> Path:
+        raw_target = (target_format or options.get("target_format") or source.suffix.lstrip(".")).lower().lstrip(".")
+        target_ext = "jpg" if raw_target == "jpeg" else (raw_target or "png")
+        dest_path = job_dir / f"{source.stem}.{target_ext}"
+
+        fmt_map = {
+            "jpg": "JPEG",
+            "jpeg": "JPEG",
+            "png": "PNG",
+            "webp": "WEBP",
+            "avif": "AVIF",
+            "gif": "GIF",
+            "bmp": "BMP",
+            "tiff": "TIFF",
+            "ico": "ICO",
+            "pdf": "PDF",
+        }
+        pil_fmt = fmt_map.get(target_ext, target_ext.upper())
 
         def _do_resize():
-            from PIL import Image
-            with Image.open(source) as img:
+            from PIL import Image, ImageOps
+
+            with Image.open(source) as opened:
+                img = ImageOps.exif_transpose(opened)
                 orig_w, orig_h = img.size
 
                 scale_pct = options.get("percentage")
@@ -576,28 +602,58 @@ class ConverterService:
                 height = options.get("height")
                 maintain_aspect = options.get("maintain_aspect", True)
 
-                if scale_pct:
+                if scale_pct not in (None, ""):
                     pct = float(scale_pct) / 100.0
                     new_w = max(1, int(orig_w * pct))
                     new_h = max(1, int(orig_h * pct))
-                elif width and height:
-                    new_w = int(width)
-                    new_h = int(height)
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                elif width not in (None, "") and height not in (None, ""):
+                    new_w = max(1, int(width))
+                    new_h = max(1, int(height))
                     if maintain_aspect:
+                        img = img.copy()
                         img.thumbnail((new_w, new_h), Image.Resampling.LANCZOS)
-                        img.save(dest_path)
-                        return
-                elif width:
-                    new_w = int(width)
+                    else:
+                        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                elif width not in (None, ""):
+                    new_w = max(1, int(width))
                     new_h = max(1, int(orig_h * (new_w / orig_w)))
-                elif height:
-                    new_h = int(height)
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                elif height not in (None, ""):
+                    new_h = max(1, int(height))
                     new_w = max(1, int(orig_w * (new_h / orig_h)))
-                else:
-                    new_w, new_h = orig_w, orig_h
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-                resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                resized.save(dest_path)
+                angle = int(options.get("angle") or 0) % 360
+                if angle != 0:
+                    img = img.rotate(-angle, expand=True)
+
+                if options.get("grayscale"):
+                    img = img.convert("L")
+
+                if pil_fmt in {"JPEG", "PDF"} and img.mode in ("RGBA", "LA", "P"):
+                    background = Image.new("RGB", img.size, (255, 255, 255))
+                    if img.mode == "P":
+                        img = img.convert("RGBA")
+                    background.paste(img, mask=img.split()[-1] if img.mode == "RGBA" else None)
+                    save_img = background
+                else:
+                    save_img = img
+
+                quality = max(1, min(100, int(options.get("quality") or 85)))
+                save_kwargs: dict[str, Any] = {}
+                if pil_fmt == "JPEG":
+                    save_kwargs = {"quality": quality, "optimize": True}
+                elif pil_fmt == "WEBP":
+                    save_kwargs = {"quality": quality, "method": 6}
+                elif pil_fmt == "AVIF":
+                    save_kwargs = {"quality": quality}
+                elif pil_fmt == "PNG":
+                    save_kwargs = {"optimize": True}
+                elif pil_fmt == "ICO":
+                    save_kwargs = {"sizes": [(16, 16), (32, 32), (48, 48), (64, 64)]}
+
+                save_img.save(dest_path, format=pil_fmt, **save_kwargs)
 
         await asyncio.to_thread(_do_resize)
         return dest_path
