@@ -222,20 +222,41 @@ def canonicalize_tags(tags: list[str] | tuple[str, ...]) -> list[str]:
 
 
 RESOURCE_TYPES = (
+    "tool",
+    "library",
+    "repo",
+    "code",
+    "mod",
+    "shader",
+    "plugin",
+    "extension",
+    "model",
+    "dataset",
+    "app",
+    "workflow",
+    "book",
+    "article",
+    "paper",
     "movie",
     "show",
+    "game",
+    "music",
+    "podcast",
+    "video",
+    "creator",
+    "recipe",
+    "ingredient",
+    "place",
+    "product",
+    "course",
+    "event",
+    "technique",
+    "resource",
     "travel",
     "destination",
     "food",
     "restaurant",
     "cafe",
-    "recipe",
-    "tool",
-    "product",
-    "repo",
-    "code",
-    "book",
-    "place",
     "person",
     "link",
     "other",
@@ -353,60 +374,14 @@ def infer_category(
     resources: list[dict] | tuple[dict, ...],
     tags: list[str] | tuple[str, ...],
     kind: str = "",
+    *,
+    title: str = "",
+    text: str = "",
 ) -> str:
-    """Derive primary category from resources, details, tags, or item kind.
+    """Derive primary category using contextual guards in classification.py."""
+    from backend.library.enrichment.classification import infer_category as _infer_category
 
-    Ordered by how strongly each source says it: a resource's own `type`
-    beats a word in its detail, which beats a tag, which beats the item's
-    kind. Plain sets and membership rather than cleverness, because this
-    runs on every library read (`as_dict`) and must never be the reason one
-    is slow.
-    """
-    # (category, resource types, words looked for in the detail)
-    by_resource = (
-        ("movie", ("movie", "show", "film", "series"),
-         ("film", "movie", "cinema", "tv series", "series", "documentary", "actor", "premiere", "character")),
-        ("travel", ("travel", "destination", "spot"),
-         ("destination", "hotel", "visit", "trip", "city", "tourist")),
-        ("food", ("food", "restaurant", "cafe", "recipe", "dish"),
-         ("restaurant", "cafe", "recipe", "dish", "cuisine", "food")),
-        ("tool", ("tool",), ("software", "app", "tool", "saas", "platform")),
-        ("book", ("book",), ("book", "novel", "author")),
-        ("music", ("music", "song", "track", "album", "artist", "audio"),
-         ("song", "track", "album", "artist", "singer", "rapper", "dj", "remix", "beat", "playlist")),
-    )
-    for r in resources:
-        rtype = str(r.get("type") or "").lower()
-        detail = str(r.get("detail") or "").lower()
-        for category, types, words in by_resource:
-            if rtype in types or any(w in detail for w in words):
-                return category
-
-    # (category, tags)
-    by_tag = (
-        ("movie", ("movie", "movies", "film", "films", "cinema", "netflix",
-                   "series", "tv", "show", "shows", "science fiction", "fiction", "crush", "drama", "thriller", "comedy", "action", "romance", "archie")),
-        ("travel", ("travel", "destination", "trip", "hotel", "explore",
-                    "vacation", "tourism", "city", "places")),
-        ("food", ("food", "restaurant", "cafe", "recipe", "dining", "dish",
-                  "cooking", "dessert", "coffee")),
-        ("tool", ("tool", "tools", "software", "ai", "saas", "tech", "app",
-                  "startup", "code")),
-        ("book", ("book", "books", "reading", "author", "paper", "literature")),
-        ("music", ("music", "song", "track", "album", "artist", "playlist",
-                   "spotify", "soundcloud", "apple-music", "bandcamp", "rapper",
-                   "hip-hop", "rap", "r&b", "pop", "rock", "jazz", "electronic")),
-    )
-    tag_set = {t.lower() for t in tags}
-    for category, wanted in by_tag:
-        if any(t in tag_set for t in wanted):
-            return category
-
-    if kind == "book":
-        return "book"
-    if kind == "music":
-        return "music"
-    return "general"
+    return _infer_category(resources, tags, kind=kind, title=title, text=text)
 
 
 @dataclass(frozen=True)
@@ -463,120 +438,11 @@ URL_PATTERN = re.compile(
 )
 
 
-_KIND_HOSTS = {
-    "recipe": (
-        "allrecipes.com", "seriouseats.com", "bonappetit.com", "epicurious.com",
-        "foodnetwork.com", "simplyrecipes.com", "cookingclassy.com", "lovingitvegan.com",
-        "minimalistbaker.com", "budgetbytes.com", "jamieoliver.com", "food52.com",
-        "nytcooking.com", "cooking.nytimes.com", "kitchenstories.com", "hellofresh.com",
-        "blueapron.com", "taste.com.au", "recipetineats.com", "pinchofyum.com",
-        "gimmesomeoven.com", "howtobake", "baking",
-    ),
-    "movie": (
-        "imdb.com", "letterboxd.com", "themoviedb.org", "rottentomatoes.com",
-        "netflix.com", "hulu.com", "disneyplus.com", "primevideo.com", "max.com",
-        "paramountplus.com", "peacocktv.com", "apple.co", "tv.apple.com",
-        "movies.apple.com", "justwatch.com", "metacritic.com/movie",
-    ),
-    "game": (
-        "steampowered.com", "store.steampowered.com", "epicgames.com", "itch.io",
-        "playstation.com", "nintendo.com", "xbox.com", "gog.com", "humblebundle.com",
-        "rockstargames.com", "ea.com", "ubisoft.com", "blizzard.com", "riotgames.com",
-        "square-enix", "bungie.net", "metacritic.com/game", "ign.com", "opencritic.com",
-    ),
-    "video": (
-        "youtube.com", "youtu.be", "vimeo.com", "dailymotion.com", "twitch.tv",
-        "bilibili.com", "tubitv.com", "rivial", "streamable.com", "vidmy",
-    ),
-}
-
-_KIND_PATH_HINTS = {
-    "recipe": ("/recipe", "/recipes", "/cooking", "ingredients", "servings"),
-    "movie": ("/movie", "/movies", "/film", "/films", "/title/", "/watch", "/series", "/tv/"),
-    "game": ("/game", "/games", "/app/", "/store/", "/buy", "/wishlist"),
-    "video": ("/watch", "/video", "/videos", "/shorts", "/reel", "/clip"),
-    "article": ("/blog", "/article", "/articles", "/post", "/news", "/guide", "/story", "/p/"),
-}
-
-
 def infer_kind(url: str | None = None, title: str = "", text: str = "") -> str:
-    """Guess what kind of thing a capture is when the caller did not say.
+    """Guess what kind of thing a capture is via contextual classification guards."""
+    from backend.library.enrichment.classification import infer_kind as _infer_kind
 
-    Host and path beats title beats body. Returns a KINDS value or "other";
-    never raises -- a wrong guess costs one patch, a crash costs the capture.
-    """
-    host = ""
-    path = ""
-    if url:
-        try:
-            parsed = urlparse(url if re.match(r"^https?://", url) else f"https://{url}")
-            host = (parsed.netloc or "").lower().removeprefix("www.")
-            path = (parsed.path or "").lower()
-        except Exception:
-            host = url.lower()[:120]
-
-    def host_matches(kind: str) -> bool:
-        return any(h in host for h in _KIND_HOSTS.get(kind, ()))
-
-    for kind in ("recipe", "movie", "game", "video"):
-        if host and host_matches(kind):
-            # Recipe/video sites can also be .com domains for other kinds; a
-            # stronger path hint wins first, then the host match stands.
-            return kind
-
-    # A host that is not specific enough: article and note hosts never guessed
-    # above, so try the path hints.
-    for kind in ("recipe", "movie", "game", "video", "article"):
-        for hint in _KIND_PATH_HINTS.get(kind, ()):
-            if hint and hint in path:
-                return kind
-
-    haystack_title = f" {title.lower()} "
-    RECIPE_TITLE_WORDS = (
-        " recipe ", " recipes ", " how to cook ", " how to make ", " ingredients:", " ingredients ",
-        " pasta ", " spaghetti ", " rigatoni ", " carbonara ", " fettuccine ", " salad ",
-        " curry ", " roast ", " soup ", " cookies ", " baking ", " bake ", " creamy ",
-        " dinner idea", " lunch idea", " breakfast idea", " stir fry ", " casserole ",
-        " cheesecake ", " skillet ", " prep time ", " cook time ", " meal prep "
-    )
-    if any(w in haystack_title for w in RECIPE_TITLE_WORDS):
-        return "recipe"
-    if any(w in haystack_title for w in (" movie ", " film ", " review —", " trailer ")):
-        return "movie"
-    if any(w in haystack_title for w in (" game ", " gameplay ", " review —")):
-        return "game"
-
-    body = (text or "")[:4000].lower()
-    if body:
-        ingredient_lines = sum(
-            1 for line in body.splitlines()
-            if any(u in line for u in ("tbsp", "tsp", "tablespoon", "teaspoon", "cup", "cups", "g ", "kg ", "oz", "ml", "cloves", "pinch"))
-        )
-        has_recipe_terms = any(term in body for term in ("ingredients", "ingredient", "instructions", "prep time", "cook time", "preheat", "servings", "serves"))
-        if ingredient_lines >= 2 or (has_recipe_terms and ingredient_lines >= 1) or ("step 1" in body and "ingredients" in body):
-            return "recipe"
-        if "season " in body and "episode" in body and ("netflix" in body or "streaming" in body or "watch" in body):
-            return "movie"
-
-    if not url:
-        return "note"
-    if host and any(
-        h in host
-        for h in ("x.com", "twitter.com", "threads.net", "threads.com", "reddit.com", "instagram.com", "tiktok.com", "linkedin.com")
-    ):
-        return "post"
-    if host and any(
-        h in host
-        for h in (
-            "news.ycombinator.com", "nytimes.com", "theguardian.com", "washingtonpost.com",
-            "bbc.", "cnn.com", "reuters.com", "theverge.com", "techcrunch.com", "arstechnica.com",
-            "wired.com", "vox.com", "arxiv.org", "nature.com", "science.org", "nautil.us",
-            "substack.com", "medium.com", "blog", "dev.to", "hashnode.",
-            "notion.site", "github.io",
-        )
-    ):
-        return "article"
-    return "article"
+    return _infer_kind(url=url, title=title, text=text)
 
 
 def normalize_url(raw: str) -> str:
@@ -825,34 +691,22 @@ def is_internal_or_cdn_url(url: str) -> bool:
 
 
 def resolve_entity_url(name: str, kind: str) -> str:
-    """Resolve a missing entity URL to an authoritative platform link.
+    """Resolve an entity name to a known curated URL or labeled platform search URL.
 
-    Covers movies/shows (TMDB), books (Goodreads), places/food (Google Maps),
-    music (Spotify), code/repos (GitHub), known tools (official domain), and general (Google).
+    Never fabricates or guesses direct domains.
     """
-    from urllib.parse import quote_plus
+    from backend.library.enrichment.links_resolver import build_search_url
 
-    q = quote_plus(name.strip())
     name_clean = re.sub(r"[^a-z0-9]", "", name.lower())
-
     for tool_key, tool_url in KNOWN_TOOL_URLS.items():
         if name_clean == re.sub(r"[^a-z0-9]", "", tool_key):
             return tool_url
 
-    if kind in ("movie", "show", "film", "series", "tv", "cinema"):
-        return f"https://www.themoviedb.org/search?query={q}"
-    if kind in ("book", "novel", "reading", "author"):
-        return f"https://www.goodreads.com/search?q={q}"
-    if kind in ("place", "restaurant", "cafe", "food", "travel", "destination", "hotel"):
-        return f"https://www.google.com/maps/search/?api=1&query={q}"
-    if kind in ("music", "song", "artist", "album", "audio", "track", "podcast"):
-        return f"https://open.spotify.com/search/{q}"
     if kind in ("code", "repo", "library", "framework", "package", "github"):
         if re.match(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$", name.strip()):
             return f"https://github.com/{name.strip()}"
-        return f"https://github.com/search?q={q}"
 
-    return f"https://www.google.com/search?q={q}"
+    return build_search_url(name, kind)
 
 
 def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict | None:
@@ -911,12 +765,16 @@ def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict |
     if normalized and any(p in normalized for p in GENERIC_SEARCH_PATTERNS):
         normalized = None
 
-    return {
+    cleaned_res: dict[str, Any] = {
         "type": kind if kind in RESOURCE_TYPES else "other",
         "name": name,
         "detail": str(entry.get("detail") or "").strip()[:200],
         "url": normalized,
     }
+    for meta_key in ("url_verified", "source_urls", "specs", "search_url", "provider"):
+        if meta_key in entry and entry.get(meta_key) is not None:
+            cleaned_res[meta_key] = entry.get(meta_key)
+    return cleaned_res
 
 
 _TRACKING_QUERY_PARAMS = frozenset({
@@ -1362,9 +1220,16 @@ def _enrichment_from_dict(
             seen_urls.add(u_key)
 
     raw_cat = str(data.get("category") or "").strip().lower()
-    category = raw_cat if raw_cat in CATEGORIES and raw_cat != "general" else infer_category(resources, tags)
-    if category == "general":
-        category = infer_category(resources, tags)
+    inferred_cat = infer_category(resources, tags, title=title or "", text=source_text)
+    if raw_cat in CATEGORIES and raw_cat != "general":
+        if raw_cat == "movie":
+            from backend.library.enrichment.classification import is_genuine_movie_context
+
+            category = "movie" if is_genuine_movie_context(title or "", source_text, tags) else inferred_cat
+        else:
+            category = raw_cat
+    else:
+        category = inferred_cat
 
     canonical_tags = canonicalize_tags(tags)
     if not canonical_tags and tags:
@@ -1582,7 +1447,7 @@ def _extractive_enrichment(
             pass
 
     return Enrichment(
-        category=infer_category(res_list, tags, kind=kind),
+        category=infer_category(res_list, tags, kind=kind, title=title, text=body),
         summary=full_summary,
         tags=tuple(tags),
         resources=tuple(res_list),
@@ -1845,90 +1710,99 @@ async def _verify_single_url(url: str, client: Any) -> bool:
         return False
 
 
-async def _resolve_working_resource_url(res: dict, client: Any) -> dict:
+async def _resolve_working_resource_url(res: dict, client: Any = None) -> dict:
+    from backend.library.enrichment import links_resolver
+
     item = dict(res)
-    name = item.get("name", "").strip()
-    raw_url = item.get("url", "").strip()
-    kind = item.get("type", "other")
+    name = str(item.get("name") or "").strip()
+    raw_url = str(item.get("url") or "").strip()
+    kind = str(item.get("type") or "other").strip().lower()
+    detail = str(item.get("detail") or "").strip()
+    search_url = links_resolver.build_search_url(name, kind, detail_hint=detail) if name else None
+
+    item.setdefault("specs", {})
+    item.setdefault("source_urls", [])
+    item["search_url"] = item.get("search_url") or search_url
 
     clean_name = re.sub(r"[^a-z0-9]", "", name.lower())
     if clean_name in KNOWN_TOOL_URLS:
-        item["url"] = KNOWN_TOOL_URLS[clean_name]
+        known = KNOWN_TOOL_URLS[clean_name]
+        item["url"] = known
+        item["url_verified"] = True
+        item["provider"] = "known_tool"
+        item["source_urls"] = [known]
         return item
 
     if raw_url:
         clean_raw = re.sub(r"[^a-z0-9]", "", raw_url.lower())
         if clean_raw in KNOWN_TOOL_URLS:
-            item["url"] = KNOWN_TOOL_URLS[clean_raw]
+            known = KNOWN_TOOL_URLS[clean_raw]
+            item["url"] = known
+            item["url_verified"] = True
+            item["provider"] = "known_tool"
+            item["source_urls"] = [known]
             return item
 
-    # If raw_url is provided and not a generic domain / search page, verify it
-    if raw_url and not any(raw_url.startswith(s) for s in ("https://www.google.com/search", "https://github.com/search")):
+    # Verify explicitly supplied URLs (never generic roots or search stubs).
+    if raw_url and not any(
+        s in raw_url for s in ("google.com/search", "github.com/search", "duckduckgo.com/?q=", "themoviedb.org/search", "goodreads.com/search", "open.spotify.com/search")
+    ):
         is_generic_root = raw_url.rstrip("/") in ("https://github.com", "https://google.com", "http://github.com", "https://motion.dev")
-        if not is_generic_root:
+        if not is_generic_root and client is not None:
             if await _verify_single_url(raw_url, client):
                 item["url"] = raw_url
+                item["url_verified"] = True
+                item["provider"] = item.get("provider") or "direct"
+                item["source_urls"] = list(dict.fromkeys([raw_url, *list(item.get("source_urls") or [])]))
                 return item
 
-    # Never search code/GitHub for people, actors, directors, movies, shows, books, or places
-    import urllib.parse
+    # People / creators never hit package registries or GitHub search.
     if kind in ("person", "actor", "director", "author", "creator", "cast"):
-        if not raw_url or "github.com" in raw_url:
-            handle_match = re.search(r"@([a-zA-Z0-9_.]+)", f"{name} {item.get('detail', '')}")
-            if handle_match:
-                handle = handle_match.group(1).rstrip(".")
-                item["url"] = f"https://www.instagram.com/{handle}/"
-            elif kind in ("actor", "director", "cast") or re.search(r"\b(?:actor|actress|director|film|cinema|movie)\b", str(item.get("detail") or ""), re.I):
-                q = urllib.parse.quote_plus(name.strip())
-                item["url"] = f"https://www.imdb.com/find/?q={q}&s=nm"
-            else:
-                item["url"] = None
+        handle_match = re.search(r"@([a-zA-Z0-9_.]+)", f"{name} {detail}")
+        if handle_match:
+            handle = handle_match.group(1).rstrip(".")
+            item["url"] = f"https://www.instagram.com/{handle}/"
+            item["url_verified"] = False
+            item["provider"] = "instagram"
+            return item
+        import urllib.parse
+
+        if kind in ("actor", "director", "cast") or re.search(r"\b(?:actor|actress|director|film|cinema|movie)\b", detail, re.I):
+            item["search_url"] = f"https://www.imdb.com/find/?q={urllib.parse.quote_plus(name)}&s=nm"
+        item["url"] = None
+        item["url_verified"] = False
+        item["provider"] = None
         return item
 
-    if kind in ("movie", "show", "film", "series", "tv", "cinema"):
-        if not raw_url or "github.com" in raw_url:
-            q = urllib.parse.quote_plus(name.strip())
-            item["url"] = f"https://www.themoviedb.org/search?query={q}"
-        return item
+    # Zero-key domain registries when an HTTP client is available.
+    if client is not None and name:
+        reg_hit = await links_resolver.resolve_via_registries(name, kind, detail, client=client)
+        if reg_hit:
+            item["url"] = reg_hit["url"]
+            item["url_verified"] = True
+            item["provider"] = reg_hit["provider"]
+            item["source_urls"] = reg_hit.get("source_urls") or [reg_hit["url"]]
+            if reg_hit.get("specs"):
+                merged_specs = dict(item.get("specs") or {})
+                merged_specs.update(reg_hit["specs"])
+                item["specs"] = merged_specs
+            return item
 
-    if kind in ("book", "novel", "reading"):
-        if not raw_url or "github.com" in raw_url:
-            q = urllib.parse.quote_plus(name.strip())
-            item["url"] = f"https://www.goodreads.com/search?q={q}"
-        return item
+    # Contextual web search with HTTP + content verification; NEVER guess TLDs blindly.
+    if name:
+        query = links_resolver._build_contextual_query(name, detail_hint=detail, ent_type=kind)
+        hits = await links_resolver.search_verified_web_links(query, name, client=client)
+        if hits:
+            top = hits[0]
+            item["url"] = top["url"]
+            item["url_verified"] = True
+            item["provider"] = "web_search"
+            item["source_urls"] = top.get("source_urls") or [top["url"]]
+            return item
 
-    # Remove duplicate web searches inside _ask so links_resolver owns single rate-limited search pass
-    # Try common domain candidate patterns for tools/products
-    if kind in ("tool", "product", "app", "software", "streaming"):
-        slug = re.sub(r"\s+", "-", name.strip().lower())
-        slug_clean = re.sub(r"[^a-z0-9\-]", "", slug)
-        if slug_clean:
-            candidates = [
-                f"https://{slug_clean}.com",
-                f"https://{slug_clean}.dev",
-                f"https://{slug_clean}.io",
-                f"https://ui.{slug_clean}.sh",
-                f"https://{slug_clean}.org",
-                f"https://{slug_clean}.app",
-            ]
-            for cand in candidates:
-                if await _verify_single_url(cand, client):
-                    item["url"] = cand
-                    return item
-
-    # Search GitHub ONLY for developer/code tools, repos, libraries, and frameworks
-    if kind in ("code", "repo", "library", "framework", "package", "github"):
-        try:
-            from backend.web.search_service import search_github
-            gh_results = await search_github(name, limit=1)
-            if gh_results and gh_results[0].get("url"):
-                gh_url = gh_results[0]["url"]
-                if await _verify_single_url(gh_url, client):
-                    item["url"] = gh_url
-                    return item
-        except Exception:
-            pass
-
+    item["url"] = None
+    item["url_verified"] = False
+    item["provider"] = None
     return item
 
 
