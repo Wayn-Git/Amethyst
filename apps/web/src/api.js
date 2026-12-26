@@ -1250,6 +1250,32 @@ export const api = {
   libraryBulkCollect: (itemIds, listId) => j('/library/bulk/collect', json('POST', { item_ids: itemIds, list_id: listId })),
   libraryBulkTag: (itemIds, tags) => j('/library/bulk/tag', json('POST', { item_ids: itemIds, tags })),
   libraryTags: () => j('/library/tags'),
+  browseLibraryTags: ({ limit = 40, cursor = '', q = '' } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (cursor) params.set('cursor', cursor)
+    if (q) params.set('q', q)
+    return j(`/library/browse/tags?${params.toString()}`)
+  },
+  browseLibraryCreators: ({ limit = 40, cursor = '', q = '' } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (cursor) params.set('cursor', cursor)
+    if (q) params.set('q', q)
+    return j(`/library/browse/creators?${params.toString()}`)
+  },
+  browseLibrarySources: ({ limit = 40, cursor = '', q = '' } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (cursor) params.set('cursor', cursor)
+    if (q) params.set('q', q)
+    return j(`/library/browse/sources?${params.toString()}`)
+  },
+  browseLibraryDates: ({ limit = 40, cursor = '', tz = '' } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (cursor) params.set('cursor', cursor)
+    if (tz) params.set('tz', tz)
+    return j(`/library/browse/dates?${params.toString()}`)
+  },
+  repairLibrary: (dryRun = false) =>
+    j(`/library/repair?dry_run=${Boolean(dryRun)}`, json('POST', { dry_run: Boolean(dryRun) })),
   libraryRenameTag: (oldTag, newTag) => j('/library/tags/rename', json('POST', { old_tag: oldTag, new_tag: newTag })),
   libraryMergeTags: (sourceTags, targetTag) => j('/library/tags/merge', json('POST', { source_tags: sourceTags, target_tag: targetTag })),
   libraryDeleteTag: (tag) => j(`/library/tags/${encodeURIComponent(tag)}`, json('DELETE')),

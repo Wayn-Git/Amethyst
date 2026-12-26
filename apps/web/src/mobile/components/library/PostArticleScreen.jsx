@@ -4,7 +4,7 @@ import { LibraryThumbnail, AuthorizedSlideImg, extractMobileMediaSlides, useItem
 import MobileCarouselViewer from './MobileCarouselViewer.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import { getLinkPlatform, RealLinkIcon } from '../../linkIcons.jsx'
-import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
+import GenerativeSummaryCard, { parseStructuredSummary } from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
 import { dedupeEntityEntries, foldSingleProductStoreLinks, buildFoundItemsForPost } from './entityDedup.js'
 
@@ -139,7 +139,6 @@ export default function PostArticleScreen({
   const [isRead, setIsRead] = useState(Boolean(item.is_read || item.read_at))
   const [userNote, setUserNote] = useState(item.notes || '')
   const [savingNote, setSavingNote] = useState(false)
-  const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [isAddingTag, setIsAddingTag] = useState(false)
   const [newTagText, setNewTagText] = useState('')
 
@@ -170,57 +169,7 @@ export default function PostArticleScreen({
     )
   }, [item, isVertical, slides.length])
 
-  const summaryParagraphs = useMemo(() => {
-    const raw = item.summary || item.executive_summary || ''
-    if (!raw) return []
-    const match = raw.match(/(?:Executive Overview|Quick Summary|Summary):\s*([\s\S]+?)(?=\n\n(?:Key Takeaways|Comprehensive Analysis|Takeaways)|$)/i)
-    const cut = match ? match[1].trim() : raw.split(/\n\n(?:Key Takeaways|Comprehensive Analysis|Takeaways):/i)[0]
-    const cleaned = cut.replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
-    if (!cleaned) return []
-    return cleaned.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
-  }, [item.summary, item.executive_summary])
-
-  const summaryText = summaryParagraphs.join('\n\n')
-
-  const takeaways = useMemo(() => {
-    const normSummary = (summaryText || '').toLowerCase().trim()
-    let rawList = []
-    const sourceTakeaways = item.takeaways || item.extra_data?.overview_block?.takeaways
-    if (Array.isArray(sourceTakeaways) && sourceTakeaways.length > 0) {
-      rawList = sourceTakeaways
-    } else if (typeof sourceTakeaways === 'string' && sourceTakeaways.trim()) {
-      rawList = sourceTakeaways
-        .split('\n')
-        .map((s) => s.replace(/^[-•*]\s*|\d+\.\s*/, '').trim())
-        .filter(Boolean)
-    } else if (item.summary) {
-      const lines = item.summary.split('\n').map((l) => l.trim()).filter(Boolean)
-      const bullets = lines
-        .filter((l) => /^[-•*]|\d+\./.test(l))
-        .map((l) => l.replace(/^[-•*]\s*|\d+\.\s*/, '').trim())
-      if (bullets.length > 0) {
-        rawList = bullets
-      } else {
-        const sentences = item.summary
-          .split(/(?<=[.!?])\s+/)
-          .map((s) => s.trim())
-          .filter((s) => s.length > 15)
-        if (sentences.length > 1) rawList = sentences.slice(0, 4)
-      }
-    }
-
-    const deduplicated = rawList.filter((t) => {
-      const clean = String(t || '').toLowerCase().trim()
-      return clean && clean !== normSummary && !normSummary.includes(clean)
-    })
-    if (deduplicated.length > 0) return deduplicated
-
-    return [
-      'A structured breakdown of this article will appear once enriched.',
-      'Key arguments, takeaways, and referenced tools are extracted automatically.',
-      'Audio synthesis and reader views are available.',
-    ]
-  }, [item.takeaways, item.extra_data, item.summary, summaryText])
+  const structuredSummary = useMemo(() => parseStructuredSummary(item), [item])
 
   const tagList = useMemo(() => {
     if (Array.isArray(item.tags)) return item.tags.filter(Boolean)
@@ -562,6 +511,7 @@ export default function PostArticleScreen({
           {/* Generative Summary & Structured Concept Cards with One-Tap Copy */}
           <GenerativeSummaryCard
             item={item}
+            defaultExpanded={true}
             isEnriching={isEnriching}
             onReEnrich={onReEnrich}
             showToast={showToast}

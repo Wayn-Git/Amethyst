@@ -249,6 +249,114 @@ export function getAvailableModels(llmConfig) {
 }
 
 /**
+ * Detect whether LLM output appears truncated mid-JSON or mid-sentence.
+ */
+export function looksTruncated(text) {
+  if (!text || typeof text !== 'string') return false
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  const stripped = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  if (stripped.startsWith('{') || stripped.startsWith('[')) {
+    try {
+      JSON.parse(stripped)
+      return false
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Detect template placeholder copy or leaked YAML frontmatter prefixes.
+ */
+export function hasPlaceholderCopy(text) {
+  if (!text || typeof text !== 'string') return false
+  if (/\b(?:Mod|Item|Section|Step|Tool|Tip|Rule)\s+\d+\s+summary\b/i.test(text)) return true
+  if (/\bSummary pending\b/i.test(text)) return true
+  if (/A structured breakdown of this article will appear once enriched\./i.test(text)) return true
+  if (/^\s*---\s*\n[\s\S]*?\n---\s*(?:\n|$)/.test(text)) return true
+  return false
+}
+
+/**
+ * Attempt to repair truncated JSON by closing unclosed strings and brackets/braces.
+ */
+export function repairTruncatedJson(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  let s = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  const startIdx = s.search(/[\{\[]/)
+  if (startIdx < 0) return null
+  s = s.slice(startIdx)
+
+  try {
+    return JSON.parse(s)
+  } catch {}
+
+  const stack = []
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch)
+    } else if (ch === '}' && stack[stack.length - 1] === '{') {
+      stack.pop()
+    } else if (ch === ']' && stack[stack.length - 1] === '[') {
+      stack.pop()
+    }
+  }
+
+  let candidate = s
+  if (escaped) candidate = candidate.slice(0, -1)
+  if (inString) candidate += '"'
+  candidate = candidate.replace(/,\s*$/, '')
+  // If ending after a key colon with no value, drop the dangling key
+  candidate = candidate.replace(/,\s*"[^"]*"\s*:\s*$/, '')
+
+  for (let i = stack.length - 1; i >= 0; i--) {
+    candidate += stack[i] === '{' ? '}' : ']'
+  }
+
+  try {
+    return JSON.parse(candidate)
+  } catch {
+    return null
+  }
+}
+
+function validateAndNormalizeLlmOutput(rawText, expectJson) {
+  const text = typeof rawText === 'string' ? rawText : ''
+  if (hasPlaceholderCopy(text)) {
+    throw new Error('LLM returned placeholder copy or leaked YAML frontmatter')
+  }
+  if (expectJson && looksTruncated(text)) {
+    const repaired = repairTruncatedJson(text)
+    if (repaired && typeof repaired === 'object') {
+      const serialized = JSON.stringify(repaired)
+      if (hasPlaceholderCopy(serialized)) {
+        throw new Error('LLM returned placeholder copy')
+      }
+      return serialized
+    }
+    throw new Error('LLM returned truncated JSON')
+  }
+  return text
+}
+
+/**
  * Execute summarization on a single active provider configuration.
  */
 async function executeProviderSummarize(active, { prompt, text, title, url, http }) {
@@ -257,6 +365,7 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
   const apiKey = active.api_key || active.apiKey
   const baseUrl = active.base_url || active.baseUrl
   const systemPrompt = prompt || 'Summarize the input concisely with key takeaways and actionable points.'
+  const expectJson = /json/i.test(systemPrompt)
 
   let userContent = ''
   if (title) userContent += `Title: ${title}\n`
@@ -274,7 +383,7 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
       },
       data: {
         model,
-        max_tokens: 4096,
+        max_tokens: 8192,
         system: systemPrompt,
         messages: [{ role: 'user', content: userContent }],
       },
@@ -304,7 +413,7 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
 
     const contentBlocks = res.data?.content || []
     const textBlock = contentBlocks.find((b) => b.type === 'text') || contentBlocks[0]
-    return textBlock?.text || ''
+    return validateAndNormalizeLlmOutput(textBlock?.text || '', expectJson)
   }
 
   // 2. Google Gemini
@@ -315,9 +424,12 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
     const geminiData = {
       system_instruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts: [{ text: userContent }] }],
+      generationConfig: {
+        maxOutputTokens: 8192,
+      },
     }
-    if (/json/i.test(systemPrompt)) {
-      geminiData.generationConfig = { responseMimeType: 'application/json' }
+    if (expectJson) {
+      geminiData.generationConfig.responseMimeType = 'application/json'
     }
 
     let res = await http({
@@ -367,7 +479,7 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
 
     const candidate = res.data?.candidates?.[0]
     const part = candidate?.content?.parts?.[0]
-    return part?.text || ''
+    return validateAndNormalizeLlmOutput(part?.text || '', expectJson)
   }
 
   // 3. OpenAI / OpenRouter / Groq / OpenAI-compatible
@@ -383,12 +495,13 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
 
   const openaiPayload = {
     model,
+    max_tokens: 8192,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userContent },
     ],
   }
-  if (/json/i.test(systemPrompt) && !provider.includes('groq')) {
+  if (expectJson && !provider.includes('groq')) {
     openaiPayload.response_format = { type: 'json_object' }
   }
 
@@ -422,7 +535,7 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
     throw new Error(sanitizeErrorMessage(rawMsg))
   }
 
-  return res.data?.choices?.[0]?.message?.content || ''
+  return validateAndNormalizeLlmOutput(res.data?.choices?.[0]?.message?.content || '', expectJson)
 }
 
 /**
@@ -573,7 +686,7 @@ async function executeProviderChat(active, {
 
     const payload = {
       model,
-      max_tokens: 4096,
+      max_tokens: 8192,
       messages: anthropicMessages,
     }
     if (systemPrompt) payload.system = systemPrompt

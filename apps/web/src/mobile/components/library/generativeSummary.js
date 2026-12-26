@@ -1,34 +1,213 @@
 /**
  * Parses and normalizes library item summaries into structured data.
- * Safely cleans raw or fenced JSON so raw code syntax NEVER leaks to the user.
+ * Safely cleans raw or fenced JSON and YAML frontmatter so raw syntax NEVER leaks to the user.
  */
+
+function stripYamlFrontmatter(text) {
+  if (typeof text !== 'string') return ''
+  let out = text.replace(/^\uFEFF/, '')
+  // 1. Standard --- ... --- frontmatter block
+  out = out.replace(/^\s*---\s*\n[\s\S]*?\n---\s*(?:\n|$)/, '')
+  // 2. Leading >= 2 consecutive YAML metadata lines (optionally terminated by ---)
+  const lines = out.split('\n')
+  let idx = 0
+  let metaCount = 0
+  while (idx < lines.length) {
+    const line = lines[idx].trim()
+    if (/^(?:category|title|tags|consumed_on|date|author|kind|url|status|topic_type)\s*:/i.test(line)) {
+      metaCount += 1
+      idx += 1
+      continue
+    }
+    break
+  }
+  if (metaCount >= 2) {
+    if (idx < lines.length && /^---\s*$/.test(lines[idx].trim())) {
+      idx += 1
+    }
+    out = lines.slice(idx).join('\n')
+  }
+  return out.trim()
+}
+
+function parseArrayMaybe(val) {
+  if (Array.isArray(val)) return val.filter(Boolean)
+  if (typeof val === 'string' && val.trim().startsWith('[')) {
+    try {
+      const arr = JSON.parse(val)
+      if (Array.isArray(arr)) return arr.filter(Boolean)
+    } catch {}
+  }
+  return []
+}
+
+function normalizeSectionItem(entry, idx = 0) {
+  if (entry === null || entry === undefined) return null
+  if (typeof entry === 'string') {
+    const trimmed = entry.trim()
+    if (!trimmed) return null
+    const boldMatch = trimmed.match(/^\*\*([^*]+)\*\*:?\s*(.*)$/)
+    if (boldMatch) {
+      return { label: boldMatch[1].replace(/:$/, '').trim(), detail: boldMatch[2].trim(), badge: '' }
+    }
+    const colonMatch = trimmed.match(/^([^:]{2,50}):\s+(.+)$/)
+    if (colonMatch) {
+      return { label: colonMatch[1].trim(), detail: colonMatch[2].trim(), badge: '' }
+    }
+    return { label: '', detail: trimmed, badge: '' }
+  }
+  if (typeof entry === 'object') {
+    const label = entry.label || entry.name || entry.title || (entry.step ? `Step ${entry.step}` : '')
+    const detail = entry.detail || entry.description || entry.text || entry.instruction || ''
+    const badge = entry.badge || entry.category || entry.type || entry.time || ''
+    if (!label && !detail) return null
+    return { label, detail, badge }
+  }
+  return { label: `Item ${idx + 1}`, detail: String(entry), badge: '' }
+}
+
+function parseSectionBodyToItems(bodyText) {
+  const lines = String(bodyText || '').split('\n')
+  const items = []
+  let i = 0
+  while (i < lines.length) {
+    const trimmed = lines[i].trim()
+    if (!trimmed) {
+      i += 1
+      continue
+    }
+    // Markdown table row
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      const cells = trimmed.slice(1, -1).split('|').map((c) => c.trim())
+      const isSeparator = cells.every((c) => /^:?-{2,}:?$/.test(c))
+      if (!isSeparator && cells.some(Boolean)) {
+        // Skip header row if next line is separator
+        const nextLine = (lines[i + 1] || '').trim()
+        const nextIsSep = nextLine.startsWith('|') && /^\|[\s:|-]+\|$/.test(nextLine)
+        if (!nextIsSep) {
+          items.push({
+            label: cells[0] || '',
+            detail: cells.slice(1).filter(Boolean).join(' · '),
+            badge: '',
+          })
+        }
+      }
+      i += 1
+      continue
+    }
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const cleaned = trimmed.replace(/^[-*•]\s+/, '').trim()
+      const norm = normalizeSectionItem(cleaned, items.length)
+      if (norm) items.push(norm)
+    } else if (/^\d+\.\s+/.test(trimmed)) {
+      const cleaned = trimmed.replace(/^\d+\.\s+/, '').trim()
+      const norm = normalizeSectionItem(cleaned, items.length)
+      if (norm) items.push(norm)
+    } else if (!(trimmed.startsWith('**') && trimmed.endsWith('**')) && trimmed.length > 2) {
+      const norm = normalizeSectionItem(trimmed, items.length)
+      if (norm) items.push(norm)
+    }
+    i += 1
+  }
+  return items
+}
+
+function classifyHeading(headingText) {
+  const h = String(headingText || '').trim().toLowerCase()
+  if (/^(?:executive\s+)?overview$|^quick\s+summary$|^summary$/i.test(h)) return 'overview'
+  if (/^what\s+it\s+is$/i.test(h)) return 'what_it_is'
+  if (/^(?:practical\s+takeaways\s*&\s*recommendations|key\s+takeaways|key\s+points|takeaways?|highlights|core\s+points)$/i.test(h)) return 'takeaways'
+  if (/^steps$/i.test(h)) return 'steps'
+  if (/^places\s*(?:&|and)\s*tips$/i.test(h)) return 'places_and_tips'
+  if (/^pros\s*(?:&|and)\s*cons$/i.test(h)) return 'pros_and_cons'
+  if (/^compatibility\s*(?:&|and)\s*requirements$/i.test(h)) return 'compatibility'
+  if (/^(?:featured\s+list|items\s+referenced)$/i.test(h)) return 'list'
+  if (/^(?:comprehensive\s+analysis|breakdown)$/i.test(h)) return 'analysis'
+  return null
+}
+
+function parseMarkdownSections(text) {
+  const lines = String(text || '').split('\n')
+  const preamble = []
+  const blocks = []
+  let current = null
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    const mdHeadingMatch = trimmed.match(/^#{1,4}\s+(.+?)\s*:?$/)
+    const boldHeadingMatch = !mdHeadingMatch && trimmed.match(/^\*\*([^*]+?):?\*\*\s*:?$/)
+    const colonHeadingMatch = !mdHeadingMatch && !boldHeadingMatch && trimmed.match(/^(Executive Overview|Quick Summary|Summary|What It Is|Key Takeaways|Key Points|Takeaways|Highlights|Steps|Places & Tips|Places and Tips|Pros & Cons|Pros and Cons|Compatibility & Requirements|Featured List|Items Referenced|Comprehensive Analysis|Breakdown)\s*:\s*(.*)$/i)
+
+    if (mdHeadingMatch && classifyHeading(mdHeadingMatch[1])) {
+      if (current) blocks.push(current)
+      current = { heading: mdHeadingMatch[1].trim(), kind: classifyHeading(mdHeadingMatch[1]), lines: [] }
+      continue
+    }
+    if (boldHeadingMatch && classifyHeading(boldHeadingMatch[1])) {
+      if (current) blocks.push(current)
+      current = { heading: boldHeadingMatch[1].trim(), kind: classifyHeading(boldHeadingMatch[1]), lines: [] }
+      continue
+    }
+    if (colonHeadingMatch) {
+      if (current) blocks.push(current)
+      current = {
+        heading: colonHeadingMatch[1].trim(),
+        kind: classifyHeading(colonHeadingMatch[1]),
+        lines: colonHeadingMatch[2] ? [colonHeadingMatch[2]] : [],
+      }
+      continue
+    }
+
+    if (current) {
+      current.lines.push(line)
+    } else {
+      preamble.push(line)
+    }
+  }
+  if (current) blocks.push(current)
+
+  return { preambleText: preamble.join('\n').trim(), blocks }
+}
+
 export function parseStructuredSummary(item) {
   if (!item) {
-    return { summary: '', items: [], keyPoints: [], layoutType: 'takeaways' }
+    return { summary: '', overview: '', whatItIs: '', items: [], keyPoints: [], sections: [], layoutType: 'takeaways' }
   }
 
   const rawText = item.summary || item.notes || item.executive_summary || ''
-  const rawCandidate = typeof rawText === 'string'
+  const withoutChecklist = typeof rawText === 'string'
     ? rawText.replace(/\n+#{2,3}\s+[^\n]+\n+\s*\d+\.\s+\[[ xX]\][\s\S]*$/m, '').trim()
     : rawText
+  const rawCandidate = typeof withoutChecklist === 'string'
+    ? stripYamlFrontmatter(withoutChecklist)
+    : withoutChecklist
+
   let parsed = null
 
-  const parseArrayMaybe = (val) => {
-    if (Array.isArray(val)) return val.filter(Boolean)
-    if (typeof val === 'string' && val.trim().startsWith('[')) {
-      try {
-        const arr = JSON.parse(val)
-        if (Array.isArray(arr)) return arr.filter(Boolean)
-      } catch {}
-    }
-    return []
-  }
-
   // 1. Direct structured fields if already saved on item (checking all root & extra_data variants)
-  const extra = item.extra_data && typeof item.extra_data === 'object' ? item.extra_data : {}
+  let extra = item.extra_data
+  if (typeof extra === 'string') {
+    try { extra = JSON.parse(extra) } catch { extra = {} }
+  }
+  if (!extra || typeof extra !== 'object') extra = {}
+
   const overviewBlock = (extra.overview_block && typeof extra.overview_block === 'object')
     ? extra.overview_block
     : (item.overview_block && typeof item.overview_block === 'object' ? item.overview_block : {})
+
+  const directWhatItIs = String(item.what_it_is || extra.what_it_is || overviewBlock.what_it_is || '').trim()
+
+  const directSectionsRaw = parseArrayMaybe(item.sections).length > 0
+    ? parseArrayMaybe(item.sections)
+    : parseArrayMaybe(extra.sections)
+  const directSections = directSectionsRaw
+    .filter((s) => s && typeof s === 'object' && (s.title || s.items))
+    .map((s) => ({
+      title: String(s.title || 'Details').trim(),
+      type: String(s.type || 'list').trim(),
+      items: (Array.isArray(s.items) ? s.items : []).map(normalizeSectionItem).filter(Boolean),
+    }))
+    .filter((s) => s.items.length > 0 || s.text)
 
   const directItems = parseArrayMaybe(item.items).length > 0
     ? parseArrayMaybe(item.items)
@@ -70,46 +249,61 @@ export function parseStructuredSummary(item) {
     } catch {}
   }
 
-  // Extract fields from parsed JSON or direct fields
   let summary = parsed?.summary || parsed?.tldr || ''
+  let whatItIs = String(parsed?.what_it_is || directWhatItIs || '').trim()
   let keyPoints = (parsed?.key_points && Array.isArray(parsed.key_points) && parsed.key_points.length > 0)
     ? parsed.key_points.filter(Boolean)
     : directKeyPoints
 
-  // Robustly extract bullet points from text if key_points not structured or if candidate contains them
-  if (typeof rawCandidate === 'string' && rawCandidate.trim()) {
-    // 1. Check for section headers with optional markdown markers (**, ###, etc.)
-    const headerSplit = rawCandidate.split(/(?:\n+|^)(?:#+\s*|\*{1,2}\s*)?(?:Practical Takeaways & Recommendations|Key Takeaways|Key Points|Takeaways|Comprehensive Analysis|Highlights|Core Points|Takeaway)(?:\*{1,2})?:?\s*/i)
-    if (headerSplit.length > 1) {
-      if (!summary) {
-        summary = headerSplit[0].replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '').trim()
-      }
-      if (keyPoints.length === 0) {
-        const bulletSection = headerSplit.slice(1).join('\n')
-        const lines = bulletSection.split('\n')
-        const bullets = []
-        for (const l of lines) {
-          const trimmed = l.trim()
-          if (!trimmed) continue
-          if (/^[-*•]\s*|^\d+\.\s*/.test(trimmed)) {
-            bullets.push(trimmed.replace(/^[-*•]\s*|^\d+\.\s*/, '').trim())
-          } else if (trimmed.startsWith('**') && trimmed.endsWith('**')) {
-            continue
-          } else if (trimmed.length > 3) {
-            bullets.push(trimmed)
+  const parsedSections = (Array.isArray(parsed?.sections) ? parsed.sections : [])
+    .filter((s) => s && typeof s === 'object')
+    .map((s) => ({
+      title: String(s.title || 'Details').trim(),
+      type: String(s.type || 'list').trim(),
+      items: (Array.isArray(s.items) ? s.items : []).map(normalizeSectionItem).filter(Boolean),
+    }))
+    .filter((s) => s.items.length > 0)
+
+  const mdSections = []
+
+  // 3. Parse markdown headings & sections from text
+  if (typeof rawCandidate === 'string' && rawCandidate.trim() && !parsed) {
+    const { preambleText, blocks } = parseMarkdownSections(rawCandidate)
+    if (!summary && preambleText) {
+      summary = preambleText
+    }
+    for (const blk of blocks) {
+      const body = blk.lines.join('\n').trim()
+      if (!body) continue
+      if (blk.kind === 'overview') {
+        if (!summary) summary = body
+      } else if (blk.kind === 'what_it_is') {
+        if (!whatItIs) whatItIs = body
+      } else if (blk.kind === 'takeaways') {
+        if (keyPoints.length === 0) {
+          const parsedBullets = parseSectionBodyToItems(body).map((it) =>
+            it.label && it.detail ? `${it.label}: ${it.detail}` : (it.detail || it.label)
+          ).filter(Boolean)
+          if (parsedBullets.length > 0) {
+            keyPoints = parsedBullets
           }
         }
-        if (bullets.length > 0) {
-          keyPoints = bullets
+      } else {
+        const secItems = parseSectionBodyToItems(body)
+        if (secItems.length > 0) {
+          mdSections.push({
+            title: blk.heading,
+            type: blk.kind || 'list',
+            items: secItems,
+          })
         }
       }
     }
 
-    // 2. If keyPoints is still empty, scan rawCandidate for any standalone bullet lists
-    if (keyPoints.length === 0) {
-      const allLines = rawCandidate.split('\n')
+    // Fallback: if keyPoints is still empty and no structured sections were found, scan standalone bullets
+    if (keyPoints.length === 0 && mdSections.length === 0) {
       const standaloneBullets = []
-      for (const line of allLines) {
+      for (const line of rawCandidate.split('\n')) {
         const trimmed = line.trim()
         if (/^[-*•]\s+[A-Za-z0-9]/.test(trimmed)) {
           standaloneBullets.push(trimmed.replace(/^[-*•]\s+/, '').trim())
@@ -124,7 +318,6 @@ export function parseStructuredSummary(item) {
   }
 
   if (!summary && typeof rawCandidate === 'string') {
-    // Strip JSON boilerplate if JSON parse failed
     if (rawCandidate.trim().startsWith('{')) {
       const sumMatch = rawCandidate.match(/"summary"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/i)
       if (sumMatch && sumMatch[1]) {
@@ -133,10 +326,9 @@ export function parseStructuredSummary(item) {
         summary = rawCandidate.replace(/[{}"\\]/g, ' ').replace(/\s+/g, ' ').trim()
       }
     } else {
-      // Strip markdown header and any trailing takeaways block
       summary = rawCandidate
         .replace(/^(?:Executive Overview|Quick Summary|Summary):\s*/i, '')
-        .split(/\n+(?:#+\s*|\*{1,2}\s*)?(?:Practical Takeaways & Recommendations|Key Takeaways|Key Points|Takeaways|Comprehensive Analysis|Highlights)(?:\*{1,2})?:?\s*/i)[0]
+        .split(/\n+(?:#+\s*|\*{1,2}\s*)?(?:Practical Takeaways & Recommendations|Key Takeaways|Key Points|Takeaways|Comprehensive Analysis|Highlights|Steps|Places & Tips|Places and Tips|Pros & Cons|Pros and Cons|Compatibility & Requirements|Featured List|Items Referenced)(?:\*{1,2})?:?\s*/i)[0]
         .trim()
     }
   }
@@ -178,10 +370,17 @@ export function parseStructuredSummary(item) {
       })
     : keyPoints
 
+  const mergedSections = parsedSections.length > 0
+    ? parsedSections
+    : (directSections.length > 0 ? directSections : mdSections)
+
   return {
     summary: summary || '',
+    overview: summary || '',
+    whatItIs,
     items: normalizedItems,
     keyPoints: dedupedKeyPoints,
+    sections: mergedSections,
     layoutType,
   }
 }
@@ -193,6 +392,10 @@ export function formatItemForClipboard(item, structured) {
   const lines = []
   const title = item.title || 'Saved Content'
   lines.push(`# ${title}`)
+
+  if (structured.whatItIs) {
+    lines.push('', `> ${structured.whatItIs}`)
+  }
 
   if (structured.summary) {
     lines.push('', structured.summary)
@@ -207,6 +410,21 @@ export function formatItemForClipboard(item, structured) {
       const num = isSteps ? `${idx + 1}.` : '-'
       const badgeText = entry.badge ? ` _(${entry.badge})_` : ''
       lines.push(`${num} **${entry.label || 'Point'}:**${badgeText} ${entry.detail}`)
+    })
+  }
+
+  if (Array.isArray(structured.sections) && structured.sections.length > 0) {
+    structured.sections.forEach((sec) => {
+      lines.push('', `### ${sec.title}`)
+      sec.items.forEach((entry, idx) => {
+        const num = sec.type === 'steps' ? `${idx + 1}.` : '-'
+        const badgeText = entry.badge ? ` _(${entry.badge})_` : ''
+        if (entry.label) {
+          lines.push(`${num} **${entry.label}:**${badgeText} ${entry.detail}`)
+        } else {
+          lines.push(`${num} ${entry.detail}`)
+        }
+      })
     })
   }
 

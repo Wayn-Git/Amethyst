@@ -105,13 +105,15 @@ export function getResolvedBase() {
   return ''
 }
 
-function mapSavedPipelineItem(p) {
+export function mapSavedPipelineItem(p) {
   return {
     id: p.id,
     url: p.canonicalUrl || p.url,
     title: p.title ? p.title : (p.caption ? p.caption.slice(0, 80) : (p.url || 'Saved item')),
     kind: p.mediaType === 'video' ? 'video' : (p.kind || 'article'),
     mediaType: p.mediaType || (p.kind === 'video' ? 'video' : 'article'),
+    category: p.category || p.extra_data?.category || '',
+    what_it_is: p.what_it_is || p.extra_data?.what_it_is || '',
     thumbnail_url: p.thumbnail_url || resolveWebOrFallbackThumbnail(p),
     created_at: resolveItemDate(p),
     status: p.status || 'ready',
@@ -120,6 +122,15 @@ function mapSavedPipelineItem(p) {
     caption: p.caption || '',
     tags: p.tags || [],
     resources: p.resources || p.slides || [],
+    entities: p.entities || p.extra_data?.entities || [],
+    key_points: p.key_points || p.extra_data?.key_points || [],
+    takeaways: p.takeaways || p.extra_data?.takeaways || [],
+    sections: p.sections || p.extra_data?.sections || [],
+    overview_block: p.overview_block || p.extra_data?.overview_block || null,
+    extra_data: p.extra_data || null,
+    enrichment_model: p.enrichment_model || '',
+    enrichment_note: p.enrichment_note || '',
+    text_source: p.text_source || '',
     progress: p.status === 'processing' ? 'in_progress' : (p.progress || 'unstarted'),
     is_optimistic: p.status === 'processing' || p.status === 'queued',
     local_only: Boolean(!p.backend_id),
@@ -745,8 +756,8 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         const kind = String(it.kind || it.mediaType || it.category || '').toLowerCase()
         if (kind === targetFilter || kind === activeFilter) return true
         const tagsStr = (Array.isArray(it.tags) ? it.tags.join(' ') : String(it.tags || '')).toLowerCase()
-        if ((targetFilter === 'movie' || targetFilter === 'cinema' || targetFilter === 'film') &&
-            (tagsStr.includes('cinema') || tagsStr.includes('film') || tagsStr.includes('movie') || kind.includes('movie'))) {
+        if ((targetFilter === 'movie' || targetFilter === 'film') &&
+            (/\b(film|movie|movies)\b/.test(tagsStr) || kind === 'movie' || kind === 'film' || kind === 'show' || kind === 'series')) {
           return true
         }
         if (targetFilter === 'recipe' && (tagsStr.includes('recipe') || tagsStr.includes('cooking') || tagsStr.includes('food') || kind === 'recipe')) {

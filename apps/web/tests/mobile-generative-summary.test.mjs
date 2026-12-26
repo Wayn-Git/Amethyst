@@ -92,3 +92,26 @@ test('Generative Summary: extracts all 20 steps from overview_block without trun
   assert.equal(structured.items[19].label, 'Rule 20')
   assert.deepEqual(structured.keyPoints, ['Keep exits shorter than entrances.'])
 })
+
+test('parseStructuredSummary handles Steps, Places and Tips, Pros and Cons, Featured List, and strips YAML prefix', () => {
+  const res = parseStructuredSummary({
+    summary: 'category: "general"\ntitle: "Guide"\n---\nPractical workflow overview.\n\n### Steps\n1. Install runtime\n2. Run check\n\n### Pros and Cons\n- Fast\n- Needs GPU\n\n### Places & Tips\n- Kyoto Station: Arrive early\n\n### Featured List\n- Tool A: Great CLI',
+  })
+  assert.ok(!res.overview.includes('category:'))
+  assert.ok(!res.summary.includes('category:'))
+  assert.ok(res.sections.some((s) => /steps/i.test(s.title) && s.items.length === 2))
+  assert.ok(res.sections.some((s) => /pros/i.test(s.title) && s.items.length === 2))
+  assert.ok(res.sections.some((s) => /places/i.test(s.title) && s.items.length === 1))
+  assert.ok(res.sections.some((s) => /featured/i.test(s.title) && s.items.length === 1))
+})
+
+test('parseStructuredSummary strips --- YAML frontmatter and reads direct sections & what_it_is', () => {
+  const res = parseStructuredSummary({
+    what_it_is: 'A local-first knowledge base',
+    sections: [{ title: 'Compatibility & Requirements', type: 'compatibility', items: [{ label: 'Node', detail: '20+' }] }],
+    summary: '---\ncategory: "reference"\ntags: ["ai", "tools"]\n---\nClean summary body.',
+  })
+  assert.equal(res.whatItIs, 'A local-first knowledge base')
+  assert.equal(res.summary, 'Clean summary body.')
+  assert.ok(res.sections.some((s) => /compatibility/i.test(s.title) && s.items.length === 1))
+})

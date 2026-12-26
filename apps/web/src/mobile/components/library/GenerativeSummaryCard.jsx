@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useEffect } from 'react'
 import { copyText } from '../../../api.js'
 import { INK, MUTED, BLUE, BLUE_SOFT, CARD, LINE } from './tokens.js'
 import { parseStructuredSummary, formatItemForClipboard } from './generativeSummary.js'
@@ -32,16 +32,21 @@ export default function GenerativeSummaryCard({
   isEnriching = false,
   onReEnrich = null,
   showToast = null,
+  defaultExpanded = true,
 }) {
-  const [summaryExpanded, setSummaryExpanded] = useState(false)
+  const [summaryExpanded, setSummaryExpanded] = useState(Boolean(defaultExpanded))
   const [copiedAll, setCopiedAll] = useState(false)
   const [copiedBreakdown, setCopiedBreakdown] = useState(false)
+
+  useEffect(() => {
+    setSummaryExpanded(Boolean(defaultExpanded))
+  }, [item?.id, defaultExpanded])
 
   const structured = useMemo(() => {
     return parseStructuredSummary(item)
   }, [item])
 
-  const { summary, items, keyPoints, layoutType } = structured
+  const { summary, whatItIs, items, keyPoints, sections = [], layoutType } = structured
 
   // One-tap copy all markdown
   const handleCopyAll = useCallback(async (e) => {
@@ -89,7 +94,7 @@ export default function GenerativeSummaryCard({
     return 'Executive Summary'
   }, [layoutType])
 
-  if (!summary && items.length === 0 && keyPoints.length === 0 && !isEnriching) {
+  if (!summary && !whatItIs && items.length === 0 && sections.length === 0 && keyPoints.length === 0 && !isEnriching) {
     return null
   }
 
@@ -214,6 +219,11 @@ export default function GenerativeSummaryCard({
         ) : (
           <>
             {/* Narrative text (expanded or clamped) */}
+            {whatItIs ? (
+              <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', fontWeight: 600, color: '#374151', wordBreak: 'break-word' }}>
+                {renderInlineMarkdown(whatItIs)}
+              </p>
+            ) : null}
             {summaryExpanded ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {paragraphs.map((p, i) => (
@@ -385,6 +395,61 @@ export default function GenerativeSummaryCard({
           </div>
         </div>
       )}
+
+      {/* CARD 2B: STRUCTURED SECTIONS (Steps, Pros & Cons, Places & Tips, Compatibility, Featured List) */}
+      {sections.length > 0 && !isEnriching && sections.map((sec, sIdx) => (
+        <div key={sec.title || sIdx} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800, letterSpacing: '-0.01em', color: INK }}>
+                {sec.title}
+              </h3>
+              <span style={{ fontSize: 12, fontWeight: 700, color: MUTED, background: '#ECECF0', padding: '2px 9px', borderRadius: 10 }}>
+                {sec.items.length}
+              </span>
+            </div>
+          </div>
+          <div
+            className="libi-card"
+            style={{
+              background: CARD,
+              borderRadius: 20,
+              border: `1px solid ${LINE}`,
+              padding: '6px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '0 4px 18px -2px rgba(0, 0, 0, 0.04)',
+            }}
+          >
+            {sec.items.map((entry, idx) => {
+              const isLast = idx === sec.items.length - 1
+              return (
+                <div
+                  key={idx}
+                  style={{
+                    padding: '10px 0',
+                    borderBottom: isLast ? 'none' : `1px solid ${LINE}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                  }}
+                >
+                  {entry.label ? (
+                    <strong style={{ fontSize: 15, fontWeight: 700, color: INK, wordBreak: 'break-word' }}>
+                      {sec.type === 'steps' ? `${idx + 1}. ` : ''}{entry.label}
+                    </strong>
+                  ) : null}
+                  {entry.detail ? (
+                    <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: '#374151', wordBreak: 'break-word' }}>
+                      {renderInlineMarkdown(entry.detail)}
+                    </p>
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ))}
 
       {/* CARD 3: KEY TAKEAWAYS (Bullet points) */}
       {keyPoints.length > 0 && !isEnriching && (
