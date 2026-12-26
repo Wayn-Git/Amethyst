@@ -32,6 +32,8 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from backend.library.markdown_utils import strip_frontmatter
+from backend.library.tag_utils import normalize_tags, parse_raw_tags
 from backend.runtime import availability
 from backend.runtime.failures import FailureKind
 from backend.runtime.registry import default_chain, resolve
@@ -201,32 +203,8 @@ TOPIC_SYNONYMS: dict[str, str] = {
 
 
 def canonicalize_tags(tags: list[str] | tuple[str, ...]) -> list[str]:
-    """Map raw or ad-hoc tags to normalized canonical topics, capped at MAX_TAGS."""
-    cleaned: list[str] = []
-    seen: set[str] = set()
-
-    for raw in tags:
-        if not raw or not isinstance(raw, str):
-            continue
-        tag = raw.strip().lower()
-        tag = re.sub(r"^#+", "", tag).strip()
-        if not tag:
-            continue
-
-        canonical = TOPIC_SYNONYMS.get(tag)
-        if not canonical:
-            if tag.endswith("s") and tag[:-1] in TOPIC_SYNONYMS:
-                canonical = TOPIC_SYNONYMS[tag[:-1]]
-            elif tag in CANONICAL_TOPICS:
-                canonical = tag
-            else:
-                continue
-
-        if canonical and canonical not in seen:
-            seen.add(canonical)
-            cleaned.append(canonical)
-            if len(cleaned) >= MAX_TAGS:
-                break
+    """Map raw or ad-hoc tags to normalized canonical tags, capped at MAX_TAGS."""
+    cleaned = normalize_tags(tags, apply_synonyms=True, max_tags=MAX_TAGS)
 
     # If item has cinema or streaming, remove any accidental 'society' tag
     if ("cinema" in cleaned or "streaming" in cleaned) and "society" in cleaned:
@@ -441,8 +419,10 @@ class Enrichment:
 
 
 def _clean_tag(value: object) -> str | None:
-    tag = re.sub(r"\s+", " ", str(value or "")).strip().lower()[:40]
-    return tag or None
+    parsed = parse_raw_tags(value)
+    if not parsed:
+        return None
+    return parsed[0][:40] or None
 
 
 _NON_DOMAIN_EXTENSIONS = frozenset({
@@ -1990,7 +1970,7 @@ def body_of(markdown: str) -> tuple[str, str]:
     `render_markdown` is the only writer of these files, so this is a parse of a
     format we control rather than a guess at someone else's.
     """
-    text = markdown or ""
+    text = strip_frontmatter(markdown or "")
     match = _HEADING.search(text)
     if match:
         body = text[match.end() :]
