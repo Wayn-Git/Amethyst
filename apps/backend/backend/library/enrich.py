@@ -710,68 +710,91 @@ def resolve_entity_url(name: str, kind: str) -> str:
 
 
 def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict | None:
+    from backend.library.enrichment.links_resolver import build_search_url, is_search_stub_url
+
     if not isinstance(entry, dict):
         return None
     name = str(entry.get("name") or "").strip()[:120]
     if not name:
         return None
     kind = str(entry.get("type") or "other").strip().lower()
+    detail = str(entry.get("detail") or "").strip()[:200]
     raw_url = str(entry.get("url") or "").strip()
 
-    normalized = normalize_url(raw_url)
+    normalized: str | None = normalize_url(raw_url)
+    search_url: str | None = entry.get("search_url") if isinstance(entry.get("search_url"), str) and entry.get("search_url") else None
+    inferred_verified: bool | None = entry.get("url_verified") if isinstance(entry.get("url_verified"), bool) else None
+    inferred_provider: str | None = entry.get("provider") if isinstance(entry.get("provider"), str) else None
+
+    # If caller/model placed a generated search stub in `url`, move it to `search_url`.
+    if normalized and is_search_stub_url(normalized):
+        search_url = search_url or normalized
+        normalized = None
+        inferred_verified = False
 
     # Check for direct github repository paths like "owner/repo"
     repo_pattern = r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$"
     if re.match(repo_pattern, raw_url):
         normalized = f"https://github.com/{raw_url}"
-    elif not normalized and (kind in ("repo", "code") or re.match(repo_pattern, name)):
-        if re.match(repo_pattern, name):
-            normalized = f"https://github.com/{name}"
-        else:
-            normalized = resolve_entity_url(name, "code")
+    elif not normalized and re.match(repo_pattern, name.strip()):
+        normalized = f"https://github.com/{name.strip()}"
 
     # If url was display text (e.g. "Dust", "Relay") or empty, see if a matching
     # URL exists in the source text
     if not normalized and text_urls:
         name_lower = re.sub(r"[^a-z0-9]", "", name.lower())
         for u in text_urls:
+            if is_search_stub_url(u):
+                continue
             host = (urlparse(u).hostname or "").lower()
             host_clean = re.sub(r"[^a-z0-9]", "", host)
             if name_lower and (name_lower in host_clean or host_clean in name_lower):
                 normalized = u
+                if inferred_verified is None:
+                    inferred_verified = True
+                if not inferred_provider:
+                    inferred_provider = "explicit_post_url"
                 break
 
-    # If the model didn't provide a URL, auto-resolve to a curated platform search or known tool.
+    # Curated known tool URLs are verified direct mappings.
     if not normalized:
         name_clean = re.sub(r"[^a-z0-9]", "", name.lower())
         for tool_key, tool_url in KNOWN_TOOL_URLS.items():
             if name_clean == re.sub(r"[^a-z0-9]", "", tool_key):
                 normalized = tool_url
+                inferred_verified = True
+                inferred_provider = inferred_provider or "known_tool"
                 break
-        if not normalized and not raw_url:
-            # For media/entity types, resolve to the authoritative curated search URL
-            if kind in ("movie", "show", "film", "series", "tv", "cinema",
-                        "book", "novel", "reading", "author",
-                        "music", "song", "artist", "album", "audio", "track", "podcast",
-                        "place", "restaurant", "cafe", "food", "travel", "destination", "hotel"):
-                normalized = resolve_entity_url(name, kind)
-            elif kind in ("repo", "code") or re.match(repo_pattern, name.strip()):
-                resolved = resolve_entity_url(name, "code")
-                if resolved and "/search?" not in resolved:
-                    normalized = resolved
 
-    # Drop only generic Google search results (not curated platform searches like TMDB, Goodreads, Spotify)
-    GENERIC_SEARCH_PATTERNS = ("google.com/search", "search_query=")
-    if normalized and any(p in normalized for p in GENERIC_SEARCH_PATTERNS):
+    # Never place generated platform search stubs into `url`; store them in `search_url`.
+    if not normalized and not raw_url:
         normalized = None
+        inferred_verified = False
+        if kind in (
+            "movie", "show", "film", "series", "tv", "cinema",
+            "book", "novel", "reading", "author",
+            "music", "song", "artist", "album", "audio", "track", "podcast",
+            "place", "restaurant", "cafe", "food", "travel", "destination", "hotel",
+            "repo", "code", "library", "mod", "shader", "game", "paper", "model", "dataset",
+        ):
+            search_url = search_url or build_search_url(name, kind, detail_hint=detail)
+
+    if not normalized:
+        inferred_verified = False
 
     cleaned_res: dict[str, Any] = {
         "type": kind if kind in RESOURCE_TYPES else "other",
         "name": name,
-        "detail": str(entry.get("detail") or "").strip()[:200],
+        "detail": detail,
         "url": normalized,
     }
-    for meta_key in ("url_verified", "source_urls", "specs", "search_url", "provider"):
+    if inferred_verified is not None:
+        cleaned_res["url_verified"] = inferred_verified
+    if search_url:
+        cleaned_res["search_url"] = search_url
+    if inferred_provider:
+        cleaned_res["provider"] = inferred_provider
+    for meta_key in ("source_urls", "specs"):
         if meta_key in entry and entry.get(meta_key) is not None:
             cleaned_res[meta_key] = entry.get(meta_key)
     return cleaned_res
@@ -1693,21 +1716,27 @@ async def enrich_text(
 
 
 async def _verify_single_url(url: str, client: Any) -> bool:
-    if not url or not url.startswith("http"):
+    from backend.library.enrichment import links_resolver
+
+    if not url or not url.startswith(("http://", "https://")):
         return False
-    try:
-        from backend.mcp.ssrf import check_url_async
-        await check_url_async(url)
-    except Exception:
+    res = await links_resolver.safe_fetch_url(
+        url,
+        client=client,
+        method="GET",
+        max_redirects=links_resolver.MAX_REDIRECT_HOPS,
+        max_bytes=links_resolver.MAX_FETCH_BYTES,
+        timeout=links_resolver.DEFAULT_HTTP_TIMEOUT,
+    )
+    if res is None or not (200 <= res["status_code"] < 400):
         return False
-    try:
-        r = await client.head(url, follow_redirects=True, timeout=2.5, headers={"User-Agent": "Mozilla/5.0"})
-        if r.status_code < 400:
-            return True
-        r = await client.get(url, follow_redirects=True, timeout=2.5, headers={"User-Agent": "Mozilla/5.0"})
-        return r.status_code < 400
-    except Exception:
-        return False
+    ctype = (res["headers"].get("content-type") or res["headers"].get("Content-Type") or "").lower()
+    raw_body = res["text"] or ""
+    if "html" in ctype or "<title" in raw_body.lower() or "<html" in raw_body.lower():
+        page_title, page_text = links_resolver._extract_html_title_and_text(raw_body)
+        if links_resolver._is_soft_404_or_parked(page_title, page_text):
+            return False
+    return True
 
 
 async def _resolve_working_resource_url(res: dict, client: Any = None) -> dict:
@@ -1744,9 +1773,7 @@ async def _resolve_working_resource_url(res: dict, client: Any = None) -> dict:
             return item
 
     # Verify explicitly supplied URLs (never generic roots or search stubs).
-    if raw_url and not any(
-        s in raw_url for s in ("google.com/search", "github.com/search", "duckduckgo.com/?q=", "themoviedb.org/search", "goodreads.com/search", "open.spotify.com/search")
-    ):
+    if raw_url and not links_resolver.is_search_stub_url(raw_url):
         is_generic_root = raw_url.rstrip("/") in ("https://github.com", "https://google.com", "http://github.com", "https://motion.dev")
         if not is_generic_root and client is not None:
             if await _verify_single_url(raw_url, client):
@@ -1811,7 +1838,13 @@ async def resolve_and_verify_resource_urls(resources: tuple[dict, ...] | list[di
         return ()
     try:
         import httpx
-        async with httpx.AsyncClient() as client:
+        from backend.library.enrichment.links_resolver import DEFAULT_HTTP_TIMEOUT, DEFAULT_USER_AGENT
+
+        async with httpx.AsyncClient(
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        ) as client:
             tasks = [_resolve_working_resource_url(r, client) for r in resources]
             results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=12.0)
             return tuple(

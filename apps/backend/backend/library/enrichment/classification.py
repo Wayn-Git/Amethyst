@@ -17,7 +17,7 @@ _FILM_URL_RE = re.compile(
 
 # Case-sensitive proper-name match so phrases like "directed by passion" do not fire.
 _PROPER_CREDIT_RE = re.compile(
-    r"\b(?:directed\s+by|starring)\s+[A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+){0,3}"
+    r"\b(?:[Dd]irected\s+[Bb]y|[Ss]tarring)\s+[A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+){0,3}"
 )
 
 _POSITIVE_RELEASE_RE = re.compile(
@@ -25,7 +25,7 @@ _POSITIVE_RELEASE_RE = re.compile(
     r"feature\s+film|in\s+theaters|in\s+cinemas|official\s+trailer|teaser\s+trailer|"
     r"box\s+office|theatrical\s+release|now\s+playing|rotten\s+tomatoes|"
     r"academy\s+award|oscar[- ]winning|world\s+premiere|festival\s+premiere|"
-    r"runtime\s*:|cast\s*:|directed\s+by\s+[A-Z]|season\s+\d+\s+episode\s+\d+"
+    r"runtime\s*:|cast\s*:|season\s+\d+\s+episode\s+\d+"
     r")\b",
     re.IGNORECASE,
 )
@@ -61,6 +61,18 @@ _NON_FILM_TERMS_RE = re.compile(
     r"optifine|fabric\s+loader|forge\s+loader|game\s+mod|ai\s+video|"
     r"video\s+editing|photo\s+editing|motion\s+graphics|lighting\s+preset|"
     r"shader\s+graph"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Unambiguous non-film title phrases that override even verified_tmdb_match alone.
+_STRICT_NON_FILM_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"minecraft|modpack|shader|shaders|iris\s+loader|optifine|"
+    r"fabric\s+loader|forge\s+loader|color\s+grading|colour\s+grading|"
+    r"lut|luts|camera\s+settings|travel\s+reel|travel\s+vlog|b-?roll|"
+    r"tutorial|recipe|recipes|davinci\s+resolve|blender|unreal\s+engine|"
+    r"gameplay|playthrough|video\s+editing|photo\s+editing|motion\s+graphics"
     r")\b",
     re.IGNORECASE,
 )
@@ -193,27 +205,50 @@ def is_genuine_movie_context(
     has_release_evidence = has_film_url or has_proper_credit or bool(_POSITIVE_RELEASE_RE.search(combined))
     has_standalone_film_tag = bool(tag_set & _STANDALONE_FILM_TAGS)
 
-    dominant_in_title = bool(_DOMINANT_NON_FILM_RE.search(title_str))
-    dominant_in_body = bool(_DOMINANT_NON_FILM_RE.search(text_str))
-    dominant_in_tags = bool(tag_set & (_NON_FILM_TAGS - {"cinematic"}))
-    has_dominant_conflict = dominant_in_title or dominant_in_body or dominant_in_tags
+    title_conflict_terms = {m.lower() for m in _DOMINANT_NON_FILM_RE.findall(title_str)}
+    body_conflict_terms = {m.lower() for m in _DOMINANT_NON_FILM_RE.findall(text_str)}
+    tag_conflict_terms = tag_set & (_NON_FILM_TAGS - {"cinematic"})
+    strict_title_conflict = bool(_STRICT_NON_FILM_TITLE_RE.search(title_str))
+    all_conflict_terms = title_conflict_terms | body_conflict_terms | tag_conflict_terms
+    has_clear_non_film_domain = bool(
+        strict_title_conflict
+        or len(all_conflict_terms) >= 2
+        or (title_conflict_terms and body_conflict_terms)
+        or (tag_conflict_terms and (title_conflict_terms or body_conflict_terms))
+    )
+    has_dominant_conflict = bool(title_conflict_terms or body_conflict_terms or tag_conflict_terms)
     has_any_non_film = has_dominant_conflict or bool(
         (tag_set & _NON_FILM_TAGS) or _NON_FILM_TERMS_RE.search(combined)
     )
 
-    if dominant_in_title and not has_film_url:
+    if has_film_url:
+        return True
+
+    if verified_tmdb_match:
+        return not has_clear_non_film_domain
+
+    if strict_title_conflict:
         return False
+
+    if title_conflict_terms:
+        return bool(
+            has_proper_credit
+            and bool(_POSITIVE_RELEASE_RE.search(combined))
+            and not has_clear_non_film_domain
+        )
 
     if has_dominant_conflict:
         # Allow a genuine film article/trailer that mentions a conflicting word
-        # only with explicit film-url or credit+release evidence and no non-film title.
-        return bool(has_film_url or (has_proper_credit and bool(_POSITIVE_RELEASE_RE.search(combined))))
-
-    if verified_tmdb_match:
-        return True
+        # only with explicit credit+release evidence or standalone film tag without
+        # a multi-signal non-film domain conflict.
+        if has_proper_credit and bool(_POSITIVE_RELEASE_RE.search(combined)):
+            return True
+        if has_standalone_film_tag and not has_clear_non_film_domain and not tag_conflict_terms:
+            return True
+        return False
 
     if has_any_non_film:
-        return bool(has_release_evidence or (has_standalone_film_tag and not dominant_in_body))
+        return bool(has_release_evidence or (has_standalone_film_tag and not body_conflict_terms))
 
     return bool(has_release_evidence or has_standalone_film_tag)
 
@@ -251,25 +286,47 @@ def infer_category(
          r"\b(?:song|track|album|artist|singer|rapper|dj|remix|beat|playlist|podcast)\b"),
     )
 
+    # Pass 1: Evaluate explicit resource types across ALL resources before fuzzy detail regexes.
+    movie_types = ("movie", "show", "film", "series")
     for r in resources or ():
         if not isinstance(r, dict):
             continue
         rtype = str(r.get("type") or "").lower()
         detail = str(r.get("detail") or "").lower()
-        for category, types, pattern in by_resource:
-            if rtype in types or (detail and re.search(pattern, detail, re.IGNORECASE)):
+        if not rtype:
+            continue
+        for category, types, _pattern in by_resource:
+            if rtype in types:
                 return category
-
-        is_movie_type = rtype in ("movie", "show", "film", "series")
-        has_movie_detail = bool(
-            detail and re.search(r"\b(?:feature\s+film|movie|film|tv\s+series|documentary|premiere|box\s+office)\b", detail, re.IGNORECASE)
-        )
-        if is_movie_type or has_movie_detail:
+        if rtype in movie_types:
             verified = bool(
                 r.get("verified_tmdb_match")
                 or str(r.get("provider") or "").lower() in ("tmdb", "imdb")
             )
-            if (is_movie_type and not non_film) or is_genuine_movie_context(
+            if (not non_film and not verified) or is_genuine_movie_context(
+                title or str(r.get("name") or ""),
+                f"{text}\n{detail}",
+                tags,
+                verified_tmdb_match=verified,
+            ):
+                return "movie"
+
+    # Pass 2: Fall back to fuzzy detail regexes only when no resource carried an explicit type.
+    for r in resources or ():
+        if not isinstance(r, dict):
+            continue
+        detail = str(r.get("detail") or "").lower()
+        if not detail:
+            continue
+        for category, _types, pattern in by_resource:
+            if re.search(pattern, detail, re.IGNORECASE):
+                return category
+        if re.search(r"\b(?:feature\s+film|movie|film|tv\s+series|documentary|premiere|box\s+office)\b", detail, re.IGNORECASE):
+            verified = bool(
+                r.get("verified_tmdb_match")
+                or str(r.get("provider") or "").lower() in ("tmdb", "imdb")
+            )
+            if is_genuine_movie_context(
                 title or str(r.get("name") or ""),
                 f"{text}\n{detail}",
                 tags,
@@ -286,6 +343,8 @@ def infer_category(
         ("music", ("music", "song", "track", "album", "artist", "playlist", "spotify", "soundcloud", "apple-music", "bandcamp", "rapper", "hip-hop", "rap", "r&b", "pop", "rock", "jazz", "electronic")),
     )
     tag_set = _normalize_tags(tags)
+    if (tag_set & _STANDALONE_FILM_TAGS) and is_genuine_movie_context(title, context_text, tags):
+        return "movie"
     for category, wanted in by_tag:
         if any(t in tag_set for t in wanted):
             return category

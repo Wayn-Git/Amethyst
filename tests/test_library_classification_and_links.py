@@ -8,14 +8,26 @@ import pytest
 
 from backend.library.enrich import (
     RESOURCE_TYPES,
+    _clean_resource,
     _resolve_working_resource_url,
+    _verify_single_url,
     infer_category,
     infer_kind,
 )
 from backend.library.enrichment.classification import is_genuine_movie_context
 from backend.library.enrichment.links_resolver import (
+    BIO_HUB_DOMAINS,
+    MAX_FETCH_BYTES,
+    REDIRECT_SHORTENER_DOMAINS,
     SHORTENER_DOMAINS,
+    _match_known_url,
+    _page_matches_entity,
+    clear_resolver_cache,
+    resolve_links_and_entities,
+    resolve_modrinth,
     resolve_named_entity,
+    resolve_via_registries,
+    safe_fetch_url,
     search_verified_web_links,
     unshorten_url,
 )
@@ -394,3 +406,373 @@ async def test_shortener_domains_and_explicit_known_url_provenance():
     assert res["url_verified"] is True
     assert res["provider"] == "explicit_post_url"
     assert "https://modrinth.com/shader/photon" in res["source_urls"]
+
+
+@pytest.mark.asyncio
+async def test_redirect_ssrf_rejection_and_64kb_stream_cap(monkeypatch):
+    from backend.mcp.ssrf import UnsafeURL
+
+    async def strict_check(url: str, *, allow_local: bool = False):
+        if any(bad in url for bad in ("127.0.0.1", "169.254.169.254", "localhost", "10.0.0.1")):
+            raise UnsafeURL(f"blocked private url: {url}")
+
+    monkeypatch.setattr("backend.mcp.ssrf.check_url_async", strict_check)
+
+    fetched: list[str] = []
+    oversized_body = "<html><title>AcmeStudio</title><body>" + ("A" * (MAX_FETCH_BYTES + 20000)) + "</body></html>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        fetched.append(url)
+        if request.url.host == "hop1.example.test":
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1/admin"})
+        if request.url.host == "short.example.test" or request.url.host == "t.co":
+            return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+        if request.url.host == "loop.example.test":
+            step = int(request.url.path.strip("/") or "0")
+            return httpx.Response(302, headers={"Location": f"https://loop.example.test/{step + 1}"})
+        if request.url.host == "huge.example.test":
+            return httpx.Response(200, text=oversized_body, headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    async def fake_search_web(query: str, limit: int = 6):
+        return [{"title": "AcmeStudio", "url": "https://hop1.example.test/start", "snippet": "AcmeStudio"}]
+
+    monkeypatch.setattr("backend.web.search_service.search_web", fake_search_web)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        # 1. search_verified_web_links rejects 302 hop to private IP before fetching it
+        hits = await search_verified_web_links("AcmeStudio", "AcmeStudio", client=client)
+        assert hits == []
+        assert all("127.0.0.1" not in u for u in fetched)
+
+        # 2. _verify_single_url rejects 302 hop to private IP
+        assert await _verify_single_url("https://hop1.example.test/start", client) is False
+
+        # 3. unshorten_url rejects 302 hop to metadata IP and l.instagram.com unsafe/non-http targets
+        assert await unshorten_url("https://t.co/abc", client=client) == "https://t.co/abc"
+        assert all("169.254.169.254" not in u for u in fetched)
+        assert (
+            await unshorten_url("https://l.instagram.com/?u=http%3A%2F%2F127.0.0.1%2Fsecret")
+            == "https://l.instagram.com/?u=http%3A%2F%2F127.0.0.1%2Fsecret"
+        )
+        assert (
+            await unshorten_url("https://l.instagram.com/?u=javascript%3Aalert(1)")
+            == "https://l.instagram.com/?u=javascript%3Aalert(1)"
+        )
+
+        # 4. Hop limit stops redirect loops (>4 hops)
+        assert await safe_fetch_url("https://loop.example.test/0", client=client) is None
+
+        # 5. Streamed body read is strictly capped at 64 KB
+        capped = await safe_fetch_url("https://huge.example.test/", client=client)
+        assert capped is not None
+        assert len(capped["content"]) == MAX_FETCH_BYTES
+        assert capped["truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_domain_shaped_names_require_live_verification(monkeypatch):
+    async def allow_check(url: str, *, allow_local: bool = False):
+        return None
+
+    async def no_hits(*a, **kw):
+        return []
+
+    monkeypatch.setattr("backend.mcp.ssrf.check_url_async", allow_check)
+    monkeypatch.setattr("backend.library.enrichment.links_resolver.search_verified_web_links", no_hits)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "asp.net":
+            return httpx.Response(404)
+        if request.url.host == "acme.design":
+            return httpx.Response(
+                200,
+                text="<html><title>Parked Domain</title><body>This domain is for sale.</body></html>",
+                headers={"content-type": "text/html"},
+            )
+        if request.url.host == "foo.bar":
+            return httpx.Response(
+                200,
+                text="<html><title>Totally Unrelated Gardening</title><body>Mulch and rakes.</body></html>",
+                headers={"content-type": "text/html"},
+            )
+        if request.url.host == "realtool.dev":
+            return httpx.Response(
+                200,
+                text="<html><title>RealTool — Official Site</title><body>Download RealTool.</body></html>",
+                headers={"content-type": "text/html"},
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        for bad_name in ("ASP.NET", "Acme.Design", "foo.bar"):
+            res = await resolve_named_entity(bad_name, "tool", {"allow_registry": True}, [], client=client)
+            assert res["url"] is None
+            assert res["url_verified"] is False
+            assert res["search_url"] is not None
+
+        ok = await resolve_named_entity("realtool.dev", "tool", {"allow_registry": True}, [], client=client)
+        assert ok["url"] == "https://realtool.dev"
+        assert ok["url_verified"] is True
+        assert ok["provider"] == "direct"
+
+
+def test_lowercase_directed_by_fails_and_verified_tmdb_and_pass_order():
+    # Lowercase phrase even WITHOUT non-film title terms must fail movie guard
+    assert is_genuine_movie_context("Personal Diary", "A project directed by passion and grit", []) is False
+    assert is_genuine_movie_context("Studio Note", "Directed by passion every day", []) is False
+    # Proper name credit matches case-sensitively
+    assert is_genuine_movie_context("Dune: Part Two", "directed by Denis Villeneuve", []) is True
+
+    # Verified TMDB match with single title word ("Mod") and no domain conflict stays movie
+    assert is_genuine_movie_context(
+        "The Mod Squad",
+        "1999 crime drama film starring Claire Danes",
+        ["movie", "action"],
+        verified_tmdb_match=True,
+    ) is True
+    # Secondary tag does not overturn verified TMDB match without title/body conflict
+    assert is_genuine_movie_context(
+        "The Social Network",
+        "Drama about founding a social platform",
+        ["movie", "software"],
+        verified_tmdb_match=True,
+    ) is True
+    # Non-film aesthetic guards stay strict
+    assert is_genuine_movie_context(
+        "Cinematic Minecraft Mods",
+        "Best Iris shaders and mods for Fabric 1.21.4",
+        ["cinematic", "cinema"],
+        verified_tmdb_match=True,
+    ) is False
+    assert is_genuine_movie_context(
+        "Cinematic Color Grading",
+        "LUT workflow",
+        ["cinema"],
+        verified_tmdb_match=True,
+    ) is False
+    assert is_genuine_movie_context(
+        "Cinematic Travel Reel",
+        "B-roll transitions",
+        ["cinema"],
+        verified_tmdb_match=True,
+    ) is False
+
+    # infer_category evaluates explicit rtype across all resources before fuzzy detail regexes
+    assert infer_category(
+        [
+            {"type": "other", "name": "Note", "detail": "A film app companion"},
+            {"type": "movie", "name": "The Social Network", "detail": "Drama about software", "verified_tmdb_match": True},
+        ],
+        ["movie"],
+        title="The Social Network",
+        text="Drama about founding a social network",
+    ) == "movie"
+
+
+def test_clean_resource_moves_search_stubs_to_search_url():
+    cases = [
+        ({"type": "movie", "name": "Margin Call", "url": ""}, "themoviedb.org/search?query=Margin+Call"),
+        ({"type": "book", "name": "Atomic Habits", "url": ""}, "goodreads.com/search?q=Atomic+Habits"),
+        ({"type": "place", "name": "Blue Bottle", "url": ""}, "google.com/maps/search/?api=1&query=Blue+Bottle"),
+        ({"type": "music", "name": "Starboy", "url": ""}, "open.spotify.com/search/Starboy"),
+        ({"type": "repo", "name": "unlisted-repo-xyz", "url": ""}, "github.com/search?q=unlisted-repo-xyz"),
+        ({"type": "code", "name": "httpx", "url": "https://github.com/search?q=httpx"}, "github.com/search?q=httpx"),
+    ]
+    for raw, expected_substr in cases:
+        cleaned = _clean_resource(raw)
+        assert cleaned is not None
+        assert cleaned["url"] is None
+        assert cleaned["url_verified"] is False
+        assert expected_substr in (cleaned.get("search_url") or "")
+
+    # Free-text non-URL stays dropped as ""
+    free_text = _clean_resource({"type": "place", "name": "A cafe", "url": "probably in Bristol"})
+    assert free_text is not None
+    assert free_text["url"] == ""
+    assert free_text["url_verified"] is False
+
+    # Known curated tool stays verified
+    known = _clean_resource({"type": "tool", "name": "ChatGPT", "url": ""})
+    assert known is not None
+    assert known["url"] == "https://chatgpt.com"
+    assert known["url_verified"] is True
+
+
+@pytest.mark.asyncio
+async def test_tool_skips_pypi_npm_without_context_and_registry_headers_and_facets():
+    requests_seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append(request)
+        if request.url.host == "api.modrinth.com":
+            return httpx.Response(200, json={"hits": []})
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, text='<feed xmlns="http://www.w3.org/2005/Atom"></feed>')
+        if request.url.host == "api.github.com":
+            return httpx.Response(200, json={"items": []})
+        if request.url.host == "pypi.org":
+            return httpx.Response(200, json={"info": {"name": "blender", "version": "0.1"}})
+        if request.url.host == "registry.npmjs.org":
+            return httpx.Response(200, json={"name": "notion", "dist-tags": {"latest": "0.1"}})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        for generic_tool in ("Blender", "Notion", "Obsidian"):
+            res = await resolve_via_registries(generic_tool, "tool", "Great desktop app for creative work", client=client)
+            assert res is None
+        assert all(r.url.host not in ("pypi.org", "registry.npmjs.org") for r in requests_seen)
+
+        # With explicit Python context, tool DOES query PyPI
+        requests_seen.clear()
+        await resolve_via_registries("rich", "tool", "Python CLI formatting library", client=client)
+        assert any(r.url.host == "pypi.org" for r in requests_seen)
+
+        # Modrinth sends project_type facet and User-Agent
+        requests_seen.clear()
+        await resolve_modrinth("Photon", "shader", client=client)
+        mod_req = next(r for r in requests_seen if r.url.host == "api.modrinth.com")
+        assert json.loads(mod_req.url.params["facets"]) == [["project_type:shader"]]
+        assert mod_req.headers.get("user-agent")
+
+        # GitHub sends explicit User-Agent
+        requests_seen.clear()
+        await resolve_via_registries("ripgrep", "repo", "", client=client)
+        gh_req = next(r for r in requests_seen if r.url.host == "api.github.com")
+        assert gh_req.headers.get("user-agent")
+
+        # arXiv escapes embedded quotes
+        requests_seen.clear()
+        await resolve_via_registries('Attention "Is" All You Need', "paper", "", client=client)
+        arxiv_req = next(r for r in requests_seen if r.url.host == "export.arxiv.org")
+        sq = arxiv_req.url.params["search_query"]
+        assert sq.startswith('ti:"') and sq.endswith('"')
+        assert sq.count('"') == 2
+
+
+@pytest.mark.asyncio
+async def test_registry_cache_deepcopy_and_no_transient_negative_caching():
+    clear_resolver_cache()
+    calls = {"count": 0}
+    mode = {"status": 429}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        if mode["status"] == 429:
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        if mode["status"] == 500:
+            return httpx.Response(500)
+        if mode["status"] == 404:
+            return httpx.Response(404)
+        return httpx.Response(
+            200,
+            json={
+                "hits": [
+                    {
+                        "slug": "cache-test-shader",
+                        "title": "Cache Test Shader",
+                        "project_type": "shader",
+                        "categories": ["iris"],
+                        "versions": ["1.21.4"],
+                    }
+                ]
+            },
+        )
+
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            # 429 must NOT be negative-cached
+            assert await resolve_modrinth("Cache Test Shader", "shader", client=client, use_cache=True) is None
+            assert await resolve_modrinth("Cache Test Shader", "shader", client=client, use_cache=True) is None
+            assert calls["count"] == 2
+
+            # 500 must NOT be negative-cached
+            mode["status"] = 500
+            assert await resolve_modrinth("Cache Test Shader", "shader", client=client, use_cache=True) is None
+            assert await resolve_modrinth("Cache Test Shader", "shader", client=client, use_cache=True) is None
+            assert calls["count"] == 4
+
+            # 200 IS cached and deepcopy protects cached dict from mutation
+            mode["status"] = 200
+            first = await resolve_modrinth("Cache Test Shader", "shader", client=client, use_cache=True)
+            assert first is not None and calls["count"] == 5
+            first["specs"]["loaders"].append("mutated")
+            second = await resolve_modrinth("Cache Test Shader", "shader", client=client, use_cache=True)
+            assert second is not None and calls["count"] == 5
+            assert "mutated" not in second["specs"]["loaders"]
+
+            # 404 IS negative-cached
+            mode["status"] = 404
+            assert await resolve_modrinth("Missing Mod 999", "mod", client=client, use_cache=True) is None
+            assert await resolve_modrinth("Missing Mod 999", "mod", client=client, use_cache=True) is None
+            assert calls["count"] == 6
+    finally:
+        clear_resolver_cache()
+
+
+@pytest.mark.asyncio
+async def test_verify_single_url_rejects_soft_404_and_parked(monkeypatch):
+    async def allow_check(url: str, *, allow_local: bool = False):
+        return None
+
+    monkeypatch.setattr("backend.mcp.ssrf.check_url_async", allow_check)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "soft404.example.test":
+            return httpx.Response(200, text="<html><title>404 Not Found</title><body>Page doesn't exist.</body></html>", headers={"content-type": "text/html"})
+        if request.url.host == "parked.example.test":
+            return httpx.Response(200, text="<html><title>Domain Parking</title><body>Buy this domain today.</body></html>", headers={"content-type": "text/html"})
+        if request.url.host == "ok.example.test":
+            return httpx.Response(200, text="<html><title>Real Docs</title><body>Documentation content.</body></html>", headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await _verify_single_url("https://soft404.example.test/", client) is False
+        assert await _verify_single_url("https://parked.example.test/", client) is False
+        assert await _verify_single_url("https://ok.example.test/", client) is True
+
+
+@pytest.mark.asyncio
+async def test_resolve_links_decouples_registries_from_web_and_cleanup_guards():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.modrinth.com":
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [
+                        {
+                            "slug": "photon-shader",
+                            "title": "Photon Shader",
+                            "project_type": "shader",
+                            "categories": ["iris"],
+                            "versions": ["1.21.4"],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    # Zero-key registries still run when allow_web_search=False
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rows = await resolve_links_and_entities(
+            urls=[],
+            named_entities=[{"name": "Photon Shader", "type": "shader", "detail": "Iris shader"}],
+            source_text="Try Photon Shader for Minecraft 1.21.4",
+            allow_web_search=False,
+            title="Cinematic Minecraft Shaders",
+            tags=["cinematic", "minecraft"],
+            client=client,
+        )
+    assert len(rows) == 1
+    assert rows[0]["url"] == "https://modrinth.com/shader/photon-shader"
+    assert rows[0]["provider"] == "modrinth"
+
+    # Cleanup guards: _page_matches_entity >= 3 chars, _match_known_url skips search stubs, bio hubs separated
+    assert _page_matches_entity("ai", "AI", "AI tools") is False
+    assert _match_known_url("fastapi", ["https://github.com/search?q=fastapi"]) is None
+    assert "linktr.ee" in BIO_HUB_DOMAINS
+    assert "linktr.ee" not in REDIRECT_SHORTENER_DOMAINS
+    assert "beacons.ai" in BIO_HUB_DOMAINS
+    assert "stan.store" in BIO_HUB_DOMAINS
+    assert "bit.ly" in REDIRECT_SHORTENER_DOMAINS

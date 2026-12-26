@@ -10,13 +10,15 @@ Every URL carries explicit provenance and `url_verified`:
 from __future__ import annotations
 
 import asyncio
+import copy
 import html as _html
+import json
 import logging
 import re
 import time
 import xml.etree.ElementTree as ET
 from typing import Any
-from urllib.parse import parse_qs, quote, quote_plus, unquote, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, unquote, urljoin, urlparse
 
 from backend.library.enrichment.classification import is_genuine_movie_context
 from backend.library.enrichment.grounding import is_grounded
@@ -25,11 +27,49 @@ from backend.library.providers.registry import ProviderRegistry
 log = logging.getLogger(__name__)
 
 
-SHORTENER_DOMAINS = {
+MAX_REDIRECT_HOPS = 4
+MAX_FETCH_BYTES = 65536
+DEFAULT_USER_AGENT = "Amethyst/1.0"
+DEFAULT_HTTP_TIMEOUT = 8.0
+
+REDIRECT_SHORTENER_DOMAINS = {
     "t.co", "bit.ly", "tinyurl.com", "buff.ly", "goo.gl",
     "ow.ly", "is.gd", "t.ly", "lnkd.in", "cutt.ly", "rb.gy",
-    "l.instagram.com", "linktr.ee", "beacons.ai", "stan.store",
+    "l.instagram.com",
 }
+
+BIO_HUB_DOMAINS = {
+    "linktr.ee", "beacons.ai", "stan.store",
+}
+
+SHORTENER_DOMAINS = REDIRECT_SHORTENER_DOMAINS | BIO_HUB_DOMAINS
+
+_SEARCH_STUB_PATTERNS = (
+    "google.com/search",
+    "bing.com/search",
+    "duckduckgo.com/?q=",
+    "search_query=",
+    "github.com/search",
+    "themoviedb.org/search",
+    "goodreads.com/search",
+    "google.com/maps/search",
+    "open.spotify.com/search",
+    "modrinth.com/shaders?q=",
+    "modrinth.com/mods?q=",
+    "arxiv.org/search/",
+    "huggingface.co/models?search=",
+    "huggingface.co/datasets?search=",
+    "store.steampowered.com/search/",
+    "imdb.com/find/",
+)
+
+
+def is_search_stub_url(url: str | None) -> bool:
+    """Return True when `url` is a generated platform search results stub."""
+    if not url:
+        return False
+    low = url.lower()
+    return any(pat in low for pat in _SEARCH_STUB_PATTERNS)
 
 INTERNAL_MEDIA_DOMAINS = {
     "twimg.com", "video.twimg.com", "pbs.twimg.com",
@@ -105,6 +145,41 @@ def clear_resolver_cache() -> None:
     _REGISTRY_CACHE.clear()
 
 
+def _should_use_cache(client: Any, use_cache: bool | None = None) -> bool:
+    if use_cache is not None:
+        return bool(use_cache)
+    if client is None:
+        return True
+    try:
+        import httpx
+
+        if isinstance(getattr(client, "_transport", None), httpx.MockTransport):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _is_transient_status(status_code: int) -> bool:
+    return status_code == 429 or 500 <= status_code < 600
+
+
+def _parse_retry_after(resp: Any) -> str | None:
+    try:
+        val = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+        return str(val).strip() if val else None
+    except Exception:
+        return None
+
+
+def _log_rate_limit(registry: str, target: str, resp: Any) -> None:
+    retry_after = _parse_retry_after(resp)
+    if retry_after:
+        log.warning("%s rate-limited (429, Retry-After=%s) for %s", registry, retry_after, target)
+    else:
+        log.warning("%s rate-limited (429) for %s", registry, target)
+
+
 def _cache_get(key: tuple[str, str, str]) -> tuple[bool, dict[str, Any] | None]:
     entry = _REGISTRY_CACHE.get(key)
     if entry is None:
@@ -113,14 +188,14 @@ def _cache_get(key: tuple[str, str, str]) -> tuple[bool, dict[str, Any] | None]:
     if time.monotonic() - ts > _REGISTRY_CACHE_TTL:
         _REGISTRY_CACHE.pop(key, None)
         return False, None
-    return True, dict(value) if value is not None else None
+    return True, copy.deepcopy(value) if value is not None else None
 
 
 def _cache_set(key: tuple[str, str, str], value: dict[str, Any] | None) -> None:
     if len(_REGISTRY_CACHE) >= _REGISTRY_CACHE_MAX:
         oldest = min(_REGISTRY_CACHE.items(), key=lambda item: item[1][0])[0]
         _REGISTRY_CACHE.pop(oldest, None)
-    _REGISTRY_CACHE[key] = (time.monotonic(), dict(value) if value is not None else None)
+    _REGISTRY_CACHE[key] = (time.monotonic(), copy.deepcopy(value) if value is not None else None)
 
 
 def _norm_key(text: str) -> str:
@@ -189,45 +264,188 @@ def build_search_url(name: str, entity_type: str = "", detail_hint: str = "") ->
     return f"https://duckduckgo.com/?q={q}"
 
 
+def _unwrap_instagram_wrapper(url: str) -> tuple[bool, str]:
+    """Unwrap `l.instagram.com/?u=...` returning `(was_wrapper, target_or_empty)`."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if host != "l.instagram.com":
+            return False, url
+        qs = parse_qs(parsed.query)
+        target = (qs.get("u") or [None])[0]
+        if not target:
+            return True, ""
+        unwrapped = unquote(target).strip()
+        if urlparse(unwrapped).scheme.lower() not in ("http", "https"):
+            return True, ""
+        return True, unwrapped
+    except Exception:
+        return False, url
+
+
+async def safe_fetch_url(
+    url: str,
+    *,
+    client=None,
+    method: str = "GET",
+    max_redirects: int = MAX_REDIRECT_HOPS,
+    max_bytes: int = MAX_FETCH_BYTES,
+    timeout: float = DEFAULT_HTTP_TIMEOUT,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a URL manually validating SSRF on every hop and capping streamed bytes."""
+    import httpx
+    from backend.mcp.ssrf import check_url_async
+
+    current_url = (url or "").strip()
+    if not current_url:
+        return None
+
+    req_method = (method or "GET").upper()
+    req_headers = {"User-Agent": DEFAULT_USER_AGENT}
+    if headers:
+        req_headers.update(headers)
+
+    close_client = False
+    http_client = client
+    if http_client is None:
+        http_client = httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        )
+        close_client = True
+
+    try:
+        hops = 0
+        while True:
+            was_wrapper, unwrapped = _unwrap_instagram_wrapper(current_url)
+            if was_wrapper:
+                if not unwrapped:
+                    log.debug("rejected invalid wrapper target: %s", current_url)
+                    return None
+                hops += 1
+                if hops > max_redirects:
+                    log.debug("redirect hop limit exceeded unwrapping %s", url)
+                    return None
+                current_url = unwrapped
+
+            parsed = urlparse(current_url)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                log.debug("rejected non-http(s) URL: %s", current_url)
+                return None
+
+            try:
+                await check_url_async(current_url)
+            except Exception as exc:
+                log.debug("SSRF rejected %s: %s", current_url, exc)
+                return None
+
+            async with http_client.stream(
+                req_method,
+                current_url,
+                follow_redirects=False,
+                timeout=timeout,
+                headers=req_headers,
+            ) as resp:
+                status = resp.status_code
+                resp_headers = dict(resp.headers)
+                if status in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location")
+                    if not location:
+                        return {
+                            "url": current_url,
+                            "status_code": status,
+                            "headers": resp_headers,
+                            "content": b"",
+                            "text": "",
+                            "truncated": False,
+                        }
+                    hops += 1
+                    if hops > max_redirects:
+                        log.debug("redirect hop limit (%d) exceeded for %s", max_redirects, url)
+                        return None
+                    current_url = urljoin(current_url, location.strip())
+                    if status == 303 and req_method != "GET":
+                        req_method = "GET"
+                    continue
+
+                buf = bytearray()
+                truncated = False
+                if req_method != "HEAD" and max_bytes > 0:
+                    async for chunk in resp.aiter_bytes():
+                        if not chunk:
+                            continue
+                        remaining = max_bytes - len(buf)
+                        if len(chunk) >= remaining:
+                            buf.extend(chunk[:remaining])
+                            truncated = len(chunk) > remaining
+                            break
+                        buf.extend(chunk)
+                raw_bytes = bytes(buf)
+                encoding = resp.encoding or "utf-8"
+                text = raw_bytes.decode(encoding, errors="replace") if raw_bytes else ""
+                return {
+                    "url": current_url,
+                    "status_code": status,
+                    "headers": resp_headers,
+                    "content": raw_bytes,
+                    "text": text,
+                    "truncated": truncated,
+                }
+    except Exception as exc:
+        log.debug("safe_fetch_url failed for %s: %s", current_url, exc)
+        return None
+    finally:
+        if close_client:
+            await http_client.aclose()
+
+
 async def unshorten_url(url: str, client=None) -> str:
-    """Follow redirects or unwrap link wrappers (t.co, bit.ly, l.instagram.com, etc.)."""
+    """Follow 30x shorteners or unwrap `l.instagram.com/?u=` with per-hop SSRF validation."""
+    from backend.mcp.ssrf import check_url_async
+
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower().removeprefix("www.")
         if host == "l.instagram.com":
-            qs = parse_qs(parsed.query)
-            target = (qs.get("u") or [None])[0]
-            if target:
-                unwrapped = unquote(target).strip()
-                if unwrapped.startswith(("http://", "https://")):
-                    return unwrapped
-            return url
-        if host not in SHORTENER_DOMAINS:
+            _, unwrapped = _unwrap_instagram_wrapper(url)
+            if not unwrapped:
+                return url
+            try:
+                await check_url_async(unwrapped)
+            except Exception as exc:
+                log.debug("SSRF rejected unwrapped URL %s: %s", unwrapped, exc)
+                return url
+            return unwrapped
+        if host in BIO_HUB_DOMAINS or host not in REDIRECT_SHORTENER_DOMAINS:
             return url
     except Exception:
         return url
 
-    import httpx
-
-    close_client = False
-    if client is None:
-        client = httpx.AsyncClient(timeout=3.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"})
-        close_client = True
-    try:
-        resp = await client.head(url)
-        final_url = str(resp.url)
-        if resp.status_code in (405, 501) or final_url == url:
-            resp = await client.get(url)
-            final_url = str(resp.url)
-        if final_url.startswith(("http://", "https://")):
-            return final_url
+    res = await safe_fetch_url(
+        url,
+        client=client,
+        method="HEAD",
+        max_redirects=MAX_REDIRECT_HOPS,
+        max_bytes=0,
+        timeout=DEFAULT_HTTP_TIMEOUT,
+    )
+    if res is None or res["status_code"] in (405, 501) or res["url"] == url:
+        res = await safe_fetch_url(
+            url,
+            client=client,
+            method="GET",
+            max_redirects=MAX_REDIRECT_HOPS,
+            max_bytes=1024,
+            timeout=DEFAULT_HTTP_TIMEOUT,
+        )
+    if res is None:
         return url
-    except Exception as exc:
-        log.debug("unshortening %s failed: %s", url, exc)
-        return url
-    finally:
-        if close_client:
-            await client.aclose()
+    final_url = str(res["url"])
+    if final_url.startswith(("http://", "https://")):
+        return final_url
+    return url
 
 
 def favicon_for_url(url: str) -> str:
@@ -294,7 +512,7 @@ def _match_known_url(name: str, known_urls: list[str] | None) -> str | None:
 
     for raw in known_urls:
         u = (raw or "").strip()
-        if not u.startswith(("http://", "https://")):
+        if not u.startswith(("http://", "https://")) or is_search_stub_url(u):
             continue
         try:
             parsed = urlparse(u)
@@ -338,29 +556,45 @@ def _registry_result(
     return out
 
 
-async def resolve_modrinth(
+async def _resolve_modrinth_impl(
     name: str,
     entity_type: str = "",
     context_text: str = "",
     *,
     client=None,
-) -> dict[str, Any] | None:
-    """Resolve a Minecraft mod, shader, or plugin via Modrinth v2 public API."""
+) -> tuple[dict[str, Any] | None, bool]:
     if not name or not client:
-        return None
-    cache_key = ("modrinth", entity_type.lower(), name.strip().lower())
+        return None, False
+    params: dict[str, Any] = {"query": name.strip(), "limit": 5}
+    facet_type = {
+        "shader": "shader",
+        "mod": "mod",
+        "plugin": "plugin",
+        "modpack": "modpack",
+        "resourcepack": "resourcepack",
+    }.get((entity_type or "").lower())
+    if facet_type:
+        params["facets"] = json.dumps([[f"project_type:{facet_type}"]])
     try:
         resp = await client.get(
             "https://api.modrinth.com/v2/search",
-            params={"query": name.strip(), "limit": 5},
-            timeout=4.0,
+            params=params,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
         )
+        if _is_transient_status(resp.status_code):
+            if resp.status_code == 429:
+                _log_rate_limit("modrinth", name, resp)
+            return None, False
+        if resp.status_code == 404:
+            return None, True
         if resp.status_code != 200:
-            return None
+            return None, False
         hits = (resp.json() or {}).get("hits") or []
     except Exception as exc:
         log.debug("modrinth lookup failed for %s: %s", name, exc)
-        return None
+        return None, False
 
     for hit in hits:
         if not isinstance(hit, dict):
@@ -392,24 +626,58 @@ async def resolve_modrinth(
             "server_side": hit.get("server_side"),
             "license": hit.get("license"),
         }
-        result = _registry_result(url=canonical_url, provider="modrinth", specs=specs)
-        _cache_set(cache_key, result)
-        return result
-    return None
+        return _registry_result(url=canonical_url, provider="modrinth", specs=specs), True
+    return None, True
 
 
-async def resolve_pypi(name: str, *, client=None) -> dict[str, Any] | None:
-    """Resolve a Python package via PyPI JSON API."""
+async def resolve_modrinth(
+    name: str,
+    entity_type: str = "",
+    context_text: str = "",
+    *,
+    client=None,
+    use_cache: bool | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a Minecraft mod, shader, or plugin via Modrinth v2 public API."""
     if not name or not client:
         return None
+    cache_key = ("modrinth", (entity_type or "").lower(), name.strip().lower())
+    caching = _should_use_cache(client, use_cache)
+    if caching:
+        hit, cached = _cache_get(cache_key)
+        if hit:
+            return cached
+    result, cacheable = await _resolve_modrinth_impl(name, entity_type, context_text, client=client)
+    if caching and cacheable:
+        _cache_set(cache_key, result)
+    return copy.deepcopy(result) if result is not None else None
+
+
+async def _resolve_pypi_impl(name: str, *, client=None) -> tuple[dict[str, Any] | None, bool]:
+    if not name or not client:
+        return None, False
     base = name.strip().lower()
     candidates = list(dict.fromkeys([base, re.sub(r"[\s_]+", "-", base)]))
+    saw_transient = False
     for pkg in candidates:
         if not re.match(r"^[a-z0-9][a-z0-9._-]*$", pkg):
             continue
         try:
-            resp = await client.get(f"https://pypi.org/pypi/{quote(pkg, safe='')}/json", timeout=4.0)
+            resp = await client.get(
+                f"https://pypi.org/pypi/{quote(pkg, safe='')}/json",
+                headers={"User-Agent": DEFAULT_USER_AGENT},
+                timeout=DEFAULT_HTTP_TIMEOUT,
+                follow_redirects=False,
+            )
+            if _is_transient_status(resp.status_code):
+                saw_transient = True
+                if resp.status_code == 429:
+                    _log_rate_limit("pypi", pkg, resp)
+                continue
+            if resp.status_code == 404:
+                continue
             if resp.status_code != 200:
+                saw_transient = True
                 continue
             info = (resp.json() or {}).get("info") or {}
             pkg_name = str(info.get("name") or "")
@@ -430,27 +698,59 @@ async def resolve_pypi(name: str, *, client=None) -> dict[str, Any] | None:
                 "license": info.get("license"),
                 "requires_python": info.get("requires_python"),
             }
-            return _registry_result(url=canonical_url, provider="pypi", specs=specs, source_urls=extra_urls)
+            return _registry_result(url=canonical_url, provider="pypi", specs=specs, source_urls=extra_urls), True
         except Exception as exc:
+            saw_transient = True
             log.debug("pypi lookup failed for %s: %s", pkg, exc)
-    return None
+    return None, not saw_transient
 
 
-async def resolve_npm(name: str, *, client=None) -> dict[str, Any] | None:
-    """Resolve a JavaScript/TypeScript package via npm registry API."""
+async def resolve_pypi(
+    name: str,
+    *,
+    client=None,
+    use_cache: bool | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a Python package via PyPI JSON API."""
     if not name or not client:
         return None
+    cache_key = ("pypi", "", name.strip().lower())
+    caching = _should_use_cache(client, use_cache)
+    if caching:
+        hit, cached = _cache_get(cache_key)
+        if hit:
+            return cached
+    result, cacheable = await _resolve_pypi_impl(name, client=client)
+    if caching and cacheable:
+        _cache_set(cache_key, result)
+    return copy.deepcopy(result) if result is not None else None
+
+
+async def _resolve_npm_impl(name: str, *, client=None) -> tuple[dict[str, Any] | None, bool]:
+    if not name or not client:
+        return None, False
     pkg = name.strip().lower()
     if not re.match(r"^(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*$", pkg):
-        return None
+        return None, True
     try:
-        resp = await client.get(f"https://registry.npmjs.org/{quote(pkg, safe='@')}", timeout=4.0)
+        resp = await client.get(
+            f"https://registry.npmjs.org/{quote(pkg, safe='@')}",
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
+        )
+        if _is_transient_status(resp.status_code):
+            if resp.status_code == 429:
+                _log_rate_limit("npm", pkg, resp)
+            return None, False
+        if resp.status_code == 404:
+            return None, True
         if resp.status_code != 200:
-            return None
+            return None, False
         data = resp.json() or {}
         pkg_name = str(data.get("name") or "")
         if not pkg_name or not _titles_match(name, pkg_name):
-            return None
+            return None, True
         canonical_url = f"https://www.npmjs.com/package/{pkg_name}"
         extra_urls: list[str] = []
         repo = data.get("repository")
@@ -465,37 +765,75 @@ async def resolve_npm(name: str, *, client=None) -> dict[str, Any] | None:
             "description": data.get("description"),
             "license": data.get("license"),
         }
-        return _registry_result(url=canonical_url, provider="npm", specs=specs, source_urls=extra_urls)
+        return _registry_result(url=canonical_url, provider="npm", specs=specs, source_urls=extra_urls), True
     except Exception as exc:
         log.debug("npm lookup failed for %s: %s", pkg, exc)
-        return None
+        return None, False
 
 
-async def resolve_github(name: str, *, client=None) -> dict[str, Any] | None:
-    """Resolve a repository via GitHub REST API with strict name matching."""
+async def resolve_npm(
+    name: str,
+    *,
+    client=None,
+    use_cache: bool | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a JavaScript/TypeScript package via npm registry API."""
     if not name or not client:
         return None
+    cache_key = ("npm", "", name.strip().lower())
+    caching = _should_use_cache(client, use_cache)
+    if caching:
+        hit, cached = _cache_get(cache_key)
+        if hit:
+            return cached
+    result, cacheable = await _resolve_npm_impl(name, client=client)
+    if caching and cacheable:
+        _cache_set(cache_key, result)
+    return copy.deepcopy(result) if result is not None else None
+
+
+async def _resolve_github_impl(name: str, *, client=None) -> tuple[dict[str, Any] | None, bool]:
+    if not name or not client:
+        return None, False
     clean = name.strip()
-    headers = {"Accept": "application/vnd.github+json"}
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": DEFAULT_USER_AGENT}
     try:
         if re.match(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$", clean):
-            resp = await client.get(f"https://api.github.com/repos/{clean}", headers=headers, timeout=4.0)
+            resp = await client.get(
+                f"https://api.github.com/repos/{clean}",
+                headers=headers,
+                timeout=DEFAULT_HTTP_TIMEOUT,
+                follow_redirects=False,
+            )
+            if _is_transient_status(resp.status_code):
+                if resp.status_code == 429:
+                    _log_rate_limit("github", clean, resp)
+                return None, False
+            if resp.status_code == 404:
+                return None, True
             if resp.status_code != 200:
-                return None
+                return None, False
             items = [resp.json()]
         else:
             resp = await client.get(
                 "https://api.github.com/search/repositories",
                 params={"q": clean, "per_page": 5},
                 headers=headers,
-                timeout=4.0,
+                timeout=DEFAULT_HTTP_TIMEOUT,
+                follow_redirects=False,
             )
+            if _is_transient_status(resp.status_code):
+                if resp.status_code == 429:
+                    _log_rate_limit("github", clean, resp)
+                return None, False
+            if resp.status_code == 404:
+                return None, True
             if resp.status_code != 200:
-                return None
+                return None, False
             items = (resp.json() or {}).get("items") or []
     except Exception as exc:
         log.debug("github lookup failed for %s: %s", clean, exc)
-        return None
+        return None, False
 
     matched: list[dict[str, Any]] = []
     for item in items:
@@ -509,7 +847,7 @@ async def resolve_github(name: str, *, client=None) -> dict[str, Any] | None:
         if _titles_match(clean, full_name) or _titles_match(clean, repo_name):
             matched.append(item)
     if not matched:
-        return None
+        return None, True
     matched.sort(key=lambda r: int(r.get("stargazers_count") or 0), reverse=True)
     top = matched[0]
     lic = top.get("license")
@@ -520,26 +858,63 @@ async def resolve_github(name: str, *, client=None) -> dict[str, Any] | None:
         "license": lic.get("spdx_id") if isinstance(lic, dict) else None,
         "topics": list(top.get("topics") or [])[:6],
     }
-    return _registry_result(url=str(top["html_url"]), provider="github", specs=specs)
+    return _registry_result(url=str(top["html_url"]), provider="github", specs=specs), True
 
 
-async def resolve_huggingface(name: str, entity_type: str = "model", *, client=None) -> dict[str, Any] | None:
-    """Resolve an ML model or dataset via HuggingFace public API."""
+async def resolve_github(
+    name: str,
+    *,
+    client=None,
+    use_cache: bool | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a repository via GitHub REST API with strict name matching."""
     if not name or not client:
         return None
+    cache_key = ("github", "", name.strip().lower())
+    caching = _should_use_cache(client, use_cache)
+    if caching:
+        hit, cached = _cache_get(cache_key)
+        if hit:
+            return cached
+    result, cacheable = await _resolve_github_impl(name, client=client)
+    if caching and cacheable:
+        _cache_set(cache_key, result)
+    return copy.deepcopy(result) if result is not None else None
+
+
+async def _resolve_huggingface_impl(
+    name: str,
+    entity_type: str = "model",
+    *,
+    client=None,
+) -> tuple[dict[str, Any] | None, bool]:
+    if not name or not client:
+        return None, False
     is_dataset = entity_type.lower() == "dataset"
     endpoint = "https://huggingface.co/api/datasets" if is_dataset else "https://huggingface.co/api/models"
     try:
-        resp = await client.get(endpoint, params={"search": name.strip(), "limit": 5}, timeout=4.0)
+        resp = await client.get(
+            endpoint,
+            params={"search": name.strip(), "limit": 5},
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
+        )
+        if _is_transient_status(resp.status_code):
+            if resp.status_code == 429:
+                _log_rate_limit("huggingface", name, resp)
+            return None, False
+        if resp.status_code == 404:
+            return None, True
         if resp.status_code != 200:
-            return None
+            return None, False
         items = resp.json() or []
     except Exception as exc:
         log.debug("huggingface lookup failed for %s: %s", name, exc)
-        return None
+        return None, False
 
     if not isinstance(items, list):
-        return None
+        return None, False
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -557,26 +932,58 @@ async def resolve_huggingface(name: str, entity_type: str = "model", *, client=N
             "pipeline_tag": item.get("pipeline_tag"),
             "library_name": item.get("library_name"),
         }
-        return _registry_result(url=canonical_url, provider="huggingface", specs=specs)
-    return None
+        return _registry_result(url=canonical_url, provider="huggingface", specs=specs), True
+    return None, True
 
 
-async def resolve_arxiv(name: str, *, client=None) -> dict[str, Any] | None:
-    """Resolve a research paper via arXiv Atom API."""
+async def resolve_huggingface(
+    name: str,
+    entity_type: str = "model",
+    *,
+    client=None,
+    use_cache: bool | None = None,
+) -> dict[str, Any] | None:
+    """Resolve an ML model or dataset via HuggingFace public API."""
     if not name or not client:
         return None
+    cache_key = ("huggingface", (entity_type or "model").lower(), name.strip().lower())
+    caching = _should_use_cache(client, use_cache)
+    if caching:
+        hit, cached = _cache_get(cache_key)
+        if hit:
+            return cached
+    result, cacheable = await _resolve_huggingface_impl(name, entity_type, client=client)
+    if caching and cacheable:
+        _cache_set(cache_key, result)
+    return copy.deepcopy(result) if result is not None else None
+
+
+async def _resolve_arxiv_impl(name: str, *, client=None) -> tuple[dict[str, Any] | None, bool]:
+    if not name or not client:
+        return None, False
+    escaped_title = re.sub(r'["\\]+', " ", name).strip()
+    if not escaped_title:
+        return None, True
     try:
         resp = await client.get(
             "https://export.arxiv.org/api/query",
-            params={"search_query": f'ti:"{name.strip()}"', "max_results": 3},
-            timeout=5.0,
+            params={"search_query": f'ti:"{escaped_title}"', "max_results": 3},
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
         )
+        if _is_transient_status(resp.status_code):
+            if resp.status_code == 429:
+                _log_rate_limit("arxiv", name, resp)
+            return None, False
+        if resp.status_code == 404:
+            return None, True
         if resp.status_code != 200:
-            return None
+            return None, False
         root = ET.fromstring(resp.text)
     except Exception as exc:
         log.debug("arxiv lookup failed for %s: %s", name, exc)
-        return None
+        return None, False
 
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     for entry in root.findall("atom:entry", ns):
@@ -594,26 +1001,54 @@ async def resolve_arxiv(name: str, *, client=None) -> dict[str, Any] | None:
         authors = [a for a in authors if a][:5]
         published = (entry.findtext("atom:published", default="", namespaces=ns) or "").strip() or None
         specs = {"authors": authors, "published": published}
-        return _registry_result(url=canonical_url, provider="arxiv", specs=specs)
-    return None
+        return _registry_result(url=canonical_url, provider="arxiv", specs=specs), True
+    return None, True
 
 
-async def resolve_steam(name: str, *, client=None) -> dict[str, Any] | None:
-    """Resolve a game via Steam public storesearch API with exact match check."""
+async def resolve_arxiv(
+    name: str,
+    *,
+    client=None,
+    use_cache: bool | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a research paper via arXiv Atom API."""
     if not name or not client:
         return None
+    cache_key = ("arxiv", "", name.strip().lower())
+    caching = _should_use_cache(client, use_cache)
+    if caching:
+        hit, cached = _cache_get(cache_key)
+        if hit:
+            return cached
+    result, cacheable = await _resolve_arxiv_impl(name, client=client)
+    if caching and cacheable:
+        _cache_set(cache_key, result)
+    return copy.deepcopy(result) if result is not None else None
+
+
+async def _resolve_steam_impl(name: str, *, client=None) -> tuple[dict[str, Any] | None, bool]:
+    if not name or not client:
+        return None, False
     try:
         resp = await client.get(
             "https://store.steampowered.com/api/storesearch/",
             params={"term": name.strip(), "l": "english", "cc": "US"},
-            timeout=4.0,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
         )
+        if _is_transient_status(resp.status_code):
+            if resp.status_code == 429:
+                _log_rate_limit("steam", name, resp)
+            return None, False
+        if resp.status_code == 404:
+            return None, True
         if resp.status_code != 200:
-            return None
+            return None, False
         items = (resp.json() or {}).get("items") or []
     except Exception as exc:
         log.debug("steam lookup failed for %s: %s", name, exc)
-        return None
+        return None, False
 
     for item in items:
         if not isinstance(item, dict):
@@ -628,8 +1063,29 @@ async def resolve_steam(name: str, *, client=None) -> dict[str, Any] | None:
         if isinstance(price, dict) and price.get("final") is not None:
             specs["price_cents"] = price.get("final")
             specs["currency"] = price.get("currency")
-        return _registry_result(url=canonical_url, provider="steam", specs=specs)
-    return None
+        return _registry_result(url=canonical_url, provider="steam", specs=specs), True
+    return None, True
+
+
+async def resolve_steam(
+    name: str,
+    *,
+    client=None,
+    use_cache: bool | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a game via Steam public storesearch API with exact match check."""
+    if not name or not client:
+        return None
+    cache_key = ("steam", "", name.strip().lower())
+    caching = _should_use_cache(client, use_cache)
+    if caching:
+        hit, cached = _cache_get(cache_key)
+        if hit:
+            return cached
+    result, cacheable = await _resolve_steam_impl(name, client=client)
+    if caching and cacheable:
+        _cache_set(cache_key, result)
+    return copy.deepcopy(result) if result is not None else None
 
 
 async def resolve_via_registries(
@@ -638,6 +1094,7 @@ async def resolve_via_registries(
     context_text: str = "",
     *,
     client=None,
+    use_cache: bool | None = None,
 ) -> dict[str, Any] | None:
     """Try relevant zero-key domain registries for an entity using `client`."""
     import httpx
@@ -645,8 +1102,9 @@ async def resolve_via_registries(
     etype = (entity_type or "").lower()
     ctx = (context_text or "").lower()
     is_mc_ctx = any(w in ctx for w in ("minecraft", "modrinth", "curseforge", "fabric", "neoforge", "forge", "iris", "optifine", "shader"))
-    is_py_ctx = any(w in ctx for w in ("python", "pypi", "pip ", "uv ", "pytest", "fastapi", "django", "httpx"))
-    is_js_ctx = any(w in ctx for w in ("javascript", "typescript", "node", "npm", "pnpm", "react", "vite", "next.js", "tailwind"))
+    is_py_ctx = bool(re.search(r"\b(?:python|pypi|pip|pipx|uv|conda|poetry|pytest|fastapi|django|httpx)\b", ctx))
+    is_js_ctx = bool(re.search(r"\b(?:javascript|typescript|node|nodejs|npm|npx|pnpm|yarn|bun|react|vite|next\.js|tailwind)\b", ctx))
+    is_pkg_cli_ctx = bool(re.search(r"\b(?:package|pkg|cli|sdk|module|library|framework|crate|cargo)\b", ctx))
     is_hf_ctx = any(w in ctx for w in ("huggingface", "hugging face", "llm", "weights", "checkpoint", "transformers"))
     is_paper_ctx = any(w in ctx for w in ("arxiv", "paper", "preprint"))
 
@@ -659,11 +1117,18 @@ async def resolve_via_registries(
         plan.append("arxiv")
     if etype in ("model", "dataset") or (is_hf_ctx and etype in ("tool", "library", "resource", "other")):
         plan.append("huggingface")
-    if etype in ("library", "package", "code", "tool", "framework"):
+    if etype in ("library", "package", "code", "framework"):
         if is_py_ctx and not is_js_ctx:
             plan.extend(["pypi", "npm"])
         elif is_js_ctx and not is_py_ctx:
             plan.extend(["npm", "pypi"])
+        else:
+            plan.extend(["pypi", "npm"])
+    elif etype == "tool" and (is_py_ctx or is_js_ctx or is_pkg_cli_ctx):
+        if is_py_ctx and not is_js_ctx:
+            plan.append("pypi")
+        elif is_js_ctx and not is_py_ctx:
+            plan.append("npm")
         else:
             plan.extend(["pypi", "npm"])
     if etype in ("repo", "code", "library", "mod", "shader", "plugin", "extension", "framework", "workflow") or re.match(
@@ -679,36 +1144,43 @@ async def resolve_via_registries(
     close_client = False
     http_client = client
     if http_client is None:
-        http_client = httpx.AsyncClient(timeout=4.0, follow_redirects=True, headers={"User-Agent": "Amethyst/1.0"})
+        http_client = httpx.AsyncClient(
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        )
         close_client = True
 
+    caching = _should_use_cache(http_client, use_cache)
     try:
         for reg_name in ordered_plan:
-            if client is None:
-                hit, cached = _cache_get((reg_name, etype, name.strip().lower()))
+            cache_key = (reg_name, etype if reg_name in ("modrinth", "huggingface") else "", name.strip().lower())
+            if caching:
+                hit, cached = _cache_get(cache_key)
                 if hit:
                     if cached is not None:
                         return cached
                     continue
             res: dict[str, Any] | None = None
+            cacheable = False
             if reg_name == "modrinth":
-                res = await resolve_modrinth(name, etype, ctx, client=http_client)
+                res, cacheable = await _resolve_modrinth_impl(name, etype, ctx, client=http_client)
             elif reg_name == "pypi":
-                res = await resolve_pypi(name, client=http_client)
+                res, cacheable = await _resolve_pypi_impl(name, client=http_client)
             elif reg_name == "npm":
-                res = await resolve_npm(name, client=http_client)
+                res, cacheable = await _resolve_npm_impl(name, client=http_client)
             elif reg_name == "github":
-                res = await resolve_github(name, client=http_client)
+                res, cacheable = await _resolve_github_impl(name, client=http_client)
             elif reg_name == "huggingface":
-                res = await resolve_huggingface(name, etype, client=http_client)
+                res, cacheable = await _resolve_huggingface_impl(name, etype, client=http_client)
             elif reg_name == "arxiv":
-                res = await resolve_arxiv(name, client=http_client)
+                res, cacheable = await _resolve_arxiv_impl(name, client=http_client)
             elif reg_name == "steam":
-                res = await resolve_steam(name, client=http_client)
-            if client is None:
-                _cache_set((reg_name, etype, name.strip().lower()), res)
+                res, cacheable = await _resolve_steam_impl(name, client=http_client)
+            if caching and cacheable:
+                _cache_set(cache_key, res)
             if res is not None:
-                return res
+                return copy.deepcopy(res)
         return None
     finally:
         if close_client:
@@ -726,7 +1198,7 @@ def _extract_html_title_and_text(raw_html: str) -> tuple[str, str]:
 
 def _page_matches_entity(entity_name: str, page_title: str, page_text: str) -> bool:
     name_norm = _norm_key(entity_name)
-    if not name_norm:
+    if len(name_norm) < 3:
         return False
     combined = f"{page_title} {page_text}".lower()
     if name_norm in _norm_key(page_title) or (len(name_norm) >= 4 and entity_name.strip().lower() in combined):
@@ -745,6 +1217,41 @@ def _is_soft_404_or_parked(page_title: str, page_text: str) -> bool:
     return False
 
 
+async def _verify_direct_domain_url(
+    clean_name: str,
+    direct_url: str,
+    *,
+    client=None,
+) -> dict[str, Any] | None:
+    """Live-verify a domain-shaped entity name before ever setting `url_verified=True`."""
+    res = await safe_fetch_url(
+        direct_url,
+        client=client,
+        method="GET",
+        max_redirects=MAX_REDIRECT_HOPS,
+        max_bytes=MAX_FETCH_BYTES,
+        timeout=DEFAULT_HTTP_TIMEOUT,
+    )
+    if res is None or not (200 <= res["status_code"] < 400):
+        return None
+    final_url = str(res["url"])
+    ctype = (res["headers"].get("content-type") or res["headers"].get("Content-Type") or "").lower()
+    raw_body = res["text"] or ""
+    if "html" in ctype or "<title" in raw_body.lower() or "<html" in raw_body.lower():
+        page_title, page_text = _extract_html_title_and_text(raw_body)
+    else:
+        page_title, page_text = "", raw_body[:8000]
+    if _is_soft_404_or_parked(page_title, page_text):
+        return None
+    root_label = clean_name.rsplit(".", 1)[0]
+    if not (
+        _page_matches_entity(clean_name, page_title, page_text)
+        or (len(_norm_key(root_label)) >= 5 and _page_matches_entity(root_label, page_title, page_text))
+    ):
+        return None
+    return {"url": final_url, "source_urls": [final_url]}
+
+
 async def search_verified_web_links(
     query: str,
     entity_name: str,
@@ -753,7 +1260,6 @@ async def search_verified_web_links(
 ) -> list[dict[str, Any]]:
     """Search the web contextually and keep only HTTP<400, non-soft-404, name-matched pages."""
     import httpx
-    from backend.mcp.ssrf import check_url_async
     from backend.web.search_service import search_web
 
     clean_name = (entity_name or "").strip()
@@ -823,9 +1329,9 @@ async def search_verified_web_links(
     http_client = client
     if http_client is None:
         http_client = httpx.AsyncClient(
-            timeout=4.0,
-            follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
         )
         close_client = True
 
@@ -833,27 +1339,25 @@ async def search_verified_web_links(
     try:
         for score, hit in ranked_candidates[:4]:
             candidate_url = str(hit["url"]).strip()
-            try:
-                await check_url_async(candidate_url)
-            except Exception as exc:
-                log.debug("SSRF rejected %s: %s", candidate_url, exc)
+            res = await safe_fetch_url(
+                candidate_url,
+                client=http_client,
+                method="GET",
+                max_redirects=MAX_REDIRECT_HOPS,
+                max_bytes=MAX_FETCH_BYTES,
+                timeout=DEFAULT_HTTP_TIMEOUT,
+            )
+            if res is None or not (200 <= res["status_code"] < 400):
                 continue
-            try:
-                resp = await http_client.get(candidate_url, follow_redirects=True, timeout=4.0)
-            except Exception as exc:
-                log.debug("verification fetch failed for %s: %s", candidate_url, exc)
-                continue
-            if not (200 <= resp.status_code < 400):
-                continue
-            final_url = str(resp.url)
+            final_url = str(res["url"])
             try:
                 final_host = (urlparse(final_url).hostname or "").lower().removeprefix("www.")
                 if any(final_host == d or final_host.endswith(f".{d}") for d in _SKIP_SEARCH_HOSTS):
                     continue
             except Exception:
                 continue
-            ctype = (resp.headers.get("content-type") or "").lower()
-            raw_body = (resp.text or "")[:65536]
+            ctype = (res["headers"].get("content-type") or res["headers"].get("Content-Type") or "").lower()
+            raw_body = res["text"] or ""
             if "html" in ctype or "<title" in raw_body.lower() or "<html" in raw_body.lower():
                 page_title, page_text = _extract_html_title_and_text(raw_body)
             else:
@@ -869,7 +1373,7 @@ async def search_verified_web_links(
                 "url_verified": True,
                 "source_urls": [final_url],
                 "provider": "web_search",
-                "status_code": resp.status_code,
+                "status_code": res["status_code"],
                 "score": score,
             })
     finally:
@@ -1028,15 +1532,18 @@ async def resolve_named_entity(
             ent_type not in ("model", "dataset", "paper")
             and re.match(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,15}$", clean_name, re.I)
             and clean_name.rsplit(".", 1)[-1].lower() not in _NON_DOMAIN_EXTENSIONS
+            and (do_registry or do_web_search or http_client is not None)
         ):
             direct_url = f"https://{clean_name.lower()}"
-            return _finish(
-                out_type=ent_type,
-                url=direct_url,
-                url_verified=True,
-                provider="direct",
-                source_urls=[direct_url],
-            )
+            direct_hit = await _verify_direct_domain_url(clean_name, direct_url, client=http_client)
+            if direct_hit:
+                return _finish(
+                    out_type=ent_type,
+                    url=direct_hit["url"],
+                    url_verified=True,
+                    provider="direct",
+                    source_urls=direct_hit["source_urls"],
+                )
 
     # 4. Zero-key domain registries (Modrinth, PyPI, npm, GitHub, HuggingFace, arXiv, Steam)
     if do_registry:
@@ -1081,7 +1588,11 @@ async def resolve_named_entity(
     }
     ptype = provider_type_map.get(ent_type)
     # Guard against aesthetic non-film posts polluting movie provider lookups
-    if ptype == "movie" and combined_ctx and not is_genuine_movie_context(ctx_title or clean_name, f"{ctx_text}\n{detail}", ctx_tags):
+    if ptype == "movie" and (combined_ctx or ctx_tags) and not is_genuine_movie_context(
+        ctx_title or clean_name,
+        f"{ctx_text}\n{detail}",
+        ctx_tags,
+    ):
         ptype = None
 
     if ptype and hasattr(reg, "search"):
@@ -1139,6 +1650,10 @@ async def resolve_links_and_entities(
     source_text: str = "",
     registry=None,
     allow_web_search: bool = False,
+    *,
+    title: str = "",
+    tags: list[str] | tuple[str, ...] = (),
+    client=None,
 ) -> list[dict[str, Any]]:
     """Resolve full links tab items from direct URLs and grounded entity mentions."""
     import httpx
@@ -1147,106 +1662,128 @@ async def resolve_links_and_entities(
     seen_urls: set[str] = set()
     seen_names: set[str] = set()
 
-    # 1. Direct URLs from content: unshorten/unwrap shorteners (e.g. t.co, l.instagram.com)
-    unshortened_urls: list[str] = []
+    close_client = False
+    http_client = client
+    if http_client is None:
+        http_client = httpx.AsyncClient(
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        )
+        close_client = True
+
     try:
-        async with httpx.AsyncClient(timeout=3.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as http_client:
+        # 1. Direct URLs from content: unshorten/unwrap shorteners (e.g. t.co, l.instagram.com)
+        unshortened_urls: list[str] = []
+        try:
             tasks = [unshorten_url(u, client=http_client) for u in urls if u]
-            unshortened_urls = await asyncio.gather(*tasks)
-    except Exception as exc:
-        log.debug("batch unshortening error: %s", exc)
-        unshortened_urls = list(urls)
-
-    clean_known_urls: list[str] = []
-    for u in unshortened_urls:
-        u = (u or "").strip()
-        if not u or u.lower() in seen_urls:
-            continue
-
-        try:
-            parsed = urlparse(u)
-            host = (parsed.hostname or "").lower().removeprefix("www.")
-        except Exception:
-            continue
-
-        if any(host.endswith(d) or host == d for d in INTERNAL_MEDIA_DOMAINS):
-            continue
-
-        if host in PLATFORM_HOSTS:
-            if not parsed.path or parsed.path in ("/", "") or "/status/" in parsed.path or "/p/" in parsed.path or "/reel/" in parsed.path:
-                continue
-
-        seen_urls.add(u.lower())
-        clean_known_urls.append(u)
-
-        resolved_rows.append({
-            "name": host,
-            "type": detect_url_kind(u),
-            "url": u,
-            "url_verified": True,
-            "source_urls": [u],
-            "specs": {},
-            "search_url": None,
-            "favicon": favicon_for_url(u),
-            "detail": u,
-            "provider": "direct",
-            "grounded": True,
-        })
-
-    # 2. Named entities resolved concurrently with bounded web searches
-    pending_entities: list[tuple[str, str, str, bool]] = []
-    web_budget = 8
-    for ent in named_entities:
-        name = (ent.get("name") or ent.get("title") or "").strip()
-        ent_type = (ent.get("type") or "link").lower()
-        if not name or name.lower() in seen_names:
-            continue
-
-        if source_text and not is_grounded(name, source_text):
-            log.debug("dropping ungrounded entity: %s", name)
-            continue
-
-        seen_names.add(name.lower())
-        ent_detail = str(ent.get("detail") or ent.get("note") or "").strip()
-        use_web = bool(allow_web_search and web_budget > 0)
-        if use_web:
-            web_budget -= 1
-        pending_entities.append((name, ent_type, ent_detail, use_web))
-
-    if pending_entities:
-        sem = asyncio.Semaphore(4)
-
-        async def _resolve_one(name: str, ent_type: str, detail_hint: str, use_web: bool) -> dict[str, Any]:
-            async with sem:
-                return await resolve_named_entity(
-                    name,
-                    ent_type,
-                    {"detail_hint": detail_hint, "text": source_text, "allow_web_search": use_web, "allow_registry": use_web},
-                    clean_known_urls,
-                    registry=registry,
-                    detail_hint=detail_hint,
-                    allow_web_search=use_web,
-                )
-
-        try:
-            ent_rows = await asyncio.wait_for(
-                asyncio.gather(
-                    *[_resolve_one(n, t, d, w) for n, t, d, w in pending_entities],
-                    return_exceptions=True,
-                ),
-                timeout=22.0,
-            )
+            unshortened_urls = await asyncio.gather(*tasks) if tasks else []
         except Exception as exc:
-            log.debug("concurrent entity link resolution timed out: %s", exc)
-            ent_rows = []
+            log.debug("batch unshortening error: %s", exc)
+            unshortened_urls = list(urls)
 
-        for row in ent_rows:
-            if not isinstance(row, dict):
+        clean_known_urls: list[str] = []
+        for u in unshortened_urls:
+            u = (u or "").strip()
+            if not u or u.lower() in seen_urls:
                 continue
-            if not row.get("url"):
-                resolved_rows.append(row)
-            elif row["url"].lower() not in seen_urls:
-                seen_urls.add(row["url"].lower())
-                resolved_rows.append(row)
 
-    return resolved_rows
+            try:
+                parsed = urlparse(u)
+                host = (parsed.hostname or "").lower().removeprefix("www.")
+            except Exception:
+                continue
+
+            if any(host.endswith(d) or host == d for d in INTERNAL_MEDIA_DOMAINS):
+                continue
+
+            if host in PLATFORM_HOSTS:
+                if not parsed.path or parsed.path in ("/", "") or "/status/" in parsed.path or "/p/" in parsed.path or "/reel/" in parsed.path:
+                    continue
+
+            seen_urls.add(u.lower())
+            clean_known_urls.append(u)
+
+            resolved_rows.append({
+                "name": host,
+                "type": detect_url_kind(u),
+                "url": u,
+                "url_verified": True,
+                "source_urls": [u],
+                "specs": {},
+                "search_url": None,
+                "favicon": favicon_for_url(u),
+                "detail": u,
+                "provider": "direct",
+                "grounded": True,
+            })
+
+        # 2. Named entities resolved concurrently with decoupled zero-key registries and bounded web search
+        pending_entities: list[tuple[str, str, str, bool]] = []
+        web_budget = 8
+        for ent in named_entities:
+            name = (ent.get("name") or ent.get("title") or "").strip()
+            ent_type = (ent.get("type") or "link").lower()
+            if not name or name.lower() in seen_names:
+                continue
+
+            if source_text and not is_grounded(name, source_text):
+                log.debug("dropping ungrounded entity: %s", name)
+                continue
+
+            seen_names.add(name.lower())
+            ent_detail = str(ent.get("detail") or ent.get("note") or "").strip()
+            use_web = bool(allow_web_search and web_budget > 0)
+            if use_web:
+                web_budget -= 1
+            pending_entities.append((name, ent_type, ent_detail, use_web))
+
+        if pending_entities:
+            sem = asyncio.Semaphore(4)
+            tag_list = list(tags or ())
+
+            async def _resolve_one(name: str, ent_type: str, detail_hint: str, use_web: bool) -> dict[str, Any]:
+                async with sem:
+                    return await resolve_named_entity(
+                        name,
+                        ent_type,
+                        {
+                            "title": title,
+                            "tags": tag_list,
+                            "detail_hint": detail_hint,
+                            "text": source_text,
+                            "allow_web_search": use_web,
+                            "allow_registry": True,
+                        },
+                        clean_known_urls,
+                        registry=registry,
+                        detail_hint=detail_hint,
+                        allow_web_search=use_web,
+                        client=http_client,
+                    )
+
+            try:
+                ent_rows = await asyncio.wait_for(
+                    asyncio.gather(
+                        *[_resolve_one(n, t, d, w) for n, t, d, w in pending_entities],
+                        return_exceptions=True,
+                    ),
+                    timeout=22.0,
+                )
+            except Exception as exc:
+                log.debug("concurrent entity link resolution timed out: %s", exc)
+                ent_rows = []
+
+            for row in ent_rows:
+                if not isinstance(row, dict):
+                    continue
+                if not row.get("url"):
+                    resolved_rows.append(row)
+                elif row["url"].lower() not in seen_urls:
+                    seen_urls.add(row["url"].lower())
+                    resolved_rows.append(row)
+
+        return resolved_rows
+    finally:
+        if close_client:
+            await http_client.aclose()
