@@ -245,7 +245,7 @@ def test_counts_agree_with_the_rows_they_count(db):
     repo = TaskRepository()
     _seed(repo)
     counts = repo.counts()
-    for name in ("my_day", "missed", "important", "general", "completed", "all"):
+    for name in ("my_day", "missed", "important", "planned", "general", "completed", "all"):
         assert counts[name] == len(repo.bucket(name)), name
 
 
@@ -1062,7 +1062,7 @@ def test_buckets_use_the_local_date_not_utc(db, monkeypatch):
     )
     assert late in [r["id"] for r in repo.bucket("missed")]
     counts = repo.counts()
-    for name in ("my_day", "missed", "important", "general", "completed", "all"):
+    for name in ("my_day", "missed", "important", "planned", "general", "completed", "all"):
         assert counts[name] == len(repo.bucket(name)), name
 
 

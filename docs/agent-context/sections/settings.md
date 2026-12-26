@@ -31,7 +31,8 @@ permissions and integrations.
 | `usage` | Personal | Token usage, provider telemetry, latency |
 | `activity` | Personal | Recent tasks, session turns, audit log |
 | `data` | Personal | Local storage, compaction, clear memories, reset preferences |
-| `integrations` | Integrations | MCP servers, Composio, search providers, notifier |
+| `library` | Personal | Cloud storage sync (Google Drive), auto-clustering smart collections, retention upkeep |
+| `integrations` | Integrations | MCP servers, Microsoft To Do, Composio, search providers, notifier |
 | `models` | Integrations | Providers, API keys, tiers, Ollama, post-turn learning |
 | `devices` | Integrations | Pairing, device permissions, sync |
 | `permissions` | Coding | Guards, shell/file/network confirmation |

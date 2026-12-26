@@ -1,0 +1,61 @@
+appId: ai.amethyst.desktop
+productName: Amethyst
+copyright: Copyright © 2026 Amethyst Authors
+
+directories:
+  output: dist-desktop
+  buildResources: apps/desktop/assets
+
+electronLanguages:
+  - en-US
+
+files:
+  - "apps/desktop/**/*"
+  - "package.json"
+
+extraResources:
+  - from: "resources/bin"
+    to: "bin"
+    filter:
+      - "amethyst-backend*"
+      - "amethyst-link*"
+
+publish:
+  provider: github
+  owner: Wayn-Git
+  repo: Amethyst
+  releaseType: release
+
+mac:
+  icon: apps/desktop/assets/icon.icns
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: ["arm64", "x64"]
+    - target: zip
+      arch: ["arm64", "x64"]
+  hardenedRuntime: true
+  gatekeeperAssess: false
+
+win:
+  icon: apps/desktop/assets/icon.ico
+  target:
+    - target: nsis
+      arch: ["x64"]
+
+nsis:
+  artifactName: "${productName}-Setup-${version}.${ext}"
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  installerIcon: apps/desktop/assets/icon.ico
+  uninstallerIcon: apps/desktop/assets/icon.ico
+
+linux:
+  icon: apps/desktop/assets/icon.png
+  category: Utility
+  maintainer: "Amethyst Authors <dev@amethyst.ai>"
+  target:
+    - target: AppImage
+      arch: ["x64"]

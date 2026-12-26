@@ -4,9 +4,9 @@ import http from "node:http";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "../../frontend/node_modules/playwright-core/index.mjs";
+import { chromium } from "../../apps/web/node_modules/playwright-core/index.mjs";
 
-const EXTENSION_DIR = fileURLToPath(new URL("../../extension", import.meta.url));
+const EXTENSION_DIR = fileURLToPath(new URL("../../apps/extension", import.meta.url));
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",

@@ -1,0 +1,18 @@
+[package]
+name = "amethyst-screen"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+

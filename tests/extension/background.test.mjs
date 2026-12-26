@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const shared = require("../../extension/lib/shared.js");
+const shared = require("../../apps/extension/lib/shared.js");
 
 function createChromeMock() {
   const storage = {};
@@ -176,7 +176,7 @@ const chromeMock = createChromeMock();
 globalThis.chrome = chromeMock;
 globalThis.AmethystExtShared = shared;
 
-const bg = require("../../extension/background.js");
+const bg = require("../../apps/extension/background.js");
 
 beforeEach(() => {
   chromeMock.__reset({
@@ -619,7 +619,7 @@ test("background.js imports cleanly in Node without globalThis.chrome", () => {
     process.execPath,
     [
       "-e",
-      "const bg = require('./extension/background.js'); console.log(typeof bg.captureContent);",
+      "const bg = require('./apps/extension/background.js'); console.log(typeof bg.captureContent);",
     ],
     { encoding: "utf8" }
   );

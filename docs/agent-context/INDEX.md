@@ -44,7 +44,8 @@ reading the implementation. The deeper architectural record remains in
 | Document | Route / surface |
 |---|---|
 | [sections/chat.md](sections/chat.md) | `/chat` — agent conversation workbench |
-| [sections/today.md](sections/today.md) | `/today` — widget dashboard |
+| [sections/phone.md](sections/phone.md) | `/today` — native phone hub |
+| [sections/today.md](sections/today.md) | `/dashboard` — preserved widget dashboard |
 | [sections/tasks.md](sections/tasks.md) | `/tasks` — task board, buckets, Microsoft To Do sync |
 | [sections/mail.md](sections/mail.md) | `/mail` — Gmail and AgentMail reading/reply |
 | [sections/library.md](sections/library.md) | `/library` — capture, reading queue, retrieval |
@@ -71,6 +72,7 @@ reading the implementation. The deeper architectural record remains in
 | [systems/tool-execution.md](systems/tool-execution.md) | Registry, risk gate, sandbox, audit, result shaping |
 | [systems/storage.md](systems/storage.md) | `~/.amethyst`, SQLite, vault, keychain, config files |
 | [systems/desktop.md](systems/desktop.md) | Electron and Python desktop shells, packaging, updates |
+| [systems/screen-mirroring.md](systems/screen-mirroring.md) | Planned phone screen capture, relay, decode, input (unimplemented) |
 
 ### Components
 
@@ -102,6 +104,8 @@ Find the task, then read the listed documents in order.
 | Change memory extraction | [sections/memory.md](sections/memory.md) → [AGENT-SYSTEM.md](AGENT-SYSTEM.md) |
 | Change pairing, devices or remote control | [systems/sync.md](systems/sync.md) → [systems/auth.md](systems/auth.md) → [sections/remote-mobile.md](sections/remote-mobile.md) |
 | Change the mobile app | [sections/remote-mobile.md](sections/remote-mobile.md) → [FRONTEND.md](FRONTEND.md) |
+| Change phone screen mirroring | [systems/screen-mirroring.md](systems/screen-mirroring.md) → [sections/phone.md](sections/phone.md) → [reference pack](../reference/screen-mirroring/README.md) |
+| Remove or fork the NectarLink protocol surface | [sections/phone.md](sections/phone.md) → [isolation reference pack](../reference/nectarlink-isolation/README.md) |
 | Change settings or preferences | [sections/settings.md](sections/settings.md) → [systems/state.md](systems/state.md) |
 | Change desktop packaging | [systems/desktop.md](systems/desktop.md) → [DEVELOPMENT-GUIDE.md](DEVELOPMENT-GUIDE.md) |
 | Investigate a failed turn | [AGENT-SYSTEM.md](AGENT-SYSTEM.md) → [DATA-FLOW.md](DATA-FLOW.md) → [sections/logs.md](sections/logs.md) |
@@ -155,7 +159,7 @@ large; start from a route string, a service import, or a table name.
 
 These are verified observations, not plans.
 
-- `/today` renders `frontend/src/dashboard/Home.jsx`, not `frontend/src/views/Today.jsx`. The latter and `frontend/src/views/today/` are not referenced by the router and appear legacy.
+- `/today` renders `frontend/src/views/PhoneHub.jsx`; the widget dashboard is preserved at `/dashboard` using `frontend/src/dashboard/Home.jsx`. `frontend/src/views/Today.jsx` and `frontend/src/views/today/` remain legacy.
 - `/code` is an “In Development” placeholder. It has no backend API.
 - `frontend/src/views/Memory.jsx` shows `SAMPLE_FACTS` when the API returns no facts or fails. This is demo data, not persisted memory.
 - The root `README.md` says the lifespan starts five runners. The code starts eight runners plus two job lanes and a connector boot task. Trust `backend/api/main.py`.

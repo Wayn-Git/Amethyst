@@ -125,12 +125,12 @@ test:
 
 **Desktop Application (Recommended — Zero-Command)**:
 
-Download and run standalone installers across macOS, Windows, and Linux directly from [GitHub Releases](https://github.com/wayn-wayn/amethyst/releases/latest) or the in-app `/install` page:
+Download and run standalone installers across macOS, Windows, and Linux directly from [GitHub Releases](https://github.com/Wayn-Git/Amethyst/releases/latest) or the in-app `/install` page:
 - **macOS:** Download `.dmg` or install via Homebrew: `brew install --cask amethyst`
-- **Windows:** Download `.exe` installer or run in PowerShell: `irm https://raw.githubusercontent.com/wayn-wayn/amethyst/master/install.ps1 | iex`
-- **Linux:** Download `.AppImage` / `.deb` or install via curl: `curl -fsSL https://raw.githubusercontent.com/wayn-wayn/amethyst/master/install.sh | bash`
+- **Windows:** Download `.exe` installer or run in PowerShell: `irm https://raw.githubusercontent.com/Wayn-Git/Amethyst/main/install.ps1 | iex`
+- **Linux:** Download `.AppImage` or install via curl: `curl -fsSL https://raw.githubusercontent.com/Wayn-Git/Amethyst/main/install.sh | bash`
 
-The desktop application includes a native dark splash loading screen, self-contained engine supervision, single-instance lock, system tray integration, and automatic continuous updates whenever code lands on `master`.
+The desktop application includes a native dark splash loading screen, self-contained engine supervision, single-instance lock, system tray integration, and automatic continuous updates whenever code lands on `main`.
 
 **Developer Desktop Shell:**
 
@@ -141,13 +141,24 @@ npm run dev:desktop   # boots electron window with live Vite HMR + backend super
 **Terminal Quickstart (Developer Mode)**:
 
 ```bash
-git clone https://github.com/wayn-wayn/amethyst.git
+git clone https://github.com/Wayn-Git/Amethyst.git
 cd amethyst
-./run.sh
+./scripts/run.sh
 ```
 
 The script sets up the venv, installs dependencies, initializes the database,
-builds the frontend, and opens **http://127.0.0.1:8000**. See [docs/architecture/desktop.md](docs/architecture/desktop.md).
+builds the frontend, and opens **http://127.0.0.1:8000**.
+
+**Linux AppImage & Android Companion:**
+
+Download `Amethyst-0.1.7-beta.AppImage` and `Amethyst-Companion.apk` from [GitHub Releases](https://github.com/Wayn-Git/Amethyst/releases):
+
+```bash
+chmod +x Amethyst-*.AppImage
+./Amethyst-*.AppImage
+```
+
+See [docs/architecture/desktop.md](docs/architecture/desktop.md).
 
 **Docker:**
 
@@ -164,8 +175,8 @@ ollama run llama3.2
 
 Ollama models appear in the chat model selector automatically. Prefer cloud?
 Add a key to `.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, …)
-or run `./run.sh --setup` for the interactive wizard. See the
-[Quickstart](QUICKSTART.md) for the full guide, including OAuth connectors and
+or run `./scripts/run.sh --setup` for the interactive wizard. See the
+[Quickstart](docs/QUICKSTART.md) for the full guide, including OAuth connectors and
 the Cloudflare relay.
 
 ## Models
@@ -190,10 +201,10 @@ any OpenAI-compatible endpoint.
 ## Development
 
 ```bash
-./run.sh --dev          # backend with reload + Vite dev server on :5173
-ruff check backend tests
-pytest                  # 99 files, ~1600 tests; -m 'not live' is the default
-cd frontend && npm run lint && npm run build
+./scripts/run.sh --dev  # backend with reload + Vite dev server on :5173
+ruff check apps/backend tests
+pytest                  # -m 'not live' is the default
+npm --prefix apps/web run lint && npm run build:frontend
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the conventions the codebase holds —
@@ -206,7 +217,7 @@ Start at **[docs/README.md](docs/README.md)** for the full index. The main ones:
 
 | Doc | What it covers |
 |---|---|
-| [QUICKSTART.md](QUICKSTART.md) | 2-minute start, setup wizard, Ollama, FAQ |
+| [QUICKSTART.md](docs/QUICKSTART.md) | 2-minute start, setup wizard, Ollama, FAQ |
 | [docs/CONFIGURATION_GUIDE.md](docs/CONFIGURATION_GUIDE.md) | Every integration: providers, OAuth, Cloudflare relay, Library capture |
 | [docs/architecture/overview.md](docs/architecture/overview.md) | Layer diagram, request lifecycle, design principles, ADRs |
 | [docs/architecture/library.md](docs/architecture/library.md) | The Library deep dive: all eight capture paths, storage, enrichment, search |
@@ -220,32 +231,20 @@ Start at **[docs/README.md](docs/README.md)** for the full index. The main ones:
 ## Project layout
 
 ```
-backend/          FastAPI app, agent loop, tools, connectors, CLI
-  agent/          Director, prompt, tool selector, subagent spawning, state
-  api/            Every HTTP route (one main.py), ~50 API prefixes
-  tools/          Built-in tools: filesystem, shell, library, mail, tasks, web…
-  web/            Task-aware search router, circuit breaker, deep research engine
-  workers/        Parallel job execution, collectors, metrics, templates
-  library/        Capture, storage, enrichment and search for saved items
-  retrieval/      Chunking, embedding, FTS5 + sqlite-vec hybrid search
-  instagram/      Webhook handling, reel capture, the relay poll
-  browser/        Firefox-family bookmark capture (places.sqlite)
-  mcp/            Connector config, catalogue, OAuth, Composio service
-  sync/           Microsoft To Do, multi-device sync and intents
-  scheduling/     Date resolution, conflicts, free-slot search
-  skills/         Skill loader + the built-in SKILL.md files it seeds
-  runtime/        Provider adapters, fallback chain, vision, transcription
-frontend/         React 19 + Vite SPA
-  src/views/      One file per page: chat, today, tasks, library, code, …
-  src/components/ UI components including arc primitives and notifications
-relay/            Cloudflare Worker: holds webhook and phone-share deliveries
-                  while your machine sleeps (see relay/README.md)
-agents/           A collection of SKILL.md files; installed skills live in
-                  ~/.amethyst/skills/, seeded from backend/skills/builtin/
-automations/      Example automation payloads
-scripts/          setup_wizard.py — the interactive ./run.sh --setup
-docs/             Guides, architecture notes, ADRs, screenshots (docs/README.md)
-tests/            99 pytest files — permissions, sandbox, retrieval, streaming
+amethyst/
+├── apps/
+│   ├── backend/        FastAPI app, agent loop, tools, library, remote & link APIs
+│   ├── web/            React 19 + Vite SPA + Capacitor Android companion (apps/web/android)
+│   ├── desktop/        Electron shell, tray, global hotkey & AppImage packaging
+│   ├── native/         Rust binaries (amethyst-link QUIC relay, amethyst-screen PipeWire)
+│   └── extension/      Browser extension
+├── packages/           Shared skills, automations, widget catalog & widget factory
+├── infrastructure/     Docker, deployment manifests, PyInstaller spec & notifier
+├── config/             Agent & development configuration (config/agents, config/development)
+├── docs/               Guides, architecture notes, ADRs, screenshots
+├── scripts/            Startup & build scripts (run.sh, setup_wizard.py, build_*.py)
+├── tests/              Pytest & frontend verification suites
+└── resources/          Packaged binaries & assets (amethyst-backend, amethyst-link)
 ```
 
 ## Automated Cloud Notifier (Zero Paid Services)

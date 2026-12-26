@@ -1,7 +1,8 @@
-# Today
+# Widget Dashboard
 
-The widget dashboard at `/today`. It is the default landing page and the
-composable “whole day on one page” surface.
+The widget dashboard is preserved at `/dashboard`. The default landing page at
+`/today` is now the [native phone hub](phone.md). Existing saved layouts and
+widget data remain unchanged.
 
 **Updated 2026-11-03 · dirty working tree.**
 
@@ -10,7 +11,7 @@ composable “whole day on one page” surface.
 | Layer | Path |
 |---|---|
 | View | `frontend/src/dashboard/Home.jsx` |
-| Route | `/today`; `/` redirects here |
+| Route | `/dashboard` |
 | Layout | `frontend/src/dashboard/layout.js` |
 | Widget map | `frontend/src/dashboard/registry.js` |
 | Backend API | `backend/dashboard/router.py` under `/api` |

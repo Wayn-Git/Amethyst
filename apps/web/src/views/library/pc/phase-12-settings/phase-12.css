@@ -1,0 +1,230 @@
+/* Scoped styles for Phase 12: Library Settings surface */
+
+:root[data-theme='light'] .pc-lib-root,
+:root[data-theme-mode='light'] .pc-lib-root {
+  --win: #F5F5F7;
+  --panel: #FFFFFF;
+  --surf: #FFFFFF;
+  --surf2: #F4F4F6;
+  --surf3: #E8E8EC;
+  --line: #E2E2E7;
+  --line2: #ECECF0;
+  --ink: #151517;
+  --mute: #6B6B73;
+  --mute2: #8E8E96;
+  --blue: #2563EB;
+  --blue-ink: #1D4ED8;
+  --soft: rgba(37, 99, 235, 0.12);
+  --ok: #16A34A;
+  --err: #DC2626;
+  --errbg: rgba(220, 38, 38, 0.12);
+  --track: #E5E5EA;
+}
+
+.pc12-h1 {
+  margin: 0 0 22px;
+  font-size: 30px;
+  line-height: 36px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.pc12-grid {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 32px;
+  align-items: start;
+}
+
+@media (max-width: 780px) {
+  .pc12-grid {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+}
+
+.pc12-nav {
+  display: grid;
+  gap: 2px;
+}
+
+.pc12-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mute);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  width: 100%;
+}
+
+.pc12-nav-item.is-active {
+  font-weight: 600;
+  background: var(--surf3);
+  color: var(--ink);
+}
+
+.pc12-body {
+  max-width: 720px;
+}
+
+.pc12-profile {
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 26px;
+}
+
+.pc12-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--surf3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  flex: none;
+}
+
+.pc12-sec {
+  margin: 0 0 26px;
+}
+
+.pc12-sec-label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mute2);
+  margin: 0 4px 10px;
+}
+
+.pc12-card {
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 18px;
+}
+
+.pc12-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  border-bottom: 1px solid var(--line2);
+}
+
+.pc12-row:last-child {
+  border-bottom: 0;
+}
+
+.pc12-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line2);
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--ink);
+}
+
+.pc12-row-btn:last-child {
+  border-bottom: 0;
+}
+
+.pc12-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surf2);
+  border: 1px solid var(--line);
+}
+
+.pc12-seg-btn {
+  flex: 1;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mute);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.pc12-seg-btn.is-active {
+  background: var(--surf3);
+  color: var(--ink);
+}
+
+.pc12-switch {
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--track);
+  position: relative;
+  display: inline-block;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+  flex: none;
+  transition: background-color 140ms ease;
+}
+
+.pc12-switch.is-on {
+  background: var(--ok);
+}
+
+.pc12-switch-knob {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #fff;
+  transition: transform 140ms ease;
+}
+
+.pc12-switch.is-on .pc12-switch-knob {
+  transform: translateX(16px);
+}
+
+.pc12-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surf2);
+  color: var(--ink);
+  font-size: 13px;
+  font-family: inherit;
+}

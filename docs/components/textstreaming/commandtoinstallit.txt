@@ -1,0 +1,1 @@
+$ npx shadcn add https://www.beautifului.dev/r/streaming-text.json

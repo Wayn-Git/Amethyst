@@ -3,16 +3,16 @@
 The knowledge vault at `/library`: capture anything with a URL, store the text
 as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 
-**Verified 2026-11-04 · Zero video download & Smart Lists pipeline.**
+**Verified 2026-12-15 · Pre-Phase-0 Desktop Library + Backend (`b5202faf`) with existing dark/light visual tokens.**
 
 ## Entry points
 
 | Layer | Path |
 |---|---|
 | View | `frontend/src/views/Library.jsx` |
-| UI modules | `frontend/src/views/library/` |
-| Client | `frontend/src/api.js` → `api.library`, `api.libraryItem`, `api.addLibraryItem`, `api.enrichLibraryItem`, `api.reindexLibraryItem`, `api.librarySyncStart`, `api.librarySyncStatus`, `api.librarySyncDetect` |
-| Routes | `backend/api/main.py` `/api/library*`, `/api/library/sync/*` |
+| UI modules | `frontend/src/views/library/` (`LibraryTagRail`, `LibraryToolbar`, `LibraryFilterBar`, `LibraryListsShelf`, `LibraryGrid`, `LibraryCard`, `LibraryListView`, `LibraryRow`, `LibraryDetailModal`) |
+| Client | `frontend/src/api.js` → `api.library`, `api.libraryItem`, `api.addLibraryItem`, `api.enrichLibraryItem`, `api.reindexLibraryItem`, `api.libraryCounts`, `api.libraryResume`, `api.libraryDetect`, `api.libraryBulk*`, `api.libraryKeys`, `api.librarySyncStart`, `api.librarySyncStatus`, `api.librarySyncDetect` |
+| Routes | `backend/api/main.py` (`/api/library*`, `/api/library/sync/*`) |
 | Service | `backend/library/service.py` |
 | Enrichment | `backend/library/enrich.py` |
 | Link Harvester | `backend/library/links.py` |
@@ -25,21 +25,12 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 
 ## UI structure
 
-- Capture box: paste a URL and press Enter. The same box searches when the
-  input is not a URL.
-- “More capture options”: upload/drop a file, type a note, resolve a Wikipedia
-  topic.
-- Lists & Organize dropdown controls in `frontend/src/views/library/LibraryToolbar.jsx`:
-  switch between "All Items", smart clustered lists and custom lists,
-  with "+ Create new list", "Merge lists", and "Auto-Group" actions.
-- Grid and list views with progressive batch rendering and infinite scroll sentinel.
-- Tag rail, kind filter, category filter, sort order.
-- Detail modal with summary, tags, resources, harvested outbound links, source, reading progress, notes
-  and actions.
-- Shelves/collections, playlist export, merge lists.
-- Ask/search panel.
-- Shortcuts modal.
-- Share panels for bookmarklet and phone capture.
+- Left rail (`LibraryTagRail.jsx`): Library / Favorites / Reminders navigation, custom/smart collections (`library_lists`), app sources (`youtube`, `x`, `instagram`, `pinterest`, etc.), topic/tag filter search + pills, and Settings shortcut (`navigate('/settings')`).
+- Unified command header & toolbar (`LibraryToolbar.jsx`): format pill track (`All`, `Video`, `Article`, `Post`, `Note`), search box (`Ctrl/Cmd+K`), Filter popover (`Added this week`, `Unread only`, `Has notes`), Sort selector (`Newest`, `Oldest`, `Top rated`), Grid/List view toggle, Google Drive sync button, and Organize dropdown (`Auto-Cluster`, tag/list management).
+- Grid and list views: `LibraryGrid.jsx` renders date-grouped sections of `LibraryCard.jsx` in responsive 1–4 CSS `column-count` masonry (`.lib-bento-grid`), plus `LibraryListView.jsx` + `LibraryRow.jsx` stream rows and `LoadMoreSentinel` infinite pagination.
+- Detail modal (`LibraryDetailModal.jsx` with `detailStack` navigation in `Library.jsx` and `/library?item=<id>` deep-linking): 3-region studio view (resizable left media/player column, center hero/progress/reminder/tabs/summary/resources/outbound links/transcripts/private notes workbench, right rating/tags/collections/notes inspector).
+- Visual styling: keeps the dark (`#111112` canvas, `#171718` card surface, `#1D1D1F` inset, `#3B82F6` cobalt accent) and light (`#FFFFFF` / `#F4F4F6` / `#2563EB`) design tokens, `10px` card radii, frosted dropdowns, `:focus-visible` outlines, and `prefers-reduced-motion` safeguards in `library.css` and `library-detail.css`.
+- Secondary modals: `AddContentModal`, `CreateListModal`, `MergeListsModal`, `ManageListsModal`, `ExportPlaylistModal`, `AskChatModal`, `LibraryShortcutsModal`, and `SharePanels`.
 
 ## Smart lists & link harvesting
 
@@ -53,6 +44,10 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
   shared tags, semantic vector representations, and domain analysis.
 - Detail modals feature a "Referenced Outbound Links" card allowing single-click external navigation
   and list assignment.
+- `GET /api/library/links` passes rows through `curate_extracted_links`
+  (`backend/library/links.py`), which drops CDN media blobs, search stubs,
+  SEO/aggregator spam hosts, and bare platform roots while keeping real external
+  destinations.
 
 ## Capture paths
 
@@ -64,10 +59,10 @@ as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 | File upload | library upload path |
 | Phone | `POST /api/mobile/captures` (durable job) |
 | Bookmarklet | `/library?url=...`, then capture |
-| Browser extension | `extension/` → `POST /api/library` (`collection_id`, `tags`), `DELETE /api/library/{id}` (Undo), `GET/POST /api/library/lists`, `GET /api/library/tags`, plus `/library?item=<id>` deep-link |
+| Browser extension | `apps/extension/` → `POST /api/library`, `DELETE /api/library/{id}`, `GET/POST /api/library/lists`, `GET /api/library/tags`, plus `/library?item=<id>` deep-link |
 | Browser bookmarks | `amethyst bookmarks sync` |
 | Instagram | relay → `backend/library/reels.py` |
-| Agent | `log_library_item` tool |
+| Agent | `log_library_item`, `search_library` tools (`backend/tools/builtin/library.py`) |
 
 Every path ends in the same service. A capture that partly fails still writes an
 item and records `capture_note`, because an item with no text and no
@@ -108,17 +103,14 @@ flowchart LR
 - Video and reel captures use zero video download (`dest=None`), immediately creating
   the item card and thumbnail within ~1 second while deferring ephemeral audio transcription
   to background workers (with no persistent `.mp4` video downloads or Google Drive video sync).
-- Playback uses responsive platform iframe embeds (YouTube nocookie, Instagram, TikTok) or remote streaming URLs.
-- Legacy video files can be cleaned up using `POST /api/library/purge-media`.
-- `backend/library/enrich.py` generates exhaustive, technically dense summaries and
-  grounds resource links against `<known_links>` to avoid hallucinated URLs.
-- Polling in `Library.jsx` simultaneously updates grid cards and any open detail modal
-  the moment background processing finishes.
-- `backend/library/runner.py` sweeps unsummarized items in the background.
+- Playback uses native `<video>` served by `/api/library/{id}/media`, carousel slide frames (`/api/library/{id}/slides/{idx}`), or platform embeds.
+- Legacy video files can be cleaned up using `POST /api/library/purge-media` (`LibraryService.purge_legacy_video_files`).
+- `backend/library/enrich.py` runs structured LLM summarization, entity extraction, tagging, and transcript refinement (`backend/library/runner.py` sweeps unsummarized items in the background).
+- Polling in `Library.jsx` updates grid cards and any open detail modal when background processing finishes.
 - `backend/retrieval/indexer.py` chunks and indexes. `search.py` combines
   keyword and vector candidates.
-- `POST /api/library/{id}/reindex` rebuilds one item.
-- `POST /api/library/{id}/enrich` re-runs enrichment. Explicit model selections strictly execute against the requested model and do not fall back to random background chains.
+- `POST /api/library/{id}/reindex` rebuilds one item; `POST /api/library/{id}/enrich` re-runs enrichment.
+- Enrichment uses configured provider keys / `load_library()` settings (`GET/POST /api/library/keys`, `backend/config.py:get_default_library_model`).
 - `POST /api/models/test` tests a candidate model before setting it as the library's enrichment model.
 
 ## Search
@@ -150,6 +142,64 @@ Rules:
 - Do not search the filesystem per request; use the index.
 - Keep `capture_note` user-readable.
 
+## Link unshortening and outbound references
+
+- `backend/web/reader.py` performs shortlink redirect resolution (for `t.co` links) during reading/fetching.
+- `backend/library/links.py` harvests, normalizes, strips tracking query params, and deduplicates outbound references per item in `library_extracted_links`, while `curate_extracted_links` filters internal CDN URLs and bare platform roots for `GET /api/library/links`.
+
+## Mobile library
+
+The mobile Library lives in `apps/web/src/mobile/` and mirrors the desktop
+section with a liquid-glass iOS-style design (background `#F2F2F7`, ink
+`#151517`, blue `#0B5FD9`/`#0A55C4`, delete red `#B3261E`, card radius 22,
+sheet radius 28; see `docs/agent-context/FRONTEND.md` for token conventions).
+
+| Piece | Path |
+|---|---|
+| List view | `apps/web/src/mobile/views/MobileLibrary.jsx` |
+| Item detail | `apps/web/src/mobile/views/MobileLibraryItem.jsx` |
+| Per-kind detail cards | `apps/web/src/mobile/views/LibraryTypeDetails.jsx` |
+| Kind→screen mapping | `apps/web/src/mobile/views/libraryPresentation.js` |
+| Kind detail screens | `apps/web/src/mobile/components/library/` (`PlaceScreen.jsx`, `ProductScreen.jsx`, `BookScreen.jsx`, `GameScreen.jsx`, `MovieScreen.jsx`, `VideoDetailScreen.jsx`, `PostArticleScreen.jsx`) |
+| Map & geo engine | `apps/web/src/mobile/components/library/map/AmethystMap.jsx`, `geoEngine.js` |
+| Entity dedup & social | `apps/web/src/mobile/components/library/entityDedup.js`, `apps/web/src/mobile/socialExtractor.js` |
+| Shared UI primitives | `apps/web/src/mobile/components/libraryUi.jsx` |
+| Styles | `apps/web/src/mobile/companion.css` (`lb-*` classes) |
+
+Shared primitives in `libraryUi.jsx`: `CARD_EASE`, `GlassIconButton`,
+`Segmented`, `ChipRow`, `SectionHead`, `BottomSheet`, `AddToCollectionSheet`.
+The add-to-collection sheet toggles membership immediately through
+`api.addLibraryListMember` / `api.removeLibraryListMember`
+(`POST/DELETE /api/library/lists/{id}/members`). Design markup boards for this
+revamp live in `docs/widget-playground/` reference material and follow the
+"preview is the visual contract" rule.
+
+Mobile Library UX invariants:
+- **Strict `notes` invariant**: `item.notes` stores user-authored notes only, never post `caption` or `summary`.
+- **Place map & fullscreen modal**: `PlaceScreen.jsx` renders an interactive `AmethystMap` with an expandable fullscreen modal; `geoEngine.js` uses a neutral empty fallback when coordinates are missing (never defaulting to a city).
+- **Entity deduplication & navigation**: `entityDedup.js` (`dedupeEntityEntries`, `dedupeStoreLinks`, `foldSingleProductStoreLinks`, `buildFoundItemsForPost`) collapses duplicate entity/brand/store cards, drops self-referencing post entities and Google search stubs, and never defaults non-movies to `movie` (routing tools/websites/concepts to `note`); `MobileLibraryItem.jsx` resets `mainScrollRef` scroll position across entity and item transitions; `ProductScreen`, `BookScreen`, `GameScreen`, `PlaceScreen`, and `MovieScreen` support `Saved from` parent return via `onBackToParent` and external opening via `onOpenLink` / `openUrl` (with `ProductScreen`, `BookScreen`, `GameScreen`, and `PlaceScreen` falling back directly to `openUrl` and `MovieScreen` delegating via `onOpenLink`).
+
+The item menu sheet rows (`.lb-act`) and the delete confirm dialog follow the
+design boards; "Archive" is intentionally not wired — `LibraryPatch` has no
+`archived` field (only conversations do).
+
+## Thumbnail Resolution & Fallback Pipeline
+
+Thumbnails across Mobile Library, Jump Back In cards, grid items, and collections follow a 4-tier authenticated pipeline (`apps/web/src/mobile/thumbnailLoader.jsx` and `linkPlatform.js`):
+1. **Direct WebP/Data URLs & Local Files**: In-memory blob cache or local filesystem path.
+2. **Platform & Media URL Extractions**: YouTube video IDs (`https://img.youtube.com/vi/{id}/hqdefault.jpg`), Instagram, and entity-level posters/backdrops.
+3. **YouTube / Social Thumbnails**: Platform thumbnail extraction for video links and captured reel frames.
+4. **Host Thumbnail API with Token Authentication**: Remote mobile companions append `?token=...` via `appendAuthToken()` to `/api/library/{id}/thumbnail` so requests satisfy `RemoteCallerGuard`. MovieScreen and RecipeScreen feature high-res photo fallbacks and `CastAvatar` colored initial badges preventing blank placeholders.
+5. **Instagram & Video Embed Fallbacks**: Instagram reels and videos populate iframe embed resources (`https://www.instagram.com/reel/{shortcode}/embed/`) so mobile clients can play media even when direct anonymous video downloads are blocked.
+6. **Reel-to-Movie Navigation & Movie Detail Upgrades**: Reel shares retain video presentation as primary view with clean author header, summary, and "Found in this post" entity cards leading to `MovieScreen`. `MovieScreen` features a full-size poster lightbox modal, normalized watch progress states (`unstarted`, `in_progress`, `completed`), unified rating chips and cards (IMDb, Rotten Tomatoes, TMDB), curated trailers and extras, expand/collapse full cast with TMDB profile photos, similar movies with live TMDB posters, and real regional watch providers with TMDB provider logos and JustWatch deep links. Movie metadata, cast, trailers, providers, and recommendations come only from the live provider response; the mobile screen has no per-title preset or hardcoded fallback data.
+
+## Settings & Cloud Integration
+
+- Main Desktop Settings (`frontend/src/views/Settings.jsx`) integrates `LibraryCloudStorage.jsx` under the `library` section.
+- Controls Google Drive sync, remote catalog migration status, auto-clustering smart collections (`POST /api/library/lists/auto-cluster`), and legacy video cache cleanup (`POST /api/library/purge-media`).
+- Mobile Companion (`frontend/src/mobile/views/MobileSettings.jsx`) exposes "Library & Saves" directly wiring to `LibrarySettingsScreen`.
+- `LibrarySettingsScreen` provides real, non-mock controls: Gemini API key setup for `gemini-3.5-flash-lite`, auto-enrich toggle (`/settings/library`), live save counts (`/api/library/counts`), real JSON library export (`/api/library?limit=1000`), and media cache purge.
+
 ## Known issues
 
 - Enrichment and indexing are asynchronous. A new item may be searchable before
@@ -171,6 +221,7 @@ Rules:
 - [systems/storage.md](../systems/storage.md)
 - [AGENT-SYSTEM.md](../AGENT-SYSTEM.md)
 
-- `frontend/src/views/Library.jsx` supports `/library?item=<id>` deep-linking (opens item detail modal and strips `item` param).
+- `frontend/src/views/Library.jsx` supports `/library?item=<id>` deep-linking (opens item detail modal in `detailStack` and strips `item` param).
+- `POST /api/library` (`backend/api/main.py`) handles URL captures (`capture_url`), notes (`log_manual`), and uploads via `LibraryService`.
 
-_Last verified: 2026-12-07 · Browser extension v2 capture, `GET /api/library/tags`, and `/library?item=<id>` deep-link._
+_Last verified: 2026-12-15 · Desktop Library (`LibraryTagRail`, `LibraryToolbar`, `LibraryGrid`, `LibraryCard`, `LibraryListView`, `LibraryDetailModal`) and `backend/library/` restored to pre-Phase-0 (`b5202faf`) while preserving existing dark/light visual styling tokens and Mobile Library._

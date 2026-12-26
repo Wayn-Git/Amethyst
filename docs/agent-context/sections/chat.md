@@ -37,8 +37,15 @@ frontend/src/components/widgets/         inline widget envelopes
 frontend/src/components/TerminalDrawer.jsx
 frontend/src/components/ConfirmModal.jsx
 frontend/src/components/ModelMenu.jsx
-frontend/src/components/EffortMenu.jsx
 frontend/src/components/GuardMenu.jsx
+frontend/src/components/PlusMenu.jsx
+frontend/src/components/ContextPopover.jsx
+frontend/src/components/DocumentCardsTray.jsx
+frontend/src/components/agents/StreamText.tsx        blurred-tail character streaming
+frontend/src/components/agents/ToolApprovalCard.jsx  unified inline tool approval card
+frontend/src/components/agents/approval-card/        unified question, plan & review cards
+frontend/src/components/composer/ComposerStatusStrip.jsx
+frontend/src/components/composer/Composer.css
 backend/agent/director.py                the loop
 backend/agent/prompt.py                  prompt assembly
 backend/agent/state.py                   phases and guards
@@ -52,7 +59,7 @@ backend/conversations/                   conversation repository helpers
 - Conversation sidebar with create, rename, branch, archive, delete, pin.
 - Transcript with Markdown, code blocks, streaming blur, message actions and
   artifact boxes.
-- Composer with model, effort, guard and workspace controls.
+- Composer with tucked status strip (live git branch, workspace, context meter + compaction), 56px upload-progress attachment tiles, goal/workflow tags, permissions menu, model selector with inline effort slider flyout, and voice dictation (`/api/transcribe`).
 - Live turn trace: each `tool_call` and `tool_result` renders as it arrives.
 - Approval card for `confirmation_required`.
 - Question card for `question_required`.
@@ -143,4 +150,4 @@ Rules:
 - [systems/state.md](../systems/state.md)
 - [components/shared.md](../components/shared.md)
 
-_Last verified: 2026-12-07 · `master` · `/chat?prompt=` deep-link documented._
+_Last verified: 2026-12-07 · commit `fcf8d4b1` · dirty working tree._

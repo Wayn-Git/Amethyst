@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const shared = require("../../extension/lib/shared.js");
+const shared = require("../../apps/extension/lib/shared.js");
 
 test("extractItemId reads top-level id and legacy wrapped item.id", () => {
   assert.equal(shared.extractItemId({ id: 42, title: "Essay" }), 42);
@@ -70,7 +70,7 @@ test("buildAskAgentPrompt formats selection with source context", () => {
 
 test("manifest.json lists ordered content scripts and web_accessible_resources", () => {
   const manifest = JSON.parse(
-    readFileSync(new URL("../../extension/manifest.json", import.meta.url), "utf8")
+    readFileSync(new URL("../../apps/extension/manifest.json", import.meta.url), "utf8")
   );
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.content_scripts[0].js, [

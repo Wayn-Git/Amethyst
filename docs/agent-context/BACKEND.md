@@ -28,6 +28,7 @@ Dedicated routers included by the app:
 | `backend/remote/updates.py` | `/api/mobile/update` |
 | `backend/converter/router.py` | `/api/converter` |
 | `backend/dashboard/router.py` | `/api` (widget routes) |
+| `backend/nectarlink/router.py` | `/api/nectarlink` (native phone hub) |
 | `backend/api/today.py` | `/api/today` |
 
 Everything else is an `@app` handler in `main.py`, including conversations,

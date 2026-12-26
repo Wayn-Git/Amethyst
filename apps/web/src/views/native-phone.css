@@ -1,0 +1,196 @@
+.native-phone {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px;
+  border-radius: 22px;
+  background: var(--surface, rgba(255, 255, 255, 0.6));
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+}
+
+.native-phone__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.native-phone__header h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.native-phone__header p,
+.native-phone__hint,
+.native-phone__empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted, #8e8e93);
+}
+
+.native-phone__picker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.native-phone__picker select {
+  min-width: 220px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  padding: 0 10px;
+  background: transparent;
+  color: inherit;
+}
+
+.native-phone__pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(52, 199, 89, 0.14);
+  color: #248a3d;
+}
+
+.native-phone__alert {
+  margin: 0;
+  font-size: 13px;
+  color: #c0392b;
+}
+
+.native-phone__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.native-phone__card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--surface-raised, rgba(255, 255, 255, 0.75));
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+}
+
+.native-phone__card--wide {
+  grid-column: 1 / -1;
+}
+
+.native-phone__card h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.native-phone__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.native-phone__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.native-phone__facts div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.native-phone__facts dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #8e8e93);
+}
+
+.native-phone__facts dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.native-phone__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.native-phone__toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.native-phone__notifications,
+.native-phone__files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.native-phone__notifications li,
+.native-phone__files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-sunken, rgba(0, 0, 0, 0.03));
+}
+
+.native-phone__notifications li div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.native-phone__notifications span {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.native-phone__notifications p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted, #8e8e93);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.native-phone__reply {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.native-phone__output {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.native-phone__output pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-sunken, rgba(0, 0, 0, 0.04));
+  font-size: 12px;
+  line-height: 1.5;
+}

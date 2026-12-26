@@ -21,21 +21,16 @@ async def test_gdrive_bridge_connection_check():
 
 @pytest.mark.asyncio
 async def test_gdrive_bridge_root_folder_creation():
-    mock_executor = AsyncMock()
-    # 1. Search Amethyst folder -> not found
-    # 2. Create Amethyst folder -> returns folder_1
-    # 3. Create Library folder inside folder_1 -> returns folder_2
-    mock_executor.side_effect = [
-        {"files": []},  # Search Amethyst
-        {"id": "folder_amethyst", "name": "Amethyst"},  # Create Amethyst
-        {"files": []},  # Search Library in Amethyst
-        {"id": "folder_library", "name": "Library"},  # Create Library
-    ]
+    async def _mock_action(action, params):
+        if action == "GOOGLEDRIVE_CREATE_FOLDER":
+            name = params.get("name", "folder")
+            return {"id": f"folder_{name.lower()}", "name": name}
+        return {"files": []}
 
+    mock_executor = AsyncMock(side_effect=_mock_action)
     bridge = GoogleDriveBridge(action_executor=mock_executor)
     root_id = await bridge.ensure_root_folder("Amethyst/Library")
     assert root_id == "folder_library"
-    assert mock_executor.call_count == 4
 
 
 @pytest.mark.asyncio

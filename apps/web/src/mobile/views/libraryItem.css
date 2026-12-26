@@ -1,0 +1,134 @@
+/* MobileLibraryItem detail-shell styles (library revamp §8).
+   Inline styles carry layout; this file only adds focus/active pseudo-states. */
+
+/* Sheet-style field (§1.7 .fld) used by the "Add a link" inline form. */
+.libi-fld {
+  width: 100%;
+  box-sizing: border-box;
+  height: 52px;
+  padding: 0 14px;
+  border: 0;
+  outline: 0;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #e3e3e8;
+  font: inherit;
+  font-size: 16px;
+  color: #151517;
+  min-width: 0;
+}
+
+.libi-fld:focus {
+  box-shadow:
+    0 0 0 1.5px #0b5fd9,
+    0 0 0 4px rgba(11, 95, 217, 0.14);
+}
+
+.libi-fld::placeholder {
+  color: #8e8e93;
+}
+
+/* Inline "+ Tag" input chip (§8.3) — sized to match the 12/600, padding 6 12 chips. */
+.libi-taginput {
+  height: 28px;
+  padding: 0 12px;
+  border: 1.5px dashed #aeaeb8;
+  border-radius: 999px;
+  background: transparent;
+  color: #0a55c4;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  outline: 0;
+  min-width: 130px;
+  flex: 1;
+  box-sizing: border-box;
+}
+
+.libi-taginput::placeholder {
+  color: #8e8e93;
+}
+
+.libi-taginput:focus {
+  border-style: solid;
+  border-color: #0b5fd9;
+}
+
+/* Dashed add rows/buttons: press feedback without a hover state on touch. */
+.libi-dashed:active {
+  transform: scale(0.98);
+}
+
+/* Liquid glass tokens & cards (compositor-friendly translucent fills without per-frame backdrop blur readback) */
+.libi-glass {
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+              0 0 0 0.5px rgba(0, 0, 0, 0.10),
+              0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.libi-glass-dark {
+  background: rgba(24, 24, 28, 0.88);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+              0 8px 24px rgba(0, 0, 0, 0.25);
+  color: #fff;
+}
+
+.libi-glass-tint {
+  background: rgba(255, 255, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+.libi-card {
+  background: #fff;
+  border-radius: 22px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
+}
+
+.libi-clip {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.libi-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+.libi-scroll::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+@keyframes libiSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.libi-spin {
+  animation: libiSpin 0.9s linear infinite;
+}
+
+@keyframes libiShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.libi-shimmer {
+  background: linear-gradient(90deg, #EBEBF0 25%, #F4F4F8 50%, #EBEBF0 75%);
+  background-size: 200% 100%;
+  animation: libiShimmer 1.5s infinite ease-in-out;
+}
+

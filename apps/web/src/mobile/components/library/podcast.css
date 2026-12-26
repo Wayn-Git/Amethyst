@@ -1,0 +1,475 @@
+/* Podcast detail screen styles — library revamp artboard 8.12.
+   Pixel contract matching Podcast.dc.html and reference UI.
+   All classes prefixed pc-. */
+
+.pc-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding-bottom: 24px;
+  color: #151517;
+}
+
+/* Uppercase section label (§1.3 h2.lbl: 13/700/+0.07em #636366) */
+.pc-lbl {
+  margin: 26px 4px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #636366;
+}
+
+.pc-lbl-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 26px 4px 12px;
+}
+
+.pc-lbl-row .pc-lbl {
+  margin: 0;
+}
+
+.pc-lbl-count {
+  font-size: 14px;
+  color: #636366;
+  font-weight: 600;
+}
+
+/* Hero band — 190 tall, radius 32, #7A3550 with centered 132x132 tile */
+.pc-hero {
+  position: relative;
+  height: 190px;
+  border-radius: 32px;
+  overflow: hidden;
+  background: #7a3550;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 4px;
+  flex: none;
+}
+
+.pc-hero-tile {
+  width: 132px;
+  height: 132px;
+  border-radius: 24px;
+  background: #f2f2f7;
+  color: #7a3550;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+}
+
+.pc-hero-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pc-hero-tag {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff;
+  background: rgba(28, 28, 30, 0.72);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+
+/* Title block */
+.pc-title {
+  margin: 12px 4px 0;
+  font-size: 26px;
+  line-height: 31px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #151517;
+}
+
+.pc-title-meta {
+  margin: 3px 4px 0;
+  font-size: 15px;
+  color: #636366;
+}
+
+/* White detail card, radius 22 */
+.pc-card {
+  border-radius: 22px;
+  background: #fff;
+  color: #151517;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
+}
+
+/* Player card */
+.pc-player {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
+}
+
+/* Custom scrubber track + knob */
+.pc-track {
+  height: 8px;
+  border-radius: 4px;
+  background: #e5e5ea;
+  position: relative;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.pc-track-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: #0b5fd9;
+  pointer-events: none;
+}
+
+.pc-track-knob {
+  position: absolute;
+  top: -5px;
+  margin-left: -9px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.pc-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 13px;
+  color: #636366;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  margin-top: 6px;
+}
+
+.pc-skip {
+  width: 48px;
+  height: 48px;
+  border-radius: 24px;
+  border: 0;
+  background: transparent;
+  color: #151517;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.15s ease;
+}
+
+.pc-play {
+  width: 64px;
+  height: 64px;
+  border-radius: 32px;
+  border: 0;
+  background: #0b5fd9;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.5), 0 10px 24px rgba(11, 95, 217, 0.3);
+}
+
+.pc-sub-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.pc-chipbtn {
+  height: 44px;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(118, 118, 128, 0.16);
+  color: #151517;
+  font-size: 15px;
+  font-weight: 650;
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0 12px;
+  text-decoration: none;
+  box-sizing: border-box;
+  transition: all 0.18s ease;
+}
+
+.pc-chipbtn.on {
+  background: #151517;
+  color: #fff;
+}
+
+/* Status trio */
+.pc-status {
+  display: flex;
+  gap: 8px;
+}
+
+.pc-st {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  border-radius: 24px;
+  border: 1px solid #d8d8de;
+  background: #fff;
+  color: #151517;
+  font-size: 15px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.18s ease;
+}
+
+.pc-st.on {
+  border-color: #151517;
+  background: #151517;
+  color: #fff;
+  font-weight: 650;
+}
+
+.pc-st:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Summary card */
+.pc-summary {
+  padding: 14px 16px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
+}
+
+.pc-summary p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 26px;
+  color: #2c2c2e;
+  overflow-wrap: anywhere;
+}
+
+/* Group container (Chapters & Details) */
+.pc-grp {
+  padding: 0 14px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
+}
+
+/* Chapters */
+.pc-ch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  border-bottom: 1px solid #ececf0;
+  font-size: 16px;
+  cursor: pointer;
+  background: transparent;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+  width: 100%;
+  text-align: left;
+  padding: 8px 0;
+  font-family: inherit;
+}
+
+.pc-ch:last-child {
+  border-bottom: 0;
+}
+
+.pc-ch-t {
+  flex: none;
+  width: 52px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0a55c4;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-ch-name {
+  flex: 1;
+  font-weight: 600;
+  color: #151517;
+  overflow-wrap: anywhere;
+}
+
+.pc-ch-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0a55c4;
+  background: #e4edfc;
+  padding: 3px 9px;
+  border-radius: 9px;
+}
+
+/* Timestamped notes card */
+.pc-note-card {
+  display: flex;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  align-items: center;
+}
+
+.pc-note-chip {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: #e4edfc;
+  color: #0a55c4;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  border: 0;
+}
+
+.pc-note-text {
+  flex: 1;
+  font-size: 16px;
+  line-height: 25px;
+  color: #2c2c2e;
+}
+
+/* Dashed add note CTA */
+.pc-add-note {
+  margin-top: 8px;
+  width: 100%;
+  height: 48px;
+  border-radius: 14px;
+  border: 1.5px dashed #aeaeb8;
+  background: transparent;
+  color: #0a55c4;
+  font-size: 16px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pc-note-form {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.pc-note-input {
+  width: 100%;
+  border: 0;
+  outline: none;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 22px;
+  color: #151517;
+  resize: none;
+  background: transparent;
+  min-height: 48px;
+}
+
+.pc-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.pc-note-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  border: 0;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.pc-note-cancel {
+  background: rgba(118, 118, 128, 0.16);
+  color: #151517;
+}
+
+.pc-note-save {
+  background: #0b5fd9;
+  color: #fff;
+}
+
+/* Details Key-Value rows */
+.pc-kv-row {
+  display: flex;
+  justify-content: space-between;
+  min-height: 52px;
+  align-items: center;
+  font-size: 16px;
+  border-bottom: 1px solid #ececf0;
+}
+
+.pc-kv-row:last-child {
+  border-bottom: 0;
+}
+
+.pc-kv-k {
+  color: #636366;
+}
+
+.pc-kv-v {
+  font-weight: 600;
+  color: #151517;
+}
+
+/* Accessibility */
+.pc-a11y {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

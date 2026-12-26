@@ -1,0 +1,289 @@
+/* ==========================================================================
+   Item Pages — Unified Framing, Settings-Matched Controls, Typography & Fade
+   Applies across Tasks, Library, Automations, Capabilities, Converter,
+   Memory, Mail, and Logs so every page feels cohesive and natural.
+   ========================================================================== */
+
+/* ── Natural Page Framing & Bottom Scroll Fade ── */
+.wb-main > .main {
+  position: relative;
+}
+
+.wb-main > .main::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 36px;
+  pointer-events: none;
+  z-index: 20;
+  background: linear-gradient(to bottom, transparent, var(--canvas-deep) 92%);
+}
+
+.view:not(.view--flush):not(.tasks-viewport),
+.mem-view,
+.fc-page {
+  padding: 32px 36px 88px;
+  scroll-padding-bottom: 56px;
+}
+
+.view:not(.view--flush):not(.tasks-viewport) .view-inner,
+.mem-view > *,
+.fc-page > .fc-container {
+  width: 100%;
+  max-width: none;
+}
+
+@media (max-width: 768px) {
+  .view:not(.view--flush):not(.tasks-viewport),
+  .mem-view,
+  .fc-page {
+    padding: 22px 16px 76px;
+  }
+}
+
+/* ── Unified Page Headers (Settings-Aligned Hierarchy & Scale) ── */
+.view .vheader,
+.mem-view .vheader,
+.auto-header,
+.clean-cap-topbar {
+  padding-bottom: 20px;
+  margin-bottom: 26px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.view .vheader h1,
+.mem-view .vheader h1,
+.fc-header .fc-title {
+  font-family: var(--font-display, var(--font-body));
+  font-size: 25px;
+  font-weight: 600;
+  line-height: 1.22;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  text-wrap: balance;
+  margin: 0;
+}
+
+.view .vheader-sub,
+.mem-view .vheader-sub,
+.fc-header .fc-subtitle {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  text-wrap: pretty;
+  max-width: 65ch;
+  margin-top: 6px;
+}
+
+.vheader-eyebrow {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+
+/* ── Tabular Numerals on Counts, Badges, Dates & Stats ── */
+.badge,
+.tasks-count-label,
+.tasks-tab-badge,
+.tasks-section-badge,
+.task-item-date,
+.task-item-completed-meta,
+.fc-engine-chip {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Settings-Matched Button Design Across Item Pages ── */
+.view .vheader-actions .btn,
+.view .vheader-actions .ui-button,
+.clean-cap-actions .btn,
+.clean-cap-actions .ui-button,
+.auto-header .ui-button,
+.mem-header-actions .btn,
+.mem-header-actions .ui-button,
+.fc-page .ui-button,
+.lib-view .ui-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  border: 1px solid var(--hairline);
+  background: var(--canvas);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: none;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.view .vheader-actions .btn:hover:not(:disabled),
+.view .vheader-actions .ui-button:hover:not(:disabled),
+.clean-cap-actions .btn:hover:not(:disabled),
+.clean-cap-actions .ui-button:hover:not(:disabled),
+.auto-header .ui-button:hover:not(:disabled),
+.mem-header-actions .btn:hover:not(:disabled),
+.mem-header-actions .ui-button:hover:not(:disabled),
+.fc-page .ui-button:hover:not(:disabled),
+.lib-view .ui-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  border-color: var(--hairline-strong);
+}
+
+.view .vheader-actions .btn:active:not(:disabled),
+.view .vheader-actions .ui-button:active:not(:disabled),
+.clean-cap-actions .btn:active:not(:disabled),
+.clean-cap-actions .ui-button:active:not(:disabled),
+.auto-header .ui-button:active:not(:disabled),
+.mem-header-actions .btn:active:not(:disabled),
+.mem-header-actions .ui-button:active:not(:disabled),
+.fc-page .ui-button:active:not(:disabled),
+.lib-view .ui-button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.view .vheader-actions .btn.btn-primary,
+.view .vheader-actions .ui-button[data-variant='primary'],
+.clean-cap-actions .btn.btn-primary,
+.clean-cap-actions .ui-button[data-variant='primary'],
+.auto-header .ui-button[data-variant='primary'],
+.mem-header-actions .btn.btn-primary,
+.mem-header-actions .ui-button[data-variant='primary'],
+.fc-page .ui-button[data-variant='primary'],
+.lib-view .ui-button[data-variant='primary'] {
+  background: var(--accent);
+  border-color: var(--accent-line, var(--accent));
+  color: var(--on-accent);
+}
+
+.view .vheader-actions .btn.btn-primary:hover:not(:disabled),
+.view .vheader-actions .ui-button[data-variant='primary']:hover:not(:disabled),
+.clean-cap-actions .btn.btn-primary:hover:not(:disabled),
+.clean-cap-actions .ui-button[data-variant='primary']:hover:not(:disabled),
+.auto-header .ui-button[data-variant='primary']:hover:not(:disabled),
+.mem-header-actions .btn.btn-primary:hover:not(:disabled),
+.mem-header-actions .ui-button[data-variant='primary']:hover:not(:disabled),
+.fc-page .ui-button[data-variant='primary']:hover:not(:disabled),
+.lib-view .ui-button[data-variant='primary']:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+/* ── Settings-Matched Segmented Controls & Tabs Across Item Pages ── */
+.clean-cap-switch,
+.auto-header-tabs,
+.fc-subnav-dock {
+  display: inline-flex;
+  align-items: center;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.clean-cap-tab-btn,
+.auto-header-tab,
+.fc-subnav-btn {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-dim);
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clean-cap-tab-btn:hover,
+.auto-header-tab:hover,
+.fc-subnav-btn:hover {
+  color: var(--text);
+}
+
+.clean-cap-tab-btn:active,
+.auto-header-tab:active,
+.fc-subnav-btn:active {
+  transform: scale(0.96);
+}
+
+.clean-cap-tab-btn.is-active,
+.auto-header-tab.is-active,
+.fc-subnav-btn.is-active {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--hairline);
+  box-shadow: var(--shadow-micro);
+}
+
+/* ── Settings-Matched Search Inputs Across Item Pages ── */
+.plugin-search-pill {
+  min-height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas);
+  transition:
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.plugin-search-pill:focus-within {
+  border-color: var(--accent);
+}
+
+/* ── Focus-Visible Ring (Hallmark Floor) ── */
+.view button:focus-visible,
+.view input:focus-visible,
+.view select:focus-visible,
+.mem-view button:focus-visible,
+.fc-page button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── Reduced Motion Guard ── */
+@media (prefers-reduced-motion: reduce) {
+  .view .vheader-actions .btn,
+  .view .vheader-actions .ui-button,
+  .clean-cap-actions .btn,
+  .clean-cap-actions .ui-button,
+  .auto-header .ui-button,
+  .mem-header-actions .btn,
+  .mem-header-actions .ui-button,
+  .fc-page .ui-button,
+  .lib-view .ui-button,
+  .clean-cap-tab-btn,
+  .auto-header-tab,
+  .fc-subnav-btn,
+  .plugin-search-pill {
+    transition-duration: 0.01ms !important;
+  }
+
+  .view .vheader-actions .btn:active,
+  .view .vheader-actions .ui-button:active,
+  .clean-cap-tab-btn:active,
+  .auto-header-tab:active,
+  .fc-subnav-btn:active {
+    transform: none !important;
+  }
+}
