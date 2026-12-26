@@ -32,6 +32,13 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from backend.library.enrichment.json_repair import (
+    complete_json_with_continuation,
+    extract_response_text_and_reason,
+    has_placeholder_copy,
+    looks_truncated,
+    repair_truncated_json,
+)
 from backend.library.markdown_utils import strip_frontmatter
 from backend.library.tag_utils import normalize_tags, parse_raw_tags
 from backend.runtime import availability
@@ -260,85 +267,85 @@ REAL_TEXT_SOURCES = (
     "file",
 )
 
+CONTENT_DOMAINS = (
+    "roundup",
+    "tutorial",
+    "review",
+    "analysis",
+    "reference",
+    "story",
+    "recipe",
+    "travel",
+    "media",
+    "general",
+)
+
 PROMPT = """\
-You are an expert knowledge curator extracting high-value synthesis, concrete concepts, and actionable insights from saved material.
+You are an expert knowledge curator extracting structured, untruncated synthesis from saved material.
 
 Reply with JSON and nothing else:
 
-{"category": "movie|travel|food|tool|book|general",
+{"title": "Concise informative headline (no @handle or raw URL)",
+ "content_domain": "roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general",
+ "category": "movie|game|travel|food|tool|book|music|general",
+ "what_it_is": "1-2 crisp sentences stating what this item is.",
  "summary": "...",
  "tags": ["..."],
+ "key_points": ["Concrete high-signal takeaway"],
+ "sections": [
+   {"heading": "Section heading", "body": "Complete explanation for this section", "items": ["Optional concrete item"]}
+ ],
+ "entities": [
+   {"name": "Exact named thing", "type": "...", "detail": "Concise factual description", "url": null, "specs": {}, "source_excerpt": "Short verbatim excerpt"}
+ ],
+ "overview_block": {
+   "type": "entity_checklist|ingredients_and_steps|places_and_tips|pros_and_cons|steps|takeaways",
+   "list_title": "Optional heading",
+   "list_kind": "movie|book|game|product|place",
+   "items": [],
+   "ingredients": [],
+   "steps": [],
+   "places": [],
+   "tips": [],
+   "pros": [],
+   "cons": [],
+   "takeaways": []
+ },
  "entity": {
-   "title": "Exact Title of Film, Tool, Book, Place, or Article",
-   "type": "movie|show|book|game|place|product|tool|app|website|article|other",
-   "subtitle": "Creator/Director · Category (e.g. 'Jake Lewis · Horror Comedy' or 'Vercel · Frontend Framework')",
-   "rating": "e.g. '10.0/10 TMDB', '4.8/5 Goodreads', '4.9★ Google', or null",
-   "synopsis": "1-2 sentence compelling summary of the core work itself.",
-   "actions": [
-     {"label": "Watch trailer", "url": "https://...", "kind": "trailer"},
-     {"label": "Open details", "url": "https://...", "kind": "details"}
-   ],
-   "attributes": {
-     "Genre": "...",
-     "Rating": "...",
-     "Cast": "...",
-     "Creator": "...",
-     "Runtime": "...",
-     "Released": "..."
-   }
+   "title": "Exact primary subject title, or null",
+   "type": "...",
+   "subtitle": "Creator · Category",
+   "rating": "Verified rating or null",
+   "synopsis": "1-2 factual sentences describing the core work itself.",
+   "actions": [{"label": "Open link", "url": "https://...", "kind": "details"}],
+   "attributes": {}
  },
  "resources": [{"type": "...", "name": "...", "detail": "...", "url": "..."}]}
 
 Rules:
-- Language: ALWAYS write "summary", "tags", "entity", and "resources" in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
-- Core Subject vs Secondary References:
-  * CRITICAL: Distinguish the CORE SUBJECT (e.g. the movie, short film, tech tool, book, destination) from illustrative jokes, background memes, or passing quotes.
-  * For example, if a video is about the film "Remain Calm" (a horror-comedy short starring Pauly Shore and directed by Jake Lewis), the entity title is "Remain Calm", the creator is "Jake Lewis", cast is "Pauly Shore, ...". DO NOT set the entity or primary subject to secondary comedy references (e.g. Will Ferrell, Step Brothers).
-- category: one of movie|travel|food|tool|book|general. Pick:
-  - "movie" for films, cinema, tv shows, series, anime, documentaries, streaming watchlists, clips or reels discussing movies/shows/actors/characters. NEVER mark movies, films, or series as "general" or "society".
-  - "travel" for travel spots, vacation destinations, cities, sights, trip itineraries.
-  - "food" for restaurants, cafes, street food, dishes to try, recipes, dining spots.
-  - "tool" for software, developer tools, AI apps, SaaS, hardware, tech utilities.
-  - "book" for books, reading lists, literature, papers.
-  - "general" for other topics only when none of the above fit.
-- entity:
-  * title: The clean, official name of the work, product, book, place, or article.
-  * subtitle: Creator and category (e.g. "Christopher Nolan · Sci-Fi", "Anthropic · AI Research").
-  * rating: Official rating or score if mentioned or known (e.g. "8.8/10 IMDb", "9.1/10 TMDB", "4.6★"), else null.
-  * synopsis: 1-2 factual sentences describing what the item actually is.
-  * actions: 1 to 2 prominent action links (e.g. trailer, official site, repository, paper, buy/read link).
-  * attributes: Key-value dictionary tailored to the category:
-    - For movie/series: Genre, Rating, Cast, Creator/Director, Runtime, Released.
-    - For tool/software: Category, Creator/Team, Platforms, License/Pricing, Released.
-    - For book/reading: Author, Genre, Publisher, Pages/Length, Published.
-    - For recipe/cooking: Cuisine, Category (e.g. Quick Recipe, Pasta, Dessert), Prep Time, Servings, Difficulty. NEVER include Location or Hours/Season for recipes.
-    - For travel/restaurant/place: Location, Cuisine/Category, Best For, Hours/Season.
-    - For general/article: Author, Publication, Topic, Read Time.
-- summary: Thorough, high-signal, easy-to-process synthesis scaled to the actual substance of the source content so the user gets full understanding without leaving the app (never pad ultra-short quotes into bloat, and never truncate or rush rich material).
-  * Length scaling:
-    - Short posts, announcements, or single-tool highlights: 1 clear, informative paragraph (3-5 sentences) explaining what it is, how it works or why it matters, and all concrete specs/prices/codes/platforms/links.
-    - Rich tutorials, multi-item videos, deep threads, or long articles: 2-3 cohesive paragraphs covering the thesis, mechanics, and practical takeaways cleanly (while enumerated steps/items/tools belong exhaustively in structured fields/resources).
-  * Tone & Quality:
-    - Use `<today>` and `<web_research>` (when provided) to ground facts in current reality (e.g., whether an announced game/mod/movie has already released, exact creator identity, real platform URLs, or updated versions) without hallucinating unverified claims.
-    - Explain *what it is*, *how and why it works*, and *what makes it worth knowing* — demonstrate deep, accurate understanding rather than shallow bullet restatement. Retain exact model names, prices, promo codes, library/mod names, versions, platforms, release dates, URLs, and creator handles.
-    - NEVER pad with repetitive filler or meta-commentary ("This video describes...", "In this reel...", "The speaker shares...", "This post is about..."). State facts and insights directly.
-    - NEVER invent missing details, search links, or synthetic URLs when content is sparse or auth-walled.
-- tags: two to three lowercase canonical topic words (e.g. ai, algorithms, programming, tools, design, cinema, streaming, data-science, reading). For movies/series/actors/films, always use "cinema" or "streaming" as primary tag.
-- resources: extract EVERY concrete named thing the text names that the user could go and find, use, read, visit, or watch (never stop after the first 1 or 2 when a carousel, thread, or list names multiple tools/mods/items — extract all up to 50):
-  - repo / codebase: open-source software, library, GitHub repository. Set type: "repo", name: "owner/repo" or project name, and url: "https://github.com/owner/repo" or verified repo URL. NEVER invent a synthetic ".com" domain for open-source repositories or code libraries.
-  - book: title, author, key context.
-  - tool/product: app/software/hardware/library/mod/plugin name, what it does.
-  - movie/show/game: title, genre/platform, key context.
-  - food/restaurant/cafe/recipe: dish name, restaurant/cafe, cuisine.
-  - travel/destination: city/country, spot name.
-  - link/person/place/other: exact named entity, handles, creators, or external services.
+- Language: ALWAYS write all fields in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
+- Domain-agnostic coverage: Classify `content_domain` accurately as one of roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general and handle every entity type uniformly.
+- No placeholders or truncation: NEVER emit placeholder text ("Mod 1 summary", "Item 1 summary", "Step 1 placeholder"), trailing ellipsis ("..." or "…") shortcuts, or YAML frontmatter prefixes (e.g. "category:"). Cover every item, section, and step completely.
+- Core Subject vs Secondary References: Distinguish the core subject from passing jokes, quotes, or examples.
+- category: one of movie|game|travel|food|tool|book|music|general. Pick the closest domain match; use "general" when none apply.
+- what_it_is: 1-2 crisp factual sentences stating what the saved item is and why it matters.
+- key_points: concrete, specific takeaways preserving exact names, versions, numbers, prices, and trade-offs.
+- sections: break long or multi-part content into complete, readable sections without dropping trailing parts.
+- entities: extract EVERY concrete named entity the source names uniformly across domains (up to 50), including structured `specs` key/values when stated and a short verbatim `source_excerpt`.
+- entity: optional primary-subject metadata card (attributes tailored to the subject's domain: Creator/Author/Director, Released, Pricing/License, Platforms, Cuisine/Servings/Prep Time, Location, etc.).
+- summary: Thorough, high-signal, easy-to-process synthesis scaled to the actual substance of the source content so the user gets full understanding without leaving the app (never pad ultra-short quotes, never truncate rich material).
+  * Use `<today>` and `<web_research>` (when provided) to ground current status without hallucinating unverified claims.
+  * Retain exact names, numbers, versions, prices, dates, platforms, URLs, and creator handles.
+  * State facts directly; avoid meta-commentary ("This video describes...", "In this reel...", "The speaker shares...").
+- tags: two to five lowercase canonical topic words.
+- resources: extract EVERY concrete named thing the user could look up, use, read, visit, or watch (up to 50).
   `type` must be one of movie|show|game|travel|destination|food|restaurant|cafe|\
 recipe|tool|repo|code|product|book|place|person|link|other.
-  `detail` is helpful, concrete context (up to 25 words) explaining what the item is or does.
-  `url`: You MUST use an exact URL from `<known_links>` or `<web_research>` when one matches this resource. NEVER invent random, fake, `google.com/search`, or broken URLs. If no verified link exists in `<known_links>` or `<web_research>`, leave `url` null so the resolver searches it.
-- An empty list is the right answer when the text names nothing. Do not invent entities.
+  `detail` is concrete context (up to 25 words).
+  `url`: Use an exact URL from `<known_links>` or `<web_research>` when verified. NEVER invent fake domains or `google.com/search` URLs; leave `url` null when unverified.
+- An empty list is right when the text names nothing. Do not invent entities.
 - If the text is too thin to say anything true about, reply \
-{"category": "general", "summary": null, "tags": [], "entity": null, "resources": []}."""
+{"title": null, "content_domain": "general", "category": "general", "what_it_is": null, "summary": null, "tags": [], "key_points": [], "sections": [], "entities": [], "overview_block": null, "entity": null, "resources": []}."""
 
 
 def infer_category(
@@ -412,10 +419,26 @@ class Enrichment:
     note: str | None = None
     provider: str | None = None
     model: str | None = None
+    title: str | None = None
+    what_it_is: str | None = None
+    content_domain: str | None = None
+    key_points: tuple[str, ...] = ()
+    sections: tuple[dict, ...] = ()
+    entities: tuple[dict, ...] = ()
+    overview_block: dict | None = None
 
     @property
     def empty(self) -> bool:
-        return not (self.summary or self.tags or self.resources or self.entity)
+        return not (
+            self.summary
+            or self.what_it_is
+            or self.tags
+            or self.resources
+            or self.entity
+            or self.entities
+            or self.key_points
+            or self.sections
+        )
 
 
 def _clean_tag(value: object) -> str | None:
@@ -1194,32 +1217,89 @@ def _clean_entity(raw: object, category: str = "general", text_urls: list[str] |
     }
 
 
-def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | None = None) -> Enrichment | None:
-    """Read the model's reply, keeping only what is the right shape."""
-    body = (text or "").strip()
-    if not body:
-        return None
-    if body.startswith("```"):
-        body = re.sub(r"^```[a-z]*\s*", "", body)
-        body = re.sub(r"\s*```$", "", body)
-    if not body.startswith("{"):
-        start, end = body.find("{"), body.rfind("}")
-        if start == -1 or end <= start:
-            return None
-        body = body[start : end + 1]
+def _clean_structured_entities(raw_entities: object, text_urls: list[str] | None = None) -> tuple[dict, ...]:
+    if not isinstance(raw_entities, list):
+        return ()
+    cleaned_list: list[dict] = []
+    for entry in raw_entities[:MAX_RESOURCES]:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or entry.get("title") or "").strip()[:140]
+        if not name:
+            continue
+        item: dict[str, Any] = {
+            "name": name,
+            "type": str(entry.get("type") or entry.get("kind") or "other").strip().lower()[:40],
+            "detail": str(entry.get("detail") or entry.get("note") or "").strip(),
+        }
+        raw_url = str(entry.get("url") or "").strip()
+        norm_url = normalize_url(raw_url) if raw_url else ""
+        if norm_url:
+            item["url"] = norm_url
+        specs = entry.get("specs")
+        if isinstance(specs, dict):
+            item["specs"] = {
+                str(k).strip()[:60]: v
+                for k, v in specs.items()
+                if str(k).strip() and v is not None and str(v).strip()
+            }
+        excerpt = str(entry.get("source_excerpt") or entry.get("evidence") or "").strip()
+        if excerpt:
+            item["source_excerpt"] = excerpt
+        cleaned_list.append(item)
+    return tuple(cleaned_list)
 
-    try:
-        data = json.loads(body)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(data, dict):
-        return None
+
+def _clean_sections(raw_sections: object) -> tuple[dict, ...]:
+    if not isinstance(raw_sections, list):
+        return ()
+    out: list[dict] = []
+    for entry in raw_sections:
+        if not isinstance(entry, dict):
+            continue
+        heading = str(entry.get("heading") or entry.get("title") or "").strip()
+        body = str(entry.get("body") or entry.get("content") or "").strip()
+        raw_items = entry.get("items")
+        items = [str(it).strip() for it in raw_items if str(it).strip()] if isinstance(raw_items, list) else []
+        if heading or body or items:
+            out.append({"heading": heading, "body": body, "items": items})
+    return tuple(out)
+
+
+def _clean_key_points(raw_points: object) -> tuple[str, ...]:
+    if not isinstance(raw_points, list):
+        return ()
+    out: list[str] = []
+    for p in raw_points:
+        s = str(p).strip()
+        if s and s not in out:
+            out.append(s)
+    return tuple(out)
+
+
+def _enrichment_from_dict(
+    data: dict[str, Any],
+    source_text: str = "",
+    known_urls: list[str] | None = None,
+) -> Enrichment:
+    raw_title = data.get("title")
+    title = re.sub(r"\s+", " ", str(raw_title)).strip().strip('"\'')[:160] if isinstance(raw_title, str) and raw_title.strip() else None
+
+    raw_domain = str(data.get("content_domain") or "").strip().lower()
+    content_domain = raw_domain if raw_domain in CONTENT_DOMAINS else None
+
+    raw_what = data.get("what_it_is")
+    what_it_is = str(raw_what).strip() if isinstance(raw_what, str) and raw_what.strip() else None
 
     summary = data.get("summary")
     summary = str(summary).strip() if isinstance(summary, str) and summary.strip() else None
 
+    key_points = _clean_key_points(data.get("key_points"))
+    sections = _clean_sections(data.get("sections"))
+    overview_block = data.get("overview_block") if isinstance(data.get("overview_block"), dict) else None
+
     tags = []
-    for value in data.get("tags") or []:
+    for value in parse_raw_tags(data.get("tags") or []):
         tag = _clean_tag(value)
         if tag and tag not in tags:
             tags.append(tag)
@@ -1227,9 +1307,12 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
     extracted = extract_urls(source_text) if source_text else []
     text_urls = list(dict.fromkeys([*(known_urls or []), *extracted]))
 
+    structured_entities = _clean_structured_entities(data.get("entities"), text_urls=text_urls)
+    raw_resources = data.get("resources") if "resources" in data else list(structured_entities)
+
     resources = []
     seen_urls: set[str] = set()
-    for entry in data.get("resources") or []:
+    for entry in raw_resources or []:
         cleaned = _clean_resource(entry, text_urls=text_urls)
         if cleaned:
             resources.append(cleaned)
@@ -1298,7 +1381,41 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
         tags=tuple(canonical_tags[:MAX_TAGS]),
         resources=tuple(resources[:MAX_RESOURCES]),
         entity=cleaned_entity,
+        title=title,
+        what_it_is=what_it_is,
+        content_domain=content_domain,
+        key_points=key_points,
+        sections=sections,
+        entities=structured_entities,
+        overview_block=overview_block,
     )
+
+
+def _decode_json_dict(text: str) -> dict[str, Any] | None:
+    body = (text or "").strip()
+    if not body:
+        return None
+    if body.startswith("```"):
+        body = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", body)
+        body = re.sub(r"\s*```$", "", body)
+    if not body.startswith("{"):
+        start, end = body.find("{"), body.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        body = body[start : end + 1]
+    try:
+        data = json.loads(body, strict=False)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | None = None) -> Enrichment | None:
+    """Read the model's reply, keeping only what is the right shape."""
+    data = _decode_json_dict(text)
+    if data is None:
+        return None
+    return _enrichment_from_dict(data, source_text=source_text, known_urls=known_urls)
 
 
 def _refusal(text: str, text_source: str | None) -> str | None:
@@ -1417,7 +1534,7 @@ def _extractive_enrichment(
     if valid_takeaways:
         summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in valid_takeaways[:4]))
 
-    full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text[:300])
+    full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text)
 
     tags = []
     lower_text = (title + ' ' + clean_text).lower()
@@ -1474,12 +1591,104 @@ def _extractive_enrichment(
     )
 
 
+def _is_quota_or_rate_error(exc_or_msg: Any) -> bool:
+    from backend.library.enrichment.quota import is_quota_error
+    if is_quota_error(exc_or_msg):
+        return True
+    low = str(exc_or_msg or "").lower()
+    return "quotaexceeded" in low or "resource_exhausted" in low
+
+
+def _is_eol_error(exc_or_msg: Any) -> bool:
+    low = str(exc_or_msg or "").lower()
+    return "410" in low or "end of life" in low or "reached its end of life" in low
+
+
+def _unpack_candidate(entry: Any) -> tuple[str | None, str | None, Any]:
+    if isinstance(entry, tuple) and len(entry) == 3:
+        return entry[0], entry[1], entry[2]
+    prov = getattr(entry, "provider", None) or getattr(entry, "name", None)
+    mod = getattr(entry, "model", None)
+    return prov, mod, entry
+
+
+def _candidate_clients(
+    provider: str | None = None,
+    model: str | None = None,
+    *,
+    is_explicit: bool = False,
+) -> list[tuple[str, str, Any]]:
+    """Build ordered, deduplicated candidate clients for enrichment."""
+    import time as _time
+    from backend.config import load_library, load_providers
+    from backend.library.enrichment.quota import is_model_quota_exhausted
+    from backend.provider_catalogue import preset as find_preset
+
+    lib_settings = load_library()
+    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
+    target_model = model or (lib_settings.enrich_model if lib_settings else None)
+    if not target_model and target_provider in ("google", "gemini"):
+        target_model = "gemini-3.5-flash"
+
+    if target_provider and not target_model:
+        cfgs = load_providers()
+        cfg = cfgs.get(target_provider)
+        if cfg and cfg.default_model:
+            target_model = cfg.default_model
+        else:
+            pr = find_preset(target_provider)
+            if pr and pr.default_model:
+                target_model = pr.default_model
+
+    pairs: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+
+    def _add_pair(p: str | None, m: str | None) -> None:
+        if not p or not m or (p, m) in seen_pairs:
+            return
+        seen_pairs.add((p, m))
+        pairs.append((p, m))
+
+    if target_provider and target_model:
+        _add_pair(target_provider, target_model)
+        if target_provider in ("google", "gemini") and (
+            not is_explicit or target_model in _GOOGLE_ENRICH_FALLBACKS or target_model == "gemini-3.5-flash-lite"
+        ):
+            for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
+                _add_pair(target_provider, fb_mod)
+
+    if not is_explicit:
+        for tier in ("default", "fast"):
+            for link in default_chain(tier=tier, limit=BACKGROUND_FALLBACK_LINKS):
+                _add_pair(link.provider, link.model)
+
+    now_m = _time.monotonic()
+    resolved_clients: list[tuple[str, str, Any]] = []
+    for cand_prov, cand_mod in pairs:
+        if cand_prov in ("google", "gemini"):
+            from backend import secrets
+            gem_key = secrets.get_secret("amethyst/google") or os.environ.get("GEMINI_API_KEY", "").strip()
+            if not gem_key:
+                continue
+            if _GOOGLE_QUOTA_COOLDOWN.get(cand_mod, 0.0) > now_m or is_model_quota_exhausted(cand_mod):
+                continue
+        elif is_model_quota_exhausted(cand_mod):
+            continue
+        try:
+            resolved = resolve(cand_prov, cand_mod)
+            resolved_clients.append((cand_prov, cand_mod, resolved.client))
+        except Exception as exc:
+            log.warning("enrichment model %s:%s failed to resolve: %s", cand_prov, cand_mod, exc)
+    return resolved_clients
+
+
 async def enrich_text(
     text: str,
     *,
-    title: str,
+    title: str = "",
     kind: str = "video",
-    text_source: str = "none",
+    url: str | None = None,
+    text_source: str | None = None,
     client=None,
     provider: str | None = None,
     model: str | None = None,
@@ -1487,10 +1696,11 @@ async def enrich_text(
     web_research: str = "",
 ) -> Enrichment:
     """Summary, tags and resources for some text -- or a stated reason there are none."""
-    if kind == "note" or text_source in ("note", "notes", "manual"):
+    effective_source = text_source if text_source is not None else ("page" if (text and text.strip()) else "none")
+    if kind == "note" or effective_source in ("note", "notes", "manual"):
         return Enrichment(note="personal notes are preserved verbatim and not summarized")
 
-    refusal = _refusal(text, text_source)
+    refusal = _refusal(text, effective_source)
     if refusal:
         # Returns before any client is resolved. This is the guard, and it is
         # structural on purpose: a prompt can be edited, a return cannot.
@@ -1514,9 +1724,11 @@ async def enrich_text(
     user_parts = [
         f"<title>{title}</title>",
         f"<kind>{kind}</kind>",
-        f"<source>{text_source}</source>",
+        f"<source>{effective_source}</source>",
         f"<today>{date.today().isoformat()}</today>",
     ]
+    if url:
+        user_parts.append(f"<url>{url}</url>")
     if merged_known:
         user_parts.append("<known_links>\n" + "\n".join(f"- {u}" for u in merged_known[:20]) + "\n</known_links>")
     if research_text:
@@ -1529,172 +1741,61 @@ async def enrich_text(
     ]
 
     if client is not None:
-        return await _ask(client, messages, None, None, source_text=grounding_text, known_urls=merged_known)
+        return await _ask(client, messages, provider, model, source_text=grounding_text, known_urls=merged_known)
 
-    from backend.config import load_library, load_providers
-    from backend.provider_catalogue import preset as find_preset
+    import time as _time
+    from backend.library.enrichment.quota import (
+        pause_sweep,
+        record_model_success,
+        record_quota_exhausted,
+    )
 
-    lib_settings = load_library()
     is_explicit = bool(provider or model)
-    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
-    target_model = model or (lib_settings.enrich_model if lib_settings else None) or "gemini-3.5-flash"
+    raw_candidates = _candidate_clients(provider, model, is_explicit=is_explicit)
+    candidates = [_unpack_candidate(c) for c in raw_candidates]
 
-    if target_provider in ("google", "gemini"):
-        from backend import secrets
-        gem_key = secrets.get_secret("amethyst/google") or os.environ.get("GEMINI_API_KEY", "").strip()
-        if not gem_key:
-            extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
-            return Enrichment(
-                category=extractive.category if extractive else "general",
-                summary=None,
-                tags=extractive.tags if extractive else [],
-                resources=extractive.resources if extractive else [],
-                provider="google",
-                model=target_model,
-                note="No model configured for Library. Please configure your Gemini API Key in Settings.",
-            )
-
-    if target_provider and not target_model:
-        cfgs = load_providers()
-        cfg = cfgs.get(target_provider)
-        if cfg and cfg.default_model:
-            target_model = cfg.default_model
-        else:
-            pr = find_preset(target_provider)
-            if pr and pr.default_model:
-                target_model = pr.default_model
-
-    if target_provider and target_model:
-        import time as _time
-        from backend.library.enrichment.quota import (
-            is_model_quota_exhausted,
-            is_quota_error,
-            pause_sweep,
-            record_model_success,
-            record_quota_exhausted,
-        )
-        now_m = _time.monotonic()
-        candidate_models = [target_model]
-        if target_provider in ("google", "gemini") and (
-            not is_explicit or target_model in _GOOGLE_ENRICH_FALLBACKS or target_model == "gemini-3.5-flash-lite"
-        ):
-            for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
-                if fb_mod not in candidate_models:
-                    candidate_models.append(fb_mod)
-            active_cands = [
-                cm
-                for cm in candidate_models
-                if _GOOGLE_QUOTA_COOLDOWN.get(cm, 0.0) <= now_m and not is_model_quota_exhausted(cm)
-            ]
-            candidate_models = active_cands
-
-        last_err_res: Enrichment | None = None
-        last_exc: Exception | None = None
-        saw_quota = False
-        last_quota_msg: Any = None
-        last_quota_mod: str | None = None
-
-        if not candidate_models:
-            pause_sweep("All configured Gemini models are currently quota-exhausted", model=target_model, provider=target_provider)
-            return Enrichment(
-                note="Gemini API quota exceeded (429 RESOURCE_EXHAUSTED). Auto-enrichment paused.",
-                provider=target_provider,
-                model=target_model,
-            )
-
-        for cand_model in candidate_models:
-            try:
-                m = resolve(target_provider, cand_model)
-                res = await _ask(
-                    m.client,
-                    messages,
-                    target_provider,
-                    cand_model,
-                    source_text=grounding_text,
-                    known_urls=merged_known,
-                )
-                if not res.empty:
-                    availability.record_success(target_provider)
-                    record_model_success(cand_model)
-                    return res
-                if res.provider and res.note is None:
-                    availability.record_success(target_provider)
-                    record_model_success(cand_model)
-                    clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
-                    return Enrichment(
-                        category=res.category,
-                        summary=clean_fallback,
-                        tags=res.tags,
-                        resources=res.resources,
-                        entity=res.entity,
-                        provider=res.provider,
-                        model=res.model,
-                        note=None if clean_fallback else "the text was too brief to extract further insights from.",
-                    )
-                if res.note and is_quota_error(res.note):
-                    _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
-                    record_quota_exhausted(model=cand_model, message=res.note, provider=target_provider)
-                    saw_quota = True
-                    last_quota_msg = res.note
-                    last_quota_mod = cand_model
-                last_err_res = res
-            except Exception as exc:
-                last_exc = exc
-                if is_quota_error(exc):
-                    _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
-                    record_quota_exhausted(model=cand_model, message=exc, provider=target_provider)
-                    saw_quota = True
-                    last_quota_msg = exc
-                    last_quota_mod = cand_model
-                log.warning("enrichment model %s:%s failed: %s", target_provider, cand_model, exc)
-
-        if saw_quota:
-            pause_sweep(last_quota_msg or "Quota exceeded", model=last_quota_mod or target_model, provider=target_provider)
-
+    if not candidates:
         if is_explicit:
-            if last_exc is not None and last_err_res is None:
-                return Enrichment(
-                    note=f"Model {target_provider}:{target_model} failed: {last_exc}",
-                    provider=target_provider,
-                    model=target_model,
-                )
-            extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
-            if extractive and extractive.summary:
-                return extractive
-            if last_err_res is not None:
-                return last_err_res
+            label = f"{provider or 'unknown'}:{model or 'default'}"
             return Enrichment(
-                note=f"Model {target_provider}:{target_model} failed",
-                provider=target_provider,
-                model=target_model,
+                note=f"Model {label} failed: could not be resolved or is not configured",
+                provider=provider,
+                model=model,
             )
-
-    # Use default chain only when no explicit model was requested
-    links = default_chain(tier="default", limit=BACKGROUND_FALLBACK_LINKS)
-    if not links:
-        links = default_chain(tier="fast", limit=BACKGROUND_FALLBACK_LINKS)
-    if not links:
-        extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
-        if extractive and extractive.summary:
-            return extractive
         return Enrichment(
             note="no model is configured, so there is no summary. The text above is"
             " what was actually said."
         )
 
     last: Enrichment | None = None
-    for link in links:
-        try:
-            m_resolved = resolve(link.provider, link.model)
-        except Exception as exc:
-            last = Enrichment(note=f"{link.provider} could not be resolved: {exc}")
-            continue
-        result = await _ask(m_resolved.client, messages, link.provider, link.model, source_text=grounding_text, known_urls=merged_known)
-        if not result.empty:
-            availability.record_success(link.provider)
+    saw_quota = False
+    last_quota_msg: Any = None
+    last_quota_prov: str | None = None
+    last_quota_mod: str | None = None
+    tried_labels: list[str] = []
+
+    for cand_prov, cand_mod, cand_client in candidates:
+        label = f"{cand_prov or 'unknown'}/{cand_mod}" if cand_mod else (cand_prov or "model")
+        tried_labels.append(label)
+        result = await _ask(
+            cand_client,
+            messages,
+            cand_prov,
+            cand_mod,
+            source_text=grounding_text,
+            known_urls=merged_known,
+        )
+        if not result.empty and result.note is None:
+            if cand_prov:
+                availability.record_success(cand_prov)
+            if cand_mod:
+                record_model_success(cand_mod)
             return result
         if result.provider and result.note is None:
-            availability.record_success(link.provider)
+            if cand_prov:
+                availability.record_success(cand_prov)
+            if cand_mod:
+                record_model_success(cand_mod)
             clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
             return Enrichment(
                 category=result.category,
@@ -1704,15 +1805,43 @@ async def enrich_text(
                 entity=result.entity,
                 provider=result.provider,
                 model=result.model,
+                title=result.title,
+                what_it_is=result.what_it_is,
+                content_domain=result.content_domain,
+                key_points=result.key_points,
+                sections=result.sections,
+                entities=result.entities,
+                overview_block=result.overview_block,
                 note=None if clean_fallback else "the text was too brief to extract further insights from.",
             )
+        if result.note and _is_quota_or_rate_error(result.note):
+            if cand_mod:
+                _GOOGLE_QUOTA_COOLDOWN[cand_mod] = _time.monotonic() + 1800.0
+                record_quota_exhausted(model=cand_mod, message=result.note, provider=cand_prov or "google")
+            saw_quota = True
+            last_quota_msg = result.note
+            last_quota_prov = cand_prov
+            last_quota_mod = cand_mod
+        elif result.note and _is_eol_error(result.note):
+            log.warning("enrichment model %s returned 410/EOL; cascading", label)
         last = result
 
-    extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
-    if extractive and extractive.summary:
-        return extractive
+    if saw_quota and not is_explicit:
+        pause_sweep(
+            last_quota_msg or "Quota exceeded",
+            model=last_quota_mod or model,
+            provider=last_quota_prov or provider or "google",
+        )
 
-    tried = ", ".join(str(link) for link in links)
+    if is_explicit:
+        reason = last.note if last and last.note else "no usable output returned"
+        return Enrichment(
+            note=f"Model {provider or 'unknown'}:{model or 'default'} failed: {reason}",
+            provider=provider,
+            model=model,
+        )
+
+    tried = ", ".join(tried_labels)
     reason = last.note if last and last.note else "nothing came back"
     return Enrichment(note=f"none of the configured providers answered ({tried}). {reason}")
 
@@ -1848,14 +1977,17 @@ async def _ask(
     known_urls: list[str] | None = None,
 ) -> Enrichment:
     try:
-        call_kwargs: dict[str, Any] = {"tools": None}
+        call_kwargs: dict[str, Any] = {}
         try:
             sig = inspect.signature(client.complete)
-            if "params" in sig.parameters:
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if "tools" in sig.parameters or has_varkw:
+                call_kwargs["tools"] = None
+            if "params" in sig.parameters or has_varkw:
                 from backend.runtime.types import ModelParameters
-                call_kwargs["params"] = ModelParameters(temperature=0.1, max_tokens=4096)
+                call_kwargs["params"] = ModelParameters(temperature=0.1, max_tokens=8192)
         except Exception:
-            pass
+            call_kwargs["tools"] = None
         response = await asyncio.wait_for(
             client.complete(messages, **call_kwargs), timeout=ENRICH_TIMEOUT
         )
@@ -1863,21 +1995,35 @@ async def _ask(
         late = f"{provider or 'the model'} did not answer within {ENRICH_TIMEOUT:.0f}s"
         if provider:
             availability.record_failure(provider, FailureKind.RETRYABLE, late)
-        return Enrichment(note=late)
+        return Enrichment(note=late, provider=provider, model=model)
     except Exception as exc:
         log.warning("enrichment failed on %s: %s", provider or "the model", exc)
         if provider:
             availability.record_failure(
                 provider, getattr(exc, "kind", FailureKind.RETRYABLE), str(exc)
             )
-        return Enrichment(note=f"{provider or 'the model'} could not be reached: {exc}")
+        return Enrichment(note=f"{provider or 'the model'} could not be reached: {exc}", provider=provider, model=model)
 
-    raw_text = getattr(response, "text", "") or ""
-    parsed = parse_enrichment(raw_text, source_text=source_text, known_urls=known_urls)
-    if parsed is None:
+    raw_text, finish_reason = extract_response_text_and_reason(response)
+    data: dict[str, Any] | None = None
+    if looks_truncated(raw_text, finish_reason):
+        data = await complete_json_with_continuation(client, messages, raw_text, max_tokens=8192)
+        if data is None:
+            data = repair_truncated_json(raw_text)
+    else:
+        data = _decode_json_dict(raw_text)
+        if data is None:
+            data = repair_truncated_json(raw_text)
+
+    if data is None:
         return Enrichment(
             note="the model did not answer in the expected format", provider=provider, model=model
         )
+    if has_placeholder_copy(data):
+        return Enrichment(
+            note="the model returned placeholder or incomplete copy", provider=provider, model=model
+        )
+    parsed = _enrichment_from_dict(data, source_text=source_text, known_urls=known_urls)
     verified_resources = await resolve_and_verify_resource_urls(parsed.resources)
     return Enrichment(
         category=parsed.category,
@@ -1887,6 +2033,13 @@ async def _ask(
         entity=parsed.entity,
         provider=provider,
         model=model,
+        title=parsed.title,
+        what_it_is=parsed.what_it_is,
+        content_domain=parsed.content_domain,
+        key_points=parsed.key_points,
+        sections=parsed.sections,
+        entities=parsed.entities,
+        overview_block=parsed.overview_block,
     )
 
 
