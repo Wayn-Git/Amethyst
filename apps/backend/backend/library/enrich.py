@@ -36,6 +36,7 @@ from backend.library.enrichment.json_repair import (
     complete_json_with_continuation,
     extract_response_text_and_reason,
     has_placeholder_copy,
+    has_substantive_prose,
     looks_truncated,
     repair_truncated_json,
 )
@@ -1769,7 +1770,8 @@ async def enrich_text(
 
     last: Enrichment | None = None
     saw_quota = False
-    last_quota_msg: Any = None
+    all_failed_were_quota = True
+    last_quota_msg: str | None = None
     last_quota_prov: str | None = None
     last_quota_mod: str | None = None
     tried_labels: list[str] = []
@@ -1785,35 +1787,12 @@ async def enrich_text(
             source_text=grounding_text,
             known_urls=merged_known,
         )
-        if not result.empty and result.note is None:
+        if not result.empty and result.note is None and (result.summary or result.what_it_is):
             if cand_prov:
                 availability.record_success(cand_prov)
             if cand_mod:
                 record_model_success(cand_mod)
             return result
-        if result.provider and result.note is None:
-            if cand_prov:
-                availability.record_success(cand_prov)
-            if cand_mod:
-                record_model_success(cand_mod)
-            clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
-            return Enrichment(
-                category=result.category,
-                summary=clean_fallback,
-                tags=result.tags,
-                resources=result.resources,
-                entity=result.entity,
-                provider=result.provider,
-                model=result.model,
-                title=result.title,
-                what_it_is=result.what_it_is,
-                content_domain=result.content_domain,
-                key_points=result.key_points,
-                sections=result.sections,
-                entities=result.entities,
-                overview_block=result.overview_block,
-                note=None if clean_fallback else "the text was too brief to extract further insights from.",
-            )
         if result.note and _is_quota_or_rate_error(result.note):
             if cand_mod:
                 _GOOGLE_QUOTA_COOLDOWN[cand_mod] = _time.monotonic() + 1800.0
@@ -1822,11 +1801,13 @@ async def enrich_text(
             last_quota_msg = result.note
             last_quota_prov = cand_prov
             last_quota_mod = cand_mod
-        elif result.note and _is_eol_error(result.note):
-            log.warning("enrichment model %s returned 410/EOL; cascading", label)
+        else:
+            all_failed_were_quota = False
+            if result.note and _is_eol_error(result.note):
+                log.warning("enrichment model %s returned 410/EOL; cascading", label)
         last = result
 
-    if saw_quota and not is_explicit:
+    if saw_quota and all_failed_were_quota and not is_explicit:
         pause_sweep(
             last_quota_msg or "Quota exceeded",
             model=last_quota_mod or model,
@@ -2022,6 +2003,10 @@ async def _ask(
     if has_placeholder_copy(data):
         return Enrichment(
             note="the model returned placeholder or incomplete copy", provider=provider, model=model
+        )
+    if not has_substantive_prose(data):
+        return Enrichment(
+            note="the model returned incomplete or non-substantive output", provider=provider, model=model
         )
     parsed = _enrichment_from_dict(data, source_text=source_text, known_urls=known_urls)
     verified_resources = await resolve_and_verify_resource_urls(parsed.resources)

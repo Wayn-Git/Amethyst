@@ -32,6 +32,7 @@ from backend.library.enrichment.json_repair import (
     complete_json_with_continuation,
     extract_response_text_and_reason,
     has_placeholder_copy,
+    has_substantive_prose,
     looks_truncated,
     repair_truncated_json,
 )
@@ -233,15 +234,19 @@ class LibrarySummarizer:
             return cached
 
         # 2. Resolve candidate clients (respecting explicit client or monkeypatched _resolve_client first)
+        is_explicit = bool(provider or model)
         if client is not None:
             candidates = [(provider, model, client)]
         else:
             candidates = []
-            primary_client = self._resolve_client(provider, model)
-            if primary_client is not None:
-                candidates.append((provider, model, primary_client))
+            # Call _resolve_client separately only when overridden/monkeypatched;
+            # the default implementation delegates directly to _resolve_candidate_clients.
+            if getattr(self._resolve_client, "__func__", None) is not LibrarySummarizer._resolve_client:
+                primary_client = self._resolve_client(provider, model)
+                if primary_client is not None:
+                    candidates.append((provider, model, primary_client))
             for cp, cm, cli in self._resolve_candidate_clients(provider, model):
-                if cli is not primary_client and all(existing_cli is not cli for _, _, existing_cli in candidates):
+                if all(existing_cli is not cli for _, _, existing_cli in candidates):
                     candidates.append((cp, cm, cli))
 
         # If no client available, fall back to deterministic extraction
@@ -269,6 +274,8 @@ class LibrarySummarizer:
         # 4. Execute structured model call with continuation, repair, quality gate, and cascade
         last_err_msg = ""
         saw_quota = False
+        all_failed_were_quota = True
+        last_quota_msg: str | None = None
         last_quota_prov: str | None = None
         last_quota_mod: str | None = None
         parsed: dict[str, Any] | None = None
@@ -327,37 +334,52 @@ class LibrarySummarizer:
 
                 if parsed and has_placeholder_copy(parsed):
                     last_err_msg = "placeholder or incomplete copy"
+                    all_failed_were_quota = False
                     log.warning("summarization candidate %s:%s returned placeholder copy; cascading", cand_prov, cand_mod)
                     parsed = None
                     continue
 
-                if parsed:
-                    from backend.library.enrichment.quota import record_model_success
-                    used_provider = cand_prov or used_provider
-                    used_model = cand_mod or used_model
-                    if cand_mod:
-                        record_model_success(cand_mod)
-                    break
+                if parsed and not has_substantive_prose(parsed):
+                    last_err_msg = "incomplete or non-substantive output"
+                    all_failed_were_quota = False
+                    log.warning("summarization candidate %s:%s returned non-substantive output; cascading", cand_prov, cand_mod)
+                    parsed = None
+                    continue
+
+                if not parsed:
+                    last_err_msg = "invalid JSON output"
+                    all_failed_were_quota = False
+                    continue
+
+                from backend.library.enrichment.quota import record_model_success
+                used_provider = cand_prov or used_provider
+                used_model = cand_mod or used_model
+                if cand_mod:
+                    record_model_success(cand_mod)
+                break
             except Exception as exc:
                 last_err_msg = f"{type(exc).__name__}: {exc}".strip(": ")
                 from backend.library.enrichment.quota import record_quota_exhausted
                 if _is_quota_or_rate_error(last_err_msg):
                     saw_quota = True
+                    last_quota_msg = last_err_msg
                     last_quota_prov = cand_prov
                     last_quota_mod = cand_mod
                     if cand_mod:
                         import time as _t
                         _SUMMARIZER_QUOTA_COOLDOWN[cand_mod] = _t.monotonic() + 1800.0
                         record_quota_exhausted(model=cand_mod, message=last_err_msg, provider=cand_prov or "google")
-                elif _is_eol_error(last_err_msg):
-                    log.warning("summarization candidate %s:%s returned 410/EOL; cascading", cand_prov, cand_mod)
+                else:
+                    all_failed_were_quota = False
+                    if _is_eol_error(last_err_msg):
+                        log.warning("summarization candidate %s:%s returned 410/EOL; cascading", cand_prov, cand_mod)
                 log.warning("summarization candidate %s:%s failed: %s", cand_prov, cand_mod, last_err_msg)
 
         if not parsed:
             from backend.library.enrichment.quota import pause_sweep
-            if saw_quota:
+            if saw_quota and all_failed_were_quota and not is_explicit:
                 pause_sweep(
-                    last_err_msg,
+                    last_quota_msg or "Quota exceeded",
                     model=last_quota_mod or model,
                     provider=last_quota_prov or provider or "google",
                 )
@@ -561,7 +583,7 @@ class LibrarySummarizer:
             body = body[start : end + 1]
 
         try:
-            data = json.loads(body)
+            data = json.loads(body, strict=False)
             return data if isinstance(data, dict) else None
         except Exception:
             return None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -19,35 +20,65 @@ _TRUNCATED_FINISH_REASONS = frozenset({
 
 _PLACEHOLDER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:mod|item|step|section|entity|tool|resource|slide|card|entry|point|option|chapter|part|tip|idea|example)\s+\d+\s+"
-        r"(?:summary|description|detail|details|placeholder|overview|text|body|content|notes?)\b",
+        r"\b(?:mod|item|step|tool|entity|resource|slide|card|entry|option)\s+\d+\s+"
+        r"(?:summary|placeholder|tbd|todo)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:mod|item|step|tool|entity|resource|slide|card|entry|option|section|chapter|part)\s+\d+\s+"
+        r"(?:description|detail|details|summary|content|text)\s+(?:goes\s+here|here|tbd|todo)\b",
         re.I,
     ),
     re.compile(r"\blorem\s+ipsum\b", re.I),
-    re.compile(
-        r"(?<!\bno\s)(?<!\bnot\s)(?<!\bwithout\s)\bplaceholder\s+(?:text|summary|copy|content|description)\b"
-        r"|\[placeholder\]|<placeholder>",
-        re.I,
-    ),
+    re.compile(r"(?:\[placeholder\]|<placeholder>|\binsert\s+[\w\s]{1,30}\s+here\b)", re.I),
+    re.compile(r"^\s*placeholder(?:\s+(?:text|summary|copy|content|description))?\s*[.!]?\s*$", re.I),
 )
 
-_YAML_PREFIX_RE = re.compile(
-    r"^\s*(?:---\s*(?:\r?\n|$)|(?:category|tags|url|author|site|consumed_on|saved_at|created_at|id|uuid|kind|title|media_type)\s*:)",
+_YAML_FENCE_RE = re.compile(r"^\s*---\s*(?:\r?\n|$)")
+_YAML_META_LINE_RE = re.compile(
+    r"^\s*(?:category|tags|url|author|site|consumed_on|saved_at|created_at|id|uuid|kind|title|media_type)\s*:",
     re.I,
 )
 
-_ELLIPSIS_EXEMPT_KEYS = frozenset({"url", "poster", "favicon", "id", "source_excerpt", "evidence"})
+_ELLIPSIS_EXEMPT_KEYS = frozenset({
+    "url",
+    "poster",
+    "favicon",
+    "id",
+    "source_excerpt",
+    "evidence",
+    "title",
+    "name",
+})
 _YAML_CHECK_KEYS = frozenset({"summary", "what_it_is", "executive_summary"})
-_FENCE_OPEN_RE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*")
-_FENCE_CLOSE_RE = re.compile(r"\s*```\s*$")
+_FENCE_BLOCK_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)(?:\r?\n?[ \t]*```|$)", re.S | re.I)
+_FENCE_LEAD_RE = re.compile(r"^\s*```[a-zA-Z0-9_-]*[ \t]*\r?\n?")
+_FENCE_TRAIL_RE = re.compile(r"\r?\n?[ \t]*```[ \t]*\r?\n?$")
+_MIN_SEAM_OVERLAP = 3
+
+
+def _strip_leading_fence(text: str) -> str:
+    """Remove an opening markdown code fence without touching inner whitespace."""
+    if re.match(r"^\s*```", text):
+        return _FENCE_LEAD_RE.sub("", text, count=1)
+    return text
+
+
+def _strip_trailing_fence(text: str) -> str:
+    """Remove a closing markdown code fence without trimming open-string spaces."""
+    if re.search(r"```[ \t]*\r?\n?$", text):
+        return _FENCE_TRAIL_RE.sub("", text, count=1)
+    return text
 
 
 def _strip_fences(raw: str) -> str:
-    body = (raw or "").strip()
-    if body.startswith("```"):
-        body = _FENCE_OPEN_RE.sub("", body)
-        body = _FENCE_CLOSE_RE.sub("", body)
-    return body.strip()
+    body = raw or ""
+    fenced = _FENCE_BLOCK_RE.search(body)
+    if fenced:
+        return fenced.group(1)
+    body = _strip_leading_fence(body)
+    body = _strip_trailing_fence(body)
+    return body
 
 
 def extract_response_text_and_reason(response: Any) -> tuple[str, str | None]:
@@ -59,16 +90,26 @@ def extract_response_text_and_reason(response: Any) -> tuple[str, str | None]:
     return str(text), (str(reason) if reason is not None else None)
 
 
+def has_substantive_prose(payload: dict[str, Any] | None) -> bool:
+    """Return True when payload includes non-empty prose in summary or what_it_is."""
+    if not isinstance(payload, dict):
+        return False
+    for key in ("summary", "what_it_is"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    return False
+
+
 def looks_truncated(text: str, finish_reason: str | None = None) -> bool:
     """Return True when the provider stopped on length or emitted unfinished JSON."""
     if finish_reason and finish_reason.strip().lower() in _TRUNCATED_FINISH_REASONS:
         return True
 
-    body = _strip_fences(text)
+    body = _strip_fences(text).strip()
     if not body:
         return False
     if body[0] not in ("{", "["):
-        # Look for an embedded JSON object only if it appears unclosed
         brace = body.find("{")
         if brace == -1:
             return False
@@ -107,11 +148,20 @@ def looks_truncated(text: str, finish_reason: str | None = None) -> bool:
     return body.endswith((",", ":", "\\"))
 
 
+def _looks_like_yaml_prefix(text: str) -> bool:
+    if _YAML_FENCE_RE.match(text):
+        return True
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return False
+    return bool(_YAML_META_LINE_RE.match(lines[0]) and _YAML_META_LINE_RE.match(lines[1]))
+
+
 def _check_string_for_placeholder(value: str, *, key: str | None) -> bool:
     stripped = value.strip()
     if not stripped:
         return False
-    if key in _YAML_CHECK_KEYS and _YAML_PREFIX_RE.match(stripped):
+    if key in _YAML_CHECK_KEYS and _looks_like_yaml_prefix(stripped):
         return True
     for pat in _PLACEHOLDER_PATTERNS:
         if pat.search(stripped):
@@ -138,7 +188,7 @@ def _walk_placeholder(node: Any, *, key: str | None = None) -> bool:
 
 
 def has_placeholder_copy(payload: dict[str, Any]) -> bool:
-    """Return True when payload contains placeholder copy, ellipsis truncation, or YAML leaks."""
+    """Return True when payload contains placeholder stubs, ellipsis truncation, or YAML leaks."""
     if not isinstance(payload, dict):
         return False
     return _walk_placeholder(payload, key=None)
@@ -237,51 +287,76 @@ def _parse_partial_object(
         return obj, False
 
 
-def repair_truncated_json(raw: str) -> dict[str, Any] | None:
-    """Recover complete top-level fields and complete array elements from truncated JSON."""
-    body = _strip_fences(raw)
-    if not body:
-        return None
-    start = body.find("{")
-    if start == -1:
-        return None
-    candidate = body[start:]
-    decoder = json.JSONDecoder(strict=False)
-    try:
-        parsed, _ = decoder.raw_decode(candidate, 0)
-        if isinstance(parsed, dict) and parsed:
-            return parsed
-    except json.JSONDecodeError:
-        pass
-
-    obj, _ = _parse_partial_object(candidate, 0, decoder, is_array_element=False)
-    return obj if obj else None
+def _iter_brace_offsets(body: str) -> list[int]:
+    offsets: list[int] = []
+    pos = 0
+    while True:
+        found = body.find("{", pos)
+        if found == -1:
+            break
+        offsets.append(found)
+        pos = found + 1
+    return offsets
 
 
 def _try_parse_complete_dict(raw: str) -> dict[str, Any] | None:
     body = _strip_fences(raw)
     if not body:
         return None
-    start = body.find("{")
-    if start == -1:
+    decoder = json.JSONDecoder(strict=False)
+    empty_dict: dict[str, Any] | None = None
+    for start in _iter_brace_offsets(body)[:12]:
+        try:
+            parsed, _ = decoder.raw_decode(body, start)
+        except json.JSONDecodeError:
+            # Stop before descending into inner elements if this brace started a real truncated object
+            partial, _ = _parse_partial_object(body, start, decoder, is_array_element=False)
+            if partial:
+                return None
+            continue
+        if isinstance(parsed, dict):
+            if parsed:
+                return parsed
+            if empty_dict is None:
+                empty_dict = parsed
+    return empty_dict
+
+
+def repair_truncated_json(raw: str) -> dict[str, Any] | None:
+    """Recover complete top-level fields and complete array elements from truncated JSON."""
+    body = _strip_fences(raw)
+    if not body:
         return None
-    try:
-        parsed, _ = json.JSONDecoder(strict=False).raw_decode(body[start:], 0)
-        return parsed if isinstance(parsed, dict) else None
-    except json.JSONDecodeError:
+    offsets = _iter_brace_offsets(body)
+    if not offsets:
         return None
+    decoder = json.JSONDecoder(strict=False)
+
+    # Walk top-level candidate braces; skip prose snippets like "{meta}" that yield no JSON pairs,
+    # and never descend past a real truncated outer object into an inner array element.
+    for start in offsets[:12]:
+        try:
+            parsed, _ = decoder.raw_decode(body, start)
+        except json.JSONDecodeError:
+            partial, _ = _parse_partial_object(body, start, decoder, is_array_element=False)
+            if partial:
+                return partial
+            continue
+        if isinstance(parsed, dict) and parsed:
+            return parsed
+    return None
 
 
 def _stitch_continuation(prefix: str, continuation: str) -> str:
-    clean_prefix = _strip_fences(prefix) if prefix.strip().startswith("```") else (prefix or "")
-    clean_cont = _strip_fences(continuation)
+    clean_prefix = _strip_trailing_fence(_strip_leading_fence(prefix or ""))
+    clean_cont = _strip_trailing_fence(_strip_leading_fence(continuation or ""))
     if not clean_cont:
         return clean_prefix
     if not clean_prefix:
         return clean_cont
-    # Trim accidental short seam overlap if the model repeated the final characters
+    # Require >=3-char overlap so short seam collisions ("book"+"keeper", "100"+"0") stay intact
     max_overlap = min(200, len(clean_prefix), len(clean_cont))
-    for k in range(max_overlap, 0, -1):
+    for k in range(max_overlap, _MIN_SEAM_OVERLAP - 1, -1):
         if clean_prefix.endswith(clean_cont[:k]):
             return clean_prefix + clean_cont[k:]
     return clean_prefix + clean_cont
@@ -293,6 +368,7 @@ async def _invoke_complete(
     *,
     temperature: float = 0.0,
     max_tokens: int = 8192,
+    timeout: float = 45.0,
 ) -> Any:
     call_kwargs: dict[str, Any] = {}
     try:
@@ -305,7 +381,7 @@ async def _invoke_complete(
             call_kwargs["params"] = ModelParameters(temperature=temperature, max_tokens=max_tokens)
     except Exception:
         call_kwargs["tools"] = None
-    return await client.complete(messages, **call_kwargs)
+    return await asyncio.wait_for(client.complete(messages, **call_kwargs), timeout=timeout)
 
 
 async def complete_json_with_continuation(
@@ -314,11 +390,11 @@ async def complete_json_with_continuation(
     raw: str,
     *,
     max_tokens: int = 8192,
+    timeout: float = 45.0,
 ) -> dict[str, Any] | None:
     """Issue one targeted continuation turn to finish cut-off JSON, then parse or repair."""
-    raw_prefix = (raw or "").rstrip()
-    if raw_prefix.endswith("```"):
-        raw_prefix = _FENCE_CLOSE_RE.sub("", raw_prefix).rstrip()
+    # Preserve trailing whitespace inside unclosed JSON strings; strip only outer code fences.
+    raw_prefix = _strip_trailing_fence(_strip_leading_fence(raw or ""))
 
     cont_messages = [
         *messages,
@@ -335,28 +411,37 @@ async def complete_json_with_continuation(
     ]
 
     try:
-        resp = await _invoke_complete(client, cont_messages, temperature=0.0, max_tokens=max_tokens)
-        cont_text, _ = extract_response_text_and_reason(resp)
+        resp = await _invoke_complete(
+            client,
+            cont_messages,
+            temperature=0.0,
+            max_tokens=max_tokens,
+            timeout=timeout,
+        )
+        raw_cont, _ = extract_response_text_and_reason(resp)
     except Exception as exc:
         log.debug("JSON continuation turn failed: %s", exc)
         return repair_truncated_json(raw_prefix)
 
-    # 1. Exact direct stitch (handles both normal continuation and overlapping seams)
-    direct = _try_parse_complete_dict(raw_prefix + cont_text)
+    clean_cont = _strip_trailing_fence(_strip_leading_fence(raw_cont or ""))
+
+    # 1. Exact direct stitch (preserving open-string spaces)
+    direct = _try_parse_complete_dict(raw_prefix + clean_cont)
     if direct and not has_placeholder_copy(direct):
         return direct
 
-    stitched = _stitch_continuation(raw_prefix, cont_text)
+    # 2. Overlap-trimmed stitch (>=3 char suffix/prefix overlap)
+    stitched = _stitch_continuation(raw_prefix, clean_cont)
     parsed_stitched = _try_parse_complete_dict(stitched)
     if parsed_stitched and not has_placeholder_copy(parsed_stitched):
         return parsed_stitched
 
-    # 2. Standalone complete JSON returned instead of tail continuation
-    parsed_standalone = _try_parse_complete_dict(cont_text)
+    # 3. Standalone complete JSON returned instead of tail continuation
+    parsed_standalone = _try_parse_complete_dict(clean_cont)
     if parsed_standalone and not has_placeholder_copy(parsed_standalone):
         return parsed_standalone
 
-    # 3. Partial balanced repair of stitched output, then original prefix
+    # 4. Partial balanced repair of stitched output, then original prefix
     repaired_stitched = repair_truncated_json(stitched)
     if repaired_stitched and not has_placeholder_copy(repaired_stitched):
         return repaired_stitched

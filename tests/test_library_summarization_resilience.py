@@ -399,3 +399,296 @@ async def test_enrich_returns_none_summary_when_all_candidates_fail(monkeypatch)
     )
     assert res.summary is None
     assert res.note is not None
+
+
+def test_placeholder_and_yaml_false_positive_safety():
+    # Legitimate prose and titles must NOT be rejected
+    assert has_placeholder_copy({
+        "title": "Waiting...",
+        "name": "More...",
+        "what_it_is": "Title: Real Article explaining indexing.",
+        "summary": "Chapter 1 overview explains async I/O. Section 2 details auth. Part 1 notes trade-offs.",
+        "key_points": [
+            "Render <input placeholder text> for accessibility.",
+            "This is not a placeholder summary.",
+            "Author: Jane Doe argues caching reduces tail latency.",
+        ],
+    }) is False
+
+    # Explicit LLM stubs and multi-line/fenced YAML leaks MUST still be rejected
+    assert has_placeholder_copy({"summary": "Tool 2 description goes here"}) is True
+    assert has_placeholder_copy({"summary": "Step 1 TBD"}) is True
+    assert has_placeholder_copy({"summary": "category: movie\ntags: [cinema]"}) is True
+    assert has_placeholder_copy({"summary": "placeholder summary"}) is True
+
+
+def test_repair_truncated_json_skips_prose_preamble_braces():
+    raw = 'Here is {meta}: {"title": "Recovered", "summary": "Complete prose.", "tags": ["systems"]}'
+    parsed = repair_truncated_json(raw)
+    assert parsed is not None
+    assert parsed["title"] == "Recovered"
+    assert parsed["summary"] == "Complete prose."
+
+
+@pytest.mark.asyncio
+async def test_continuation_preserves_open_string_whitespace_fences_and_avoids_1char_overlap():
+    # 1. Trailing space inside unclosed string must not be stripped
+    prefix = '{"title": "Guide to '
+    cont = 'AI tools", "summary": "Complete summary text."}'
+
+    class SpaceClient:
+        async def complete(self, *a, **kw):
+            return ModelResponse(text=cont, stop_reason="stop")
+
+    stitched = await complete_json_with_continuation(SpaceClient(), [], prefix, max_tokens=8192)
+    assert stitched is not None
+    assert stitched["title"] == "Guide to AI tools"
+
+    # 2. Fenced continuation stripped cleanly
+    class FencedClient:
+        async def complete(self, *a, **kw):
+            return ModelResponse(text='```json\n"summary": "Complete fenced summary."}\n```', stop_reason="stop")
+
+    fenced = await complete_json_with_continuation(FencedClient(), [], '{"title": "Fenced", ', max_tokens=8192)
+    assert fenced is not None
+    assert fenced["summary"] == "Complete fenced summary."
+
+    # 3. 1-char suffix/prefix matches ("book"+"keeper", "100"+"0") must not collapse
+    class SeamFullClient:
+        async def complete(self, *a, **kw):
+            return ModelResponse(text='keeper", "summary": "Count 1000 items."}', stop_reason="stop")
+
+    seam = await complete_json_with_continuation(SeamFullClient(), [], '{"title": "book', max_tokens=8192)
+    assert seam is not None
+    assert seam["title"] == "bookkeeper"
+    assert "1000" in seam["summary"]
+
+    from backend.library.enrichment.json_repair import _stitch_continuation
+    assert _stitch_continuation("book", "keeper") == "bookkeeper"
+    assert _stitch_continuation("100", "0") == "1000"
+    assert _stitch_continuation('{"title": "Deep ', 'Deep Analysis"}') == '{"title": "Deep Analysis"}'
+
+
+@pytest.mark.asyncio
+async def test_continuation_timeout_falls_back_to_prefix_repair():
+    import asyncio
+
+    prefix = (
+        '{"title": "Timeout Guide", "summary": "Complete summary.", '
+        '"entities": [{"name": "Photon", "type": "tool", "detail": "Cloud shader"}, {"name": "Cut'
+    )
+
+    class HangingClient:
+        async def complete(self, *a, **kw):
+            await asyncio.sleep(5.0)
+            return ModelResponse(text='"}', stop_reason="stop")
+
+    result = await complete_json_with_continuation(
+        HangingClient(),
+        [{"role": "user", "content": "Summarize"}],
+        prefix,
+        max_tokens=8192,
+        timeout=0.05,
+    )
+    assert result is not None
+    assert result["title"] == "Timeout Guide"
+    assert [e["name"] for e in result["entities"]] == ["Photon"]
+
+
+@pytest.mark.asyncio
+async def test_non_substantive_repaired_json_cascades_and_does_not_cache(monkeypatch):
+    from backend.library.enrichment import quota
+
+    quota.clear_quota_state()
+    success_calls: list[str | None] = []
+    cache_sets: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(quota, "record_model_success", lambda m=None: success_calls.append(m))
+
+    class StubRepairClient:
+        name = "groq"
+        model = "bad-trunc"
+
+        async def complete(self, *a, **kw):
+            return ModelResponse(text='{"title": "Guide", "summary": "Cut off', stop_reason="length")
+
+    class HealthyClient:
+        name = "kilocode"
+        model = "good-model"
+
+        async def complete(self, *a, **kw):
+            return ModelResponse(
+                text=json.dumps({
+                    "title": "Guide",
+                    "what_it_is": "Complete technical guide.",
+                    "summary": "Thorough explanation of the system architecture and trade-offs.",
+                    "category": "general",
+                    "tags": ["architecture"],
+                    "key_points": ["Key takeaway"],
+                    "sections": [],
+                    "entities": [],
+                    "overview_block": {"type": "takeaways", "takeaways": ["Key takeaway"]},
+                }),
+                stop_reason="stop",
+            )
+
+    monkeypatch.setattr(
+        "backend.library.enrich._candidate_clients",
+        lambda *a, **kw: [("groq", "bad-trunc", StubRepairClient()), ("kilocode", "good-model", HealthyClient())],
+    )
+    res = await enrich_text("Technical guide about architecture and trade-offs. " * 6, kind="article", text_source="page")
+    assert res.note is None
+    assert res.model == "good-model"
+    assert "bad-trunc" not in success_calls
+    assert "good-model" in success_calls
+
+    # Verify summarizer rejects title-only repaired JSON and does not cache it
+    class FakeCache:
+        def get(self, *a, **kw):
+            return None
+
+        def set(self, ns, key, val, ttl_seconds=0):
+            cache_sets.append((ns, val.get("model")))
+
+    summarizer = LibrarySummarizer(cache=FakeCache())
+    monkeypatch.setattr(summarizer, "_resolve_client", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        summarizer,
+        "_resolve_candidate_clients",
+        lambda *a, **kw: [("groq", "bad-trunc", StubRepairClient())],
+    )
+    sum_res = await summarizer.summarize_item(
+        title="Guide",
+        text="Technical guide about architecture and trade-offs. " * 6,
+        kind="article",
+        bypass_cache=True,
+    )
+    assert sum_res.get("note") is not None
+    assert cache_sets == []
+
+
+@pytest.mark.asyncio
+async def test_5xx_cascade_and_pause_sweep_gating(monkeypatch):
+    from types import SimpleNamespace
+    from backend.library.enrichment import quota
+
+    quota.clear_quota_state()
+
+    # 1. Mixed failure (429 + 503/410) must NOT pause global sweep
+    class QuotaClient:
+        async def complete(self, *a, **kw):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: daily quota")
+
+    class ServerErrClient:
+        async def complete(self, *a, **kw):
+            raise RuntimeError("HTTP 503 Service Unavailable")
+
+    class EolClient:
+        async def complete(self, *a, **kw):
+            raise RuntimeError("410 Gone: end of life")
+
+    class HealthyClient:
+        async def complete(self, *a, **kw):
+            return ModelResponse(
+                text=json.dumps({
+                    "title": "Healthy 5xx Recovery",
+                    "what_it_is": "Recovered after 503 error.",
+                    "summary": "Full complete summary after cascading past 5xx.",
+                    "tags": ["resilience"],
+                }),
+                stop_reason="stop",
+            )
+
+    monkeypatch.setattr(
+        "backend.library.enrich._candidate_clients",
+        lambda *a, **kw: [("google", "g-1", QuotaClient()), ("openai", "o-1", ServerErrClient()), ("kilocode", "k-1", HealthyClient())],
+    )
+    ok_res = await enrich_text("Long genuine article body about resilience. " * 8, kind="article", text_source="page")
+    assert ok_res.note is None
+    assert ok_res.provider == "kilocode"
+    assert quota.is_sweep_paused() is False
+
+    # Mixed failures where all fail: still must NOT trigger global pause_sweep
+    quota.clear_quota_state()
+    monkeypatch.setattr(
+        "backend.library.enrich._candidate_clients",
+        lambda *a, **kw: [("google", "g-1", QuotaClient()), ("nvidia", "n-1", EolClient())],
+    )
+    mixed_res = await enrich_text("Long genuine article body about resilience. " * 8, kind="article", text_source="page")
+    assert mixed_res.summary is None
+    assert quota.is_sweep_paused() is False
+
+    # Pure quota failures across all non-explicit candidates: MUST pause sweep with quota msg
+    quota.clear_quota_state()
+    paused_calls: list[tuple[str, str | None, str | None]] = []
+    monkeypatch.setattr(
+        quota,
+        "pause_sweep",
+        lambda msg="", *, model=None, provider="google", cooldown=1800.0: paused_calls.append((str(msg), model, provider)) or str(msg),
+    )
+    summarizer = LibrarySummarizer()
+    monkeypatch.setattr(summarizer, "_resolve_client", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        summarizer,
+        "_resolve_candidate_clients",
+        lambda *a, **kw: [("google", "g-1", QuotaClient()), ("groq", "q-1", QuotaClient())],
+    )
+    pure_res = await summarizer.summarize_item(
+        title="Quota Test",
+        text="Long genuine article body about resilience. " * 8,
+        kind="article",
+        bypass_cache=True,
+    )
+    assert pure_res.get("note") is not None
+    assert len(paused_calls) == 1
+    assert "429" in paused_calls[0][0] or "resource_exhausted" in paused_calls[0][0].lower()
+
+    # Pure quota failure with mixed 410 in summarizer must NOT pass 410 to pause_sweep
+    paused_calls.clear()
+    monkeypatch.setattr(
+        summarizer,
+        "_resolve_candidate_clients",
+        lambda *a, **kw: [("google", "g-1", QuotaClient()), ("nvidia", "n-1", EolClient())],
+    )
+    await summarizer.summarize_item(
+        title="Mixed Test",
+        text="Long genuine article body about resilience. " * 8,
+        kind="article",
+        bypass_cache=True,
+    )
+    assert paused_calls == []
+
+
+def test_candidate_clients_ordering_and_google_key_skip(monkeypatch):
+    from types import SimpleNamespace
+    from backend.library.enrich import _candidate_clients
+    from backend.library.enrichment import quota
+
+    # Direct test of _candidate_clients and _resolve_candidate_clients ordering (unmocked)
+    quota.clear_quota_state()
+    monkeypatch.setattr("backend.config.load_library", lambda: SimpleNamespace(enrich_provider="kilocode", enrich_model="kilo-primary"))
+    monkeypatch.setattr(
+        "backend.runtime.registry.default_chain",
+        lambda tier="default", limit=4: [
+            SimpleNamespace(provider="kilocode", model="kilo-primary"),
+            SimpleNamespace(provider="openai", model="gpt-fallback"),
+            SimpleNamespace(provider="google", model="gemini-no-key"),
+        ],
+    )
+    monkeypatch.setattr("backend.library.enrich.default_chain", lambda tier="default", limit=4: [
+        SimpleNamespace(provider="kilocode", model="kilo-primary"),
+        SimpleNamespace(provider="openai", model="gpt-fallback"),
+        SimpleNamespace(provider="google", model="gemini-no-key"),
+    ])
+    monkeypatch.setattr("backend.secrets.get_secret", lambda _k: None)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr("backend.library.enrich.resolve", lambda p, m: SimpleNamespace(client=SimpleNamespace(id=f"{p}:{m}")))
+    monkeypatch.setattr("backend.runtime.registry.resolve", lambda p, m: SimpleNamespace(client=SimpleNamespace(id=f"{p}:{m}")))
+
+    cands = _candidate_clients()
+    assert [(p, m) for p, m, _ in cands] == [("kilocode", "kilo-primary"), ("openai", "gpt-fallback")]
+
+    summarizer = LibrarySummarizer()
+    sum_cands = summarizer._resolve_candidate_clients(None, None)
+    assert [(p, m) for p, m, _ in sum_cands] == [("kilocode", "kilo-primary"), ("openai", "gpt-fallback")]
+    assert quota.is_quota_error("QuotaExceeded: daily cap hit") is True
