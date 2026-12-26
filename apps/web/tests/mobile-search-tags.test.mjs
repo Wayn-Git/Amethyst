@@ -75,3 +75,15 @@ test('matchesLocalSearchQuery matches #tag strictly and searches nested entities
   assert.equal(matchesLocalSearchQuery(proseOnly, '#shader'), false)
   assert.equal(matchesLocalSearchQuery(tagged, 'Photon'), true)
 })
+
+test('filterItemsByFacetState expands YYYY-MM dateFrom/dateTo to full month range', () => {
+  const items = [
+    { id: 1, consumed_on: '2026-11-30' },
+    { id: 2, consumed_on: '2026-12-22' },
+    { id: 3, consumed_on: '2027-01-01' },
+  ]
+  assert.deepEqual(
+    filterItemsByFacetState(items, { dateFrom: '2026-12', dateTo: '2026-12' }).map((x) => x.id),
+    [2]
+  )
+})

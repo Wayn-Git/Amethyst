@@ -177,7 +177,12 @@ export default function LibrarySearchScreen({
         .library({
           q: q || undefined,
           kind: activeType === 'all' ? '' : activeType,
-          from: facetFilter?.kind === 'date' ? facetFilter.value : undefined,
+          from:
+            facetFilter?.kind === 'date'
+              ? /^\d{4}-\d{2}$/.test(String(facetFilter.value || ''))
+                ? `${facetFilter.value}-01`
+                : facetFilter.value
+              : undefined,
           limit: 100,
         })
         .then((res) => {
@@ -591,9 +596,15 @@ export default function LibrarySearchScreen({
                     activeBrowseFacet === 'creators'
                       ? row.name || row.author
                       : activeBrowseFacet === 'sources'
-                      ? row.domain || row.site || row.name
-                      : row.date || row.label
+                      ? row.host || row.domain || row.site || row.name
+                      : row.period || row.date || row.label
                   if (!value) return null
+                  const displayLabel =
+                    activeBrowseFacet === 'creators'
+                      ? value
+                      : activeBrowseFacet === 'sources'
+                      ? row.name || row.host || row.domain || row.site || value
+                      : row.label || row.period || row.date || value
                   const kind = activeBrowseFacet === 'creators' ? 'creator' : activeBrowseFacet === 'sources' ? 'source' : 'date'
                   return (
                     <button
@@ -601,7 +612,7 @@ export default function LibrarySearchScreen({
                       type="button"
                       onClick={() => {
                         setActiveBrowseFacet(null)
-                        setFacetFilter({ kind, value, label: `${activeBrowseFacet === 'creators' ? '👤' : activeBrowseFacet === 'sources' ? '🌐' : '📅'} ${value}` })
+                        setFacetFilter({ kind, value, label: `${activeBrowseFacet === 'creators' ? '👤' : activeBrowseFacet === 'sources' ? '🌐' : '📅'} ${displayLabel}` })
                       }}
                       style={{
                         width: '100%',
@@ -620,7 +631,7 @@ export default function LibrarySearchScreen({
                         cursor: 'pointer',
                       }}
                     >
-                      <span>{value}</span>
+                      <span>{displayLabel}</span>
                       {row.count != null && <span style={{ color: MUTED, fontSize: 13 }}>{row.count}</span>}
                     </button>
                   )

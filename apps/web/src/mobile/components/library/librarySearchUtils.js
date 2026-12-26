@@ -137,8 +137,10 @@ export function filterItemsByFacetState(items = [], applied = {}) {
   const wantedKinds = (applied.types || applied.kinds || []).map((k) => String(k).toLowerCase()).filter(Boolean)
   const wantedCreators = (applied.creators || []).map((c) => String(c).trim().toLowerCase()).filter(Boolean)
   const wantedSources = (applied.sources || []).map((s) => String(s).trim().toLowerCase().replace(/^www\./, '')).filter(Boolean)
-  const dateFrom = applied.dateFrom ? String(applied.dateFrom).slice(0, 10) : ''
-  const dateTo = applied.dateTo ? String(applied.dateTo).slice(0, 10) : ''
+  const rawFrom = applied.dateFrom ? String(applied.dateFrom).trim() : ''
+  const rawTo = applied.dateTo ? String(applied.dateTo).trim() : ''
+  const dateFrom = /^\d{4}-\d{2}$/.test(rawFrom) ? `${rawFrom}-01` : rawFrom.slice(0, 10)
+  const dateTo = /^\d{4}-\d{2}$/.test(rawTo) ? `${rawTo}-31` : rawTo.slice(0, 10)
 
   return (items || []).filter((item) => {
     if (!item) return false

@@ -50,10 +50,11 @@ export default function TagManagerSheet({
   }, [tags, search])
 
   const handleRename = async () => {
-    if (!editingTag || !renameValue.trim()) return
+    const nextName = normalizeClientTag(renameValue)
+    if (!editingTag || !nextName) return
     try {
-      await api.libraryRenameTag(editingTag.name, renameValue.trim())
-      showToast?.(`Renamed #${editingTag.name} to #${renameValue.trim()}`)
+      await api.libraryRenameTag(editingTag.name, nextName)
+      showToast?.(`Renamed #${editingTag.name} to #${nextName}`)
       setEditingTag(null)
       loadTags()
     } catch (err) {
