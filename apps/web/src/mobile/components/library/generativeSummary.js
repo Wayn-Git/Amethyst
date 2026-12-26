@@ -138,9 +138,10 @@ function parseMarkdownSections(text) {
     const boldHeadingMatch = !mdHeadingMatch && trimmed.match(/^\*\*([^*]+?):?\*\*\s*:?$/)
     const colonHeadingMatch = !mdHeadingMatch && !boldHeadingMatch && trimmed.match(/^(Executive Overview|Quick Summary|Summary|What It Is|Key Takeaways|Key Points|Takeaways|Highlights|Steps|Places & Tips|Places and Tips|Pros & Cons|Pros and Cons|Compatibility & Requirements|Featured List|Items Referenced|Comprehensive Analysis|Breakdown)\s*:\s*(.*)$/i)
 
-    if (mdHeadingMatch && classifyHeading(mdHeadingMatch[1])) {
+    if (mdHeadingMatch) {
       if (current) blocks.push(current)
-      current = { heading: mdHeadingMatch[1].trim(), kind: classifyHeading(mdHeadingMatch[1]), lines: [] }
+      const kind = classifyHeading(mdHeadingMatch[1]) || 'list'
+      current = { heading: mdHeadingMatch[1].trim(), kind, lines: [] }
       continue
     }
     if (boldHeadingMatch && classifyHeading(boldHeadingMatch[1])) {
@@ -201,10 +202,11 @@ export function parseStructuredSummary(item) {
     ? parseArrayMaybe(item.sections)
     : parseArrayMaybe(extra.sections)
   const directSections = directSectionsRaw
-    .filter((s) => s && typeof s === 'object' && (s.title || s.items))
+    .filter((s) => s && typeof s === 'object' && (s.title || s.items || s.text || s.content))
     .map((s) => ({
       title: String(s.title || 'Details').trim(),
       type: String(s.type || 'list').trim(),
+      text: String(s.text || s.content || '').trim(),
       items: (Array.isArray(s.items) ? s.items : []).map(normalizeSectionItem).filter(Boolean),
     }))
     .filter((s) => s.items.length > 0 || s.text)

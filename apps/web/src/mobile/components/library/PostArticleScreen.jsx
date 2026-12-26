@@ -4,7 +4,7 @@ import { LibraryThumbnail, AuthorizedSlideImg, extractMobileMediaSlides, useItem
 import MobileCarouselViewer from './MobileCarouselViewer.jsx'
 import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import { getLinkPlatform, RealLinkIcon } from '../../linkIcons.jsx'
-import GenerativeSummaryCard, { parseStructuredSummary } from './GenerativeSummaryCard.jsx'
+import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
 import { dedupeEntityEntries, foldSingleProductStoreLinks, buildFoundItemsForPost } from './entityDedup.js'
 
@@ -168,8 +168,6 @@ export default function PostArticleScreen({
       slides.length > 1
     )
   }, [item, isVertical, slides.length])
-
-  const structuredSummary = useMemo(() => parseStructuredSummary(item), [item])
 
   const tagList = useMemo(() => {
     if (Array.isArray(item.tags)) return item.tags.filter(Boolean)

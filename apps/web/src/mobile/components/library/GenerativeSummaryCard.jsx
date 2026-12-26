@@ -421,8 +421,9 @@ export default function GenerativeSummaryCard({
               boxShadow: '0 4px 18px -2px rgba(0, 0, 0, 0.04)',
             }}
           >
-            {sec.items.map((entry, idx) => {
+            {sec.items.length > 0 ? sec.items.map((entry, idx) => {
               const isLast = idx === sec.items.length - 1
+              const stepPrefix = sec.type === 'steps' ? `${idx + 1}. ` : ''
               return (
                 <div
                   key={idx}
@@ -434,10 +435,28 @@ export default function GenerativeSummaryCard({
                     gap: 3,
                   }}
                 >
-                  {entry.label ? (
-                    <strong style={{ fontSize: 15, fontWeight: 700, color: INK, wordBreak: 'break-word' }}>
-                      {sec.type === 'steps' ? `${idx + 1}. ` : ''}{entry.label}
-                    </strong>
+                  {(entry.label || stepPrefix || entry.badge) ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {(entry.label || stepPrefix) ? (
+                        <strong style={{ fontSize: 15, fontWeight: 700, color: INK, wordBreak: 'break-word' }}>
+                          {stepPrefix}{entry.label || ''}
+                        </strong>
+                      ) : null}
+                      {entry.badge ? (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: '#4B5563',
+                            background: '#F3F4F6',
+                            padding: '2px 8px',
+                            borderRadius: 6,
+                          }}
+                        >
+                          {entry.badge}
+                        </span>
+                      ) : null}
+                    </div>
                   ) : null}
                   {entry.detail ? (
                     <p style={{ margin: 0, fontSize: 14, lineHeight: '21px', color: '#374151', wordBreak: 'break-word' }}>
@@ -446,7 +465,11 @@ export default function GenerativeSummaryCard({
                   ) : null}
                 </div>
               )
-            })}
+            }) : (sec.text ? (
+              <p style={{ margin: '10px 0', fontSize: 14, lineHeight: '21px', color: '#374151', wordBreak: 'break-word' }}>
+                {renderInlineMarkdown(sec.text)}
+              </p>
+            ) : null)}
           </div>
         </div>
       ))}

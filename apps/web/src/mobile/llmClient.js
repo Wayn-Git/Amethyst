@@ -276,6 +276,17 @@ export function hasPlaceholderCopy(text) {
   if (/\bSummary pending\b/i.test(text)) return true
   if (/A structured breakdown of this article will appear once enriched\./i.test(text)) return true
   if (/^\s*---\s*\n[\s\S]*?\n---\s*(?:\n|$)/.test(text)) return true
+  const lines = text.replace(/^\uFEFF/, '').split('\n')
+  let metaCount = 0
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (/^(?:category|title|tags|consumed_on|date|author|kind|url|status|topic_type)\s*:/i.test(trimmed)) {
+      metaCount += 1
+      if (metaCount >= 2) return true
+    } else {
+      break
+    }
+  }
   return false
 }
 
@@ -337,7 +348,7 @@ export function repairTruncatedJson(raw) {
   }
 }
 
-function validateAndNormalizeLlmOutput(rawText, expectJson) {
+export function validateAndNormalizeLlmOutput(rawText, expectJson) {
   const text = typeof rawText === 'string' ? rawText : ''
   if (hasPlaceholderCopy(text)) {
     throw new Error('LLM returned placeholder copy or leaked YAML frontmatter')

@@ -1,6 +1,7 @@
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import { Capacitor } from '@capacitor/core'
 import { httpGet, httpPost } from './nativeHttp.js'
+import { validateAndNormalizeLlmOutput } from './llmClient.js'
 
 export const GEMINI_MODEL = 'gemini-3.5-flash'
 const MIN_REQUEST_INTERVAL_MS = 4000 // 15 RPM Free Tier ceiling
@@ -275,7 +276,7 @@ Return a valid JSON object matching this schema exactly:
     throw new Error('Gemini returned empty candidate response')
   }
 
-  return JSON.parse(candidateText)
+  return JSON.parse(validateAndNormalizeLlmOutput(candidateText, true))
 }
 
 /**
@@ -369,6 +370,6 @@ Analyze all slides sequentially and return a single valid JSON object:
     throw new Error('Gemini returned empty candidate response')
   }
 
-  return JSON.parse(candidateText)
+  return JSON.parse(validateAndNormalizeLlmOutput(candidateText, true))
 }
 

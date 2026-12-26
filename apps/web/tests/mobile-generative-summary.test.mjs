@@ -108,10 +108,25 @@ test('parseStructuredSummary handles Steps, Places and Tips, Pros and Cons, Feat
 test('parseStructuredSummary strips --- YAML frontmatter and reads direct sections & what_it_is', () => {
   const res = parseStructuredSummary({
     what_it_is: 'A local-first knowledge base',
-    sections: [{ title: 'Compatibility & Requirements', type: 'compatibility', items: [{ label: 'Node', detail: '20+' }] }],
+    sections: [
+      { title: 'Compatibility & Requirements', type: 'compatibility', items: [{ label: 'Node', detail: '20+' }] },
+      { title: 'Notes', type: 'analysis', text: 'Runs offline on device.' },
+    ],
     summary: '---\ncategory: "reference"\ntags: ["ai", "tools"]\n---\nClean summary body.',
   })
   assert.equal(res.whatItIs, 'A local-first knowledge base')
   assert.equal(res.summary, 'Clean summary body.')
   assert.ok(res.sections.some((s) => /compatibility/i.test(s.title) && s.items.length === 1))
+  assert.ok(res.sections.some((s) => /notes/i.test(s.title) && s.text === 'Runs offline on device.'))
+})
+
+test('parseStructuredSummary parses generic domain headings without leaking ### markdown into prose', () => {
+  const res = parseStructuredSummary({
+    summary: 'Domain overview.\n\n### Ingredients\n- 200g spaghetti\n- 2 cloves garlic\n\n### Itinerary\n- Day 1: Tokyo\n\n### Specifications\n- Weight: 1.2kg',
+  })
+  assert.equal(res.summary, 'Domain overview.')
+  assert.ok(!res.summary.includes('###'))
+  assert.ok(res.sections.some((s) => s.title === 'Ingredients' && s.items.length === 2))
+  assert.ok(res.sections.some((s) => s.title === 'Itinerary' && s.items.length === 1))
+  assert.ok(res.sections.some((s) => s.title === 'Specifications' && s.items.length === 1))
 })
