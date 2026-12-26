@@ -9078,7 +9078,8 @@ class LibraryBody(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     location: str | None = None
-    extra_data: dict | None = None
+    extra_data: dict[str, Any] | None = None
+    source_ref: str | None = None
     collection: str | None = None
     collection_id: int | None = None
     tags: list[str] | None = None
@@ -9103,7 +9104,8 @@ class LibraryPatch(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     location: str | None = None
-    extra_data: dict | None = None
+    extra_data: dict[str, Any] | None = None
+    source_ref: str | None = None
     collection: str | None = None
     collection_id: int | None = None
     tags: list[str] | None = None
@@ -9556,9 +9558,15 @@ async def list_library(
 
 @app.post("/api/library", status_code=201)
 async def add_library_item(body: LibraryBody) -> dict[str, Any]:
-    from backend.library.service import LibraryError, LibraryService
+    from backend.library.service import LibraryError, LibraryService, as_dict as _as_dict
 
     service = LibraryService()
+    clean_source_ref = body.source_ref.strip() if isinstance(body.source_ref, str) and body.source_ref.strip() else None
+    if clean_source_ref:
+        existing = service.store.by_source_ref(clean_source_ref)
+        if existing is not None and not existing["deleted_at"]:
+            return {**_as_dict(existing, store=service.store), "already_logged": True}
+
     KIND_ALIASES = {
         "quote": "note",
         "image": "other",
@@ -9580,7 +9588,22 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         if parsed:
             body.checklist = parsed
     try:
-        if body.text and body.text.strip():
+        manual_note_text = (body.text or body.notes or "").strip()
+        if normalized_kind == "note" and manual_note_text:
+            captured = await service.log_manual(
+                title=body.title or "",
+                kind="note",
+                category=body.category,
+                text=manual_note_text,
+                url=body.url,
+                author=body.author,
+                notes=body.notes or manual_note_text,
+                consumed_on=body.consumed_on,
+                rating=body.rating,
+                source_ref=clean_source_ref,
+                tags=body.tags,
+            )
+        elif body.text and body.text.strip():
             text_content = body.text.strip()
             if body.url and not text_content.startswith(">"):
                 text_content = f"> {text_content}\n\nSource: [{body.title or body.url}]({body.url})"
@@ -9589,10 +9612,13 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                 kind=normalized_kind or "note",
                 category=body.category,
                 text=text_content,
+                url=body.url,
                 author=body.author,
                 notes=body.notes or (f"Captured from {body.url}" if body.url else None),
                 consumed_on=body.consumed_on,
                 rating=body.rating,
+                source_ref=clean_source_ref,
+                tags=body.tags,
             )
         elif body.url and body.url.strip():
             captured = await service.capture_url(
@@ -9643,6 +9669,8 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
             "remind_action": body.remind_action,
             "private_notes": body.private_notes,
             "checklist": json.dumps(body.checklist) if body.checklist else None,
+            "source_ref": clean_source_ref,
+            "extra_data": json.dumps(body.extra_data) if body.extra_data is not None else None,
         }.items()
         if value is not None
     }

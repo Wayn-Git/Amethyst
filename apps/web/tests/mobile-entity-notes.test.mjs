@@ -4,7 +4,9 @@ import {
   buildFoundItemsForPost,
   buildSyntheticEntityItem,
   buildLibraryNotePayload,
+  dedupeEntityEntries,
   isGenuineMovieContext,
+  safeHttpUrl,
   FOUND_IN_POST_TYPES,
 } from '../src/mobile/components/library/entityDedup.js'
 
@@ -166,9 +168,59 @@ test('buildLibraryNotePayload produces deterministic idempotent source_ref and r
   assert.equal(p1.title, 'Iris Shaders')
   assert.equal(p1.source_ref, 'entity:parent-uuid-42:iris shaders')
   assert.equal(p1.source_ref, p2.source_ref)
+  assert.equal(p1.text, p1.notes)
   assert.ok(p1.notes.includes('Modern shaders mod for Fabric'))
   assert.ok(p1.notes.includes('Fabric'))
   assert.ok(p1.notes.includes('https://irisshaders.dev'))
   assert.ok(p1.notes.includes('Shader Guide'))
   assert.equal(p1.url, 'https://irisshaders.dev')
+})
+
+test('isGenuineMovieContext rejects lowercase "directed by passion" and conflicting verifiedTmdbMatch', () => {
+  assert.equal(
+    isGenuineMovieContext({
+      title: 'Aesthetic Visuals',
+      summary: 'A creator directed by passion and craft.',
+      tags: ['cinematic'],
+    }),
+    false,
+  )
+  assert.equal(
+    isGenuineMovieContext({
+      title: 'Minecraft Shaders Modpack',
+      tags: ['cinema', 'shaders'],
+      verifiedTmdbMatch: true,
+    }),
+    false,
+  )
+})
+
+test('safeHttpUrl blocks javascript: and data: schemes and allows http/https', () => {
+  assert.equal(safeHttpUrl('javascript:alert(1)'), '')
+  assert.equal(safeHttpUrl('data:text/html,<h1>x</h1>'), '')
+  assert.equal(safeHttpUrl('https://modrinth.com/shader/photon'), 'https://modrinth.com/shader/photon')
+  assert.equal(safeHttpUrl('http://localhost:8000/test'), 'http://localhost:8000/test')
+})
+
+test('dedupeEntityEntries merges specs, links, and source_excerpt across duplicate entries', () => {
+  const merged = dedupeEntityEntries([
+    {
+      title: 'Photon Shaders',
+      kind: 'shader',
+      specs: { version: '1.21.4' },
+      links: [{ label: 'Modrinth', url: 'https://modrinth.com/shader/photon', url_verified: true }],
+    },
+    {
+      title: 'Photon Shaders',
+      kind: 'shader',
+      specs: { compatibility: 'Iris' },
+      links: [{ label: 'GitHub', url: 'https://github.com/sixthsurge/photon', url_verified: true }],
+      source_excerpt: 'Volumetric lighting shader pack.',
+    },
+  ])
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].specs.version, '1.21.4')
+  assert.equal(merged[0].specs.compatibility, 'Iris')
+  assert.equal(merged[0].links.length, 2)
+  assert.equal(merged[0].source_excerpt, 'Volumetric lighting shader pack.')
 })

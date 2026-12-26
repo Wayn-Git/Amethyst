@@ -537,14 +537,15 @@ export default function VideoDetailScreen({
         summary: item.summary,
         caption: item.caption,
         notes: item.notes,
+        url: item.url,
         tags: hashtags,
         extra_data: item.extra_data,
-        verifiedTmdbMatch: Boolean(item.extra_data?.tmdb_id || item.entity?.tmdb_id),
+        verifiedTmdbMatch: Boolean(item.extra_data?.tmdb_id || item.entity?.tmdb_id || isMovieCat),
       })
 
       const textToSearch = [item.title, item.summary, item.caption, item.notes].filter(Boolean).join(' ')
 
-      if (hasGenuineMovie || (isMovieCat && !/\b(shader|shaders|mod|mods|lut|luts|tutorial|recipe|travel)\b/i.test(textToSearch)) || Boolean(trailerRes && hasGenuineMovie)) {
+      if (hasGenuineMovie) {
         // Resolve candidate title
         let candidateTitle = ''
         if (trailerRes?.name) {

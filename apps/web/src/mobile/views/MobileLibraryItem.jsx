@@ -68,6 +68,27 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     }
   }, [initialItem?.id])
 
+  // Hydrate savedNotesByRef from remote library so cross-device saved notes show "Saved ✓"
+  useEffect(() => {
+    let cancelled = false
+    api.library?.({ kind: 'note', limit: 200 })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.items)) return
+        setSavedNotesByRef((prev) => {
+          const next = { ...prev }
+          for (const it of res.items) {
+            const ref = it?.source_ref || it?.extra_data?.source_ref
+            if (ref && !next[ref]) next[ref] = it
+          }
+          return next
+        })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // Load latest enriched item details & links if id exists
   useEffect(() => {
     if (!initialItem || initialItem.is_optimistic) return

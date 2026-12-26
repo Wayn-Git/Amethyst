@@ -97,14 +97,36 @@ const GENERIC_KINDS = new Set(['', 'link', 'other', 'url', 'entity'])
 const EXPLICIT_MOVIE_KINDS = new Set(['movie', 'film', 'show', 'series', 'tv', 'anime', 'documentary'])
 const DEDICATED_CHILD_SCREENS = new Set(['movie', 'show', 'book', 'game', 'place', 'product', 'podcast', 'recipe'])
 
-const NON_FILM_CONFLICT_RE = /\b(shader|shaders|minecraft|mod|mods|modpack|optifine|iris|lut|luts|color\s*grad(?:ing|e)|davinci\s*resolve|premiere|after\s*effects|preset|presets|film\s*grain|camera|lens|sony\s*a7|fx3|travel\s*reel|cinematic\s+(?:visual|tools|lighting|reel|b-roll|footage|edit|shots|look|pack)|tutorial|workflow|recipe|ingredients?|cooking|baking|coding|react|python|three\.js|webgl)\b/i
-const NON_FILM_TAG_SET = new Set([
-  'shader', 'shaders', 'mod', 'mods', 'minecraft', 'colorgrading', 'color-grading',
-  'lut', 'luts', 'tutorial', 'travel', 'recipe', 'cooking', 'coding', 'gamedev',
-  '3d', 'vfx', 'photography', 'videography', 'workflow', 'ai', 'tools',
+const FILM_URL_RE = /(?:imdb\.com\/title\/|letterboxd\.com\/film\/|themoviedb\.org\/(?:movie|tv)\/)/i
+// Case-sensitive proper-name match so phrases like "directed by passion" do not fire.
+const PROPER_CREDIT_RE = /\b(?:[Dd]irected\s+[Bb]y|[Ss]tarring)\s+[A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+){0,3}/
+const POSITIVE_RELEASE_RE = /\b(?:feature\s+film|in\s+theaters|in\s+cinemas|official\s+trailer|teaser\s+trailer|box\s+office|theatrical\s+release|now\s+playing|rotten\s+tomatoes|academy\s+award|oscar[- ]winning|world\s+premiere|festival\s+premiere|runtime\s*:|cast\s*:|season\s+\d+\s+episode\s+\d+)\b/i
+const STANDALONE_FILM_TAGS = new Set([
+  'movie', 'movies', 'film', 'films', 'tv', 'series', 'show', 'shows', 'television', 'anime', 'documentary',
 ])
-const GENUINE_FILM_EVIDENCE_RE = /\b(directed\s+by|starring\s+[A-Z]|in\s+theaters|now\s+playing\s+in\s+theaters|official\s+trailer|box\s+office|imdb|rotten\s+tomatoes|letterboxd|feature\s+film|action-thriller\s+film|sci-fi\s+film|horror\s+film|drama\s+film|comedy\s+film|animated\s+film|documentary\s+film|sequel\s+to|cast\s+includes|stream\s+on\s+(?:netflix|hulu|max|disney\+|prime\s+video|apple\s+tv))\b/i
-const GENUINE_MOVIE_TAG_RE = /^#?(movie|movies|theaters|boxoffice|imdb|filmreview|moviereview|tvshow|series)$/i
+const NON_FILM_TERMS_RE = /\b(?:cinematic|cinematography|shader|shaders|mod|mods|modding|modpack|plugin|plugins|extension|extensions|lut|luts|preset|presets|photorealistic|blender|unreal|unity|godot|minecraft|gameplay|gaming|playthrough|b-?roll|software|recipe|recipes|tutorial|programming|coding|library|framework|dataset|repo|github|npm|pypi|workflow|davinci|premiere|lightroom|after\s+effects|capcut|figma|css|webgl|three\.?js|color\s+grading|colour\s+grading|camera\s+settings|travel\s+reel|travel\s+vlog|film\s+look|film\s+grain|film\s+emulation|movie\s+look|movie\s+style|cinema\s+mode|cinema\s+camera|visual\s+pack|resource\s+pack|texture\s+pack|iris\s+loader|optifine|fabric\s+loader|forge\s+loader|game\s+mod|ai\s+video|video\s+editing|photo\s+editing|motion\s+graphics|lighting\s+preset|shader\s+graph)\b/i
+const STRICT_NON_FILM_TITLE_RE = /\b(?:minecraft|modpack|shader|shaders|iris\s+loader|optifine|fabric\s+loader|forge\s+loader|color\s+grading|colour\s+grading|lut|luts|camera\s+settings|travel\s+reel|travel\s+vlog|b-?roll|tutorial|recipe|recipes|davinci\s+resolve|blender|unreal\s+engine|gameplay|playthrough|video\s+editing|photo\s+editing|motion\s+graphics)\b/i
+const DOMINANT_NON_FILM_RE = /\b(?:mod|mods|modpack|modding|shader|shaders|iris\s+loader|optifine|fabric\s+loader|forge\s+loader|minecraft|plugin|plugins|extension|lut|luts|preset|presets|color\s+grading|colour\s+grading|camera\s+settings|travel\s+reel|travel\s+vlog|b-?roll|tutorial|recipe|recipes|ingredients|programming|coding|software|library|framework|dataset|repo|github|npm|pypi|workflow|davinci\s+resolve|blender|unreal\s+engine|unity|gameplay|playthrough|video\s+editing|photo\s+editing|motion\s+graphics)\b/gi
+const NON_FILM_TAG_SET = new Set([
+  'cinematic', 'mod', 'mods', 'shader', 'shaders', 'plugin', 'plugins', 'minecraft',
+  'gaming', 'gameplay', 'blender', 'unreal', 'unity', 'video-editing', 'photo-editing',
+  'color-grading', 'lut', 'luts', 'tutorial', 'recipe', 'cooking', 'food', 'travel',
+  'programming', 'coding', 'software', 'tools', 'tool', 'library', 'repo', 'workflow',
+  'colorgrading', 'gamedev', '3d', 'vfx', 'photography', 'videography', 'ai', 'framework',
+  'dataset', 'extension', 'extensions',
+])
+
+export function safeHttpUrl(raw) {
+  if (!raw || typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!/^https?:\/\//i.test(trimmed)) return ''
+  try {
+    const parsed = new URL(trimmed)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? trimmed : ''
+  } catch {
+    return ''
+  }
+}
 
 export function isGenuineMovieContext({
   title = '',
@@ -112,15 +134,16 @@ export function isGenuineMovieContext({
   summary = '',
   caption = '',
   notes = '',
+  url = '',
   tags = [],
   extra_data = null,
   verifiedTmdbMatch = false,
 } = {}) {
-  if (verifiedTmdbMatch) return true
-
-  const combinedText = [title, text, summary, caption, notes]
+  const titleStr = String(title || '')
+  const bodyStr = [text, summary, caption, notes, url]
     .filter((v) => typeof v === 'string' && v.trim())
-    .join(' ')
+    .join('\n')
+  const combined = `${titleStr}\n${bodyStr}`
 
   let tagList = []
   if (Array.isArray(tags)) {
@@ -130,19 +153,59 @@ export function isGenuineMovieContext({
   } else if (Array.isArray(extra_data?.hashtags)) {
     tagList = extra_data.hashtags
   }
-  const cleanTags = tagList.map((t) => String(t || '').trim().toLowerCase().replace(/^#/, '')).filter(Boolean)
+  const tagSet = new Set(
+    tagList.map((t) => String(t || '').trim().toLowerCase().replace(/^#/, '')).filter(Boolean),
+  )
 
-  const hasNonFilmConflict =
-    NON_FILM_CONFLICT_RE.test(combinedText) ||
-    cleanTags.some((t) => NON_FILM_TAG_SET.has(t))
+  const hasFilmUrl = FILM_URL_RE.test(combined)
+  const hasProperCredit = PROPER_CREDIT_RE.test(combined)
+  const hasPositiveRelease = POSITIVE_RELEASE_RE.test(combined)
+  const hasReleaseEvidence = hasFilmUrl || hasProperCredit || hasPositiveRelease
+  const hasStandaloneFilmTag = [...tagSet].some((t) => STANDALONE_FILM_TAGS.has(t))
 
-  if (hasNonFilmConflict) return false
+  const titleConflictTerms = new Set(
+    (titleStr.match(DOMINANT_NON_FILM_RE) || []).map((m) => m.toLowerCase()),
+  )
+  const bodyConflictTerms = new Set(
+    (bodyStr.match(DOMINANT_NON_FILM_RE) || []).map((m) => m.toLowerCase()),
+  )
+  const tagConflictTerms = new Set(
+    [...tagSet].filter((t) => t !== 'cinematic' && NON_FILM_TAG_SET.has(t)),
+  )
+  const strictTitleConflict = STRICT_NON_FILM_TITLE_RE.test(titleStr)
+  const allConflictTerms = new Set([...titleConflictTerms, ...bodyConflictTerms, ...tagConflictTerms])
+  const hasClearNonFilmDomain = Boolean(
+    strictTitleConflict ||
+    allConflictTerms.size >= 2 ||
+    (titleConflictTerms.size > 0 && bodyConflictTerms.size > 0) ||
+    (tagConflictTerms.size > 0 && (titleConflictTerms.size > 0 || bodyConflictTerms.size > 0)),
+  )
+  const hasDominantConflict =
+    titleConflictTerms.size > 0 || bodyConflictTerms.size > 0 || tagConflictTerms.size > 0
+  const hasAnyNonFilm =
+    hasDominantConflict ||
+    [...tagSet].some((t) => NON_FILM_TAG_SET.has(t)) ||
+    NON_FILM_TERMS_RE.test(combined)
 
-  const hasFilmEvidence =
-    GENUINE_FILM_EVIDENCE_RE.test(combinedText) ||
-    cleanTags.some((t) => GENUINE_MOVIE_TAG_RE.test(t))
+  if (hasFilmUrl) return true
+  if (verifiedTmdbMatch) return !hasClearNonFilmDomain
+  if (strictTitleConflict) return false
 
-  return Boolean(hasFilmEvidence)
+  if (titleConflictTerms.size > 0) {
+    return Boolean(hasProperCredit && hasPositiveRelease && !hasClearNonFilmDomain)
+  }
+
+  if (hasDominantConflict) {
+    if (hasProperCredit && hasPositiveRelease) return true
+    if (hasStandaloneFilmTag && !hasClearNonFilmDomain && tagConflictTerms.size === 0) return true
+    return false
+  }
+
+  if (hasAnyNonFilm) {
+    return Boolean(hasReleaseEvidence || (hasStandaloneFilmTag && bodyConflictTerms.size === 0))
+  }
+
+  return Boolean(hasReleaseEvidence || hasStandaloneFilmTag)
 }
 
 function isGoogleSearchStubUrl(url) {
@@ -390,9 +453,21 @@ export function dedupeEntityEntries(entries) {
       byKey.set(`${match.kind}::${match.normName}`, match)
     }
 
-    if (!existing.poster && raw.poster) existing.poster = raw.poster
+    if (!existing.poster && raw.poster) existing.poster = safeHttpUrl(raw.poster) || existing.poster
     if (!existing.subtitle && raw.subtitle) existing.subtitle = raw.subtitle
     if (!existing.detail && raw.detail) existing.detail = raw.detail
+    if (!existing.source_excerpt && raw.source_excerpt) existing.source_excerpt = raw.source_excerpt
+    if (!existing.note_markdown && raw.note_markdown) existing.note_markdown = raw.note_markdown
+    if (!existing.search_url && raw.search_url) existing.search_url = safeHttpUrl(raw.search_url)
+    if (existing.url_verified === false && raw.url_verified === true && cleanRawUrl) {
+      existing.url_verified = true
+    }
+    if (raw.specs && typeof raw.specs === 'object') {
+      existing.specs = { ...sanitizeSpecs(raw.specs), ...sanitizeSpecs(existing.specs) }
+    }
+    if (Array.isArray(raw.links) && raw.links.length > 0) {
+      existing.links = normalizeFoundLinks([...(existing.links || []), ...raw.links], '', false, '')
+    }
     if ((!existing.url || isGoogleSearchStubUrl(existing.url) || canonicalUrlKey(existing.url) === parentUrlKey) && cleanRawUrl) {
       existing.url = cleanRawUrl
     }
@@ -499,8 +574,8 @@ function normalizeFoundLinks(rawLinks, primaryUrl, urlVerified, searchUrl) {
 
   const pushLink = (lnk) => {
     if (!lnk || typeof lnk !== 'object') return
-    const rawU = String(lnk.url || '').trim()
-    const rawSearch = String(lnk.search_url || '').trim()
+    const rawU = safeHttpUrl(lnk.url)
+    const rawSearch = safeHttpUrl(lnk.search_url)
     const isStub = isGoogleSearchStubUrl(rawU)
     const verified = lnk.url_verified !== undefined ? Boolean(lnk.url_verified) : (Boolean(rawU) && !isStub)
     const cleanUrl = (rawU && !isStub && verified) ? rawU : ''
@@ -617,10 +692,12 @@ export function buildLibraryNotePayload(parentItem, found) {
     new Set([...parentTags.map((t) => String(t).trim().replace(/^#/, '')).filter(Boolean), canonicalType].filter(Boolean)),
   )
 
+  const richNotes = buildRichEntityNoteMarkdown(parentItem, found)
   return {
     kind: 'note',
     title: cleanTitle,
-    notes: buildRichEntityNoteMarkdown(parentItem, found),
+    text: richNotes,
+    notes: richNotes,
     ...(firstVerifiedUrl ? { url: firstVerifiedUrl } : {}),
     tags: mergedTags,
     source_ref: sourceRef,
@@ -802,7 +879,7 @@ export function buildFoundItemsForPost(item, resources = []) {
 
     if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle) && !isSameAsPostTitle) {
       const normKind = normalizeKind(rawEntKind) || rawEntKind
-      const primaryUrl = (ent.actions?.[0]?.url && !isGoogleSearchStubUrl(ent.actions[0].url)) ? ent.actions[0].url : ''
+      const primaryUrl = (ent.actions?.[0]?.url && !isGoogleSearchStubUrl(ent.actions[0].url)) ? safeHttpUrl(ent.actions[0].url) : ''
       const specs = sanitizeSpecs(ent.specs)
       const links = normalizeFoundLinks(ent.links, primaryUrl, Boolean(primaryUrl), ent.search_url)
       list.push({
@@ -813,10 +890,10 @@ export function buildFoundItemsForPost(item, resources = []) {
         detail: ent.synopsis || ent.detail || '',
         kind: normKind,
         type: normKind,
-        poster: ent.poster || ent.cover || ent.backdrop || item.thumbnail_url || item.thumbnailUrl,
+        poster: safeHttpUrl(ent.poster || ent.cover || ent.backdrop || item.thumbnail_url || item.thumbnailUrl) || null,
         url: primaryUrl,
         url_verified: Boolean(primaryUrl),
-        search_url: ent.search_url || '',
+        search_url: safeHttpUrl(ent.search_url),
         specs,
         links,
         source_excerpt: ent.source_excerpt || '',
@@ -844,11 +921,11 @@ export function buildFoundItemsForPost(item, resources = []) {
     if (type === 'person' || type === 'author') return
     if (!FOUND_IN_POST_TYPES.has(type)) return
 
-    const rUrl = String(r.url || '').trim()
+    const rUrl = safeHttpUrl(r.url)
     const isStub = isGoogleSearchStubUrl(rUrl)
     const urlVerified = r.url_verified !== undefined ? Boolean(r.url_verified) : (Boolean(rUrl) && !isStub)
     const cleanUrl = (rUrl && !isStub && urlVerified) ? rUrl : ''
-    const searchUrl = String(r.search_url || (isStub ? rUrl : '') || '').trim()
+    const searchUrl = safeHttpUrl(r.search_url) || (isStub ? rUrl : '')
     if (isStub && /^search for\b/i.test(String(r.detail || '').trim())) return
 
     const normalizedType = normalizeKind(type) || type
@@ -870,7 +947,7 @@ export function buildFoundItemsForPost(item, resources = []) {
       detail: cleanDetail,
       kind: normalizedType,
       type: normalizedType,
-      poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
+      poster: safeHttpUrl(r.poster || r.image || r.thumbnail || item.thumbnail_url) || null,
       url: cleanUrl,
       url_verified: urlVerified,
       search_url: searchUrl,

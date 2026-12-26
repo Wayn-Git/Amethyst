@@ -1,4 +1,5 @@
 import { INK } from './tokens.js'
+import { safeHttpUrl } from './entityDedup.js'
 
 function hostLabel(url) {
   try {
@@ -65,12 +66,18 @@ export default function FoundInPostSection({
           const specEntries = fi.specs && typeof fi.specs === 'object'
             ? Object.entries(fi.specs).slice(0, 3)
             : []
-          const verifiedLinks = Array.isArray(fi.links)
-            ? fi.links.filter((l) => l && l.url && l.url_verified !== false).slice(0, 2)
-            : (fi.url && fi.url_verified !== false ? [{ label: hostLabel(fi.url), url: fi.url, url_verified: true }] : [])
+          const verifiedLinks = (Array.isArray(fi.links) && fi.links.length > 0)
+            ? fi.links
+                .filter((l) => l && l.url_verified !== false && safeHttpUrl(l.url))
+                .map((l) => ({ ...l, url: safeHttpUrl(l.url) }))
+                .slice(0, 2)
+            : (fi.url_verified !== false && safeHttpUrl(fi.url)
+                ? [{ label: hostLabel(fi.url), url: safeHttpUrl(fi.url), url_verified: true }]
+                : [])
           const searchShortcut = verifiedLinks.length === 0
-            ? (fi.links?.find((l) => l?.search_url)?.search_url || fi.search_url || '')
+            ? safeHttpUrl(fi.links?.find((l) => safeHttpUrl(l?.search_url))?.search_url || fi.search_url)
             : ''
+          const safePoster = safeHttpUrl(fi.poster)
           const isSaved = Boolean(savedSourceRefs && fi.source_ref && savedSourceRefs.has(fi.source_ref))
 
           return (
@@ -113,9 +120,9 @@ export default function FoundInPostSection({
                   marginTop: 2,
                 }}
               >
-                {fi.poster ? (
+                {safePoster ? (
                   <img
-                    src={fi.poster}
+                    src={safePoster}
                     alt={fi.title}
                     style={{
                       position: 'absolute',

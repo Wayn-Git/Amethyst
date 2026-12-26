@@ -6,6 +6,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { motion, MotionConfig } from 'framer-motion'
 import { copyText } from '../../../api.js'
 import { RealLinkIcon } from '../../linkIcons.jsx'
+import { safeHttpUrl } from './entityDedup.js'
 import './note.css'
 
 const EASE = [0.16, 1, 0.3, 1]
@@ -99,30 +100,33 @@ export default function NoteChecklistScreen({
   }, [item?.notes, item?.text_content])
 
   // Parse checklist items with sample fallback
-  const [checklist, setChecklist] = useState(() => {
-    if (Array.isArray(item?.checklist) && item.checklist.length > 0) {
-      return item.checklist
+  const parseChecklistFromItem = (src) => {
+    if (Array.isArray(src?.checklist) && src.checklist.length > 0) {
+      return src.checklist
     }
-    if (typeof item?.checklist === 'string') {
+    if (typeof src?.checklist === 'string') {
       try {
-        const parsed = JSON.parse(item.checklist)
+        const parsed = JSON.parse(src.checklist)
         if (Array.isArray(parsed) && parsed.length > 0) return parsed
       } catch {}
     }
-    // Check if markdown has checkbox list items
-    const raw = item?.notes || item?.text_content || ''
+    const raw = src?.notes || src?.text_content || ''
     const mdItems = []
-    const lines = raw.split('\n')
-    for (const line of lines) {
+    for (const line of raw.split('\n')) {
       const match = line.match(/^\s*[-*]\s*\[([ xX])\]\s*(.+)$/)
       if (match) {
         mdItems.push({ text: match[2].trim(), done: match[1].toLowerCase() === 'x' })
       }
     }
-    if (mdItems.length > 0) return mdItems
+    return mdItems
+  }
 
-    return []
-  })
+  const [checklist, setChecklist] = useState(() => parseChecklistFromItem(item))
+
+  useEffect(() => {
+    setChecklist(parseChecklistFromItem(item))
+    setReminderSet(Boolean(item?.reminder?.set || item?.reminder_at))
+  }, [item?.id, item?.source_ref, item?.checklist, item?.reminder, item?.reminder_at])
 
   // Tags
   const tags = useMemo(() => {
@@ -235,17 +239,28 @@ export default function NoteChecklistScreen({
 
   const structuredLinks = useMemo(() => {
     const raw = item?.links || item?.entity?.links || item?.extra_data?.links
-    if (Array.isArray(raw) && raw.length > 0) return raw
-    if (item?.url && item?.url_verified !== false && !/^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(item.url)) {
-      return [{ label: 'Source', url: item.url, url_verified: true }]
+    if (Array.isArray(raw) && raw.length > 0) {
+      return raw
+        .map((l) => ({
+          ...l,
+          url: safeHttpUrl(l?.url) || null,
+          search_url: safeHttpUrl(l?.search_url) || null,
+        }))
+        .filter((l) => l.url || l.search_url)
     }
-    if (item?.search_url) {
-      return [{ label: 'Web search', url: null, url_verified: false, search_url: item.search_url }]
+    const safeUrl = safeHttpUrl(item?.url)
+    if (safeUrl && item?.url_verified !== false && !/^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(safeUrl)) {
+      return [{ label: 'Source', url: safeUrl, url_verified: true }]
+    }
+    const safeSearch = safeHttpUrl(item?.search_url)
+    if (safeSearch) {
+      return [{ label: 'Web search', url: null, url_verified: false, search_url: safeSearch }]
     }
     return []
   }, [item?.links, item?.entity?.links, item?.extra_data?.links, item?.url, item?.url_verified, item?.search_url])
 
   const parentTitle = item?.savedFrom?.title || item?.extra_data?.parent_title || ''
+  const parentUrl = safeHttpUrl(item?.savedFrom?.url || item?.extra_data?.parent_url)
   const isSyntheticChild = Boolean(item?.synthetic || item?.savedFrom)
 
   const handleCopyLink = async (url) => {
@@ -279,10 +294,16 @@ export default function NoteChecklistScreen({
             )}
           </div>
           <h1 className="nt-title">{item?.title || 'Note'}</h1>
-          {isSyntheticChild && parentTitle && (
+          {parentTitle && (
             <button
               type="button"
-              onClick={() => (onOpenParent || onBackToParent)?.()}
+              onClick={() => {
+                if (isSyntheticChild && (onOpenParent || onBackToParent)) {
+                  ;(onOpenParent || onBackToParent)()
+                } else if (parentUrl) {
+                  onOpenLink?.(parentUrl)
+                }
+              }}
               style={{
                 marginTop: 8,
                 padding: '4px 10px',
@@ -292,7 +313,7 @@ export default function NoteChecklistScreen({
                 color: '#3A3A3C',
                 fontSize: 13,
                 fontWeight: 600,
-                cursor: 'pointer',
+                cursor: (isSyntheticChild || parentUrl) ? 'pointer' : 'default',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 5,

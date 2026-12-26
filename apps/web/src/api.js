@@ -1524,16 +1524,23 @@ export async function copyText(text) {
  */
 export async function openUrl(url) {
   if (!url) return
+  const trimmed = String(url).trim()
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
+  } catch {
+    return
+  }
   if (isNativeMobile()) {
     try {
       const { Browser } = await import('@capacitor/browser')
-      await Browser.open({ url })
+      await Browser.open({ url: trimmed })
       return
     } catch {}
   }
   if (window.pywebview?.api?.open_external) {
-    window.pywebview.api.open_external(url)
+    window.pywebview.api.open_external(trimmed)
     return
   }
-  window.open(url, '_blank', 'noopener')
+  window.open(trimmed, '_blank', 'noopener')
 }
