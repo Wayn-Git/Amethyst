@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { api } from '../../../api.js'
 import { HeaderCircleButton, SectionLabel, BottomSheet } from '../libraryUi.jsx'
 import { INK, MUTED, BLUE, BLUE_SOFT, DEEP_BLUE, CARD_SHADOW, LINE, GLASS_STYLE } from './tokens.js'
+import { normalizeClientTag } from './librarySearchUtils.js'
 
 export default function TagManagerSheet({
   open,
@@ -22,7 +23,17 @@ export default function TagManagerSheet({
     api
       .libraryTags()
       .then((res) => {
-        setTags(res?.tags || [])
+        const merged = new Map()
+        for (const t of res?.tags || []) {
+          const clean = normalizeClientTag(t?.name ?? t)
+          if (!clean) continue
+          merged.set(clean, (merged.get(clean) || 0) + Number(t?.count || 0))
+        }
+        setTags(
+          Array.from(merged.entries())
+            .map(([name, count]) => ({ name, count }))
+            .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+        )
       })
       .catch(() => {})
       .finally(() => setLoading(false))
@@ -61,7 +72,7 @@ export default function TagManagerSheet({
   }
 
   const handleCreateTag = async () => {
-    const name = newTagInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
+    const name = normalizeClientTag(newTagInput)
     if (!name) return
     setTags((prev) => [{ name, count: 0 }, ...prev])
     setNewTagInput('')

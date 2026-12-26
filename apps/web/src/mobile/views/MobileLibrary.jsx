@@ -43,6 +43,10 @@ import {
   pruneThumbnailsFromDb,
 } from '../storageDb.js'
 import { GlassIconButton, Segmented } from '../components/libraryUi.jsx'
+import {
+  normalizeClientTagList,
+  filterItemsByFacetState,
+} from '../components/library/librarySearchUtils.js'
 import { INK, MUTED, BLUE, BLUE_SOFT, ALL_11_TYPES, GLASS_STYLE } from '../components/library/tokens.js'
 
 // Global Modular Subviews
@@ -171,7 +175,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
   const [activeFilter, setActiveFilter] = useState('all')
   const [sortOrder, setSortOrder] = useState('new')
   const [statusFilter, setStatusFilter] = useState('all')
-  const [selectedTag, setSelectedTag] = useState(null)
+  const [selectedTags, setSelectedTags] = useState([])
 
   // Subview overlays
   const [searchOpen, setSearchOpen] = useState(false)
@@ -697,16 +701,11 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     }
   }, [])
 
-  // Collect all unique tags for filter sheet
+  // Collect all unique normalized tags for filter sheet
   const allTags = useMemo(() => {
     const set = new Set()
     for (const it of items) {
-      const tags = Array.isArray(it.tags)
-        ? it.tags
-        : typeof it.tags === 'string'
-        ? it.tags.split(',').map((t) => t.trim()).filter(Boolean)
-        : []
-      for (const t of tags) set.add(t.replace(/^#/, '').toLowerCase())
+      for (const t of normalizeClientTagList(it.tags)) set.add(t)
     }
     return Array.from(set).sort()
   }, [items])
@@ -738,20 +737,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       })
     }
 
-    // Tag filter
-    if (selectedTag) {
-      const sTag = String(selectedTag).toLowerCase().replace(/^#/, '').trim()
-      list = list.filter((it) => {
-        const tags = Array.isArray(it.tags)
-          ? it.tags
-          : typeof it.tags === 'string'
-          ? it.tags.split(/[\s,]+/)
-          : []
-        return tags.some((t) => {
-          const clean = String(t).toLowerCase().replace(/^#/, '').trim()
-          return clean === sTag || clean.includes(sTag) || sTag.includes(clean)
-        })
-      })
+    // Multi-tag exact normalized AND filter
+    if (selectedTags.length > 0) {
+      list = filterItemsByFacetState(list, { tags: selectedTags })
     }
 
     // Status filter
@@ -812,7 +800,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     }
 
     return list
-  }, [items, resumeItems, activeFilter, selectedTag, statusFilter, sortOrder])
+  }, [items, resumeItems, activeFilter, selectedTags, statusFilter, sortOrder])
 
   // Jump items (in-progress items)
   const jumpItems = useMemo(() => {
@@ -1523,6 +1511,80 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           </>
         )}
 
+        {/* Active Filter Chips (Multi-tag & Status) */}
+        {mainTab === 'library' && (selectedTags.length > 0 || statusFilter !== 'all') && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '8px 16px 4px' }}>
+            {selectedTags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => setSelectedTags((prev) => prev.filter((t) => t !== tag))}
+                style={{
+                  height: 30,
+                  padding: '0 10px',
+                  borderRadius: 15,
+                  border: 0,
+                  background: '#E8F0FE',
+                  color: '#0A55C4',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>#{tag}</span>
+                <span>×</span>
+              </button>
+            ))}
+            {statusFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                style={{
+                  height: 30,
+                  padding: '0 10px',
+                  borderRadius: 15,
+                  border: 0,
+                  background: '#ECECF0',
+                  color: INK,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>{statusFilter}</span>
+                <span>×</span>
+              </button>
+            )}
+            {(selectedTags.length > 1 || (selectedTags.length > 0 && statusFilter !== 'all')) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTags([])
+                  setStatusFilter('all')
+                }}
+                style={{
+                  height: 30,
+                  padding: '0 8px',
+                  border: 0,
+                  background: 'transparent',
+                  color: MUTED,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Animated Saved ↔ Collections Sub-tab Stage */}
         <AnimatePresence mode="popLayout" custom={mainTabDirection} initial={false}>
           {mainTab === 'collections' ? (
@@ -1685,7 +1747,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           onClose={() => setFilterOpen(false)}
           filters={{
             types: activeFilter !== 'all' ? [activeFilter] : [],
-            tags: selectedTag ? [selectedTag] : [],
+            tags: selectedTags,
             status: statusFilter !== 'all' ? statusFilter : '',
             sort: sortOrder,
           }}
@@ -1696,9 +1758,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
               setActiveFilter('all')
             }
             if (applied.tags && applied.tags.length > 0) {
-              setSelectedTag(applied.tags[0])
+              setSelectedTags(normalizeClientTagList(applied.tags))
             } else {
-              setSelectedTag(null)
+              setSelectedTags([])
             }
             if (applied.status) {
               setStatusFilter(applied.status)
@@ -1716,14 +1778,14 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           statusFilter={statusFilter}
           onStatusChange={setStatusFilter}
           allTags={allTags}
-          selectedTag={selectedTag}
-          onTagChange={setSelectedTag}
+          selectedTag={selectedTags[0] || null}
+          onTagChange={(t) => setSelectedTags(t ? normalizeClientTagList([t]) : [])}
           resultCount={processedItems.length}
           onReset={() => {
             setActiveFilter('all')
             setSortOrder('new')
             setStatusFilter('all')
-            setSelectedTag(null)
+            setSelectedTags([])
           }}
         />
       )}

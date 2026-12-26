@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { BottomSheet, SectionLabel } from '../libraryUi.jsx'
 import { ALL_11_TYPES, INK, MUTED, BLUE, BLUE_SOFT, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import { api } from '../../../api.js'
+import { normalizeClientTag, normalizeClientTagList } from './librarySearchUtils.js'
 
 const SAVED_RANGES = [
   { id: 'any', label: 'Any time' },
@@ -56,7 +57,17 @@ export default function FilterSortSheet({
     api
       .libraryTags()
       .then((res) => {
-        if (res?.tags) setAvailableTags(res.tags.slice(0, 12))
+        if (res?.tags) {
+          const clean = []
+          const seen = new Set()
+          for (const t of res.tags) {
+            const name = normalizeClientTag(t?.name ?? t)
+            if (!name || seen.has(name)) continue
+            seen.add(name)
+            clean.push({ name, count: Number(t?.count || 0) })
+          }
+          setAvailableTags(clean.slice(0, 16))
+        }
       })
       .catch(() => {})
   }, [open])
@@ -66,7 +77,7 @@ export default function FilterSortSheet({
     if (!open) return
     const timer = setTimeout(() => {
       const typesStr = Array.from(selectedTypes).join(',')
-      const tagsStr = Array.from(selectedTags).join(',')
+      const tagsStr = normalizeClientTagList(Array.from(selectedTags)).join(',')
       api
         .library({
           types: typesStr,
@@ -76,7 +87,7 @@ export default function FilterSortSheet({
           limit: 1,
         })
         .then((res) => {
-          setResultCount(res?.counts?.total ?? res?.items?.length ?? 0)
+          setResultCount(res?.filtered_total ?? res?.items?.length ?? 0)
         })
         .catch(() => {})
     }, 250)
