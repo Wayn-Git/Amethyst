@@ -10130,12 +10130,34 @@ async def enrich_library_item(
 
     provider = body.get("provider") if isinstance(body, dict) else None
     model = body.get("model") if isinstance(body, dict) else None
+    force = bool(body.get("force", True)) if isinstance(body, dict) else True
+    re_extract = bool(body.get("re_extract", False)) if isinstance(body, dict) else False
 
     try:
-        res = await LibraryService().enrich(item_id, provider=provider, model=model)
+        res = await LibraryService().enrich(
+            item_id,
+            provider=provider,
+            model=model,
+            force=force,
+            re_extract=re_extract,
+        )
         if res and not res.get("summary") and res.get("enrichment_note"):
             note = str(res["enrichment_note"])
-            if any(k in note.lower() for k in ("failed", "could not", "timed out", "error", "refused", "rate limit", "not configured")):
+            if any(
+                k in note.lower()
+                for k in (
+                    "failed",
+                    "could not",
+                    "timed out",
+                    "error",
+                    "refused",
+                    "rate limit",
+                    "not configured",
+                    "quota",
+                    "429",
+                    "resource_exhausted",
+                )
+            ):
                 raise HTTPException(502, note)
         return res
     except LibraryError as exc:

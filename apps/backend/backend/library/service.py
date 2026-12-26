@@ -2329,6 +2329,7 @@ class LibraryService:
         provider: str | None = None,
         model: str | None = None,
         force: bool = False,
+        re_extract: bool = False,
     ) -> dict:
         """Say what this item is about, from the text it actually has.
 
@@ -2339,20 +2340,58 @@ class LibraryService:
         re-enriching summarises the transcript again and never the last summary.
         """
         from backend.library import enrich as enrichment
+        from backend.library.markdown_utils import (
+            merge_frontmatter_preserving_body,
+            split_frontmatter,
+            strip_frontmatter,
+        )
 
         raw_row = self.store.get(item_id)
         if raw_row is None:
             raise LibraryError(f"no library item {item_id}")
         row = dict(raw_row)
 
+        def _looks_like_yaml_pollution(text: str) -> bool:
+            trimmed = (text or "").lstrip()
+            if not trimmed:
+                return False
+            if trimmed.startswith("---"):
+                return True
+            fm_keys = (
+                "id", "uuid", "kind", "category", "title", "url",
+                "author", "site", "consumed_on", "saved_at", "created_at",
+                "tags", "media_type",
+            )
+            hits = 0
+            for line in trimmed.splitlines()[:6]:
+                if re.match(rf"^(?:{'|'.join(fm_keys)})\s*:", line.strip(), re.IGNORECASE):
+                    hits += 1
+            return hits >= 2
+
+        raw_markdown = ""
         body, heading = "", "Text"
         if row["text_path"]:
             try:
-                body, heading = enrichment.body_of(
-                    Path(row["text_path"]).read_text(encoding="utf-8")
-                )
+                raw_markdown = Path(row["text_path"]).read_text(encoding="utf-8")
+                body, heading = enrichment.body_of(raw_markdown)
             except OSError as exc:
                 log.warning("could not read library text for %s: %s", item_id, exc)
+
+        stripped_raw = strip_frontmatter(raw_markdown) if raw_markdown else ""
+        was_yaml_polluted = _looks_like_yaml_pollution(body)
+        if was_yaml_polluted:
+            body = strip_frontmatter(body).strip()
+
+        has_media_file = bool(row.get("media_path") and Path(row["media_path"]).is_file())
+        has_media_or_url = has_media_file or bool(row.get("url"))
+        effective_re_extract = bool(re_extract) or (
+            has_media_or_url
+            and (
+                not body.strip()
+                or (bool(raw_markdown.strip()) and not stripped_raw.strip())
+                or was_yaml_polluted
+            )
+        )
 
         text_source = row["text_source"] or ("page" if row["url"] else "note")
 
@@ -2381,12 +2420,13 @@ class LibraryService:
         has_rich_reel_content = any(
             marker in src_lower for marker in ("slide analysis", "visual content", "transcript")
         )
-        # When manually re-enriching an Instagram item (`force=True`), upgrade stale
-        # captures (e.g. thumbnail-only OCR or 150x150 slides) without wiping full extractions.
-        if force and reel_url:
+        # When manually re-enriching (`force=True`) or re-extracting an Instagram item,
+        # upgrade stale captures without wiping full extractions.
+        if (force or effective_re_extract) and reel_url:
             slide0 = slide_path(item_id, 0)
             needs_slide_refresh = "/p/" in reel_url.lower() and (
-                "slide analysis" not in src_lower
+                effective_re_extract
+                or "slide analysis" not in src_lower
                 or not slide0.is_file()
                 or slide0.stat().st_size < 12_000
             )
@@ -2394,7 +2434,7 @@ class LibraryService:
             needs_video_refresh = (
                 not needs_slide_refresh
                 and ("/reel/" in reel_url.lower() or "/reels/" in reel_url.lower())
-                and frame_hits < 2
+                and (effective_re_extract or frame_hits < 2)
             )
             if needs_slide_refresh or needs_video_refresh:
                 try:
@@ -2487,67 +2527,76 @@ class LibraryService:
             except Exception as exc:
                 log.warning("fetch_reel failed for %s during enrich: %s", item_id, exc)
 
-        def _append_section(existing_body: str, existing_heading: str, section_name: str, extra: str) -> str:
-            cleaned = (existing_body or "").strip()
+        def _upsert_section(existing_body: str, existing_heading: str, section_name: str, extra: str, *, replace_existing: bool = False) -> str:
             addition = extra.strip()
+            if not addition:
+                return (existing_body or "").strip()
+            cleaned = (existing_body or "").strip()
+            block = f"## {section_name}\n\n{addition}"
             if not cleaned:
-                return addition
+                return block
+            if replace_existing:
+                pattern = re.compile(
+                    rf"(?ims)^##\s+{re.escape(section_name)}\s*\n.*?(?=^##\s+|\Z)"
+                )
+                if pattern.search(cleaned):
+                    return pattern.sub(f"{block}\n\n", cleaned).strip()
             base_heading = existing_heading if existing_heading in enrichment.BODY_HEADINGS else "Caption"
             prefix = cleaned if cleaned.lstrip().startswith("## ") else f"## {base_heading}\n\n{cleaned}"
-            return f"{prefix}\n\n## {section_name}\n\n{addition}"
+            return f"{prefix}\n\n{block}"
 
-        if row.get("media_path") and Path(row["media_path"]).is_file():
-            # If transcript is missing, try audio extraction and transcription
-            if "transcript" not in text_source:
-                try:
-                    from backend.media.audio import extract_audio
-                    from backend.runtime.transcribe import resolve_transcriber, transcribe
-                    if resolve_transcriber() is not None:
-                        a_dest = media_path(item_id, ".audio")
-                        a_file = await extract_audio(Path(row["media_path"]), a_dest)
-                        if a_file:
-                            res = await transcribe(a_file)
-                            if res and res.text and res.text.strip():
-                                t_text = res.text.strip()
-                                new_body = _append_section(body, heading, "Transcript", t_text)
-                                text_source = f"{text_source} and transcript" if text_source not in ("none", "") else "transcript"
-                                await self.replace_text(item_id, new_body, text_source=text_source)
-                                updated_row = self.store.get(item_id)
-                                if updated_row and updated_row["text_path"]:
-                                    body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                                    row = dict(updated_row)
-                except Exception as exc:
-                    log.debug("transcription during enrich failed: %s", exc)
+        def _append_section(existing_body: str, existing_heading: str, section_name: str, extra: str) -> str:
+            return _upsert_section(existing_body, existing_heading, section_name, extra, replace_existing=False)
 
-            if "visual content" not in text_source:
+        if has_media_file:
+            if (
+                effective_re_extract
+                or "transcript" not in text_source
+                or "visual content" not in text_source
+            ):
                 try:
                     import tempfile
-                    from backend.media.vision import extract_frames
-                    from backend.runtime.vision import extract_visual_text
-                    frames_dir = Path(tempfile.mkdtemp(prefix="amethyst-vision-enrich-"))
-                    try:
-                        frames = await extract_frames(Path(row["media_path"]), frames_dir)
-                        if frames:
-                            frame_prompt = (
-                                "Read EVERY frame carefully in order. Extract ALL visible on-screen text, titles, headings, "
-                                "numbered items, laws, tips, UI/animation libraries, tools, websites, and URLs/domains shown "
-                                "across EVERY frame (never summarize only a subset). "
-                                "ALWAYS respond in English unless the on-screen text is clearly in another language."
+                    from backend.library.reels import extract_reel_text
+
+                    with tempfile.TemporaryDirectory(prefix=f"amethyst-media-enrich-{item_id}-") as tmpdir:
+                        extracted = await extract_reel_text(
+                            video_path=Path(row["media_path"]),
+                            caption=body,
+                            scratch=Path(tmpdir),
+                            item_id=item_id,
+                        )
+                    updated_body = body
+                    updated_source = text_source
+                    if extracted.speech_text and (effective_re_extract or "transcript" not in text_source):
+                        updated_body = _upsert_section(
+                            updated_body, heading, "Transcript", extracted.speech_text, replace_existing=effective_re_extract
+                        )
+                        if "transcript" not in (updated_source or ""):
+                            updated_source = (
+                                f"{updated_source} and transcript"
+                                if updated_source not in ("none", "")
+                                else "transcript"
                             )
-                            vtext = await extract_visual_text([f.read_bytes() for f in frames], prompt=frame_prompt)
-                            if vtext:
-                                new_body = _append_section(body, heading, "Visual Content", vtext)
-                                new_source = f"{text_source} and visual content" if text_source not in ("none", "") else "visual content"
-                                await self.replace_text(item_id, new_body, text_source=new_source)
-                                updated_row = self.store.get(item_id)
-                                if updated_row and updated_row["text_path"]:
-                                    body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                                    text_source = updated_row["text_source"]
-                                    row = dict(updated_row)
-                    finally:
-                        shutil.rmtree(frames_dir, ignore_errors=True)
+                    if extracted.visual_text and (effective_re_extract or "visual content" not in text_source):
+                        updated_body = _upsert_section(
+                            updated_body, heading, "Visual Content", extracted.visual_text, replace_existing=effective_re_extract
+                        )
+                        if "visual content" not in (updated_source or ""):
+                            updated_source = (
+                                f"{updated_source} and visual content"
+                                if updated_source not in ("none", "")
+                                else "visual content"
+                            )
+                    if updated_body != body:
+                        await self.replace_text(item_id, updated_body, text_source=updated_source)
+                        updated_row = self.store.get(item_id)
+                        if updated_row and updated_row["text_path"]:
+                            raw_markdown = Path(updated_row["text_path"]).read_text(encoding="utf-8")
+                            body, heading = enrichment.body_of(raw_markdown)
+                            text_source = updated_row["text_source"] or updated_source
+                            row = dict(updated_row)
                 except Exception as exc:
-                    log.debug("frame re-extraction during enrich failed: %s", exc)
+                    log.debug("multimodal media extraction during enrich failed: %s", exc)
 
         # Extract full carousel slides via vision when item has multiple slides and lacks full Slide Analysis
         slide_bytes_list: list[bytes] = []
@@ -2629,8 +2678,8 @@ class LibraryService:
             except Exception as exc:
                 log.debug("thumbnail visual extraction during enrich failed for %s: %s", item_id, exc)
 
-        # If body is still empty but URL exists, re-fetch page/post
-        if not body.strip() and row["url"]:
+        # If body is still empty (or explicit re_extract on a non-media URL), re-fetch page/post
+        if (not body.strip() or (re_extract and not reel_url and not has_media_file)) and row["url"]:
             try:
                 await self.capture_url(row["url"], existing_id=item_id, force=True)
                 updated_row = self.store.get(item_id)
@@ -3361,13 +3410,75 @@ class LibraryService:
                         result = dc_replace(result, summary=clean_summary, provider=prov, model=mod)
                     except Exception:
                         pass
-                rendered = enrichment.render_markdown(
-                    title=update_fields.get("title") or row["title"],
-                    body=body,
-                    body_heading=heading,
-                    enrichment=result,
-                    capture_note=row["capture_note"],
+                latest_raw = ""
+                latest_row = self.store.get(item_id)
+                if latest_row and latest_row["text_path"] and Path(latest_row["text_path"]).is_file():
+                    with contextlib.suppress(OSError):
+                        latest_raw = Path(latest_row["text_path"]).read_text(encoding="utf-8")
+                has_fm = bool(latest_raw and split_frontmatter(latest_raw)[0])
+                raw_section_hits = (
+                    re.findall(
+                        r"^##\s+(Caption|Pinned Comment|Transcript|Visual Content|Slide Analysis|Content)\s*$",
+                        latest_raw,
+                        re.MULTILINE,
+                    )
+                    if latest_raw
+                    else []
                 )
+                has_protected_section = (
+                    len(raw_section_hits) >= 2
+                    or any(s.lower() != heading.lower() for s in raw_section_hits)
+                    or any(
+                        s.lower() in ("pinned comment", "slide analysis", "content")
+                        for s in raw_section_hits
+                    )
+                )
+                if has_fm or has_protected_section:
+                    meta: dict[str, Any] = {
+                        "id": item_id,
+                        "kind": update_fields.get("kind") or row.get("kind") or "article",
+                        "category": resolved_category,
+                        "title": update_fields.get("title") or row["title"],
+                        "tags": combined_tags,
+                    }
+                    if row.get("uuid"):
+                        meta["uuid"] = row["uuid"]
+                    if row.get("url"):
+                        meta["url"] = row["url"]
+                    if row.get("author"):
+                        meta["author"] = row["author"]
+                    if row.get("site"):
+                        meta["site"] = row["site"]
+                    if row.get("consumed_on"):
+                        meta["consumed_on"] = row["consumed_on"]
+                    existing_meta_body = split_frontmatter(latest_raw)[1].strip()
+                    sections: list[str] = [f"# {meta['title']}"]
+                    if clean_summary:
+                        sections.append(f"## Summary\n\n{clean_summary}")
+                    if not existing_meta_body and body.strip():
+                        if body.lstrip().startswith("## "):
+                            sections.append(body.strip())
+                        else:
+                            sections.append(f"## {heading}\n\n{body.strip()}")
+                    if result.resources:
+                        mentioned_lines = ["## Mentioned"]
+                        for m_item in result.resources:
+                            line = f"- {m_item['type']} — {m_item['name']}"
+                            if m_item.get("detail"):
+                                line += f": {m_item['detail']}"
+                            if m_item.get("url"):
+                                line += f" ({m_item['url']})"
+                            mentioned_lines.append(line)
+                        sections.append("\n".join(mentioned_lines))
+                    rendered = merge_frontmatter_preserving_body(latest_raw, meta, body_sections=sections)
+                else:
+                    rendered = enrichment.render_markdown(
+                        title=update_fields.get("title") or row["title"],
+                        body=body,
+                        body_heading=heading,
+                        enrichment=result,
+                        capture_note=row["capture_note"],
+                    )
                 await self.replace_text(
                     item_id, rendered, note=row["capture_note"] or "", rendered=True
                 )
