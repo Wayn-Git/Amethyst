@@ -1,4 +1,4 @@
-import { Input as HouseInput, Button as HouseButton, Select as HouseSelect } from '../../components/ui/bento/index.jsx'
+import { Button as HouseButton } from '../../components/ui/bento/index.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import Icon from '../../components/Icon.jsx'
@@ -9,69 +9,17 @@ import { formatBytes } from './catalog.js'
 import ToolDropzone from './components/ToolDropzone.jsx'
 
 const PRESETS = [
-  { title: 'Instagram Square', ratio: '1:1', width: 1080, height: 1080, boxW: 16, boxH: 16 },
-  { title: 'Instagram Story', ratio: '9:16', width: 1080, height: 1920, boxW: 11, boxH: 18 },
-  { title: 'X / Twitter Header', ratio: '3:1', width: 1500, height: 500, boxW: 20, boxH: 8 },
-  { title: 'YouTube Thumbnail', ratio: '16:9', width: 1280, height: 720, boxW: 18, boxH: 11 },
-  { title: 'Favicon', ratio: '1:1', width: 32, height: 32, boxW: 12, boxH: 12 },
-  { title: 'HD 1080p', ratio: '16:9', width: 1920, height: 1080, boxW: 18, boxH: 11 },
+  { title: 'IG Square', ratio: '1:1', width: 1080, height: 1080 },
+  { title: 'IG Story', ratio: '9:16', width: 1080, height: 1920 },
+  { title: 'IG Portrait', ratio: '4:5', width: 1080, height: 1350 },
+  { title: 'X / Twitter Header', ratio: '3:1', width: 1500, height: 500 },
+  { title: 'YouTube Thumb', ratio: '16:9', width: 1280, height: 720 },
+  { title: 'HD 1080p', ratio: '16:9', width: 1920, height: 1080 },
+  { title: 'Favicon', ratio: '1:1', width: 32, height: 32 },
 ]
 
-function PreviewZoomBar({ zoom, onZoomChange }) {
-  const clamp = (z) => Math.min(3, Math.max(0.25, Number(z.toFixed(2))))
-  return (
-    <div className="flex items-center gap-1">
-      <HouseButton
-        type="button"
-        className="px-2 py-0.5 text-xs rounded border border-[var(--fc-border)] bg-[var(--fc-surface-2)] text-[var(--fc-text)] hover:bg-[var(--fc-surface-3)] font-mono"
-        onClick={() => onZoomChange(clamp(zoom - 0.25))}
-        aria-label="Zoom out"
-        title="Zoom out"
-      >
-        −
-      </HouseButton>
-      <HouseButton
-        type="button"
-        className="px-2 py-0.5 text-[11px] rounded border border-[var(--fc-border)] bg-[var(--fc-surface-2)] text-[var(--fc-text-dim)] hover:bg-[var(--fc-surface-3)] font-mono min-w-[46px]"
-        onClick={() => onZoomChange(1)}
-        title="Reset zoom to 100%"
-      >
-        {Math.round(zoom * 100)}%
-      </HouseButton>
-      <HouseButton
-        type="button"
-        className="px-2 py-0.5 text-xs rounded border border-[var(--fc-border)] bg-[var(--fc-surface-2)] text-[var(--fc-text)] hover:bg-[var(--fc-surface-3)] font-mono"
-        onClick={() => onZoomChange(clamp(zoom + 0.25))}
-        aria-label="Zoom in"
-        title="Zoom in"
-      >
-        +
-      </HouseButton>
-    </div>
-  )
-}
-
-function getZoomedImageStyle(imgWidth, imgHeight, zoom, maxFitHeight = 360) {
-  if (!imgWidth || !imgHeight) {
-    return {
-      maxWidth: zoom === 1 ? '100%' : 'none',
-      maxHeight: zoom === 1 ? `${maxFitHeight}px` : 'none',
-      flexShrink: 0,
-      margin: 'auto',
-    }
-  }
-  const fitScale = Math.min(1, maxFitHeight / imgHeight, 560 / imgWidth)
-  const w = Math.max(1, Math.round(imgWidth * fitScale * zoom))
-  const h = Math.max(1, Math.round(imgHeight * fitScale * zoom))
-  return {
-    width: `${w}px`,
-    height: `${h}px`,
-    maxWidth: 'none',
-    maxHeight: 'none',
-    flexShrink: 0,
-    margin: 'auto',
-  }
-}
+const FORMATS = ['JPG', 'PNG', 'WEBP', 'AVIF', 'ICO', 'PDF']
+const ROTATIONS = [0, 90, 180, 270]
 
 export default function ImageResizerTool({ handoffSlug = '' }) {
   const { toast } = useApp()
@@ -87,18 +35,18 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     }
   }, [filePreview])
 
-  // Resize controls
-  const [mode, setMode] = useState('dimensions') // 'dimensions' | 'percentage' | 'preset'
-  const [width, setWidth] = useState('')
-  const [height, setHeight] = useState('')
+  // Resize & export controls
+  const [mode, setMode] = useState('dimensions') // 'dimensions' | 'percentage' | 'presets'
+  const [width, setWidth] = useState(1280)
+  const [height, setHeight] = useState(720)
   const [lockAspectRatio, setLockAspectRatio] = useState(true)
-  const [percentage, setPercentage] = useState(50)
+  const [percentage, setPercentage] = useState(100)
   const [quality, setQuality] = useState(85)
-  const [targetFormat, setTargetFormat] = useState('png')
+  const [targetFormat, setTargetFormat] = useState('jpg')
   const [grayscale, setGrayscale] = useState(false)
   const [rotateAngle, setRotateAngle] = useState(0)
 
-  // Status & live preview
+  // Status, zoom, pan & pack-into-letter animation
   const [processing, setProcessing] = useState(false)
   const [result, setResult] = useState(null)
   const [animPhase, setAnimPhase] = useState('idle') // 'idle' | 'packing' | 'sealed' | 'ready'
@@ -123,7 +71,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     }
   }, [])
 
-  // Return to live preview if the user tweaks any setting after packing
+  // Return to live preview if any setting changes after packing
   useEffect(() => {
     if (animPhase === 'ready' || animPhase === 'sealed') {
       clearAnimTimers()
@@ -132,6 +80,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     }
   }, [mode, width, height, lockAspectRatio, percentage, quality, targetFormat, rotateAngle, grayscale])
 
+  // Mouse-wheel zoom & left-click drag pan on the Canvas Preview stage
   useEffect(() => {
     const el = livePreviewBoxRef.current
     if (!el) return () => {}
@@ -191,18 +140,108 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
   }, [file])
 
   useEffect(() => {
+    if (!handoffSlug) return
+    let cancelled = false
+    consumeHandoff(handoffSlug).then((stagedFile) => {
+      if (cancelled || !stagedFile) return
+      handleFileSelect(stagedFile)
+      toast(`Loaded staged image: ${stagedFile.name}`, 'good')
+    })
     return () => {
-      if (livePreviewUrlRef.current) {
-        URL.revokeObjectURL(livePreviewUrlRef.current)
-      }
+      cancelled = true
     }
-  }, [])
+  }, [handoffSlug])
 
-  // Compute exact target dimensions before rotation (matching backend _resize_image)
+  const handleFileSelect = (selectedFile) => {
+    if (!selectedFile || !selectedFile.type.startsWith('image/')) {
+      toast('Please select a valid image file (PNG, JPG, WebP, etc.)', 'bad')
+      return
+    }
+
+    clearAnimTimers()
+    setFile(selectedFile)
+    setResult(null)
+    setAnimPhase('idle')
+    setLiveZoom(1)
+    setRotateAngle(0)
+    setGrayscale(false)
+    setPercentage(100)
+
+    const objectUrl = URL.createObjectURL(selectedFile)
+    setFilePreview(objectUrl)
+
+    const img = new Image()
+    img.onload = () => {
+      setOrigDimensions({ width: img.naturalWidth, height: img.naturalHeight })
+      setWidth(img.naturalWidth)
+      setHeight(img.naturalHeight)
+    }
+    img.src = objectUrl
+
+    const ext = selectedFile.name.split('.').pop()?.toLowerCase() || 'jpg'
+    if (['jpg', 'jpeg'].includes(ext)) {
+      setTargetFormat('jpg')
+    } else if (['png', 'webp', 'avif', 'ico', 'pdf'].includes(ext)) {
+      setTargetFormat(ext)
+    } else {
+      setTargetFormat('jpg')
+    }
+  }
+
+  const handleResetSettings = () => {
+    clearAnimTimers()
+    setAnimPhase('idle')
+    setResult(null)
+    setMode('dimensions')
+    setWidth(origDimensions.width || 1280)
+    setHeight(origDimensions.height || 720)
+    setLockAspectRatio(true)
+    setPercentage(100)
+    setQuality(85)
+    setRotateAngle(0)
+    setGrayscale(false)
+    setLiveZoom(1)
+  }
+
+  const handleWidthChange = (val) => {
+    const num = Math.max(0, Number(val) || 0)
+    setWidth(num)
+    if (lockAspectRatio && origDimensions.width > 0 && origDimensions.height > 0 && num > 0) {
+      const ratio = origDimensions.height / origDimensions.width
+      setHeight(Math.max(1, Math.round(num * ratio)))
+    }
+  }
+
+  const handleHeightChange = (val) => {
+    const num = Math.max(0, Number(val) || 0)
+    setHeight(num)
+    if (lockAspectRatio && origDimensions.width > 0 && origDimensions.height > 0 && num > 0) {
+      const ratio = origDimensions.width / origDimensions.height
+      setWidth(Math.max(1, Math.round(num * ratio)))
+    }
+  }
+
+  const applyScalePercent = (pct) => {
+    setPercentage(pct)
+    if (origDimensions.width > 0 && origDimensions.height > 0) {
+      setWidth(Math.max(1, Math.round((origDimensions.width * pct) / 100)))
+      setHeight(Math.max(1, Math.round((origDimensions.height * pct) / 100)))
+    }
+  }
+
+  const applyPresetOrQuickSize = (w, h, switchToDimensions = false) => {
+    setWidth(w)
+    setHeight(h)
+    if (switchToDimensions && mode === 'percentage') {
+      setMode('dimensions')
+    }
+  }
+
+  // Compute exact target dimensions (matching backend _resize_image)
   const targetDimensions = useMemo(() => {
     const origW = origDimensions.width || 0
     const origH = origDimensions.height || 0
-    if (!origW || !origH) return { width: 0, height: 0 }
+    if (!origW || !origH) return { preRotateW: 0, preRotateH: 0, width: 0, height: 0 }
 
     let outW = origW
     let outH = origH
@@ -214,7 +253,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     } else {
       const reqW = Number(width) || 0
       const reqH = Number(height) || 0
-      const maintain = mode === 'preset' ? false : lockAspectRatio
+      const maintain = mode === 'presets' ? false : lockAspectRatio
       if (reqW > 0 && reqH > 0) {
         if (maintain) {
           const scale = Math.min(reqW / origW, reqH / origH, 1)
@@ -255,7 +294,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
       img.onload = () => {
         if (cancelled) return
 
-        // Cap preview canvas size to keep UI snappy while preserving exact aspect ratio
         const maxSide = 1200
         const scaleDown = Math.min(1, maxSide / Math.max(targetDimensions.width, targetDimensions.height))
         const drawPreW = Math.max(1, Math.round(targetDimensions.preRotateW * scaleDown))
@@ -269,7 +307,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
         const ctx = canvas.getContext('2d')
         if (!ctx) return
 
-        // White background for JPEG/PDF parity
         if (targetFormat === 'jpg' || targetFormat === 'pdf') {
           ctx.fillStyle = '#ffffff'
           ctx.fillRect(0, 0, canvasW, canvasH)
@@ -308,7 +345,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
             }
             livePreviewUrlRef.current = url
             setLivePreviewUrl(url)
-            // Estimate full-resolution bytes when preview was scaled down
             const areaRatio = scaleDown < 1 ? 1 / (scaleDown * scaleDown) : 1
             setLiveMeta({
               width: targetDimensions.width,
@@ -329,72 +365,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     }
   }, [filePreview, targetDimensions, rotateAngle, grayscale, targetFormat, quality])
 
-  useEffect(() => {
-    if (!handoffSlug) return
-    let cancelled = false
-    consumeHandoff(handoffSlug).then((stagedFile) => {
-      if (cancelled || !stagedFile) return
-      handleFileSelect(stagedFile)
-      toast(`Loaded staged image: ${stagedFile.name}`, 'good')
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [handoffSlug])
-
-  const handleFileSelect = (selectedFile) => {
-    if (!selectedFile || !selectedFile.type.startsWith('image/')) {
-      toast('Please select a valid image file (PNG, JPG, WebP, etc.)', 'bad')
-      return
-    }
-
-    clearAnimTimers()
-    setFile(selectedFile)
-    setResult(null)
-    setAnimPhase('idle')
-    setLiveZoom(1)
-
-    const objectUrl = URL.createObjectURL(selectedFile)
-    setFilePreview(objectUrl)
-
-    const img = new Image()
-    img.onload = () => {
-      setOrigDimensions({ width: img.naturalWidth, height: img.naturalHeight })
-      setWidth(img.naturalWidth)
-      setHeight(img.naturalHeight)
-    }
-    img.src = objectUrl
-
-    // Set default target format to original ext if supported
-    const ext = selectedFile.name.split('.').pop()?.toLowerCase() || 'png'
-    if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'ico', 'pdf'].includes(ext)) {
-      setTargetFormat(ext === 'jpeg' ? 'jpg' : ext)
-    } else {
-      setTargetFormat('png')
-    }
-  }
-
-  const handleWidthChange = (val) => {
-    setWidth(val)
-    if (lockAspectRatio && origDimensions.width > 0 && origDimensions.height > 0 && val) {
-      const ratio = origDimensions.height / origDimensions.width
-      setHeight(Math.round(val * ratio))
-    }
-  }
-
-  const handleHeightChange = (val) => {
-    setHeight(val)
-    if (lockAspectRatio && origDimensions.width > 0 && origDimensions.height > 0 && val) {
-      const ratio = origDimensions.width / origDimensions.height
-      setWidth(Math.round(val * ratio))
-    }
-  }
-
-  const applyPreset = (preset) => {
-    setWidth(preset.width)
-    setHeight(preset.height)
-  }
-
   const handleProcess = async () => {
     if (!file) {
       toast('Please upload an image first', 'bad')
@@ -412,18 +382,16 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     })
 
     try {
-      // 1. Upload image
       const up = await api.converterUpload([file])
       const fileId = up.uploaded[0]?.file_id
       if (!fileId) throw new Error('Upload failed')
 
-      // 2. Perform resize, format conversion, quality compression, rotation, and grayscale in one pass
       const options = {
         quality,
-        width: mode === 'dimensions' || mode === 'preset' ? width : '',
-        height: mode === 'dimensions' || mode === 'preset' ? height : '',
+        width: mode === 'dimensions' || mode === 'presets' ? width : '',
+        height: mode === 'dimensions' || mode === 'presets' ? height : '',
         percentage: mode === 'percentage' ? percentage : '',
-        maintain_aspect: mode === 'preset' ? false : lockAspectRatio,
+        maintain_aspect: mode === 'presets' ? false : lockAspectRatio,
         angle: rotateAngle,
         grayscale,
       }
@@ -455,6 +423,19 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     }
   }
 
+  const outW = liveMeta.width || targetDimensions.width || origDimensions.width || 1280
+  const outH = liveMeta.height || targetDimensions.height || origDimensions.height || 720
+  const origW = origDimensions.width || outW
+  const origH = origDimensions.height || outH
+  const estBytes = liveMeta.estimatedBytes || 0
+  const savingsPct =
+    file?.size > 0 && estBytes > 0 ? Math.round((1 - estBytes / file.size) * 100) : null
+
+  // Proportional target frame dimensions inside the Original Ghost Reference Box
+  const widthPct = Math.min(100, Math.max(22, (outW / Math.max(1, origW)) * 100))
+  const heightPct = Math.min(100, Math.max(22, (outH / Math.max(1, origH)) * 100))
+  const useHeightAxis = outH / Math.max(1, outW) > origH / Math.max(1, origW)
+
   return (
     <div className="fc-tool-workspace">
       {!file ? (
@@ -471,317 +452,391 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
           }}
         />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-[330px_1fr] gap-4 items-start">
-          {/* Left Panel: Compact Resizing and Quality Controls */}
-          <div className="fc-tool-panel p-4 gap-3">
-            <div className="flex items-center justify-between pb-3 border-b border-[var(--fc-border)]">
-              <div className="fc-panel-title">Resizer & Compressor Settings</div>
-              <HouseButton
-                type="button"
-                className="fc-btn fc-btn-danger-ghost text-xs"
-                onClick={() => {
-                  setFile(null)
-                  setFilePreview(null)
-                  setResult(null)
-                }}
-              >
-                <Icon name="trash" size={14} />
-                <span>Change Image</span>
-              </HouseButton>
-            </div>
+        <div className="flex flex-col gap-4">
+          {/* Top Action Bar */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <HouseButton
+              type="button"
+              onClick={() => {
+                clearAnimTimers()
+                setFile(null)
+                setFilePreview(null)
+                setResult(null)
+                setAnimPhase('idle')
+              }}
+              className="fc-resizer-action-btn"
+            >
+              <Icon name="image" size={14} />
+              <span>Change Image</span>
+            </HouseButton>
+            <HouseButton
+              type="button"
+              onClick={handleResetSettings}
+              className="fc-resizer-action-btn"
+            >
+              <Icon name="refresh" size={14} />
+              <span>Reset</span>
+            </HouseButton>
+          </div>
 
-            {/* Resize Mode Selector */}
-            <div className="flex flex-col gap-2 mt-4">
-              <label className="text-xs font-semibold text-[var(--fc-text)]">Resize By</label>
-              <div className="fc-mode-tabs">
-                {[
-                  { id: 'dimensions', label: 'Dimensions (px)' },
-                  { id: 'percentage', label: 'Percentage (%)' },
-                  { id: 'preset', label: 'Social Presets' },
-                ].map((m) => (
-                  <HouseButton
-                    key={m.id}
-                    type="button"
-                    className={`fc-mode-tab${mode === m.id ? ' is-active' : ''}`}
-                    onClick={() => setMode(m.id)}
-                  >
-                    {m.label}
-                  </HouseButton>
-                ))}
-              </div>
-            </div>
-
-            {/* Mode: Dimensions */}
-            {mode === 'dimensions' && (
-              <div className="flex flex-col gap-3 mt-4">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-[var(--fc-text-dim)]">Width (px)</label>
-                    <HouseInput
-                      type="number"
-                      min="1"
-                      className="fc-input font-mono"
-                      value={width}
-                      onChange={(e) => handleWidthChange(Number(e.target.value))}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-[var(--fc-text-dim)]">Height (px)</label>
-                    <HouseInput
-                      type="number"
-                      min="1"
-                      className="fc-input font-mono"
-                      value={height}
-                      onChange={(e) => handleHeightChange(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-
-                <HouseButton
-                  type="button"
-                  aria-pressed={lockAspectRatio}
-                  onClick={() => setLockAspectRatio((v) => !v)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs border transition ${
-                    lockAspectRatio
-                      ? 'bg-[var(--fc-accent-wash)] border-[var(--fc-accent-soft)] text-[var(--fc-text)]'
-                      : 'bg-[var(--fc-surface-2)] border-[var(--fc-border)] text-[var(--fc-text-dim)] hover:bg-[var(--fc-surface-3)]'
-                  }`}
+          {/* Studio Split: Controls (370px) + Canvas Preview (1fr) */}
+          <div className="grid grid-cols-1 lg:grid-cols-[370px_minmax(0,1fr)] gap-4 items-stretch lg:min-h-[calc(100vh-175px)]">
+            {/* Left Panel: Controls */}
+            <section
+              aria-label="Resize and export controls"
+              className="fc-resizer-panel justify-between"
+            >
+              <div className="flex flex-col gap-5">
+                {/* Mode Tabs */}
+                <div
+                  className="fc-resizer-tabs"
+                  role="tablist"
+                  aria-label="Resize mode"
                 >
-                  <span className="flex items-center gap-2">
-                    <Icon name="link" size={13} />
-                    <span>Lock Aspect Ratio ({origDimensions.width}×{origDimensions.height})</span>
-                  </span>
-                  <span
-                    className={`font-mono text-[10px] uppercase px-1.5 py-0.5 rounded ${
-                      lockAspectRatio
-                        ? 'bg-[var(--fc-accent)] text-white'
-                        : 'bg-[var(--fc-surface-3)] text-[var(--fc-text-faint)]'
-                    }`}
-                  >
-                    {lockAspectRatio ? 'On' : 'Off'}
-                  </span>
-                </HouseButton>
-              </div>
-            )}
-
-            {/* Mode: Percentage */}
-            {mode === 'percentage' && (
-              <div className="flex flex-col gap-3 mt-4">
-                <div className="flex items-center justify-between text-xs text-[var(--fc-text)]">
-                  <span>Scale Percentage</span>
-                  <span className="font-mono font-semibold text-[var(--fc-accent)]">{percentage}%</span>
-                </div>
-                <HouseInput
-                  type="range"
-                  min="10"
-                  max="200"
-                  step="5"
-                  value={percentage}
-                  onChange={(e) => setPercentage(Number(e.target.value))}
-                  className="fc-range-slider w-full"
-                />
-                <div className="flex items-center gap-2 flex-wrap">
-                  {[25, 50, 75, 100, 150, 200].map((pct) => (
+                  {[
+                    { id: 'dimensions', label: 'Pixels' },
+                    { id: 'percentage', label: 'Percent' },
+                    { id: 'presets', label: 'Presets' },
+                  ].map((m) => (
                     <HouseButton
-                      key={pct}
+                      key={m.id}
                       type="button"
-                      className={`px-2.5 py-1 text-xs rounded-md border font-mono transition ${
-                        percentage === pct
-                          ? 'bg-[var(--fc-accent)] border-[var(--fc-accent-line)] text-white'
-                          : 'bg-[var(--fc-surface-2)] border-[var(--fc-border)] text-[var(--fc-text)] hover:bg-[var(--fc-surface-3)]'
-                      }`}
-                      onClick={() => setPercentage(pct)}
+                      role="tab"
+                      aria-selected={mode === m.id}
+                      onClick={() => setMode(m.id)}
+                      className={`fc-resizer-tab${mode === m.id ? ' is-active' : ''}`}
                     >
-                      {pct}%
+                      {m.label}
                     </HouseButton>
                   ))}
                 </div>
-              </div>
-            )}
 
-            {/* Mode: Presets */}
-            {mode === 'preset' && (
-              <div className="flex flex-col gap-2 mt-4">
-                <label className="text-xs font-medium text-[var(--fc-text-dim)]">Standard Sizes</label>
-                <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-0.5">
-                  {PRESETS.map((p) => {
-                    const isActive = width === p.width && height === p.height
-                    return (
-                      <HouseButton
-                        key={p.title}
-                        type="button"
-                        onClick={() => applyPreset(p)}
-                        className={`flex flex-col justify-between gap-2 p-2.5 rounded-lg text-left border transition ${
-                          isActive
-                            ? 'bg-[var(--fc-accent-wash)] border-[var(--fc-accent)] text-[var(--fc-text)] shadow-sm'
-                            : 'bg-[var(--fc-surface-2)] border-[var(--fc-border)] text-[var(--fc-text)] hover:bg-[var(--fc-surface-3)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between w-full">
-                          <div className="w-6 h-5 flex items-center justify-center">
-                            <span
-                              className={`rounded-[3px] border ${
-                                isActive
-                                  ? 'border-[var(--fc-accent)] bg-[var(--fc-accent)]/25'
-                                  : 'border-[var(--fc-text-faint)] bg-[var(--fc-surface-3)]'
-                              }`}
-                              style={{ width: `${p.boxW}px`, height: `${p.boxH}px` }}
-                            />
-                          </div>
-                          <span
-                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
-                              isActive
-                                ? 'bg-[var(--fc-accent)] text-white'
-                                : 'bg-[var(--fc-surface-3)] text-[var(--fc-text-faint)]'
-                            }`}
-                          >
-                            {p.ratio}
-                          </span>
-                        </div>
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-[11px] font-semibold leading-tight truncate">
-                            {p.title}
-                          </span>
-                          <span className="text-[10px] font-mono text-[var(--fc-text-faint)]">
-                            {p.width} × {p.height}
-                          </span>
-                        </div>
-                      </HouseButton>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Quality & Output Format */}
-            <div className="flex flex-col gap-3 mt-5 pt-4 border-t border-[var(--fc-border)]">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--fc-text-dim)]">Output Format</label>
-                  <HouseSelect
-                    className="fc-select font-mono uppercase"
-                    value={targetFormat}
-                    onChange={(e) => setTargetFormat(e.target.value)}
-                  >
-                    <option value="png">PNG</option>
-                    <option value="jpg">JPG</option>
-                    <option value="webp">WebP</option>
-                    <option value="avif">AVIF</option>
-                    <option value="ico">ICO</option>
-                    <option value="pdf">PDF</option>
-                  </HouseSelect>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between text-xs font-medium text-[var(--fc-text)]">
-                    <span>Quality</span>
-                    <span className="font-mono text-[var(--fc-accent)]">{quality}%</span>
+                {/* Percentage Quick Picks */}
+                {mode === 'percentage' && (
+                  <div className="flex flex-col gap-2">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[25, 50, 75, 100, 150, 200].map((pct) => (
+                        <HouseButton
+                          key={pct}
+                          type="button"
+                          onClick={() => applyScalePercent(pct)}
+                          className={`fc-resizer-pill font-mono${percentage === pct ? ' is-active' : ''}`}
+                        >
+                          {pct}%
+                        </HouseButton>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      min="10"
+                      max="200"
+                      step="5"
+                      value={percentage}
+                      onChange={(e) => applyScalePercent(Number(e.target.value))}
+                      className="fc-range-slider w-full"
+                    />
                   </div>
-                  <HouseInput
+                )}
+
+                {/* Social Presets */}
+                {mode === 'presets' && (
+                  <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-0.5">
+                    {PRESETS.map((p) => {
+                      const active = width === p.width && height === p.height
+                      return (
+                        <HouseButton
+                          key={p.title}
+                          type="button"
+                          onClick={() => applyPresetOrQuickSize(p.width, p.height)}
+                          className={`fc-resizer-preset${active ? ' is-active' : ''}`}
+                        >
+                          <span className="text-xs font-semibold text-[var(--fc-text)]">{p.title}</span>
+                          <span className="font-mono text-[11px] text-[var(--fc-text-dim)]">
+                            {p.width}×{p.height} · {p.ratio}
+                          </span>
+                        </HouseButton>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {/* Width & Height with Centered Aspect Lock */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Dimensions</span>
+                    <span className="font-mono text-[11px] text-[var(--fc-text-faint)]">
+                      Original: {origW}×{origH}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="flex-1 relative">
+                      <span className="sr-only">Width in pixels</span>
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-xs text-[var(--fc-text-faint)] pointer-events-none">
+                        W
+                      </span>
+                      <input
+                        type="number"
+                        value={width}
+                        min="1"
+                        max="7680"
+                        onChange={(e) => handleWidthChange(e.target.value)}
+                        className="fc-resizer-dim-input"
+                      />
+                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] text-[var(--fc-text-faint)] pointer-events-none">
+                        px
+                      </span>
+                    </label>
+
+                    <HouseButton
+                      type="button"
+                      aria-pressed={lockAspectRatio}
+                      aria-label="Lock aspect ratio"
+                      title={lockAspectRatio ? 'Aspect ratio locked' : 'Aspect ratio unlocked'}
+                      onClick={() => setLockAspectRatio((v) => !v)}
+                      className={`fc-resizer-lock-btn${lockAspectRatio ? ' is-locked' : ''}`}
+                    >
+                      <Icon name="link" size={15} />
+                    </HouseButton>
+
+                    <label className="flex-1 relative">
+                      <span className="sr-only">Height in pixels</span>
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-xs text-[var(--fc-text-faint)] pointer-events-none">
+                        H
+                      </span>
+                      <input
+                        type="number"
+                        value={height}
+                        min="1"
+                        max="4320"
+                        onChange={(e) => handleHeightChange(e.target.value)}
+                        className="fc-resizer-dim-input"
+                      />
+                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] text-[var(--fc-text-faint)] pointer-events-none">
+                        px
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Quick Size Compare */}
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Quick Size Compare</span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[
+                      { label: '100%', w: origW, h: origH },
+                      { label: '720p', w: 1280, h: 720 },
+                      { label: '1:1', w: 1080, h: 1080 },
+                      { label: '33%', w: Math.max(1, Math.round(origW / 3)), h: Math.max(1, Math.round(origH / 3)) },
+                    ].map((q) => {
+                      const active = width === q.w && height === q.h
+                      return (
+                        <HouseButton
+                          key={q.label}
+                          type="button"
+                          onClick={() => applyPresetOrQuickSize(q.w, q.h, true)}
+                          className={`fc-resizer-pill font-mono${active ? ' is-active' : ''}`}
+                        >
+                          {q.label}
+                        </HouseButton>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Output Format Segmented Pills */}
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Format</span>
+                  <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Output format">
+                    {FORMATS.map((fmt) => {
+                      const active = targetFormat === fmt.toLowerCase()
+                      return (
+                        <HouseButton
+                          key={fmt}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setTargetFormat(fmt.toLowerCase())}
+                          className={`fc-resizer-pill font-mono${active ? ' is-active' : ''}`}
+                        >
+                          {fmt}
+                        </HouseButton>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Compression Quality Slider */}
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Compression Quality</span>
+                    <span className="fc-resizer-badge is-accent">
+                      {quality}%
+                    </span>
+                  </div>
+                  <input
                     type="range"
                     min="10"
                     max="100"
                     value={quality}
+                    aria-label="Compression quality"
                     onChange={(e) => setQuality(Number(e.target.value))}
-                    className="fc-range-slider w-full mt-2"
+                    className="fc-range-slider w-full"
                   />
                 </div>
+
+                {/* Transform: Rotation & Color */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Rotate</span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {ROTATIONS.map((deg) => {
+                        const active = rotateAngle === deg
+                        return (
+                          <HouseButton
+                            key={deg}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setRotateAngle(deg)}
+                            className={`fc-resizer-pill font-mono text-[11px] px-1${active ? ' is-active' : ''}`}
+                          >
+                            {deg}°
+                          </HouseButton>
+                        )
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Color</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      {[
+                        { label: 'Color', val: false },
+                        { label: 'B&W', val: true },
+                      ].map((c) => {
+                        const active = grayscale === c.val
+                        return (
+                          <HouseButton
+                            key={c.label}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setGrayscale(c.val)}
+                            className={`fc-resizer-pill${active ? ' is-active' : ''}`}
+                          >
+                            {c.label}
+                          </HouseButton>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {/* Rotation & Grayscale */}
-              <div className="grid grid-cols-2 gap-3 mt-1">
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--fc-text-dim)]">Rotation</label>
-                  <HouseSelect
-                    className="fc-select"
-                    value={rotateAngle}
-                    onChange={(e) => setRotateAngle(Number(e.target.value))}
-                  >
-                    <option value="0">None (0°)</option>
-                    <option value="90">90° Clockwise</option>
-                    <option value="180">180° Half turn</option>
-                    <option value="270">270° Counter-clockwise</option>
-                  </HouseSelect>
-                </div>
+              {/* Primary CTA */}
+              <HouseButton
+                type="button"
+                disabled={processing}
+                onClick={handleProcess}
+                className="fc-btn fc-btn-primary w-full h-11 text-sm font-semibold"
+              >
+                <Icon name="download" size={16} />
+                <span>
+                  {processing
+                    ? 'Packing Image…'
+                    : `Export ${targetFormat.toUpperCase()}${estBytes > 0 ? ` · ~${formatBytes(estBytes)}` : ''}`}
+                </span>
+              </HouseButton>
+            </section>
 
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--fc-text-dim)]">Color Mode</label>
-                  <HouseButton
-                    type="button"
-                    aria-pressed={grayscale}
-                    onClick={() => setGrayscale((v) => !v)}
-                    className={`h-[38px] w-full flex items-center justify-between px-3 rounded-lg text-xs border transition ${
-                      grayscale
-                        ? 'bg-[var(--fc-accent-wash)] border-[var(--fc-accent-soft)] text-[var(--fc-text)]'
-                        : 'bg-[var(--fc-surface-2)] border-[var(--fc-border)] text-[var(--fc-text-dim)] hover:bg-[var(--fc-surface-3)]'
-                    }`}
-                  >
-                    <span>Grayscale</span>
-                    <span
-                      className={`font-mono text-[10px] uppercase px-1.5 py-0.5 rounded ${
-                        grayscale
-                          ? 'bg-[var(--fc-accent)] text-white'
-                          : 'bg-[var(--fc-surface-3)] text-[var(--fc-text-faint)]'
-                      }`}
-                    >
-                      {grayscale ? 'B&W' : 'Color'}
-                    </span>
-                  </HouseButton>
-                </div>
-              </div>
-            </div>
-
-            {/* Execute Button */}
-            <HouseButton
-              type="button"
-              className="fc-btn fc-btn-primary w-full mt-6 py-2.5 h-auto text-sm"
-              disabled={processing}
-              onClick={handleProcess}
+            {/* Right Panel: Visual Size-Comparison Canvas & Pack-to-Letter Animation */}
+            <section
+              aria-label="Live output preview"
+              className="fc-resizer-panel"
             >
-              <Icon name="convert" size={16} />
-              <span>{processing ? 'Processing Image…' : 'Resize & Optimize Image'}</span>
-            </HouseButton>
-          </div>
-
-          {/* Right Column: Live Output Preview & Pack-to-Letter Download Animation */}
-          <div className="fc-tool-panel flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <div className="flex items-center gap-2">
-                  <div className="fc-panel-title">Live Output Preview</div>
-                  <span className="text-[11px] font-mono uppercase text-[var(--fc-accent)]">
+              {/* Canvas Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="fc-panel-title">Canvas Preview</h2>
+                  <span className="fc-resizer-badge">
+                    {outW} × {outH} px
+                  </span>
+                  <span className="fc-resizer-badge is-accent uppercase">
                     {targetFormat} · {quality}%{rotateAngle ? ` · ${rotateAngle}°` : ''}{grayscale ? ' · B&W' : ''}
                   </span>
                 </div>
-                {animPhase === 'idle' && <PreviewZoomBar zoom={liveZoom} onZoomChange={setLiveZoom} />}
+
+                {animPhase === 'idle' && (
+                  <div className="flex items-center gap-1.5">
+                    <HouseButton
+                      type="button"
+                      aria-label="Zoom out"
+                      onClick={() => setLiveZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+                      className="fc-resizer-zoom-btn"
+                    >
+                      −
+                    </HouseButton>
+                    <HouseButton
+                      type="button"
+                      onClick={() => setLiveZoom(1)}
+                      title="Reset zoom"
+                      className="fc-resizer-pill min-w-[52px] h-8 font-mono text-xs"
+                    >
+                      {Math.round(liveZoom * 100)}%
+                    </HouseButton>
+                    <HouseButton
+                      type="button"
+                      aria-label="Zoom in"
+                      onClick={() => setLiveZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                      className="fc-resizer-zoom-btn"
+                    >
+                      +
+                    </HouseButton>
+                  </div>
+                )}
               </div>
 
+              {/* Studio Stage: Original Ghost Bounds + Live Scaled Target Frame */}
               <div
                 ref={livePreviewBoxRef}
-                className={`relative p-4 rounded-xl bg-[var(--fc-surface-2)] border border-[var(--fc-border)] flex min-h-[420px] max-h-[560px] ${
-                  animPhase === 'idle' ? 'overflow-auto' : 'items-center justify-center overflow-hidden'
+                className={`fc-resizer-stage ${
+                  animPhase === 'idle' ? 'overflow-auto' : 'overflow-hidden'
                 }`}
               >
                 <AnimatePresence mode="wait">
                   {animPhase === 'idle' && (livePreviewUrl || filePreview) && (
-                    <motion.img
-                      key="live-preview-img"
-                      src={livePreviewUrl || filePreview}
-                      alt="Live Output Preview"
-                      draggable={false}
-                      onDoubleClick={() => setLiveZoom((z) => (z === 1 ? 1.5 : 1))}
+                    <motion.div
+                      key="ghost-canvas-stage"
                       initial={{ opacity: 0.7, scale: 0.96 }}
                       animate={{ opacity: 1, scale: 1 }}
-                      exit={{ opacity: 0, scale: 0.28, y: 70 }}
-                      transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
-                      className="rounded-lg shadow-md select-none"
-                      style={getZoomedImageStyle(
-                        liveMeta.width || targetDimensions.width,
-                        liveMeta.height || targetDimensions.height,
-                        liveZoom,
-                        480
-                      )}
-                    />
+                      exit={{ opacity: 0, scale: 0.35, y: 60 }}
+                      transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+                      className="relative border border-dashed border-[var(--fc-text-faint)]/50 rounded-lg flex items-center justify-center bg-[var(--fc-surface)]/40 shrink-0 m-auto"
+                      style={{
+                        width: `${Math.max(140, Math.round(480 * liveZoom))}px`,
+                        aspectRatio: `${origW} / ${origH}`,
+                      }}
+                    >
+                      <span className="absolute -top-6 left-0 font-mono text-[11px] text-[var(--fc-text-dim)]">
+                        Original bounds · {origW}×{origH}
+                      </span>
+
+                      <div
+                        className="relative rounded-md overflow-hidden border-2 border-[var(--fc-accent)] shadow-2xl transition-all duration-200 flex items-center justify-center bg-[var(--fc-surface)]"
+                        style={{
+                          aspectRatio: `${outW} / ${outH}`,
+                          width: useHeightAxis ? 'auto' : `${widthPct}%`,
+                          height: useHeightAxis ? `${heightPct}%` : 'auto',
+                        }}
+                      >
+                        <img
+                          src={livePreviewUrl || filePreview}
+                          alt="Live output preview"
+                          draggable={false}
+                          onDoubleClick={() => setLiveZoom((z) => (z === 1 ? 1.5 : 1))}
+                          className="w-full h-full object-fill select-none"
+                        />
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-[var(--fc-surface-2)]/90 border border-[var(--fc-border)] font-mono text-[11px] text-[var(--fc-text)] tabular-nums">
+                          {outW}×{outH}
+                        </span>
+                      </div>
+                    </motion.div>
                   )}
 
                   {(animPhase === 'packing' || animPhase === 'sealed') && (
@@ -794,7 +849,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                       transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
                     >
                       <div className="relative w-52 h-44 flex items-center justify-center">
-                        {/* 1. Envelope Back Pocket (behind the sliding image) */}
                         <svg
                           viewBox="0 0 180 140"
                           className="absolute inset-0 w-full h-full drop-shadow-lg overflow-visible"
@@ -811,7 +865,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                           />
                         </svg>
 
-                        {/* 2. Preview Image clearly visible sliding down into the open pocket */}
                         {(livePreviewUrl || filePreview) && (
                           <motion.img
                             src={livePreviewUrl || filePreview}
@@ -827,14 +880,12 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                           />
                         )}
 
-                        {/* 3. Envelope Front V-Pocket + Top Flap + Wax Seal (in front of the tucked image) */}
                         <motion.svg
                           viewBox="0 0 180 140"
                           className="absolute inset-0 z-20 w-full h-full overflow-visible pointer-events-none"
                           animate={animPhase === 'sealed' ? { scale: [1, 1.05, 1] } : {}}
                           transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
                         >
-                          {/* Front pocket (covers bottom of image as it slides in) */}
                           <path
                             d="M6 38 L90 86 L174 38 L174 118 A12 12 0 0 1 162 130 L18 130 A12 12 0 0 1 6 118 Z"
                             fill="var(--fc-surface)"
@@ -847,7 +898,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                             stroke="var(--fc-border)"
                             strokeWidth="1.5"
                           />
-                          {/* Top flap starts open (-0.85), then folds down after image is inside */}
                           <motion.path
                             d="M6 36 L90 88 L174 36 Z"
                             fill="var(--fc-surface-3)"
@@ -858,7 +908,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                             animate={{ scaleY: 1 }}
                             transition={{ delay: 0.65, duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
                           />
-                          {/* Wax seal */}
                           <motion.circle
                             cx="90"
                             cy="86"
@@ -934,16 +983,24 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                 </AnimatePresence>
               </div>
 
-              <div className="flex items-center justify-between text-xs text-[var(--fc-text-faint)] mt-3 px-1">
-                <span className="font-semibold text-[var(--fc-text)] truncate max-w-[260px]">
-                  {file.name} ({origDimensions.width}×{origDimensions.height} px · {formatBytes(file.size)})
-                </span>
-                <span className="font-mono">
-                  Output: {liveMeta.width || targetDimensions.width}×{liveMeta.height || targetDimensions.height} px
-                  {liveMeta.estimatedBytes > 0 ? ` · ~${formatBytes(liveMeta.estimatedBytes)}` : ''}
-                </span>
+              {/* Bottom Size & Savings Comparison Bar */}
+              <div className="fc-resizer-footer">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="font-mono text-xs text-[var(--fc-text-dim)] tabular-nums">
+                    {file.name} · {origW}×{origH} · {formatBytes(file.size)}
+                  </span>
+                  <Icon name="arrow-right" size={14} className="text-[var(--fc-text-faint)]" />
+                  <span className="font-mono text-xs font-semibold text-[var(--fc-text)] tabular-nums">
+                    {outW}×{outH} px{estBytes > 0 ? ` · ~${formatBytes(estBytes)}` : ''}
+                  </span>
+                </div>
+                {savingsPct !== null && (
+                  <span className="fc-resizer-savings">
+                    {savingsPct >= 0 ? `-${savingsPct}% smaller` : `+${Math.abs(savingsPct)}% larger`}
+                  </span>
+                )}
               </div>
-            </div>
+            </section>
           </div>
         </div>
       )}
