@@ -295,6 +295,8 @@ def _json_list(raw) -> list:
 def _json_dict(raw) -> dict | None:
     if not raw:
         return None
+    if isinstance(raw, dict):
+        return raw
     try:
         parsed = json.loads(raw)
     except (ValueError, TypeError):
@@ -311,12 +313,13 @@ def as_dict(
 ) -> dict:
     """One item, as the interface and the model both see it."""
     from backend.library.enrich import infer_category
+    from backend.library.tag_utils import normalize_tags, parse_raw_tags
 
     data = dict(row)
     data["indexed"] = data.get("document_id") is not None
     # Stored as JSON so the columns stay simple; handed out as lists so nothing
     # above this line has to know that.
-    tags = _json_list(data.get("tags"))
+    tags = normalize_tags(parse_raw_tags(data.get("tags")), apply_synonyms=False, max_tags=50)
     resources = _json_list(data.get("resources"))
     for r in resources:
         if isinstance(r, dict) and r.get("resolved_url") and str(r.get("url", "")).startswith("https://t.co/"):
@@ -334,7 +337,13 @@ def as_dict(
 
     cat = data.get("category")
     if not cat or cat == "general":
-        cat = infer_category(resources, tags, kind=data.get("kind", ""))
+        cat = infer_category(
+            resources,
+            tags,
+            kind=data.get("kind", ""),
+            title=data.get("title") or "",
+            text=f"{data.get('summary') or ''}\n{data.get('notes') or ''}",
+        )
     data["category"] = cat or "general"
 
     # Explicit lifecycle status: 'received' | 'processing' | 'enriching' | 'ready' | 'failed'
@@ -492,9 +501,9 @@ def as_dict(
     if not data["summary_fields"]:
         data["summary_fields"] = sum_fields
 
-    extra = _json_dict(data.get("extra_data")) or {}
+    extra = data["extra_data"]
     raw_overview = extra.get("overview_block")
-    overview = _json_dict(raw_overview) or ({} if not isinstance(raw_overview, dict) else raw_overview)
+    overview = raw_overview if isinstance(raw_overview, dict) else (_json_dict(raw_overview) or {})
     data["overview_block"] = overview
     raw_ingredients = overview.get("ingredients") if isinstance(overview.get("ingredients"), list) else []
     ingredient_names = [
@@ -516,6 +525,10 @@ def as_dict(
         takeaways = [re.sub(r"^[-*•]\s*", "", l) for l in lines if re.match(r"^[-*•]\s*", l)]
     data["takeaways"] = takeaways
     data["key_points"] = extra.get("key_points") or takeaways
+    data["sections"] = extra.get("sections") if isinstance(extra.get("sections"), list) else []
+    data["entities"] = extra.get("entities") if isinstance(extra.get("entities"), list) else []
+    data["what_it_is"] = extra.get("what_it_is") or None
+    data["content_domain"] = extra.get("content_domain") or None
     data["items"] = extra.get("items") or []
     data["layout_type"] = extra.get("layout_type") or ("principles" if data["items"] else "takeaways")
     data["summary_model"] = data.get("enrichment_model")
@@ -1390,6 +1403,7 @@ class LibraryService:
         consumed_on: str | None = None,
         rating: int | None = None,
         source_ref: str | None = None,
+        tags: list[str] | tuple[str, ...] | str | None = None,
     ) -> Captured:
         """Log something with no URL to fetch -- a book, a talk, a conversation."""
         title = (title or "").strip()
@@ -1420,7 +1434,10 @@ class LibraryService:
             consumed_on=consumed_on or date.today().isoformat(),
             notes=notes,
             rating=_rating(rating),
+            tags=tags,
         )
+        if existing and tags is not None:
+            self.store.update(item_id, tags=tags)
         # Notes are the text when there is no body: what you wrote about a book
         # is the only searchable thing about it.
         body = (text or "").strip() or (notes or "").strip()
@@ -2744,9 +2761,10 @@ class LibraryService:
                 "trustpilot.com", "beavercheck.com", "similarweb.com",
                 "ahrefs.com", "sitechecker.pro", "quora.com", "pinterest.com",
             }
+            from backend.library.enrichment.links_resolver import is_search_stub_url
+
             def _is_polluted_url(u: str) -> bool:
-                lu = (u or "").lower()
-                if "google.com/search" in lu or "bing.com/search" in lu or "imdb.com/find/" in lu:
+                if is_search_stub_url(u):
                     return True
                 try:
                     h = urlparse(u).netloc.lower().removeprefix("www.")
@@ -2837,7 +2855,10 @@ class LibraryService:
                 clean_summary = row.get("summary")
 
             from backend.library.enrichment.summarizer import LibrarySummarizer
-            from backend.library.enrichment.links_resolver import resolve_links_and_entities
+            from backend.library.enrichment.links_resolver import (
+                is_search_stub_url,
+                resolve_links_and_entities,
+            )
             from backend.library.enrichment.card_description import build_card_description
 
             summarizer = LibrarySummarizer()
@@ -2857,50 +2878,50 @@ class LibraryService:
                     sum_kwargs["web_research"] = web_context
             sum_res = await summarizer.summarize_item(**sum_kwargs)
 
-            grounded_entities = sum_res.get("entities") or []
+            grounded_entities = sum_res.get("entities") or (list(result.entities) if getattr(result, "entities", None) else []) or []
             grounding_source = f"{body}\n{web_context}".strip() if web_context else body
             resolved_links = await resolve_links_and_entities(
                 urls=known_urls,
                 named_entities=grounded_entities,
                 source_text=grounding_source,
                 allow_web_search=True,
+                title=row.get("title") or "",
+                tags=combined_tags,
             )
             for r in resolved_links:
+                if not isinstance(r, dict):
+                    continue
                 r_url = r.get("url")
                 r_name = (r.get("name") or "").strip().lower()
-                is_r_search = bool(r_url and ("google.com/search" in r_url or "bing.com/search" in r_url))
-                if r_url:
-                    existing_same_name = next(
-                        (
-                            mr
-                            for mr in merged_resources
-                            if isinstance(mr, dict)
-                            and r_name
-                            and (mr.get("name") or "").strip().lower() == r_name
-                            and (
-                                not mr.get("url")
-                                or (
-                                    not is_r_search
-                                    and (
-                                        "google.com/search" in str(mr.get("url") or "")
-                                        or "bing.com/search" in str(mr.get("url") or "")
-                                    )
-                                )
-                            )
-                        ),
-                        None,
-                    )
-                    if existing_same_name is not None:
+                is_r_search = is_search_stub_url(r_url)
+                existing_same_name = next(
+                    (
+                        mr
+                        for mr in merged_resources
+                        if isinstance(mr, dict)
+                        and r_name
+                        and (mr.get("name") or "").strip().lower() == r_name
+                    ),
+                    None,
+                )
+                if existing_same_name is not None:
+                    mr_url = existing_same_name.get("url")
+                    mr_is_stub = is_search_stub_url(mr_url)
+                    if r_url and (not mr_url or (not is_r_search and mr_is_stub)):
                         existing_same_name["url"] = r_url
-                        if r.get("favicon"):
-                            existing_same_name["favicon"] = r["favicon"]
-                        if r.get("provider"):
-                            existing_same_name["provider"] = r["provider"]
-                    elif not any(mr.get("url") == r_url for mr in merged_resources if isinstance(mr, dict)):
-                        merged_resources.append(r)
+                    elif mr_is_stub and not r_url and r.get("search_url"):
+                        existing_same_name["url"] = None
+                    for prov_key in ("favicon", "provider", "url_verified", "source_urls", "specs", "search_url", "detail"):
+                        if prov_key in r and r[prov_key] is not None:
+                            if prov_key == "detail" and existing_same_name.get("detail"):
+                                continue
+                            if prov_key == "url_verified" and existing_same_name.get("url_verified") is True and r[prov_key] is False:
+                                continue
+                            existing_same_name[prov_key] = r[prov_key]
+                elif r_url and not any(mr.get("url") == r_url for mr in merged_resources if isinstance(mr, dict)):
+                    merged_resources.append(r)
                 elif r_name:
-                    if not any((mr.get("name") or "").strip().lower() == r_name for mr in merged_resources if isinstance(mr, dict)):
-                        merged_resources.append(r)
+                    merged_resources.append(r)
 
             # Drop null / search-stub duplicates when a real direct URL exists for that same name
             _real_names = {
@@ -2908,8 +2929,7 @@ class LibraryService:
                 for mr in merged_resources
                 if isinstance(mr, dict)
                 and mr.get("url")
-                and "google.com/search" not in str(mr.get("url"))
-                and "bing.com/search" not in str(mr.get("url"))
+                and not is_search_stub_url(str(mr.get("url")))
                 and (mr.get("name") or "").strip()
             }
             if _real_names:
@@ -2921,8 +2941,7 @@ class LibraryService:
                         and (mr.get("name") or "").strip().lower() in _real_names
                         and (
                             not mr.get("url")
-                            or "google.com/search" in str(mr.get("url"))
-                            or "bing.com/search" in str(mr.get("url"))
+                            or is_search_stub_url(str(mr.get("url")))
                         )
                     )
                 ]
@@ -2957,6 +2976,17 @@ class LibraryService:
             prev_overview_block = extra_dict.get("overview_block") if isinstance(extra_dict.get("overview_block"), dict) else {}
             prev_checklist_items = prev_overview_block.get("items") if isinstance(prev_overview_block.get("items"), list) else []
             raw_ob = sum_res.get("overview_block")
+            result_ob = getattr(result, "overview_block", None) if result else None
+            if (
+                not isinstance(raw_ob, dict)
+                or (
+                    isinstance(result_ob, dict)
+                    and result_ob
+                    and not (raw_ob.get("items") or raw_ob.get("steps") or raw_ob.get("ingredients") or raw_ob.get("places") or raw_ob.get("takeaways"))
+                )
+            ):
+                if isinstance(result_ob, dict) and result_ob:
+                    raw_ob = result_ob
             if isinstance(raw_ob, dict) and raw_ob:
                 ob = dict(raw_ob)
                 new_items = ob.get("items") if isinstance(ob.get("items"), list) else []
@@ -3010,11 +3040,27 @@ class LibraryService:
                 elif sum_res.get("summary") and not sum_res.get("note") and len(sum_res["summary"]) > len(clean_summary):
                     clean_summary = sum_res["summary"]
 
-            # Ensure clean_summary includes key takeaways if available from overview block
+            # Ensure clean_summary includes key takeaways and preserve sections/entities/key_points cleanly
             ob_takeaways = [str(t).strip() for t in (extra_dict.get("overview_block", {}).get("takeaways") or sum_res.get("takeaways") or []) if str(t).strip()]
+            raw_key_points = sum_res.get("key_points") or (list(result.key_points) if getattr(result, "key_points", None) else []) or ob_takeaways
+            clean_key_points = [str(p).strip() for p in raw_key_points if str(p).strip()]
+            if clean_key_points:
+                extra_dict["key_points"] = clean_key_points
             if ob_takeaways:
-                extra_dict["key_points"] = ob_takeaways
                 extra_dict["takeaways"] = ob_takeaways
+            elif clean_key_points:
+                extra_dict["takeaways"] = clean_key_points
+            sections_val = sum_res.get("sections") or (list(result.sections) if getattr(result, "sections", None) else []) or []
+            if sections_val:
+                extra_dict["sections"] = sections_val
+            if grounded_entities:
+                extra_dict["entities"] = grounded_entities
+            what_it_is_val = sum_res.get("what_it_is") or getattr(result, "what_it_is", None)
+            if what_it_is_val:
+                extra_dict["what_it_is"] = what_it_is_val
+            content_domain_val = sum_res.get("content_domain") or getattr(result, "content_domain", None)
+            if content_domain_val:
+                extra_dict["content_domain"] = content_domain_val
             clean_str = (clean_summary or "").strip()
             has_bullets = any(re.match(r"^[-*•]\s*", l.strip()) for l in clean_str.splitlines())
             if ob_takeaways and not has_bullets and not sum_res.get("note") and "Takeaways" not in clean_str and "Key Points" not in clean_str and "Breakdown" not in clean_str:
@@ -3592,8 +3638,10 @@ class LibraryService:
         self,
         *,
         kind: str | None = None,
+        kinds: list[str] | tuple[str, ...] | None = None,
         category: str | None = None,
         tag: str | None = None,
+        tags: list[str] | tuple[str, ...] | str | None = None,
         list_id: int | None = None,
         order: str = "desc",
         since: str | None = None,
@@ -3608,7 +3656,9 @@ class LibraryService:
         if not category:
             rows = self.store.list(
                 kind=kind,
+                kinds=kinds,
                 tag=tag,
+                tags=tags,
                 list_id=list_id,
                 order=order,
                 since=since,
@@ -3622,25 +3672,29 @@ class LibraryService:
             cols_map = self.store.get_items_collections_batch(item_ids)
             return [as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map) for row in rows]
 
-        # A category filter has to find what `as_dict` *calls* an item, not
-        # only what the column stores. Items filed as null or 'general' get an
-        # inferred category on the way out, so filtering on the column alone
-        # returned nineteen movies out of a chip that said twenty-one -- the
-        # count and the filter disagreeing about the same word. Two narrowed
-        # queries: the ones stored under this category, plus the unfiled ones
-        # whose inference lands on it.
         rows = list(
-            self.store.list(kind=kind, tag=tag, list_id=list_id, category=category, order=order, limit=5000)
+            self.store.list(
+                kind=kind,
+                kinds=kinds,
+                tag=tag,
+                tags=tags,
+                list_id=list_id,
+                category=category,
+                order=order,
+                since=since,
+                status=status,
+                sort=sort,
+                include_deleted=include_deleted,
+                limit=5000,
+            )
         )
         if not list_id:
-            rows += self.store.unfiled(kind=kind, tag=tag, order=order)
+            rows += self.store.unfiled(kind=kind, tag=tag, tags=tags, order=order)
         item_ids = [r["id"] for r in rows if "id" in r.keys()]
         cols_map = self.store.get_items_collections_batch(item_ids)
         items: list[dict] = []
         seen: set[int] = set()
         for row in rows:
-            # A row stored as 'general' is in both queries; `as_dict` decides
-            # once what it is called and that answer is what gets matched.
             if row["id"] in seen:
                 continue
             seen.add(row["id"])
@@ -3650,6 +3704,47 @@ class LibraryService:
         reverse = str(order).lower() != "asc"
         items.sort(key=lambda i: (i.get("consumed_on") or "", i["id"]), reverse=reverse)
         return items[offset : offset + limit]
+
+    def count_recent(
+        self,
+        *,
+        kind: str | None = None,
+        kinds: list[str] | tuple[str, ...] | None = None,
+        category: str | None = None,
+        tag: str | None = None,
+        tags: list[str] | tuple[str, ...] | str | None = None,
+        list_id: int | None = None,
+        since: str | None = None,
+        status: str | None = None,
+        include_deleted: bool = False,
+    ) -> int:
+        """Count total matching items before limit/offset pagination."""
+        if not category:
+            return self.store.count_query(
+                kind=kind,
+                kinds=kinds,
+                tag=tag,
+                tags=tags,
+                list_id=list_id,
+                since=since,
+                status=status,
+                include_deleted=include_deleted,
+            )
+        return len(
+            self.recent(
+                kind=kind,
+                kinds=kinds,
+                category=category,
+                tag=tag,
+                tags=tags,
+                list_id=list_id,
+                since=since,
+                status=status,
+                include_deleted=include_deleted,
+                limit=5000,
+                offset=0,
+            )
+        )
 
     def category_counts(self) -> dict[str, int]:
         """How many items sit under each category.
@@ -3670,27 +3765,46 @@ class LibraryService:
         # infers a category for an item stored as null or 'general', computed
         # directly from row columns in-memory without hitting disk for text files.
         unfiled = self.store.conn.execute(
-            "SELECT kind, tags, resources FROM library_items WHERE (category IS NULL OR category = ''"
-            " OR category = 'general') AND (deleted_at IS NULL OR deleted_at = '')"
+            "SELECT kind, title, summary, notes, tags, resources FROM library_items "
+            "WHERE (category IS NULL OR category = '' OR category = 'general') "
+            "  AND (deleted_at IS NULL OR deleted_at = '')"
         ).fetchall()
         from backend.library.enrich import infer_category
         for row in unfiled:
             tags = _json_list(row["tags"])
             resources = _json_list(row["resources"])
-            name = infer_category(resources, tags, kind=row["kind"] or "") or "general"
+            name = infer_category(
+                resources,
+                tags,
+                kind=row["kind"] or "",
+                title=row["title"] or "",
+                text=f"{row['summary'] or ''}\n{row['notes'] or ''}",
+            ) or "general"
             counts[name] = counts.get(name, 0) + 1
         return counts
 
     def tag_counts(self) -> dict[str, int]:
+        from backend.library.tag_utils import parse_raw_tags
+
         try:
             rows = self.store.conn.execute(
-                "SELECT json_each.value AS tag, COUNT(DISTINCT library_items.id) AS count "
-                "FROM library_items, json_each(library_items.tags) "
-                "WHERE library_items.tags IS NOT NULL "
-                "  AND (library_items.deleted_at IS NULL OR library_items.deleted_at = '') "
-                "GROUP BY json_each.value ORDER BY count DESC, tag ASC LIMIT 100"
+                "SELECT LOWER(TRIM(t.name)) AS tag, COUNT(DISTINCT i.id) AS count "
+                "FROM library_tags t "
+                "JOIN library_item_tags it ON it.tag_id = t.id "
+                "JOIN library_items i ON i.id = it.item_id "
+                "WHERE (i.deleted_at IS NULL OR i.deleted_at = '') "
+                "GROUP BY LOWER(TRIM(t.name)) "
+                "HAVING count > 0 "
+                "ORDER BY count DESC, tag ASC LIMIT 100"
             ).fetchall()
-            return {row["tag"]: row["count"] for row in rows}
+            out: dict[str, int] = {}
+            for row in rows:
+                cleaned = parse_raw_tags(row["tag"])
+                if not cleaned:
+                    continue
+                key = cleaned[0]
+                out[key] = out.get(key, 0) + int(row["count"])
+            return out
         except Exception:
             return {}
 
@@ -3712,17 +3826,18 @@ class LibraryService:
     def consolidate_tags(self) -> dict[str, int]:
         """Normalize and consolidate all existing tags in SQLite to canonical topics."""
         from backend.library.enrich import canonicalize_tags
+        from backend.library.tag_utils import parse_raw_tags
 
         rows = self.store.list(limit=5000)
         updated = 0
         for row in rows:
-            raw = _json_list(row["tags"])
+            raw = parse_raw_tags(row["tags"])
             if not raw:
                 continue
             canonical = canonicalize_tags(raw)
             if not canonical and raw:
                 canonical = [r.strip().lower() for r in raw[:2]]
-            if canonical != raw:
+            if canonical != _json_list(row["tags"]):
                 self.store.update(row["id"], tags=json.dumps(canonical))
                 updated += 1
         return {"updated_items": updated, "distinct_tags": len(self.tag_counts())}
@@ -3927,28 +4042,31 @@ class LibraryService:
 
     def browse_tags(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        import json
         from backend.library.query import encode_cursor
+        from backend.library.tag_utils import parse_raw_tags
 
         limit = max(1, min(limit, 100))
         where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
         params: list[Any] = []
         if q and q.strip():
-            where.append("t.name LIKE ?")
-            params.append(f"%{q.strip().lower()}%")
+            q_clean = q.strip().lstrip("#").strip().lower()
+            if q_clean:
+                where.append("LOWER(t.name) LIKE ?")
+                params.append(f"%{q_clean}%")
 
         where_clause = " WHERE " + " AND ".join(where)
         sql = f"""
-            SELECT t.id, t.name, COUNT(DISTINCT i.id) as item_count
+            SELECT MIN(t.id) AS id, LOWER(TRIM(t.name)) AS name, COUNT(DISTINCT i.id) as item_count
             FROM library_tags t
             JOIN library_item_tags it ON it.tag_id = t.id
             JOIN library_items i ON i.id = it.item_id
             {where_clause}
-            GROUP BY t.id
+            GROUP BY LOWER(TRIM(t.name))
             HAVING item_count > 0
-            ORDER BY item_count DESC, t.name ASC
+            ORDER BY item_count DESC, name ASC
         """
-        rows = self.store.conn.execute(sql, params).fetchall()
+        raw_rows = self.store.conn.execute(sql, params).fetchall()
+        rows = [r for r in raw_rows if parse_raw_tags(r["name"]) == [r["name"]]]
 
         cur_data = None
         if cursor and cursor.strip():
@@ -3982,11 +4100,12 @@ class LibraryService:
                 """
                 SELECT i.id, i.thumbnail_path, i.url
                 FROM library_item_tags it
+                JOIN library_tags lt ON lt.id = it.tag_id
                 JOIN library_items i ON i.id = it.item_id
-                WHERE it.tag_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                WHERE LOWER(TRIM(lt.name)) = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
                 ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
                 """,
-                (tid,),
+                (tname,),
             ).fetchall()
             samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
             result_items.append({"name": tname, "count": cnt, "sample_items": samples})
@@ -3995,7 +4114,6 @@ class LibraryService:
 
     def browse_creators(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        import json
         from backend.library.query import encode_cursor
 
         limit = max(1, min(limit, 100))
@@ -4013,7 +4131,7 @@ class LibraryService:
             {where_clause}
             GROUP BY c.id
             HAVING item_count > 0
-            ORDER BY item_count DESC, c.name ASC
+            ORDER BY item_count DESC, LOWER(c.name) ASC, c.id ASC
         """
         rows = self.store.conn.execute(sql, params).fetchall()
 
@@ -4027,9 +4145,13 @@ class LibraryService:
         start_idx = 0
         if cur_data and cur_data.get("browse") == "creators":
             cur_c = cur_data.get("c", 0)
+            cur_n = str(cur_data.get("n") or "").lower()
             cur_id = cur_data.get("id", 0)
             for idx, r in enumerate(rows):
-                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
+                r_n = str(r["name"] or "").lower()
+                if (r["item_count"] < cur_c) or (
+                    r["item_count"] == cur_c and (r_n > cur_n or (r_n == cur_n and r["id"] > cur_id))
+                ):
                     start_idx = idx
                     break
             else:
@@ -4040,7 +4162,9 @@ class LibraryService:
         next_cursor = None
         if has_more and page:
             last = page[-1]
-            next_cursor = encode_cursor({"browse": "creators", "c": last["item_count"], "id": last["id"]})
+            next_cursor = encode_cursor(
+                {"browse": "creators", "c": last["item_count"], "n": last["name"], "id": last["id"]}
+            )
 
         result_items = []
         for r in page:
@@ -4068,7 +4192,6 @@ class LibraryService:
 
     def browse_sources(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        import json
         from backend.library.query import encode_cursor
 
         limit = max(1, min(limit, 100))
@@ -4086,7 +4209,7 @@ class LibraryService:
             {where_clause}
             GROUP BY s.id
             HAVING item_count > 0
-            ORDER BY item_count DESC, s.host ASC
+            ORDER BY item_count DESC, LOWER(s.host) ASC, s.id ASC
         """
         rows = self.store.conn.execute(sql, params).fetchall()
 
@@ -4100,9 +4223,13 @@ class LibraryService:
         start_idx = 0
         if cur_data and cur_data.get("browse") == "sources":
             cur_c = cur_data.get("c", 0)
+            cur_h = str(cur_data.get("h") or "").lower()
             cur_id = cur_data.get("id", 0)
             for idx, r in enumerate(rows):
-                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
+                r_h = str(r["host"] or "").lower()
+                if (r["item_count"] < cur_c) or (
+                    r["item_count"] == cur_c and (r_h > cur_h or (r_h == cur_h and r["id"] > cur_id))
+                ):
                     start_idx = idx
                     break
             else:
@@ -4113,7 +4240,9 @@ class LibraryService:
         next_cursor = None
         if has_more and page:
             last = page[-1]
-            next_cursor = encode_cursor({"browse": "sources", "c": last["item_count"], "id": last["id"]})
+            next_cursor = encode_cursor(
+                {"browse": "sources", "c": last["item_count"], "h": last["host"], "id": last["id"]}
+            )
 
         result_items = []
         for r in page:
