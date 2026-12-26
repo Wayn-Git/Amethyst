@@ -3634,6 +3634,31 @@ class LibraryService:
 
     # -- reading ---------------------------------------------------------
 
+    @staticmethod
+    def _sort_items(items: list[dict], *, sort: str | None = None, order: str = "desc") -> list[dict]:
+        sort_norm = str(sort or "").strip().lower()
+        if sort_norm == "a_to_z":
+            items.sort(key=lambda i: int(i.get("id") or 0), reverse=True)
+            items.sort(key=lambda i: str(i.get("title") or "").lower())
+        elif sort_norm == "manual":
+            items.sort(key=lambda i: (i.get("consumed_on") or "", int(i.get("id") or 0)), reverse=True)
+            items.sort(key=lambda i: (i.get("sort_order") is None, int(i.get("sort_order") or 0)))
+        elif sort_norm == "last_opened":
+            items.sort(
+                key=lambda i: (i.get("last_opened_at") or "", i.get("consumed_on") or "", int(i.get("id") or 0)),
+                reverse=True,
+            )
+        else:
+            if sort_norm == "oldest":
+                reverse = False
+            elif sort_norm == "newest":
+                reverse = True
+            else:
+                reverse = str(order or "desc").lower() != "asc"
+            items.sort(key=lambda i: (i.get("consumed_on") or "", int(i.get("id") or 0)), reverse=reverse)
+        items.sort(key=lambda i: bool(i.get("is_pinned")), reverse=True)
+        return items
+
     def recent(
         self,
         *,
@@ -3648,7 +3673,7 @@ class LibraryService:
         status: str | None = None,
         sort: str | None = None,
         include_deleted: bool = False,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
         include_content: bool = False,
     ) -> list[dict]:
@@ -3685,11 +3710,20 @@ class LibraryService:
                 status=status,
                 sort=sort,
                 include_deleted=include_deleted,
-                limit=5000,
+                limit=None,
             )
         )
-        if not list_id:
-            rows += self.store.unfiled(kind=kind, tag=tag, tags=tags, order=order)
+        rows += self.store.unfiled(
+            kind=kind,
+            kinds=kinds,
+            tag=tag,
+            tags=tags,
+            list_id=list_id,
+            since=since,
+            status=status,
+            include_deleted=include_deleted,
+            order=order,
+        )
         item_ids = [r["id"] for r in rows if "id" in r.keys()]
         cols_map = self.store.get_items_collections_batch(item_ids)
         items: list[dict] = []
@@ -3701,9 +3735,8 @@ class LibraryService:
             item = as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map)
             if item.get("category") == category:
                 items.append(item)
-        reverse = str(order).lower() != "asc"
-        items.sort(key=lambda i: (i.get("consumed_on") or "", i["id"]), reverse=reverse)
-        return items[offset : offset + limit]
+        self._sort_items(items, sort=sort, order=order)
+        return items[offset:] if limit is None else items[offset : offset + limit]
 
     def count_recent(
         self,
@@ -3741,7 +3774,7 @@ class LibraryService:
                 since=since,
                 status=status,
                 include_deleted=include_deleted,
-                limit=5000,
+                limit=None,
                 offset=0,
             )
         )
@@ -3788,23 +3821,21 @@ class LibraryService:
 
         try:
             rows = self.store.conn.execute(
-                "SELECT LOWER(TRIM(t.name)) AS tag, COUNT(DISTINCT i.id) AS count "
+                "SELECT DISTINCT it.item_id AS item_id, t.name AS tag "
                 "FROM library_tags t "
                 "JOIN library_item_tags it ON it.tag_id = t.id "
                 "JOIN library_items i ON i.id = it.item_id "
-                "WHERE (i.deleted_at IS NULL OR i.deleted_at = '') "
-                "GROUP BY LOWER(TRIM(t.name)) "
-                "HAVING count > 0 "
-                "ORDER BY count DESC, tag ASC LIMIT 100"
+                "WHERE (i.deleted_at IS NULL OR i.deleted_at = '')"
             ).fetchall()
-            out: dict[str, int] = {}
+            tag_items: dict[str, set[int]] = {}
             for row in rows:
-                cleaned = parse_raw_tags(row["tag"])
-                if not cleaned:
-                    continue
-                key = cleaned[0]
-                out[key] = out.get(key, 0) + int(row["count"])
-            return out
+                for key in parse_raw_tags(row["tag"]):
+                    tag_items.setdefault(key.lower(), set()).add(int(row["item_id"]))
+            sorted_counts = sorted(
+                ((tag, len(ids)) for tag, ids in tag_items.items() if ids),
+                key=lambda pair: (-pair[1], pair[0]),
+            )[:100]
+            return dict(sorted_counts)
         except Exception:
             return {}
 
@@ -3908,16 +3939,19 @@ class LibraryService:
 
         return {"deleted_files": deleted_count, "cleared_rows": cleared_count}
 
-    async def search(self, query: str, *, limit: int = 50) -> list[dict]:
+    async def search(self, query: str, *, limit: int | None = 50) -> list[dict]:
         """Find library items by meaning and by keyword, ranked together.
 
         Searches across titles, notes, private notes, tags, summaries, authors, and URLs,
         blended with vector index matches.
         """
+        from backend.library.query import parse_search_query
+
         query = (query or "").strip()
         if not query:
             return []
 
+        tag_filters, text_tokens = parse_search_query(query)
         out: list[dict] = []
         seen: set[int] = set()
 
@@ -3936,41 +3970,56 @@ class LibraryService:
         except Exception:
             pass
 
-        # 2. Vector semantic search
-        try:
-            searcher = SearchService()
-            hits = await searcher.search(query, limit=limit * 2, source="library")
-            self.last_search_degraded = searcher.degraded
-            if hits:
-                conn = get_connection()
-                placeholders = ",".join("?" * len(hits))
-                rows = conn.execute(
-                    "SELECT c.id AS chunk_id, c.document_id FROM document_chunks c"
-                    f" WHERE c.id IN ({placeholders})",
-                    [hit.chunk_id for hit in hits],
-                ).fetchall()
-                document_for = {row["chunk_id"]: row["document_id"] for row in rows}
-                items = self.store.by_document_ids(sorted({row["document_id"] for row in rows}))
-                item_ids = [it["id"] for it in items.values() if "id" in it.keys()]
-                cols_map = self.store.get_items_collections_batch(item_ids)
+        # 2. Vector semantic search (skip on pure #tag queries; enforce active & #tag constraints)
+        if text_tokens and (limit is None or len(out) < limit):
+            try:
+                searcher = SearchService()
+                semantic_query = " ".join(text_tokens)
+                vec_limit = 1000 if limit is None else max(limit * 2, 10)
+                hits = await searcher.search(semantic_query, limit=vec_limit, source="library")
+                self.last_search_degraded = searcher.degraded
+                if hits:
+                    conn = get_connection()
+                    placeholders = ",".join("?" * len(hits))
+                    rows = conn.execute(
+                        "SELECT c.id AS chunk_id, c.document_id FROM document_chunks c"
+                        f" WHERE c.id IN ({placeholders})",
+                        [hit.chunk_id for hit in hits],
+                    ).fetchall()
+                    document_for = {row["chunk_id"]: row["document_id"] for row in rows}
+                    items = self.store.by_document_ids(sorted({row["document_id"] for row in rows}))
+                    active_items = {
+                        doc_id: it
+                        for doc_id, it in items.items()
+                        if not (it["deleted_at"] if "deleted_at" in it.keys() else None)
+                    }
+                    candidate_ids = [int(it["id"]) for it in active_items.values() if "id" in it.keys()]
+                    allowed_tag_ids = (
+                        self.store.filter_ids_by_tags(candidate_ids, tag_filters)
+                        if tag_filters
+                        else None
+                    )
+                    cols_map = self.store.get_items_collections_batch(candidate_ids)
 
-                for hit in hits:
-                    document_id = document_for.get(hit.chunk_id)
-                    item = items.get(document_id) if document_id else None
-                    if item is None or item["id"] in seen:
-                        continue
-                    seen.add(item["id"])
-                    out.append({
-                        **as_dict(item, include_content=False, store=self.store, collections_map=cols_map),
-                        "excerpt": _excerpt(hit.content),
-                        "score": hit.score,
-                    })
-                    if len(out) >= limit:
-                        break
-        except Exception:
-            pass
+                    for hit in hits:
+                        document_id = document_for.get(hit.chunk_id)
+                        item = active_items.get(document_id) if document_id else None
+                        if item is None or item["id"] in seen:
+                            continue
+                        if allowed_tag_ids is not None and item["id"] not in allowed_tag_ids:
+                            continue
+                        seen.add(item["id"])
+                        out.append({
+                            **as_dict(item, include_content=False, store=self.store, collections_map=cols_map),
+                            "excerpt": _excerpt(hit.content),
+                            "score": hit.score,
+                        })
+                        if limit is not None and len(out) >= limit:
+                            break
+            except Exception:
+                pass
 
-        return out[:limit]
+        return out if limit is None else out[:limit]
 
     async def sweep_unsummarized(self, max_items: int = 50, force: bool = False) -> int:
         """Find items that lack summaries and enrich them sequentially.
@@ -4042,7 +4091,7 @@ class LibraryService:
 
     def browse_tags(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        from backend.library.query import encode_cursor
+        from backend.library.query import encode_cursor, escape_like
         from backend.library.tag_utils import parse_raw_tags
 
         limit = max(1, min(limit, 100))
@@ -4051,8 +4100,8 @@ class LibraryService:
         if q and q.strip():
             q_clean = q.strip().lstrip("#").strip().lower()
             if q_clean:
-                where.append("LOWER(t.name) LIKE ?")
-                params.append(f"%{q_clean}%")
+                where.append("LOWER(t.name) LIKE ? ESCAPE '\\'")
+                params.append(f"%{escape_like(q_clean)}%")
 
         where_clause = " WHERE " + " AND ".join(where)
         sql = f"""
@@ -4114,14 +4163,14 @@ class LibraryService:
 
     def browse_creators(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        from backend.library.query import encode_cursor
+        from backend.library.query import encode_cursor, escape_like
 
         limit = max(1, min(limit, 100))
         where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
         params: list[Any] = []
         if q and q.strip():
-            where.append("c.name LIKE ?")
-            params.append(f"%{q.strip().lower()}%")
+            where.append("LOWER(c.name) LIKE ? ESCAPE '\\'")
+            params.append(f"%{escape_like(q.strip().lower())}%")
 
         where_clause = " WHERE " + " AND ".join(where)
         sql = f"""
@@ -4192,14 +4241,15 @@ class LibraryService:
 
     def browse_sources(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        from backend.library.query import encode_cursor
+        from backend.library.query import encode_cursor, escape_like
 
         limit = max(1, min(limit, 100))
         where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
         params: list[Any] = []
         if q and q.strip():
-            where.append("(s.host LIKE ? OR s.name LIKE ?)")
-            params.extend([f"%{q.strip().lower()}%", f"%{q.strip().lower()}%"])
+            q_escaped = f"%{escape_like(q.strip().lower())}%"
+            where.append("(LOWER(s.host) LIKE ? ESCAPE '\\' OR LOWER(s.name) LIKE ? ESCAPE '\\')")
+            params.extend([q_escaped, q_escaped])
 
         where_clause = " WHERE " + " AND ".join(where)
         sql = f"""

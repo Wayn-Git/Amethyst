@@ -10,7 +10,11 @@ import sqlite3
 from typing import Any
 
 from backend.config import write_atomic
-from backend.library.enrichment.classification import infer_category, is_genuine_movie_context
+from backend.library.enrichment.classification import (
+    has_non_film_context,
+    infer_category,
+    is_genuine_movie_context,
+)
 from backend.library.markdown_utils import (
     _UNDELIMITED_META_KEYS,
     merge_frontmatter_preserving_body,
@@ -396,6 +400,7 @@ def repair_library_database(conn: sqlite3.Connection, *, dry_run: bool = False) 
             for part in (
                 new_summary or "",
                 str(row.get("notes") or ""),
+                str(row.get("url") or ""),
                 res_text,
                 cleaned_md_body[:8000],
             )
@@ -418,11 +423,19 @@ def repair_library_database(conn: sqlite3.Connection, *, dry_run: bool = False) 
             or kind.lower() == "movie"
             or any(t in _FALSE_FILM_TAGS for t in norm_tags)
         )
-        if has_movie_signal and not is_genuine_movie_context(
-            new_title,
-            combined_text,
-            norm_tags,
-            verified_tmdb_match=verified_tmdb,
+        is_clean_movie_kind = (
+            kind.lower() == "movie"
+            and not has_non_film_context(new_title, combined_text, norm_tags)
+        )
+        if (
+            has_movie_signal
+            and not is_clean_movie_kind
+            and not is_genuine_movie_context(
+                new_title,
+                combined_text,
+                norm_tags,
+                verified_tmdb_match=verified_tmdb,
+            )
         ):
             filtered_tags = [t for t in norm_tags if t not in _FALSE_FILM_TAGS]
             if len(filtered_tags) != len(norm_tags):
@@ -477,7 +490,7 @@ def repair_library_database(conn: sqlite3.Connection, *, dry_run: bool = False) 
             and bool(str(row.get("author") or "").strip())
             and row.get("creator_id") is None
         )
-        needs_creator_source = not dry_run and (want_source or want_creator)
+        needs_creator_source = want_source or want_creator
 
         # Compute updates
         updates: dict[str, Any] = {}

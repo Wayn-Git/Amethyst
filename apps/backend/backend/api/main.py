@@ -9417,7 +9417,7 @@ async def list_library(
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
-    from backend.library.query import normalize_filter_tags
+    from backend.library.query import normalize_filter_tags, parse_search_query
     from backend.library.service import LibraryService
     from backend.library.tag_utils import parse_raw_tags
 
@@ -9435,7 +9435,8 @@ async def list_library(
     normalized_tags = normalize_filter_tags(tag=tag, tags=raw_tag_inputs or None)
 
     if q and q.strip():
-        items = await service.search(q, limit=max(limit + offset, 1000))
+        q_tags, _ = parse_search_query(q)
+        items = await service.search(q, limit=None)
         if not include_deleted:
             items = [it for it in items if not it.get("deleted_at")]
         if status:
@@ -9446,7 +9447,7 @@ async def list_library(
                 for r in service.store.list(
                     list_id=list_id,
                     include_deleted=include_deleted,
-                    limit=10000,
+                    limit=None,
                 )
             }
             items = [it for it in items if it.get("id") in allowed_list_ids]
@@ -9456,10 +9457,16 @@ async def list_library(
             items = [it for it in items if str(it.get("kind") or "").lower() in kinds]
         if categories:
             items = [it for it in items if str(it.get("category") or "").lower() in categories]
-        if normalized_tags:
-            wanted_tags = set(normalized_tags)
+        wanted_tags = set(normalized_tags) | set(q_tags)
+        if wanted_tags:
+            candidate_ids = [int(it["id"]) for it in items if it.get("id") is not None]
+            allowed_tag_ids = service.store.filter_ids_by_tags(candidate_ids, sorted(wanted_tags))
             filtered_items = []
             for it in items:
+                item_id = it.get("id")
+                if item_id is not None and int(item_id) in allowed_tag_ids:
+                    filtered_items.append(it)
+                    continue
                 item_tags = set(parse_raw_tags(it.get("tags") or []))
                 if it.get("app"):
                     item_tags.add(str(it["app"]).strip().lower())
@@ -9506,7 +9513,7 @@ async def list_library(
                     status=status,
                     sort=sort,
                     include_deleted=include_deleted,
-                    limit=10000,
+                    limit=None,
                     offset=0,
                 )
                 filtered_total = len(matched)
@@ -9520,7 +9527,7 @@ async def list_library(
                 status=status,
                 sort=sort,
                 include_deleted=include_deleted,
-                limit=10000,
+                limit=None,
                 offset=0,
             )
             if kinds:

@@ -157,6 +157,11 @@ def build_fts_match_expr(
     return sep.join(safe_terms)
 
 
+def escape_like(val: str) -> str:
+    """Escape SQL LIKE wildcards (`%`, `_`, `\\\\`) for use with `ESCAPE '\\\\'`."""
+    return str(val).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def token_like_clause(
     token: str,
     *,
@@ -164,34 +169,35 @@ def token_like_clause(
     include_extracted_links: bool = True,
 ) -> tuple[str, list[Any]]:
     """Build per-token LIKE predicate across item text, tags, resources, and extracted links."""
-    term = f"%{token}%"
+    term = f"%{escape_like(token)}%"
     parts = [
-        f"{alias}.title LIKE ?",
-        f"{alias}.notes LIKE ?",
-        f"{alias}.private_notes LIKE ?",
-        f"{alias}.summary LIKE ?",
-        f"{alias}.author LIKE ?",
-        f"{alias}.url LIKE ?",
-        f"{alias}.tags LIKE ?",
-        f"{alias}.category LIKE ?",
-        f"{alias}.site LIKE ?",
-        f"{alias}.resources LIKE ?",
+        f"{alias}.title LIKE ? ESCAPE '\\'",
+        f"{alias}.notes LIKE ? ESCAPE '\\'",
+        f"{alias}.private_notes LIKE ? ESCAPE '\\'",
+        f"{alias}.summary LIKE ? ESCAPE '\\'",
+        f"{alias}.author LIKE ? ESCAPE '\\'",
+        f"{alias}.url LIKE ? ESCAPE '\\'",
+        f"{alias}.tags LIKE ? ESCAPE '\\'",
+        f"{alias}.category LIKE ? ESCAPE '\\'",
+        f"{alias}.site LIKE ? ESCAPE '\\'",
+        f"{alias}.resources LIKE ? ESCAPE '\\'",
         f"EXISTS (SELECT 1 FROM library_item_tags it2 JOIN library_tags t2 ON it2.tag_id = t2.id "
-        f"WHERE it2.item_id = {alias}.id AND t2.name LIKE ?)",
+        f"WHERE it2.item_id = {alias}.id AND t2.name LIKE ? ESCAPE '\\')",
     ]
     binds: list[Any] = [term] * 11
     if include_extracted_links:
         parts.append(
             f"EXISTS (SELECT 1 FROM library_extracted_links el "
             f"WHERE el.source_item_id = {alias}.id "
-            f"AND (el.url LIKE ? OR el.normalized_url LIKE ? OR el.domain LIKE ? OR el.title LIKE ?))"
+            f"AND (el.url LIKE ? ESCAPE '\\' OR el.normalized_url LIKE ? ESCAPE '\\' "
+            f"OR el.domain LIKE ? ESCAPE '\\' OR el.title LIKE ? ESCAPE '\\'))"
         )
         binds.extend([term, term, term, term])
     sub_parts = [p for p in re.split(r"[-_.]+", token) if len(p) >= 2]
     if len(sub_parts) >= 2:
-        res_sub = " AND ".join(f"{alias}.resources LIKE ?" for _ in sub_parts)
+        res_sub = " AND ".join(f"{alias}.resources LIKE ? ESCAPE '\\'" for _ in sub_parts)
         parts.append(f"({res_sub})")
-        binds.extend(f"%{p}%" for p in sub_parts)
+        binds.extend(f"%{escape_like(p)}%" for p in sub_parts)
     return "(" + " OR ".join(parts) + ")", binds
 
 

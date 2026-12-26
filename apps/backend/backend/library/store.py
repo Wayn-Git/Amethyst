@@ -11,14 +11,39 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from backend.config import paths
+from backend.db import connection as _db_conn
 from backend.db.connection import get_connection
 from backend.library.tag_utils import normalize_tags, parse_raw_tags
+
+_BOOTSTRAP_LOCK = threading.Lock()
+_BOOTSTRAPPED_CONNS: set[tuple[int, int]] = set()
+_REQUIRED_LIBRARY_TABLES = frozenset(
+    {
+        "library_tags",
+        "library_item_tags",
+        "library_creators",
+        "library_sources",
+        "provider_cache",
+        "library_items_fts",
+        "library_extracted_links",
+        "library_lists",
+        "library_list_members",
+    }
+)
+_REQUIRED_LIBRARY_TRIGGERS = frozenset(
+    {
+        "trg_library_items_fts_ai",
+        "trg_library_items_fts_ad",
+        "trg_library_items_fts_au",
+    }
+)
 
 log = logging.getLogger(__name__)
 
@@ -221,6 +246,21 @@ def derive_platform(host: str, url: str | None = None) -> str:
 
 def ensure_library_normalized_tables(conn: sqlite3.Connection) -> None:
     """Ensure normalized tags, creators, sources, provider_cache, lists, links, and FTS5 tables exist."""
+    existing_tables = {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+    existing_triggers = {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall()
+    }
+    if _REQUIRED_LIBRARY_TABLES.issubset(existing_tables) and _REQUIRED_LIBRARY_TRIGGERS.issubset(existing_triggers):
+        return
+
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS library_tags (
@@ -410,11 +450,10 @@ def sync_creator_and_source(
         if c_row:
             creator_id = int(c_row[0])
 
-    if source_id is not None or creator_id is not None:
-        conn.execute(
-            "UPDATE library_items SET source_id = COALESCE(?, source_id), creator_id = COALESCE(?, creator_id) WHERE id = ?",
-            (source_id, creator_id, item_id),
-        )
+    conn.execute(
+        "UPDATE library_items SET source_id = ?, creator_id = ? WHERE id = ?",
+        (source_id, creator_id, item_id),
+    )
     return creator_id, source_id
 
 
@@ -470,7 +509,32 @@ class LibraryStore:
         self.conn = conn or get_connection()
         if self.conn.row_factory is None:
             self.conn.row_factory = sqlite3.Row
+
+        gen = getattr(_db_conn, "_generation", 0)
+        conn_key = (id(self.conn), gen)
+        with _BOOTSTRAP_LOCK:
+            stale = [k for k in _BOOTSTRAPPED_CONNS if k[1] != gen]
+            for k in stale:
+                _BOOTSTRAPPED_CONNS.discard(k)
+            already_bootstrapped = conn_key in _BOOTSTRAPPED_CONNS
+
+        if already_bootstrapped:
+            has_tables = bool(
+                self.conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_tags'"
+                ).fetchone()
+            )
+            if has_tables:
+                has_cols = any(
+                    r[1] == "summary_fields"
+                    for r in self.conn.execute("PRAGMA table_info(library_items)").fetchall()
+                )
+                if has_cols:
+                    return
+
         self._ensure_columns()
+        with _BOOTSTRAP_LOCK:
+            _BOOTSTRAPPED_CONNS.add(conn_key)
 
     def _ensure_columns(self) -> None:
         try:
@@ -604,7 +668,9 @@ class LibraryStore:
                     self.conn.commit()
             missing_cs = self.conn.execute(
                 "SELECT id, author, site, url FROM library_items "
-                "WHERE (author IS NOT NULL OR site IS NOT NULL OR url IS NOT NULL) "
+                "WHERE ((author IS NOT NULL AND TRIM(author) != '') "
+                "   OR (site IS NOT NULL AND TRIM(site) != '') "
+                "   OR (url IS NOT NULL AND TRIM(url) != '')) "
                 "AND creator_id IS NULL AND source_id IS NULL"
             ).fetchall()
             for r in missing_cs:
@@ -663,10 +729,12 @@ class LibraryStore:
     ) -> int:
         now_ts = _now()
         norm_tags: list[str] = []
-        tags_json: str | None = None
         if tags is not None:
             norm_tags = normalize_tags(parse_raw_tags(tags), apply_synonyms=True, max_tags=50)
-            tags_json = json.dumps(norm_tags, ensure_ascii=False) if norm_tags else None
+        app_tag = app_tag_for_url(url)
+        if app_tag and app_tag not in norm_tags:
+            norm_tags.append(app_tag)
+        tags_json: str | None = json.dumps(norm_tags, ensure_ascii=False) if norm_tags else None
         if item_id is not None:
             cursor = self.conn.execute(
                 "INSERT OR REPLACE INTO library_items (id, kind, title, category, url, author, site, published_on,"
@@ -828,6 +896,30 @@ class LibraryStore:
         ).fetchall()
         return {row["document_id"]: row for row in rows}
 
+    def filter_ids_by_tags(self, item_ids: list[int], tags: list[str]) -> set[int]:
+        """Return the subset of `item_ids` possessing every tag in `tags`."""
+        from backend.library.query import normalize_filter_tags
+
+        if not item_ids:
+            return set()
+        norm_tags = normalize_filter_tags(tags=tags)
+        clean_ids = [int(i) for i in item_ids]
+        if not norm_tags:
+            return set(clean_ids)
+        id_placeholders = ",".join("?" for _ in clean_ids)
+        tag_placeholders = ",".join("?" for _ in norm_tags)
+        rows = self.conn.execute(
+            f"SELECT it.item_id "
+            f"FROM library_item_tags it "
+            f"JOIN library_tags t ON t.id = it.tag_id "
+            f"WHERE it.item_id IN ({id_placeholders}) "
+            f"  AND LOWER(t.name) IN ({tag_placeholders}) "
+            f"GROUP BY it.item_id "
+            f"HAVING COUNT(DISTINCT LOWER(t.name)) = ?",
+            (*clean_ids, *norm_tags, len(norm_tags)),
+        ).fetchall()
+        return {int(r[0]) for r in rows}
+
     def list(
         self,
         *,
@@ -842,7 +934,7 @@ class LibraryStore:
         status: str | None = None,
         sort: str | None = None,
         include_deleted: bool = False,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
     ) -> list[sqlite3.Row]:
         from backend.library.query import compile_smart_rule, normalize_filter_tags
@@ -907,6 +999,7 @@ class LibraryStore:
             ")"
         )
         ts_expr = "COALESCE(library_items.saved_at, library_items.created_at, library_items.consumed_on)"
+        sql_limit = -1 if limit is None else int(limit)
         if order_lower == "manual":
             sql += f" ORDER BY library_items.is_pinned DESC, library_items.position ASC, {date_expr} DESC, library_items.id DESC LIMIT ? OFFSET ?"
         elif order_lower == "newest":
@@ -926,7 +1019,7 @@ class LibraryStore:
         else:
             order_dir = "ASC" if order_lower == "asc" else "DESC"
             sql += f" ORDER BY library_items.is_pinned DESC, {date_expr} {order_dir}, {ts_expr} {order_dir}, library_items.id {order_dir} LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
+        params.extend([sql_limit, offset])
         return self.conn.execute(sql, params).fetchall()
 
     def query(
@@ -1415,8 +1508,13 @@ class LibraryStore:
         self,
         *,
         kind: str | None = None,
+        kinds: list[str] | tuple[str, ...] | None = None,
         tag: str | None = None,
         tags: list[str] | tuple[str, ...] | str | None = None,
+        list_id: int | None = None,
+        since: str | None = None,
+        status: str | None = None,
+        include_deleted: bool = False,
         order: str = "desc",
     ) -> list[sqlite3.Row]:
         """Rows with no category of their own.
@@ -1427,23 +1525,52 @@ class LibraryStore:
         showed 19 when clicked. Narrowed in SQL so the inference, which is
         Python, runs over the unfiled rows rather than the whole table.
         """
-        from backend.library.query import normalize_filter_tags
+        from backend.library.query import compile_smart_rule, normalize_filter_tags
 
         sql = "SELECT DISTINCT library_items.* FROM library_items"
-        params: list = []
-        where = [
-            "(library_items.deleted_at IS NULL OR library_items.deleted_at = '')",
-            "(category IS NULL OR category = '' OR category = 'general')",
-        ]
+        joins: list[str] = []
+        params: list[Any] = []
+        where = ["(library_items.category IS NULL OR library_items.category = '' OR library_items.category = 'general')"]
+        if not include_deleted:
+            where.append("(library_items.deleted_at IS NULL OR library_items.deleted_at = '')")
+        if status:
+            where.append("(library_items.status = ? OR library_items.progress = ?)")
+            params.extend([status, status])
+        if list_id is not None:
+            list_row = self.conn.execute(
+                "SELECT is_smart, rule FROM library_lists WHERE id = ?", (list_id,)
+            ).fetchone()
+            if list_row and list_row[0] and list_row[1]:
+                r_where, r_params, r_joins = compile_smart_rule(self.conn, list_row[1])
+                where.extend(r_where)
+                params.extend(r_params)
+                joins.extend(r_joins)
+            else:
+                joins.append("JOIN library_list_members ON library_items.id = library_list_members.item_id")
+                where.append("library_list_members.list_id = ?")
+                params.append(list_id)
         for norm_tag in normalize_filter_tags(tag, tags):
             where.append(
                 "EXISTS (SELECT 1 FROM library_item_tags it JOIN library_tags t ON it.tag_id = t.id "
                 "WHERE it.item_id = library_items.id AND t.name = ? COLLATE NOCASE)"
             )
             params.append(norm_tag)
-        if kind:
-            where.append("kind = ?")
-            params.append(kind)
+        clean_kinds = [str(k).strip() for k in (kinds or []) if str(k).strip()]
+        if kind and kind.strip():
+            clean_kinds.append(kind.strip())
+        clean_kinds = list(dict.fromkeys(clean_kinds))
+        if len(clean_kinds) == 1:
+            where.append("library_items.kind = ?")
+            params.append(clean_kinds[0])
+        elif len(clean_kinds) > 1:
+            placeholders = ",".join("?" for _ in clean_kinds)
+            where.append(f"library_items.kind IN ({placeholders})")
+            params.extend(clean_kinds)
+        if since:
+            where.append("library_items.consumed_on >= ?")
+            params.append(since)
+        if joins:
+            sql += " " + " ".join(joins)
         sql += " WHERE " + " AND ".join(where)
         order_dir = "ASC" if str(order).lower() == "asc" else "DESC"
         sql += (
@@ -1500,7 +1627,7 @@ class LibraryStore:
         )
         self.conn.commit()
 
-    def search_text(self, query: str, limit: int = 50) -> list[sqlite3.Row]:
+    def search_text(self, query: str, limit: int | None = 50) -> list[sqlite3.Row]:
         """Search library items by `#tag`, FTS5, tags, resources, and extracted links."""
         from backend.library.query import (
             build_fts_match_expr,
@@ -1512,6 +1639,7 @@ class LibraryStore:
         if not clean_q:
             return []
 
+        sql_limit = -1 if limit is None else int(limit)
         tag_filters, text_tokens = parse_search_query(clean_q)
         tag_where: list[str] = []
         tag_params: list[Any] = []
@@ -1532,7 +1660,7 @@ class LibraryStore:
                 ORDER BY i.is_pinned DESC, i.position ASC, i.id DESC
                 LIMIT ?
             """
-            return self.conn.execute(sql, (*tag_params, limit)).fetchall()
+            return self.conn.execute(sql, (*tag_params, sql_limit)).fetchall()
 
         has_links = bool(
             self.conn.execute(
@@ -1564,14 +1692,14 @@ class LibraryStore:
                             ORDER BY bm25(library_items_fts)
                             LIMIT ?
                         """
-                        for row in self.conn.execute(fts_sql, (fts_query, *tag_params, limit)).fetchall():
+                        for row in self.conn.execute(fts_sql, (fts_query, *tag_params, sql_limit)).fetchall():
                             if row["id"] not in seen_ids:
                                 seen_ids.add(row["id"])
                                 merged.append(row)
                     except Exception:
                         pass
 
-            if len(merged) < limit:
+            if limit is None or len(merged) < limit:
                 tok_clauses: list[str] = []
                 tok_params: list[Any] = []
                 for tok in text_tokens:
@@ -1586,19 +1714,19 @@ class LibraryStore:
                     ORDER BY i.is_pinned DESC, i.position ASC, i.id DESC
                     LIMIT ?
                 """
-                for row in self.conn.execute(like_sql, (*tag_params, *tok_params, limit)).fetchall():
+                for row in self.conn.execute(like_sql, (*tag_params, *tok_params, sql_limit)).fetchall():
                     if row["id"] not in seen_ids:
                         seen_ids.add(row["id"])
                         merged.append(row)
-                        if len(merged) >= limit:
+                        if limit is not None and len(merged) >= limit:
                             break
 
-            return merged[:limit]
+            return merged if limit is None else merged[:limit]
 
         results = _run_pass(match_all=True)
         if not results and len(text_tokens) > 1:
             results = _run_pass(match_all=False)
-        return results[:limit]
+        return results if limit is None else results[:limit]
 
     def get_creators(self, limit: int = 50, offset: int = 0) -> list[dict]:
         """Fetch creators list with counts, excluding soft-deleted items."""

@@ -417,3 +417,238 @@ async def test_service_cross_task_wiring_preserves_provenance_and_guards(db, ame
     assert enriched["key_points"] == ["Supports Iris and OptiFine"]
     assert enriched["sections"] == [{"heading": "Visuals", "body": "Warm lighting and volumetric clouds.", "items": ["Clouds"]}]
     assert enriched["entities"] == [{"name": "BSL Shaders", "type": "shader", "detail": "Shader pack"}]
+
+
+@pytest.mark.asyncio
+async def test_hashtag_search_vector_fallback_filters_tag_and_deleted(tmp_path, monkeypatch):
+    from backend.retrieval.search import SearchHit
+
+    monkeypatch.setenv("AMETHYST_HOME", str(tmp_path))
+    reset_connection()
+    conn = get_connection()
+    store = LibraryStore(conn)
+    svc = LibraryService(store=store, indexer=Indexer(embedder=_FakeEmbedder()))
+
+    def _attach_chunk(item_id: int, path: str, content: str) -> int:
+        cur_doc = conn.execute(
+            "INSERT INTO documents (path, content_hash, file_type, source) VALUES (?, ?, 'md', 'library')",
+            (path, f"hash-{item_id}"),
+        )
+        doc_id = cur_doc.lastrowid
+        cur_chunk = conn.execute(
+            "INSERT INTO document_chunks (document_id, chunk_index, content, content_hash) VALUES (?, 0, ?, ?)",
+            (doc_id, content, f"ch-{item_id}"),
+        )
+        conn.execute("UPDATE library_items SET document_id = ? WHERE id = ?", (doc_id, item_id))
+        conn.commit()
+        return cur_chunk.lastrowid
+
+    id_active = store.create(
+        kind="note",
+        title="Pinned Crate Guide",
+        notes="Ownership patterns",
+        tags=["rust-lang"],
+        consumed_on="2026-12-20",
+    )
+    ch_active = _attach_chunk(id_active, "lib/active.md", "Ownership patterns in Rust")
+
+    id_body_only = store.create(
+        kind="note",
+        title="Comparing Languages",
+        notes="Discusses rust-lang borrow checker in prose without tagging",
+        tags=["python"],
+        consumed_on="2026-12-21",
+    )
+    ch_body_only = _attach_chunk(id_body_only, "lib/body_only.md", "Borrow checker notes for rust-lang")
+
+    id_deleted = store.create(
+        kind="note",
+        title="Archived Rust Crate",
+        notes="Old rust-lang crate",
+        tags=["rust-lang"],
+        consumed_on="2026-12-22",
+    )
+    ch_deleted = _attach_chunk(id_deleted, "lib/deleted.md", "Old rust-lang crate")
+    store.soft_delete(id_deleted)
+
+    id_vec_tagged = store.create(
+        kind="note",
+        title="Systems Memory Model",
+        notes="Zero-cost abstractions via LLVM",
+        tags=["rust-lang"],
+        consumed_on="2026-12-23",
+    )
+    ch_vec_tagged = _attach_chunk(id_vec_tagged, "lib/vec_tagged.md", "LLVM compiler backend optimizations")
+
+    mock_search = AsyncMock(
+        return_value=[
+            SearchHit(chunk_id=ch_body_only, content="Borrow checker notes", path="lib/body_only.md", heading_path=None, score=0.95, source="library"),
+            SearchHit(chunk_id=ch_deleted, content="Old rust-lang crate", path="lib/deleted.md", heading_path=None, score=0.92, source="library"),
+            SearchHit(chunk_id=ch_vec_tagged, content="LLVM compiler backend", path="lib/vec_tagged.md", heading_path=None, score=0.88, source="library"),
+            SearchHit(chunk_id=ch_active, content="Ownership patterns", path="lib/active.md", heading_path=None, score=0.85, source="library"),
+        ]
+    )
+
+    with patch("backend.library.service.SearchService.search", new=mock_search):
+        pure_hash = await svc.search("#rust-lang")
+        mock_search.assert_not_called()
+        assert {r["id"] for r in pure_hash} == {id_active, id_vec_tagged}
+        assert id_body_only not in {r["id"] for r in pure_hash}
+        assert id_deleted not in {r["id"] for r in pure_hash}
+
+        mixed = await svc.search("#rust-lang compiler")
+        assert mock_search.await_count == 1
+        mixed_ids = [r["id"] for r in mixed]
+        assert id_vec_tagged in mixed_ids
+        assert id_body_only not in mixed_ids
+        assert id_deleted not in mixed_ids
+
+    with TestClient(app) as client, patch("backend.library.service.SearchService.search", new=mock_search):
+        resp_pure = client.get("/api/library?q=%23rust-lang")
+        assert resp_pure.status_code == 200
+        pure_items = resp_pure.json()["items"]
+        assert {it["id"] for it in pure_items} == {id_active, id_vec_tagged}
+        assert resp_pure.json()["filtered_total"] == 2
+
+        resp_mixed = client.get("/api/library?q=%23rust-lang%20compiler")
+        assert resp_mixed.status_code == 200
+        mixed_api_ids = {it["id"] for it in resp_mixed.json()["items"]}
+        assert id_vec_tagged in mixed_api_ids
+        assert id_body_only not in mixed_api_ids
+        assert id_deleted not in mixed_api_ids
+
+
+def test_repair_preserves_movie_urls_and_clean_movie_kind_and_dry_run_parity(tmp_path, monkeypatch):
+    monkeypatch.setenv("AMETHYST_HOME", str(tmp_path))
+    reset_connection()
+    conn = get_connection()
+    _ = LibraryStore(conn)
+
+    # 910: sparse movie saved with IMDb URL must keep category='movie' and 'cinema'
+    conn.execute(
+        "INSERT INTO library_items (id, kind, category, title, summary, url, tags, consumed_on) VALUES "
+        "(910, 'article', 'movie', 'The Matrix', 'Short entry', 'https://www.imdb.com/title/tt0133093/', '[\"cinema\"]', '2026-12-26')"
+    )
+    # 911: clean hand-logged kind='movie' with no non-film conflict keeps category='movie'
+    conn.execute(
+        "INSERT INTO library_items (id, kind, category, title, summary, notes, tags, consumed_on) VALUES "
+        "(911, 'movie', 'movie', 'Hand Logged Film', '', '', '[]', '2026-12-26')"
+    )
+    # 912: missing creator/source FK backfill row
+    conn.execute(
+        "INSERT INTO library_items (id, kind, category, title, author, site, url, consumed_on) VALUES "
+        "(912, 'article', 'general', 'Creator Backfill', 'Jane Doe', 'example.org', 'https://example.org/x', '2026-12-26')"
+    )
+    conn.commit()
+
+    dry = repair_library_database(conn, dry_run=True)
+    real = repair_library_database(conn, dry_run=False)
+    assert dry["repaired_rows"] == real["repaired_rows"]
+    assert dry["repaired_rows"] == 2
+
+    r910 = conn.execute("SELECT category, tags FROM library_items WHERE id = 910").fetchone()
+    assert r910["category"] == "movie"
+    assert "cinema" in json.loads(r910["tags"])
+
+    r911 = conn.execute("SELECT category FROM library_items WHERE id = 911").fetchone()
+    assert r911["category"] == "movie"
+
+    r912 = conn.execute("SELECT creator_id, source_id FROM library_items WHERE id = 912").fetchone()
+    assert r912["creator_id"] is not None
+    assert r912["source_id"] is not None
+
+    noop = repair_library_database(conn, dry_run=False)
+    assert noop["repaired_rows"] == 0
+
+
+def test_unfiled_filters_like_escaping_clear_creator_and_tag_counts_dedup(tmp_path, monkeypatch):
+    monkeypatch.setenv("AMETHYST_HOME", str(tmp_path))
+    reset_connection()
+    conn = get_connection()
+    store = LibraryStore(conn)
+    svc = LibraryService(store=store)
+
+    # Create unfiled (empty category) items with varied kinds/status/dates
+    id_a = store.create(
+        kind="note",
+        title="Beta Unfiled",
+        category="",
+        consumed_on="2026-12-22",
+        tags=["100%", "tools"],
+        author="Ada Lovelace",
+        url="https://github.com/ada/repo",
+    )
+    store.update(id_a, status="unread")
+
+    id_b = store.create(
+        kind="note",
+        title="Alpha Unfiled",
+        category="",
+        consumed_on="2026-12-21",
+        tags=["tools"],
+    )
+    store.update(id_b, status="unread")
+
+    id_wrong_status = store.create(
+        kind="note",
+        title="Done Unfiled",
+        category="",
+        consumed_on="2026-12-23",
+        tags=["tools"],
+    )
+    store.update(id_wrong_status, status="done")
+
+    id_old = store.create(
+        kind="note",
+        title="Old Unfiled",
+        category="",
+        consumed_on="2026-11-01",
+        tags=["tools"],
+    )
+    store.update(id_old, status="unread")
+
+    id_deleted = store.create(
+        kind="note",
+        title="Deleted Unfiled",
+        category="",
+        consumed_on="2026-12-24",
+        tags=["tools"],
+    )
+    store.update(id_deleted, status="unread")
+    store.soft_delete(id_deleted)
+
+    # Verify recent(..., category=...) applies unfiled filters & sort modes
+    filtered = svc.recent(
+        category="tool",
+        kinds=["note"],
+        since="2026-12-01",
+        status="unread",
+        sort="a_to_z",
+        limit=10,
+    )
+    assert [it["id"] for it in filtered] == [id_b, id_a]
+    assert svc.count_recent(
+        category="tool",
+        kinds=["note"],
+        since="2026-12-01",
+        status="unread",
+    ) == 2
+
+    # Verify LIKE wildcard escaping in browse_tags and search_text
+    assert [t["name"] for t in svc.browse_tags(q="100%")["items"]] == ["100%"]
+    wild_hits = store.search_text("100%")
+    assert [r["id"] for r in wild_hits] == [id_a]
+
+    # Verify tag_counts deduplicates (item_id, lower_tag) even with unmerged casing in DB
+    cur = conn.execute("INSERT INTO library_tags (name) VALUES ('#TOOLS')")
+    conn.execute("INSERT OR IGNORE INTO library_item_tags (item_id, tag_id) VALUES (?, ?)", (id_a, cur.lastrowid))
+    conn.commit()
+    assert svc.tag_counts()["tools"] == 4
+
+    # Verify clearing author/site/url resets creator_id and source_id to NULL
+    assert store.get(id_a)["creator_id"] is not None
+    assert store.get(id_a)["source_id"] is not None
+    store.update(id_a, author=None, site=None, url=None)
+    cleared = store.get(id_a)
+    assert cleared["creator_id"] is None
+    assert cleared["source_id"] is None
