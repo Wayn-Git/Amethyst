@@ -20,6 +20,7 @@ the library gets it at once -- the paste box, the bookmarklet,
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 from dataclasses import dataclass
@@ -177,7 +178,10 @@ async def _run_multimodal_fallback(
     uploaded_handles: list[str] = []
     try:
         if size <= INLINE_MAX_BYTES:
-            data_b64 = base64.b64encode(target_path.read_bytes()).decode("ascii")
+            def _read_b64(path: Path) -> str:
+                return base64.b64encode(path.read_bytes()).decode("ascii")
+
+            data_b64 = await asyncio.to_thread(_read_b64, target_path)
             media_block = {"type": target_kind, "mime_type": mime, "data": data_b64}
         elif hasattr(mm_client, "upload_file"):
             uploaded = await mm_client.upload_file(target_path, mime)
@@ -361,8 +365,9 @@ async def extract_reel_text(
                     scene_aware=True,
                 )
                 if frames:
+                    frame_bytes = await asyncio.to_thread(lambda: [f.read_bytes() for f in frames])
                     ocr_out = await extract_visual_text(
-                        [f.read_bytes() for f in frames],
+                        frame_bytes,
                         prompt=DENSE_OCR_PROMPT,
                     )
                     if ocr_out and ocr_out.strip():
@@ -884,8 +889,9 @@ class ReelCapture:
             slide_prompt = (
                 f"You are analyzing a {len(slide_images)}-slide carousel post. "
                 "Go through EVERY slide from Slide 1 to Slide "
-                f"{len(slide_images)} in order. For each slide, transcribe all readable text, headings, "
-                "list items, creator handles, named mods/tools/products/movies/games/books/recipes, URLs, "
+                f"{len(slide_images)} in order. For each slide, transcribe ALL readable text, headings, "
+                "numbered items, creator handles, names, versions, commands, code snippets, links/URLs/domains, "
+                "prices, ingredients, quantities, specs, tools/products/media/places, "
                 "and briefly describe what is shown visually. Format clearly as `Slide 1: ...`, `Slide 2: ...`, etc. "
                 "Do not skip slides or collapse them into one sentence."
             )

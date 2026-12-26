@@ -505,3 +505,274 @@ async def test_enrich_endpoint_returns_502_on_quota_errors(monkeypatch, note):
         resp = await client.post("/api/library/77/enrich", json={})
     assert resp.status_code == 502
     assert note in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["failed_state", "http_500", "timeout"])
+async def test_gemini_upload_file_cleans_up_remote_file_on_poll_failure(tmp_path, monkeypatch, mode):
+    from backend.runtime.http import ProviderHTTPError
+    from backend.runtime.providers.google import GeminiClient
+
+    media = tmp_path / "broken.mp4"
+    media.write_bytes(b"fake-video-bytes")
+    deleted: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, payload: dict | None = None, headers: dict | None = None, text: str = ""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.headers = headers or {}
+            self.text = text or json.dumps(self._payload)
+
+        def json(self):
+            return self._payload
+
+    class FakeHTTPClient:
+        async def post(self, url, *, headers=None, json=None, content=None, timeout=None, params=None):
+            if url.endswith("/upload/v1beta/files"):
+                return FakeResponse(200, headers={"x-goog-upload-url": "https://upload.example/s2"})
+            return FakeResponse(
+                200,
+                payload={
+                    "file": {
+                        "name": "files/leakcheck",
+                        "uri": "https://generativelanguage.googleapis.com/v1beta/files/leakcheck",
+                        "mimeType": "video/mp4",
+                        "state": "PROCESSING",
+                    }
+                },
+            )
+
+        async def get(self, url, *, headers=None, timeout=None, params=None):
+            if mode == "http_500":
+                return FakeResponse(500, text="server boom")
+            return FakeResponse(
+                200,
+                payload={"name": "files/leakcheck", "state": "FAILED"},
+            )
+
+        async def delete(self, url, *, headers=None, timeout=None, params=None):
+            deleted.append(url)
+            return FakeResponse(200, payload={})
+
+    monkeypatch.setattr("backend.runtime.providers.google._client", lambda _timeout: FakeHTTPClient())
+    client = GeminiClient(
+        api_key="test-key",
+        model="gemini-2.5-flash",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+    )
+
+    poll_timeout = 0.0 if mode == "timeout" else 5.0
+    with pytest.raises(ProviderHTTPError):
+        await client.upload_file(media, "video/mp4", poll_interval=0.0, poll_timeout=poll_timeout)
+
+    assert len(deleted) == 1
+    assert deleted[0].endswith("/files/leakcheck")
+
+
+@pytest.mark.asyncio
+async def test_service_enrich_re_extract_updates_sections_without_flattening_or_double_summary(db, amethyst_home):
+    from backend.library.enrich import Enrichment
+    from backend.library.reels import ReelExtractionResult
+    from backend.library.service import LibraryService
+    from backend.library.store import LibraryStore
+    from backend.retrieval.indexer import Indexer
+
+    class FakeEmbedder:
+        provider, model = "ollama", "nomic-embed-text"
+
+        async def embed(self, texts):
+            return [[0.1, 0.2] for _ in texts]
+
+        async def embed_one(self, text):
+            return [0.1, 0.2]
+
+    store = LibraryStore(db)
+    svc = LibraryService(store=store, indexer=Indexer(embedder=FakeEmbedder()))
+    media = amethyst_home / "library" / "multi.mp4"
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(b"mp4-content")
+
+    item_id = store.create(kind="video", title="Multi Section", url="https://example.com/multi", consumed_on="2026-12-26")
+    md_path = amethyst_home / "library" / f"{item_id:06d}-multi.md"
+    md_path.write_text(
+        '---\nid: 12\ntitle: "Multi Section"\ntags: ["alpha"]\n---\n\n'
+        "## Summary\n\nStale summary text.\n\n"
+        "## Caption\n\nKeep original caption.\n\n"
+        "## Pinned Comment\n\nKeep pinned comment.\n\n"
+        "## Transcript\n\nOld transcript.\n\n"
+        "## Visual Content\n\nOld visual overlay.\n\n"
+        "## Slide Analysis\n\nSlide 1: Keep slide analysis.\n\n"
+        "## Content\n\nKeep extra content.\n",
+        encoding="utf-8",
+    )
+    store.update(
+        item_id,
+        media_path=str(media),
+        text_path=str(md_path),
+        text_source="caption and transcript and visual content",
+        summary="Stale summary text.",
+    )
+
+    fake_extract = AsyncMock(
+        return_value=ReelExtractionResult(
+            speech_text="New fresh transcript v2.0.",
+            visual_text="New overlay: command `uv sync` $0.",
+            duration=20.0,
+        )
+    )
+    mock_enrichment = Enrichment(category="tool", summary="Fresh updated summary.", tags=("alpha",))
+    with (
+        patch("backend.library.reels.extract_reel_text", new=fake_extract),
+        patch("backend.library.enrich.enrich_text", new=AsyncMock(return_value=mock_enrichment)),
+        patch(
+            "backend.library.enrichment.summarizer.LibrarySummarizer.summarize_item",
+            new=AsyncMock(return_value={"summary": "Fresh updated summary.", "entities": [], "tags": ["alpha"]}),
+        ),
+    ):
+        await svc.enrich(item_id, re_extract=True)
+
+    assert fake_extract.await_count == 1
+    final_md = Path(store.get(item_id)["text_path"]).read_text(encoding="utf-8")
+    assert final_md.count("## Caption") == 1
+    assert final_md.count("## Pinned Comment") == 1
+    assert final_md.count("## Transcript") == 1
+    assert final_md.count("## Visual Content") == 1
+    assert final_md.count("## Slide Analysis") == 1
+    assert final_md.count("## Content") == 1
+    assert final_md.count("## Summary") == 1
+    assert "Keep original caption." in final_md
+    assert "Keep pinned comment." in final_md
+    assert "Slide 1: Keep slide analysis." in final_md
+    assert "Keep extra content." in final_md
+    assert "Old transcript." not in final_md
+    assert "New fresh transcript v2.0." in final_md
+    assert "Old visual overlay." not in final_md
+    assert "New overlay: command `uv sync` $0." in final_md
+    assert "Stale summary text." not in final_md
+    assert "Fresh updated summary." in final_md
+
+
+@pytest.mark.asyncio
+async def test_service_enrich_re_extract_reel_with_media_path_runs_extract_once(db, amethyst_home):
+    from backend.library.enrich import Enrichment
+    from backend.library.reels import ReelExtractionResult
+    from backend.library.service import LibraryService
+    from backend.library.store import LibraryStore
+    from backend.media.reel import Reel
+    from backend.retrieval.indexer import Indexer
+
+    class FakeEmbedder:
+        provider, model = "ollama", "nomic-embed-text"
+
+        async def embed(self, texts):
+            return [[0.1, 0.2] for _ in texts]
+
+        async def embed_one(self, text):
+            return [0.1, 0.2]
+
+    store = LibraryStore(db)
+    svc = LibraryService(store=store, indexer=Indexer(embedder=FakeEmbedder()))
+    media = amethyst_home / "library" / "reel.mp4"
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(b"mp4-content")
+
+    item_id = store.create(
+        kind="video",
+        title="IG Reel",
+        url="https://www.instagram.com/reel/XYZ123/",
+        consumed_on="2026-12-26",
+    )
+    md_path = amethyst_home / "library" / f"{item_id:06d}-reel.md"
+    md_path.write_text("## Caption\n\nReel caption.\n\n## Transcript\n\nOld.\n", encoding="utf-8")
+    store.update(item_id, media_path=str(media), text_path=str(md_path), text_source="caption and transcript")
+
+    fake_reel = Reel(
+        url="https://www.instagram.com/reel/XYZ123/",
+        title="IG Reel",
+        caption="Reel caption.",
+        author="creator",
+        duration=12.0,
+        thumbnail_url=None,
+        video_path=media,
+    )
+    fake_extract = AsyncMock(
+        return_value=ReelExtractionResult(
+            speech_text="Single pass transcript.",
+            visual_text="Single pass visual.",
+            duration=12.0,
+        )
+    )
+    mock_enrichment = Enrichment(category="general", summary="Single pass summary.", tags=("video",))
+    with (
+        patch("backend.media.reel.fetch_reel", new=AsyncMock(return_value=fake_reel)),
+        patch("backend.library.reels.extract_reel_text", new=fake_extract),
+        patch("backend.library.enrich.enrich_text", new=AsyncMock(return_value=mock_enrichment)),
+        patch(
+            "backend.library.enrichment.summarizer.LibrarySummarizer.summarize_item",
+            new=AsyncMock(return_value={"summary": "Single pass summary.", "entities": [], "tags": ["video"]}),
+        ),
+    ):
+        await svc.enrich(item_id, re_extract=True)
+
+    assert fake_extract.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_service_enrich_upsert_section_preserves_backslashes_and_regex_refs(db, amethyst_home):
+    from backend.library.enrich import Enrichment
+    from backend.library.reels import ReelExtractionResult
+    from backend.library.service import LibraryService
+    from backend.library.store import LibraryStore
+    from backend.retrieval.indexer import Indexer
+
+    class FakeEmbedder:
+        provider, model = "ollama", "nomic-embed-text"
+
+        async def embed(self, texts):
+            return [[0.1, 0.2] for _ in texts]
+
+        async def embed_one(self, text):
+            return [0.1, 0.2]
+
+    store = LibraryStore(db)
+    svc = LibraryService(store=store, indexer=Indexer(embedder=FakeEmbedder()))
+    media = amethyst_home / "library" / "paths.mp4"
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(b"mp4-content")
+
+    item_id = store.create(kind="video", title="Backslash Test", url="https://example.com/paths", consumed_on="2026-12-26")
+    md_path = amethyst_home / "library" / f"{item_id:06d}-paths.md"
+    md_path.write_text(
+        '---\nid: 15\ntitle: "Backslash Test"\n---\n\n'
+        "## Caption\n\nOriginal.\n\n"
+        "## Transcript\n\nOld.\n\n"
+        "## Visual Content\n\nOld visual.\n",
+        encoding="utf-8",
+    )
+    store.update(item_id, media_path=str(media), text_path=str(md_path), text_source="caption and transcript and visual content")
+
+    tricky_speech = r"Run C:\Users\1\mods\test with \1 and \g<0> and \alpha"
+    tricky_visual = r"Path: C:\Program Files\App\v1.2 \1 \g<0>"
+    fake_extract = AsyncMock(
+        return_value=ReelExtractionResult(
+            speech_text=tricky_speech,
+            visual_text=tricky_visual,
+            duration=10.0,
+        )
+    )
+    mock_enrichment = Enrichment(category="tool", summary="Windows path notes.", tags=("tools",))
+    with (
+        patch("backend.library.reels.extract_reel_text", new=fake_extract),
+        patch("backend.library.enrich.enrich_text", new=AsyncMock(return_value=mock_enrichment)),
+        patch(
+            "backend.library.enrichment.summarizer.LibrarySummarizer.summarize_item",
+            new=AsyncMock(return_value={"summary": "Windows path notes.", "entities": [], "tags": ["tools"]}),
+        ),
+    ):
+        await svc.enrich(item_id, re_extract=True)
+
+    final_md = Path(store.get(item_id)["text_path"]).read_text(encoding="utf-8")
+    assert tricky_speech in final_md
+    assert tricky_visual in final_md
+

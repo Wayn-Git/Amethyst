@@ -8,6 +8,7 @@ sanitized on the way out, so the tool registry keeps exactly one representation.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -327,40 +328,46 @@ class GeminiClient:
         state = str(info.get("state") or "ACTIVE").upper()
 
         deadline = time.monotonic() + poll_timeout
-        while state == "PROCESSING":
-            if time.monotonic() >= deadline:
-                raise ProviderHTTPError(
-                    f"Gemini file {name} stayed PROCESSING past {poll_timeout:.0f}s",
-                    kind=FailureKind.UPSTREAM_UNHEALTHY,
+        try:
+            while state == "PROCESSING":
+                if time.monotonic() >= deadline:
+                    raise ProviderHTTPError(
+                        f"Gemini file {name} stayed PROCESSING past {poll_timeout:.0f}s",
+                        kind=FailureKind.UPSTREAM_UNHEALTHY,
+                    )
+                if poll_interval > 0:
+                    await asyncio.sleep(poll_interval)
+                poll_resp = await client.get(
+                    f"{self.base_url}/{name}",
+                    headers=headers,
+                    timeout=self.timeout,
                 )
-            if poll_interval > 0:
-                await asyncio.sleep(poll_interval)
-            poll_resp = await client.get(
-                f"{self.base_url}/{name}",
-                headers=headers,
-                timeout=self.timeout,
-            )
-            if poll_resp.status_code >= 400:
-                raise ProviderHTTPError(
-                    f"Gemini file status check failed ({poll_resp.status_code}): {poll_resp.text[:300]}",
-                    kind=FailureKind.UPSTREAM_UNHEALTHY,
-                    status=poll_resp.status_code,
-                    body=poll_resp.text[:300],
+                if poll_resp.status_code >= 400:
+                    raise ProviderHTTPError(
+                        f"Gemini file status check failed ({poll_resp.status_code}): {poll_resp.text[:300]}",
+                        kind=FailureKind.UPSTREAM_UNHEALTHY,
+                        status=poll_resp.status_code,
+                        body=poll_resp.text[:300],
+                    )
+                poll_raw = poll_resp.json()
+                info = (
+                    poll_raw.get("file")
+                    if isinstance(poll_raw, dict) and isinstance(poll_raw.get("file"), dict)
+                    else poll_raw
                 )
-            poll_raw = poll_resp.json()
-            info = (
-                poll_raw.get("file")
-                if isinstance(poll_raw, dict) and isinstance(poll_raw.get("file"), dict)
-                else poll_raw
-            )
-            uri = str(info.get("uri") or uri)
-            state = str(info.get("state") or "ACTIVE").upper()
+                uri = str(info.get("uri") or uri)
+                state = str(info.get("state") or "ACTIVE").upper()
 
-        if state != "ACTIVE":
-            raise ProviderHTTPError(
-                f"Gemini file {name} failed processing with state={state}",
-                kind=FailureKind.UPSTREAM_UNHEALTHY,
-            )
+            if state != "ACTIVE":
+                raise ProviderHTTPError(
+                    f"Gemini file {name} failed processing with state={state}",
+                    kind=FailureKind.UPSTREAM_UNHEALTHY,
+                )
+        except Exception:
+            if name:
+                with contextlib.suppress(Exception):
+                    await self.delete_file(name)
+            raise
         return {
             "name": name,
             "uri": uri,

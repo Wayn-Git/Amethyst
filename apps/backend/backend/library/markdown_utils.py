@@ -209,6 +209,11 @@ def _merge_body_sections(existing_body: str, body_sections: list[str] | None) ->
         if first_line.startswith("## "):
             heading_name = first_line[3:].strip().lower()
             if heading_name in existing_h2:
+                if heading_name in ("summary", "mentioned"):
+                    sec_pat = re.compile(
+                        rf"(?ims)^##\s+{re.escape(heading_name)}\s*\n.*?(?=^##\s+|\Z)"
+                    )
+                    clean_existing = sec_pat.sub(lambda _, s=sec: f"{s}\n\n", clean_existing).strip()
                 continue
             if heading_name in ("summary", "notes"):
                 lead_sections.append(sec)
