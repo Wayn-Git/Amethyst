@@ -6,6 +6,7 @@ import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import { getLinkPlatform, RealLinkIcon } from '../../linkIcons.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
+import FoundInPostSection from './FoundInPostSection.jsx'
 import { dedupeEntityEntries, foldSingleProductStoreLinks, buildFoundItemsForPost } from './entityDedup.js'
 
 function formatDate(dateVal) {
@@ -134,6 +135,9 @@ export default function PostArticleScreen({
   onReEnrich,
   showToast,
   onNavigateToEntity,
+  onSaveAllNotes,
+  savedSourceRefs,
+  savingAllNotes = false,
 }) {
   const [activeTab, setActiveTab] = useState('overview')
   const [isRead, setIsRead] = useState(Boolean(item.is_read || item.read_at))
@@ -522,94 +526,15 @@ export default function PostArticleScreen({
             showToast={showToast}
           />
 
-          {!hasEntityChecklist && foundItems.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '0 2px' }}>
-                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
-                  Found in this post
-                </h2>
-                <span style={{ fontSize: 13, color: '#636366', fontWeight: 600 }}>
-                  {foundItems.length} {foundItems.length === 1 ? 'thing' : 'things'}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {foundItems.map((fi, idx) => (
-                  <div
-                    key={fi.id || idx}
-                    className="libi-card"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 14,
-                      padding: '12px 14px',
-                      borderRadius: 18,
-                      background: '#FFFFFF',
-                      border: '1px solid rgba(0,0,0,0.06)',
-                      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                      cursor: 'pointer',
-                      minWidth: 0,
-                    }}
-                    onClick={() => {
-                      if (onNavigateToEntity) {
-                        onNavigateToEntity(fi)
-                      } else if (fi.url) {
-                        onOpenLink?.(fi.url)
-                      }
-                    }}
-                  >
-                    <div
-                      style={{
-                        flex: 'none',
-                        width: 54,
-                        height: 54,
-                        borderRadius: 14,
-                        overflow: 'hidden',
-                        background: '#1F2937',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        position: 'relative',
-                      }}
-                    >
-                      {fi.poster ? (
-                        <img
-                          src={fi.poster}
-                          alt={fi.title}
-                          style={{
-                            position: 'absolute',
-                            inset: 0,
-                            width: '100%',
-                            height: '100%',
-                            objectFit: 'cover',
-                            zIndex: 1,
-                          }}
-                          onError={(e) => { e.currentTarget.style.display = 'none' }}
-                        />
-                      ) : null}
-                      <span style={{ color: '#fff', fontSize: 18, fontWeight: 700 }}>
-                        {(fi.title || 'E')[0].toUpperCase()}
-                      </span>
-                    </div>
-
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 16, fontWeight: 700, color: INK, letterSpacing: '-0.01em' }} className="libi-clip">
-                        {fi.title}
-                      </div>
-                      <div style={{ fontSize: 13, color: '#636366', marginTop: 2 }} className="libi-clip">
-                        {fi.subtitle || fi.kind || 'Entity'}
-                      </div>
-                    </div>
-
-                    <div style={{ flex: 'none', color: '#8E8E93', display: 'flex', alignItems: 'center' }}>
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="9 18 15 12 9 6" />
-                      </svg>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+          {!hasEntityChecklist && (
+            <FoundInPostSection
+              foundItems={foundItems}
+              savedSourceRefs={savedSourceRefs}
+              savingAll={savingAllNotes}
+              onNavigateToEntity={onNavigateToEntity}
+              onOpenLink={onOpenLink}
+              onSaveAllNotes={onSaveAllNotes}
+            />
           )}
 
           {/* Details Table */}
