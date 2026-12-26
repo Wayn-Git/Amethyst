@@ -6,7 +6,8 @@ import { INK, MUTED, BLUE, DEEP_BLUE, CARD_SHADOW } from './tokens.js'
 import NativeReelPlayer from './NativeReelPlayer.jsx'
 import GenerativeSummaryCard from './GenerativeSummaryCard.jsx'
 import MobileEntityChecklist from './MobileEntityChecklist.jsx'
-import { dedupeEntityEntries, foldSingleProductStoreLinks, buildFoundItemsForPost } from './entityDedup.js'
+import FoundInPostSection from './FoundInPostSection.jsx'
+import { dedupeEntityEntries, foldSingleProductStoreLinks, buildFoundItemsForPost, isGenuineMovieContext } from './entityDedup.js'
 import { extractInstagramTier1 } from '../../instagramExtractor.js'
 import {
   extractYoutubeId,
@@ -294,6 +295,9 @@ export default function VideoDetailScreen({
   onReEnrich,
   showToast,
   onNavigateToEntity,
+  onSaveAllNotes,
+  savedSourceRefs,
+  savingAllNotes = false,
 }) {
   const [activeTab, setActiveTab] = useState('overview') // 'overview' | 'links' | 'notes'
   const [userNote, setUserNote] = useState(item.notes || '')
@@ -526,16 +530,22 @@ export default function VideoDetailScreen({
       const hashtags = Array.isArray(item.tags)
         ? item.tags
         : (item.extra_data?.hashtags || [])
-      const hasMovieTag = hashtags.some((h) =>
-        /movie|cinema|film|theaters|reelscinema|reacher|runner|batman/i.test(String(h))
-      )
       const isMovieCat = item.category === 'movie' || item.kind === 'movie' || item.category === 'film' || item.category === 'show'
       const trailerRes = realResources.find((r) => r.type === 'video' && /trailer/i.test(r.name || r.detail || ''))
+      const hasGenuineMovie = isGenuineMovieContext({
+        title: item.title,
+        summary: item.summary,
+        caption: item.caption,
+        notes: item.notes,
+        url: item.url,
+        tags: hashtags,
+        extra_data: item.extra_data,
+        verifiedTmdbMatch: Boolean(item.extra_data?.tmdb_id || item.entity?.tmdb_id || isMovieCat),
+      })
 
       const textToSearch = [item.title, item.summary, item.caption, item.notes].filter(Boolean).join(' ')
-      const hasMovieText = /(?:action-thriller film|feature film|starring\s+[A-Z]|in theaters|official trailer|directed by\s+[A-Z]|reboot of the .* franchise|reacher|jack reacher|batman|superhero|cinema|blockbuster|box office)/i.test(textToSearch)
 
-      if (isMovieCat || hasMovieTag || trailerRes || hasMovieText) {
+      if (hasGenuineMovie) {
         // Resolve candidate title
         let candidateTitle = ''
         if (trailerRes?.name) {
@@ -1367,6 +1377,7 @@ export default function VideoDetailScreen({
           {/* Generative Summary & Structured Concept Cards with One-Tap Copy */}
           <GenerativeSummaryCard
             item={item}
+            defaultExpanded={true}
             isEnriching={isEnriching}
             onReEnrich={onReEnrich}
             showToast={showToast}
@@ -1379,95 +1390,20 @@ export default function VideoDetailScreen({
             showToast={showToast}
           />
 
-          {/* FOUND IN THIS POST (with counter) */}
+          {/* FOUND IN THIS POST (with counter & Save All) */}
           {!(
             (item.overview_block || item.extra_data?.overview_block)?.type === 'entity_checklist' &&
             Array.isArray((item.overview_block || item.extra_data?.overview_block)?.items) &&
             (item.overview_block || item.extra_data?.overview_block).items.length >= 2
-          ) && foundItems.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '0 2px' }}>
-                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, letterSpacing: '-0.02em', color: INK }}>
-                  Found in this post
-                </h2>
-                <span style={{ fontSize: 13, color: '#636366', fontWeight: 600 }}>
-                  {foundItems.length} {foundItems.length === 1 ? 'thing' : 'things'}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {foundItems.map((fi, idx) => (
-                  <div
-                    key={idx}
-                    className="libi-card"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 14,
-                      padding: '12px 14px',
-                      borderRadius: 18,
-                      background: '#FFFFFF',
-                      border: '1px solid rgba(0,0,0,0.06)',
-                      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                      cursor: 'pointer',
-                      minWidth: 0,
-                    }}
-                    onClick={() => {
-                      if (onNavigateToEntity) {
-                        onNavigateToEntity(fi)
-                      } else if (fi.url) {
-                        onOpenLink?.(fi.url)
-                      }
-                    }}
-                  >
-                    {/* Entity Poster / Icon */}
-                    <div
-                      style={{
-                        flex: 'none',
-                        width: 54,
-                        height: 54,
-                        borderRadius: 14,
-                        overflow: 'hidden',
-                        background: '#1F2937',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        position: 'relative',
-                      }}
-                    >
-                      {fi.poster ? (
-                        <img
-                          src={fi.poster}
-                          alt={fi.title}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                          onError={(e) => { e.currentTarget.style.display = 'none' }}
-                        />
-                      ) : null}
-                      <span style={{ color: '#fff', fontSize: 18, fontWeight: 700 }}>
-                        {(fi.title || 'E')[0].toUpperCase()}
-                      </span>
-                    </div>
-
-                    {/* Title & Kind */}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 16, fontWeight: 700, color: INK, letterSpacing: '-0.01em' }} className="libi-clip">
-                        {fi.title}
-                      </div>
-                      <div style={{ fontSize: 13, color: '#636366', marginTop: 2 }} className="libi-clip">
-                        {fi.subtitle || fi.kind || 'Item'}
-                      </div>
-                    </div>
-
-                    {/* Right Chevron */}
-                    <div style={{ flex: 'none', color: '#8E8E93', display: 'flex', alignItems: 'center' }}>
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="9 18 15 12 9 6" />
-                      </svg>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+          ) && (
+            <FoundInPostSection
+              foundItems={foundItems}
+              savedSourceRefs={savedSourceRefs}
+              savingAll={savingAllNotes}
+              onNavigateToEntity={onNavigateToEntity}
+              onOpenLink={onOpenLink}
+              onSaveAllNotes={onSaveAllNotes}
+            />
           )}
 
           {/* ORIGINAL CAPTION */}

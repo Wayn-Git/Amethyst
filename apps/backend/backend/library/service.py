@@ -295,6 +295,8 @@ def _json_list(raw) -> list:
 def _json_dict(raw) -> dict | None:
     if not raw:
         return None
+    if isinstance(raw, dict):
+        return raw
     try:
         parsed = json.loads(raw)
     except (ValueError, TypeError):
@@ -311,12 +313,13 @@ def as_dict(
 ) -> dict:
     """One item, as the interface and the model both see it."""
     from backend.library.enrich import infer_category
+    from backend.library.tag_utils import normalize_tags, parse_raw_tags
 
     data = dict(row)
     data["indexed"] = data.get("document_id") is not None
     # Stored as JSON so the columns stay simple; handed out as lists so nothing
     # above this line has to know that.
-    tags = _json_list(data.get("tags"))
+    tags = normalize_tags(parse_raw_tags(data.get("tags")), apply_synonyms=False, max_tags=50)
     resources = _json_list(data.get("resources"))
     for r in resources:
         if isinstance(r, dict) and r.get("resolved_url") and str(r.get("url", "")).startswith("https://t.co/"):
@@ -334,7 +337,13 @@ def as_dict(
 
     cat = data.get("category")
     if not cat or cat == "general":
-        cat = infer_category(resources, tags, kind=data.get("kind", ""))
+        cat = infer_category(
+            resources,
+            tags,
+            kind=data.get("kind", ""),
+            title=data.get("title") or "",
+            text=f"{data.get('summary') or ''}\n{data.get('notes') or ''}",
+        )
     data["category"] = cat or "general"
 
     # Explicit lifecycle status: 'received' | 'processing' | 'enriching' | 'ready' | 'failed'
@@ -492,9 +501,9 @@ def as_dict(
     if not data["summary_fields"]:
         data["summary_fields"] = sum_fields
 
-    extra = _json_dict(data.get("extra_data")) or {}
+    extra = data["extra_data"]
     raw_overview = extra.get("overview_block")
-    overview = _json_dict(raw_overview) or ({} if not isinstance(raw_overview, dict) else raw_overview)
+    overview = raw_overview if isinstance(raw_overview, dict) else (_json_dict(raw_overview) or {})
     data["overview_block"] = overview
     raw_ingredients = overview.get("ingredients") if isinstance(overview.get("ingredients"), list) else []
     ingredient_names = [
@@ -516,6 +525,10 @@ def as_dict(
         takeaways = [re.sub(r"^[-*•]\s*", "", l) for l in lines if re.match(r"^[-*•]\s*", l)]
     data["takeaways"] = takeaways
     data["key_points"] = extra.get("key_points") or takeaways
+    data["sections"] = extra.get("sections") if isinstance(extra.get("sections"), list) else []
+    data["entities"] = extra.get("entities") if isinstance(extra.get("entities"), list) else []
+    data["what_it_is"] = extra.get("what_it_is") or None
+    data["content_domain"] = extra.get("content_domain") or None
     data["items"] = extra.get("items") or []
     data["layout_type"] = extra.get("layout_type") or ("principles" if data["items"] else "takeaways")
     data["summary_model"] = data.get("enrichment_model")
@@ -1390,6 +1403,7 @@ class LibraryService:
         consumed_on: str | None = None,
         rating: int | None = None,
         source_ref: str | None = None,
+        tags: list[str] | tuple[str, ...] | str | None = None,
     ) -> Captured:
         """Log something with no URL to fetch -- a book, a talk, a conversation."""
         title = (title or "").strip()
@@ -1420,7 +1434,10 @@ class LibraryService:
             consumed_on=consumed_on or date.today().isoformat(),
             notes=notes,
             rating=_rating(rating),
+            tags=tags,
         )
+        if existing and tags is not None:
+            self.store.update(item_id, tags=tags)
         # Notes are the text when there is no body: what you wrote about a book
         # is the only searchable thing about it.
         body = (text or "").strip() or (notes or "").strip()
@@ -2329,6 +2346,7 @@ class LibraryService:
         provider: str | None = None,
         model: str | None = None,
         force: bool = False,
+        re_extract: bool = False,
     ) -> dict:
         """Say what this item is about, from the text it actually has.
 
@@ -2339,20 +2357,59 @@ class LibraryService:
         re-enriching summarises the transcript again and never the last summary.
         """
         from backend.library import enrich as enrichment
+        from backend.library.markdown_utils import (
+            merge_frontmatter_preserving_body,
+            split_frontmatter,
+            strip_frontmatter,
+        )
 
         raw_row = self.store.get(item_id)
         if raw_row is None:
             raise LibraryError(f"no library item {item_id}")
         row = dict(raw_row)
 
+        def _looks_like_yaml_pollution(text: str) -> bool:
+            trimmed = (text or "").lstrip()
+            if not trimmed:
+                return False
+            if trimmed.startswith("---"):
+                return True
+            fm_keys = (
+                "id", "uuid", "kind", "category", "title", "url",
+                "author", "site", "consumed_on", "saved_at", "created_at",
+                "tags", "media_type",
+            )
+            hits = 0
+            for line in trimmed.splitlines()[:6]:
+                if re.match(rf"^(?:{'|'.join(fm_keys)})\s*:", line.strip(), re.IGNORECASE):
+                    hits += 1
+            return hits >= 2
+
+        raw_markdown = ""
         body, heading = "", "Text"
         if row["text_path"]:
             try:
-                body, heading = enrichment.body_of(
-                    Path(row["text_path"]).read_text(encoding="utf-8")
-                )
+                raw_markdown = Path(row["text_path"]).read_text(encoding="utf-8")
+                body, heading = enrichment.body_of(raw_markdown)
             except OSError as exc:
                 log.warning("could not read library text for %s: %s", item_id, exc)
+
+        stripped_raw = strip_frontmatter(raw_markdown) if raw_markdown else ""
+        raw_body = stripped_raw.strip()
+        was_yaml_polluted = _looks_like_yaml_pollution(body)
+        if was_yaml_polluted:
+            body = strip_frontmatter(body).strip()
+
+        has_media_file = bool(row.get("media_path") and Path(row["media_path"]).is_file())
+        has_media_or_url = has_media_file or bool(row.get("url"))
+        effective_re_extract = bool(re_extract) or (
+            has_media_or_url
+            and (
+                not body.strip()
+                or (bool(raw_markdown.strip()) and not stripped_raw.strip())
+                or was_yaml_polluted
+            )
+        )
 
         text_source = row["text_source"] or ("page" if row["url"] else "note")
 
@@ -2381,12 +2438,14 @@ class LibraryService:
         has_rich_reel_content = any(
             marker in src_lower for marker in ("slide analysis", "visual content", "transcript")
         )
-        # When manually re-enriching an Instagram item (`force=True`), upgrade stale
-        # captures (e.g. thumbnail-only OCR or 150x150 slides) without wiping full extractions.
-        if force and reel_url:
+        # When manually re-enriching (`force=True`) or re-extracting an Instagram item,
+        # upgrade stale captures without wiping full extractions.
+        video_refreshed = False
+        if (force or effective_re_extract) and reel_url:
             slide0 = slide_path(item_id, 0)
             needs_slide_refresh = "/p/" in reel_url.lower() and (
-                "slide analysis" not in src_lower
+                effective_re_extract
+                or "slide analysis" not in src_lower
                 or not slide0.is_file()
                 or slide0.stat().st_size < 12_000
             )
@@ -2394,7 +2453,7 @@ class LibraryService:
             needs_video_refresh = (
                 not needs_slide_refresh
                 and ("/reel/" in reel_url.lower() or "/reels/" in reel_url.lower())
-                and frame_hits < 2
+                and (effective_re_extract or frame_hits < 2)
             )
             if needs_slide_refresh or needs_video_refresh:
                 try:
@@ -2417,6 +2476,7 @@ class LibraryService:
                             if reel.caption and not body.strip():
                                 await self.replace_text(item_id, reel.caption, text_source="caption")
                             await reels_cap._process_video(item_id, reel, ig_settings, scratch=Path(tmpdir))
+                            video_refreshed = True
                     refreshed_row = self.store.get(item_id)
                     if refreshed_row and refreshed_row["text_path"]:
                         row = dict(refreshed_row)
@@ -2425,9 +2485,9 @@ class LibraryService:
                         has_rich_reel_content = any(
                             marker in src_lower for marker in ("slide analysis", "visual content", "transcript")
                         )
-                        body, heading = enrichment.body_of(
-                            Path(row["text_path"]).read_text(encoding="utf-8")
-                        )
+                        raw_markdown = Path(row["text_path"]).read_text(encoding="utf-8")
+                        raw_body = strip_frontmatter(raw_markdown).strip()
+                        body, heading = enrichment.body_of(raw_markdown)
                 except Exception as exc:
                     log.debug("force reel media refresh failed for %s: %s", item_id, exc)
 
@@ -2487,67 +2547,93 @@ class LibraryService:
             except Exception as exc:
                 log.warning("fetch_reel failed for %s during enrich: %s", item_id, exc)
 
-        def _append_section(existing_body: str, existing_heading: str, section_name: str, extra: str) -> str:
-            cleaned = (existing_body or "").strip()
+        def _upsert_section(existing_body: str, existing_heading: str, section_name: str, extra: str, *, replace_existing: bool = False) -> str:
             addition = extra.strip()
+            if not addition:
+                return (existing_body or "").strip()
+            cleaned = (existing_body or "").strip()
+            block = f"## {section_name}\n\n{addition}"
             if not cleaned:
-                return addition
+                return block
+            if replace_existing:
+                pattern = re.compile(
+                    rf"(?ims)^##\s+{re.escape(section_name)}\s*\n.*?(?=^##\s+|\Z)"
+                )
+                if pattern.search(cleaned):
+                    return pattern.sub(lambda _: f"{block}\n\n", cleaned).strip()
             base_heading = existing_heading if existing_heading in enrichment.BODY_HEADINGS else "Caption"
-            prefix = cleaned if cleaned.lstrip().startswith("## ") else f"## {base_heading}\n\n{cleaned}"
-            return f"{prefix}\n\n## {section_name}\n\n{addition}"
+            if cleaned.lstrip().startswith("## ") or cleaned.lstrip().startswith("# "):
+                prefix = cleaned
+            else:
+                prefix = f"## {base_heading}\n\n{cleaned}"
+            return f"{prefix}\n\n{block}"
 
-        if row.get("media_path") and Path(row["media_path"]).is_file():
-            # If transcript is missing, try audio extraction and transcription
-            if "transcript" not in text_source:
-                try:
-                    from backend.media.audio import extract_audio
-                    from backend.runtime.transcribe import resolve_transcriber, transcribe
-                    if resolve_transcriber() is not None:
-                        a_dest = media_path(item_id, ".audio")
-                        a_file = await extract_audio(Path(row["media_path"]), a_dest)
-                        if a_file:
-                            res = await transcribe(a_file)
-                            if res and res.text and res.text.strip():
-                                t_text = res.text.strip()
-                                new_body = _append_section(body, heading, "Transcript", t_text)
-                                text_source = f"{text_source} and transcript" if text_source not in ("none", "") else "transcript"
-                                await self.replace_text(item_id, new_body, text_source=text_source)
-                                updated_row = self.store.get(item_id)
-                                if updated_row and updated_row["text_path"]:
-                                    body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                                    row = dict(updated_row)
-                except Exception as exc:
-                    log.debug("transcription during enrich failed: %s", exc)
+        def _append_section(existing_body: str, existing_heading: str, section_name: str, extra: str) -> str:
+            return _upsert_section(existing_body, existing_heading, section_name, extra, replace_existing=False)
 
-            if "visual content" not in text_source:
+        async def _save_raw_body_update(new_raw_body: str, new_source: str) -> None:
+            nonlocal raw_markdown, raw_body, body, heading, text_source, row
+            existing_meta, _ = split_frontmatter(raw_markdown)
+            body_to_write = new_raw_body.strip()
+            if existing_meta:
+                doc = merge_frontmatter_preserving_body("", existing_meta, body_sections=[body_to_write])
+                await self.replace_text(item_id, doc, text_source=new_source, rendered=True)
+            else:
+                if body_to_write.startswith("# "):
+                    await self.replace_text(item_id, f"{body_to_write}\n", text_source=new_source, rendered=True)
+                else:
+                    await self.replace_text(item_id, body_to_write, text_source=new_source)
+            updated_row = self.store.get(item_id)
+            if updated_row and updated_row["text_path"]:
+                raw_markdown = Path(updated_row["text_path"]).read_text(encoding="utf-8")
+                raw_body = strip_frontmatter(raw_markdown).strip()
+                body, heading = enrichment.body_of(raw_markdown)
+                text_source = updated_row["text_source"] or new_source
+                row = dict(updated_row)
+
+        if has_media_file and not video_refreshed:
+            if (
+                effective_re_extract
+                or "transcript" not in text_source
+                or "visual content" not in text_source
+            ):
                 try:
                     import tempfile
-                    from backend.media.vision import extract_frames
-                    from backend.runtime.vision import extract_visual_text
-                    frames_dir = Path(tempfile.mkdtemp(prefix="amethyst-vision-enrich-"))
-                    try:
-                        frames = await extract_frames(Path(row["media_path"]), frames_dir)
-                        if frames:
-                            frame_prompt = (
-                                "Read EVERY frame carefully in order. Extract ALL visible on-screen text, titles, headings, "
-                                "numbered items, laws, tips, UI/animation libraries, tools, websites, and URLs/domains shown "
-                                "across EVERY frame (never summarize only a subset). "
-                                "ALWAYS respond in English unless the on-screen text is clearly in another language."
+                    from backend.library.reels import extract_reel_text
+
+                    with tempfile.TemporaryDirectory(prefix=f"amethyst-media-enrich-{item_id}-") as tmpdir:
+                        extracted = await extract_reel_text(
+                            video_path=Path(row["media_path"]),
+                            caption=body,
+                            scratch=Path(tmpdir),
+                            item_id=item_id,
+                        )
+                    updated_raw_body = raw_body
+                    updated_source = text_source
+                    if extracted.speech_text and (effective_re_extract or "transcript" not in text_source):
+                        updated_raw_body = _upsert_section(
+                            updated_raw_body, heading, "Transcript", extracted.speech_text, replace_existing=effective_re_extract
+                        )
+                        if "transcript" not in (updated_source or ""):
+                            updated_source = (
+                                f"{updated_source} and transcript"
+                                if updated_source not in ("none", "")
+                                else "transcript"
                             )
-                            vtext = await extract_visual_text([f.read_bytes() for f in frames], prompt=frame_prompt)
-                            if vtext:
-                                new_body = _append_section(body, heading, "Visual Content", vtext)
-                                new_source = f"{text_source} and visual content" if text_source not in ("none", "") else "visual content"
-                                await self.replace_text(item_id, new_body, text_source=new_source)
-                                updated_row = self.store.get(item_id)
-                                if updated_row and updated_row["text_path"]:
-                                    body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                                    text_source = updated_row["text_source"]
-                                    row = dict(updated_row)
-                    finally:
-                        shutil.rmtree(frames_dir, ignore_errors=True)
+                    if extracted.visual_text and (effective_re_extract or "visual content" not in text_source):
+                        updated_raw_body = _upsert_section(
+                            updated_raw_body, heading, "Visual Content", extracted.visual_text, replace_existing=effective_re_extract
+                        )
+                        if "visual content" not in (updated_source or ""):
+                            updated_source = (
+                                f"{updated_source} and visual content"
+                                if updated_source not in ("none", "")
+                                else "visual content"
+                            )
+                    if updated_raw_body != raw_body:
+                        await _save_raw_body_update(updated_raw_body, updated_source)
                 except Exception as exc:
-                    log.debug("frame re-extraction during enrich failed: %s", exc)
+                    log.debug("multimodal media extraction during enrich failed: %s", exc)
 
         # Extract full carousel slides via vision when item has multiple slides and lacks full Slide Analysis
         slide_bytes_list: list[bytes] = []
@@ -2584,23 +2670,16 @@ class LibraryService:
                 slide_prompt = (
                     f"You are inspecting a {len(slide_bytes_list)}-slide carousel post. "
                     "Read EVERY slide carefully from Slide 1 to Slide "
-                    f"{len(slide_bytes_list)} in order. Extract ALL visible headings, section categories, "
-                    "creator handles, mods/tools/products/movies/books/games/places, and details shown across EVERY slide "
+                    f"{len(slide_bytes_list)} in order. Extract ALL visible text, headings, section categories, "
+                    "numbered items, creator handles, names, versions, commands, code snippets, links/URLs/domains, "
+                    "prices, ingredients, quantities, specs, tools/products/media/places, and details shown across EVERY slide "
                     "(never summarize a subset or skip titles). Label them clearly as `Slide 1: ...`, `Slide 2: ...`, etc."
                 )
                 vtext = await extract_visual_text(slide_bytes_list, prompt=slide_prompt)
                 if vtext and vtext.strip():
-                    clean_body_base = re.sub(
-                        r"\n+##\s+Slide Analysis\b[\s\S]*$", "", body, flags=re.IGNORECASE
-                    ).strip()
-                    new_body = _append_section(clean_body_base, heading, "Slide Analysis", vtext.strip())
+                    new_raw_body = _upsert_section(raw_body, heading, "Slide Analysis", vtext.strip(), replace_existing=True)
                     new_source = f"{text_source} and slide analysis" if text_source not in ("none", "") and "slide analysis" not in text_source else (text_source or "slide analysis")
-                    await self.replace_text(item_id, new_body, text_source=new_source)
-                    updated_row = self.store.get(item_id)
-                    if updated_row and updated_row["text_path"]:
-                        body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                        text_source = updated_row["text_source"]
-                        row = dict(updated_row)
+                    await _save_raw_body_update(new_raw_body, new_source)
             except Exception as exc:
                 log.debug("carousel slide visual extraction during enrich failed for %s: %s", item_id, exc)
 
@@ -2618,19 +2697,14 @@ class LibraryService:
                 if len(t_bytes) > 500:
                     vtext = await extract_visual_text([t_bytes])
                     if vtext and vtext.strip():
-                        new_body = _append_section(body, heading, "Visual Content", vtext.strip())
+                        new_raw_body = _append_section(raw_body, heading, "Visual Content", vtext.strip())
                         new_source = f"{text_source} and visual content" if text_source not in ("none", "") else "visual content"
-                        await self.replace_text(item_id, new_body, text_source=new_source)
-                        updated_row = self.store.get(item_id)
-                        if updated_row and updated_row["text_path"]:
-                            body, heading = enrichment.body_of(Path(updated_row["text_path"]).read_text(encoding="utf-8"))
-                            text_source = updated_row["text_source"]
-                            row = dict(updated_row)
+                        await _save_raw_body_update(new_raw_body, new_source)
             except Exception as exc:
                 log.debug("thumbnail visual extraction during enrich failed for %s: %s", item_id, exc)
 
-        # If body is still empty but URL exists, re-fetch page/post
-        if not body.strip() and row["url"]:
+        # If body is still empty (or explicit re_extract on a non-media URL), re-fetch page/post
+        if (not body.strip() or (re_extract and not reel_url and not has_media_file)) and row["url"]:
             try:
                 await self.capture_url(row["url"], existing_id=item_id, force=True)
                 updated_row = self.store.get(item_id)
@@ -2687,9 +2761,10 @@ class LibraryService:
                 "trustpilot.com", "beavercheck.com", "similarweb.com",
                 "ahrefs.com", "sitechecker.pro", "quora.com", "pinterest.com",
             }
+            from backend.library.enrichment.links_resolver import is_search_stub_url
+
             def _is_polluted_url(u: str) -> bool:
-                lu = (u or "").lower()
-                if "google.com/search" in lu or "bing.com/search" in lu or "imdb.com/find/" in lu:
+                if is_search_stub_url(u):
                     return True
                 try:
                     h = urlparse(u).netloc.lower().removeprefix("www.")
@@ -2780,7 +2855,10 @@ class LibraryService:
                 clean_summary = row.get("summary")
 
             from backend.library.enrichment.summarizer import LibrarySummarizer
-            from backend.library.enrichment.links_resolver import resolve_links_and_entities
+            from backend.library.enrichment.links_resolver import (
+                is_search_stub_url,
+                resolve_links_and_entities,
+            )
             from backend.library.enrichment.card_description import build_card_description
 
             summarizer = LibrarySummarizer()
@@ -2800,50 +2878,50 @@ class LibraryService:
                     sum_kwargs["web_research"] = web_context
             sum_res = await summarizer.summarize_item(**sum_kwargs)
 
-            grounded_entities = sum_res.get("entities") or []
+            grounded_entities = sum_res.get("entities") or (list(result.entities) if getattr(result, "entities", None) else []) or []
             grounding_source = f"{body}\n{web_context}".strip() if web_context else body
             resolved_links = await resolve_links_and_entities(
                 urls=known_urls,
                 named_entities=grounded_entities,
                 source_text=grounding_source,
                 allow_web_search=True,
+                title=row.get("title") or "",
+                tags=combined_tags,
             )
             for r in resolved_links:
+                if not isinstance(r, dict):
+                    continue
                 r_url = r.get("url")
                 r_name = (r.get("name") or "").strip().lower()
-                is_r_search = bool(r_url and ("google.com/search" in r_url or "bing.com/search" in r_url))
-                if r_url:
-                    existing_same_name = next(
-                        (
-                            mr
-                            for mr in merged_resources
-                            if isinstance(mr, dict)
-                            and r_name
-                            and (mr.get("name") or "").strip().lower() == r_name
-                            and (
-                                not mr.get("url")
-                                or (
-                                    not is_r_search
-                                    and (
-                                        "google.com/search" in str(mr.get("url") or "")
-                                        or "bing.com/search" in str(mr.get("url") or "")
-                                    )
-                                )
-                            )
-                        ),
-                        None,
-                    )
-                    if existing_same_name is not None:
+                is_r_search = is_search_stub_url(r_url)
+                existing_same_name = next(
+                    (
+                        mr
+                        for mr in merged_resources
+                        if isinstance(mr, dict)
+                        and r_name
+                        and (mr.get("name") or "").strip().lower() == r_name
+                    ),
+                    None,
+                )
+                if existing_same_name is not None:
+                    mr_url = existing_same_name.get("url")
+                    mr_is_stub = is_search_stub_url(mr_url)
+                    if r_url and (not mr_url or (not is_r_search and mr_is_stub)):
                         existing_same_name["url"] = r_url
-                        if r.get("favicon"):
-                            existing_same_name["favicon"] = r["favicon"]
-                        if r.get("provider"):
-                            existing_same_name["provider"] = r["provider"]
-                    elif not any(mr.get("url") == r_url for mr in merged_resources if isinstance(mr, dict)):
-                        merged_resources.append(r)
+                    elif mr_is_stub and not r_url and r.get("search_url"):
+                        existing_same_name["url"] = None
+                    for prov_key in ("favicon", "provider", "url_verified", "source_urls", "specs", "search_url", "detail"):
+                        if prov_key in r and r[prov_key] is not None:
+                            if prov_key == "detail" and existing_same_name.get("detail"):
+                                continue
+                            if prov_key == "url_verified" and existing_same_name.get("url_verified") is True and r[prov_key] is False:
+                                continue
+                            existing_same_name[prov_key] = r[prov_key]
+                elif r_url and not any(mr.get("url") == r_url for mr in merged_resources if isinstance(mr, dict)):
+                    merged_resources.append(r)
                 elif r_name:
-                    if not any((mr.get("name") or "").strip().lower() == r_name for mr in merged_resources if isinstance(mr, dict)):
-                        merged_resources.append(r)
+                    merged_resources.append(r)
 
             # Drop null / search-stub duplicates when a real direct URL exists for that same name
             _real_names = {
@@ -2851,8 +2929,7 @@ class LibraryService:
                 for mr in merged_resources
                 if isinstance(mr, dict)
                 and mr.get("url")
-                and "google.com/search" not in str(mr.get("url"))
-                and "bing.com/search" not in str(mr.get("url"))
+                and not is_search_stub_url(str(mr.get("url")))
                 and (mr.get("name") or "").strip()
             }
             if _real_names:
@@ -2864,8 +2941,7 @@ class LibraryService:
                         and (mr.get("name") or "").strip().lower() in _real_names
                         and (
                             not mr.get("url")
-                            or "google.com/search" in str(mr.get("url"))
-                            or "bing.com/search" in str(mr.get("url"))
+                            or is_search_stub_url(str(mr.get("url")))
                         )
                     )
                 ]
@@ -2900,6 +2976,17 @@ class LibraryService:
             prev_overview_block = extra_dict.get("overview_block") if isinstance(extra_dict.get("overview_block"), dict) else {}
             prev_checklist_items = prev_overview_block.get("items") if isinstance(prev_overview_block.get("items"), list) else []
             raw_ob = sum_res.get("overview_block")
+            result_ob = getattr(result, "overview_block", None) if result else None
+            if (
+                not isinstance(raw_ob, dict)
+                or (
+                    isinstance(result_ob, dict)
+                    and result_ob
+                    and not (raw_ob.get("items") or raw_ob.get("steps") or raw_ob.get("ingredients") or raw_ob.get("places") or raw_ob.get("takeaways"))
+                )
+            ):
+                if isinstance(result_ob, dict) and result_ob:
+                    raw_ob = result_ob
             if isinstance(raw_ob, dict) and raw_ob:
                 ob = dict(raw_ob)
                 new_items = ob.get("items") if isinstance(ob.get("items"), list) else []
@@ -2953,11 +3040,27 @@ class LibraryService:
                 elif sum_res.get("summary") and not sum_res.get("note") and len(sum_res["summary"]) > len(clean_summary):
                     clean_summary = sum_res["summary"]
 
-            # Ensure clean_summary includes key takeaways if available from overview block
+            # Ensure clean_summary includes key takeaways and preserve sections/entities/key_points cleanly
             ob_takeaways = [str(t).strip() for t in (extra_dict.get("overview_block", {}).get("takeaways") or sum_res.get("takeaways") or []) if str(t).strip()]
+            raw_key_points = sum_res.get("key_points") or (list(result.key_points) if getattr(result, "key_points", None) else []) or ob_takeaways
+            clean_key_points = [str(p).strip() for p in raw_key_points if str(p).strip()]
+            if clean_key_points:
+                extra_dict["key_points"] = clean_key_points
             if ob_takeaways:
-                extra_dict["key_points"] = ob_takeaways
                 extra_dict["takeaways"] = ob_takeaways
+            elif clean_key_points:
+                extra_dict["takeaways"] = clean_key_points
+            sections_val = sum_res.get("sections") or (list(result.sections) if getattr(result, "sections", None) else []) or []
+            if sections_val:
+                extra_dict["sections"] = sections_val
+            if grounded_entities:
+                extra_dict["entities"] = grounded_entities
+            what_it_is_val = sum_res.get("what_it_is") or getattr(result, "what_it_is", None)
+            if what_it_is_val:
+                extra_dict["what_it_is"] = what_it_is_val
+            content_domain_val = sum_res.get("content_domain") or getattr(result, "content_domain", None)
+            if content_domain_val:
+                extra_dict["content_domain"] = content_domain_val
             clean_str = (clean_summary or "").strip()
             has_bullets = any(re.match(r"^[-*•]\s*", l.strip()) for l in clean_str.splitlines())
             if ob_takeaways and not has_bullets and not sum_res.get("note") and "Takeaways" not in clean_str and "Key Points" not in clean_str and "Breakdown" not in clean_str:
@@ -3361,13 +3464,75 @@ class LibraryService:
                         result = dc_replace(result, summary=clean_summary, provider=prov, model=mod)
                     except Exception:
                         pass
-                rendered = enrichment.render_markdown(
-                    title=update_fields.get("title") or row["title"],
-                    body=body,
-                    body_heading=heading,
-                    enrichment=result,
-                    capture_note=row["capture_note"],
+                latest_raw = ""
+                latest_row = self.store.get(item_id)
+                if latest_row and latest_row["text_path"] and Path(latest_row["text_path"]).is_file():
+                    with contextlib.suppress(OSError):
+                        latest_raw = Path(latest_row["text_path"]).read_text(encoding="utf-8")
+                has_fm = bool(latest_raw and split_frontmatter(latest_raw)[0])
+                raw_section_hits = (
+                    re.findall(
+                        r"^##\s+(Caption|Pinned Comment|Transcript|Visual Content|Slide Analysis|Content)\s*$",
+                        latest_raw,
+                        re.MULTILINE,
+                    )
+                    if latest_raw
+                    else []
                 )
+                has_protected_section = (
+                    len(raw_section_hits) >= 2
+                    or any(s.lower() != heading.lower() for s in raw_section_hits)
+                    or any(
+                        s.lower() in ("pinned comment", "slide analysis", "content")
+                        for s in raw_section_hits
+                    )
+                )
+                if has_fm or has_protected_section:
+                    meta: dict[str, Any] = {
+                        "id": item_id,
+                        "kind": update_fields.get("kind") or row.get("kind") or "article",
+                        "category": resolved_category,
+                        "title": update_fields.get("title") or row["title"],
+                        "tags": combined_tags,
+                    }
+                    if row.get("uuid"):
+                        meta["uuid"] = row["uuid"]
+                    if row.get("url"):
+                        meta["url"] = row["url"]
+                    if row.get("author"):
+                        meta["author"] = row["author"]
+                    if row.get("site"):
+                        meta["site"] = row["site"]
+                    if row.get("consumed_on"):
+                        meta["consumed_on"] = row["consumed_on"]
+                    existing_meta_body = split_frontmatter(latest_raw)[1].strip()
+                    sections: list[str] = [f"# {meta['title']}"]
+                    if clean_summary:
+                        sections.append(f"## Summary\n\n{clean_summary}")
+                    if not existing_meta_body and body.strip():
+                        if body.lstrip().startswith("## "):
+                            sections.append(body.strip())
+                        else:
+                            sections.append(f"## {heading}\n\n{body.strip()}")
+                    if result.resources:
+                        mentioned_lines = ["## Mentioned"]
+                        for m_item in result.resources:
+                            line = f"- {m_item['type']} — {m_item['name']}"
+                            if m_item.get("detail"):
+                                line += f": {m_item['detail']}"
+                            if m_item.get("url"):
+                                line += f" ({m_item['url']})"
+                            mentioned_lines.append(line)
+                        sections.append("\n".join(mentioned_lines))
+                    rendered = merge_frontmatter_preserving_body(latest_raw, meta, body_sections=sections)
+                else:
+                    rendered = enrichment.render_markdown(
+                        title=update_fields.get("title") or row["title"],
+                        body=body,
+                        body_heading=heading,
+                        enrichment=result,
+                        capture_note=row["capture_note"],
+                    )
                 await self.replace_text(
                     item_id, rendered, note=row["capture_note"] or "", rendered=True
                 )
@@ -3469,19 +3634,46 @@ class LibraryService:
 
     # -- reading ---------------------------------------------------------
 
+    @staticmethod
+    def _sort_items(items: list[dict], *, sort: str | None = None, order: str = "desc") -> list[dict]:
+        sort_norm = str(sort or "").strip().lower()
+        if sort_norm == "a_to_z":
+            items.sort(key=lambda i: int(i.get("id") or 0), reverse=True)
+            items.sort(key=lambda i: str(i.get("title") or "").lower())
+        elif sort_norm == "manual":
+            items.sort(key=lambda i: (i.get("consumed_on") or "", int(i.get("id") or 0)), reverse=True)
+            items.sort(key=lambda i: (i.get("sort_order") is None, int(i.get("sort_order") or 0)))
+        elif sort_norm == "last_opened":
+            items.sort(
+                key=lambda i: (i.get("last_opened_at") or "", i.get("consumed_on") or "", int(i.get("id") or 0)),
+                reverse=True,
+            )
+        else:
+            if sort_norm == "oldest":
+                reverse = False
+            elif sort_norm == "newest":
+                reverse = True
+            else:
+                reverse = str(order or "desc").lower() != "asc"
+            items.sort(key=lambda i: (i.get("consumed_on") or "", int(i.get("id") or 0)), reverse=reverse)
+        items.sort(key=lambda i: bool(i.get("is_pinned")), reverse=True)
+        return items
+
     def recent(
         self,
         *,
         kind: str | None = None,
+        kinds: list[str] | tuple[str, ...] | None = None,
         category: str | None = None,
         tag: str | None = None,
+        tags: list[str] | tuple[str, ...] | str | None = None,
         list_id: int | None = None,
         order: str = "desc",
         since: str | None = None,
         status: str | None = None,
         sort: str | None = None,
         include_deleted: bool = False,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
         include_content: bool = False,
     ) -> list[dict]:
@@ -3489,7 +3681,9 @@ class LibraryService:
         if not category:
             rows = self.store.list(
                 kind=kind,
+                kinds=kinds,
                 tag=tag,
+                tags=tags,
                 list_id=list_id,
                 order=order,
                 since=since,
@@ -3503,34 +3697,87 @@ class LibraryService:
             cols_map = self.store.get_items_collections_batch(item_ids)
             return [as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map) for row in rows]
 
-        # A category filter has to find what `as_dict` *calls* an item, not
-        # only what the column stores. Items filed as null or 'general' get an
-        # inferred category on the way out, so filtering on the column alone
-        # returned nineteen movies out of a chip that said twenty-one -- the
-        # count and the filter disagreeing about the same word. Two narrowed
-        # queries: the ones stored under this category, plus the unfiled ones
-        # whose inference lands on it.
         rows = list(
-            self.store.list(kind=kind, tag=tag, list_id=list_id, category=category, order=order, limit=5000)
+            self.store.list(
+                kind=kind,
+                kinds=kinds,
+                tag=tag,
+                tags=tags,
+                list_id=list_id,
+                category=category,
+                order=order,
+                since=since,
+                status=status,
+                sort=sort,
+                include_deleted=include_deleted,
+                limit=None,
+            )
         )
-        if not list_id:
-            rows += self.store.unfiled(kind=kind, tag=tag, order=order)
+        rows += self.store.unfiled(
+            kind=kind,
+            kinds=kinds,
+            tag=tag,
+            tags=tags,
+            list_id=list_id,
+            since=since,
+            status=status,
+            include_deleted=include_deleted,
+            order=order,
+        )
         item_ids = [r["id"] for r in rows if "id" in r.keys()]
         cols_map = self.store.get_items_collections_batch(item_ids)
         items: list[dict] = []
         seen: set[int] = set()
         for row in rows:
-            # A row stored as 'general' is in both queries; `as_dict` decides
-            # once what it is called and that answer is what gets matched.
             if row["id"] in seen:
                 continue
             seen.add(row["id"])
             item = as_dict(row, include_content=include_content, store=self.store, collections_map=cols_map)
             if item.get("category") == category:
                 items.append(item)
-        reverse = str(order).lower() != "asc"
-        items.sort(key=lambda i: (i.get("consumed_on") or "", i["id"]), reverse=reverse)
-        return items[offset : offset + limit]
+        self._sort_items(items, sort=sort, order=order)
+        return items[offset:] if limit is None else items[offset : offset + limit]
+
+    def count_recent(
+        self,
+        *,
+        kind: str | None = None,
+        kinds: list[str] | tuple[str, ...] | None = None,
+        category: str | None = None,
+        tag: str | None = None,
+        tags: list[str] | tuple[str, ...] | str | None = None,
+        list_id: int | None = None,
+        since: str | None = None,
+        status: str | None = None,
+        include_deleted: bool = False,
+    ) -> int:
+        """Count total matching items before limit/offset pagination."""
+        if not category:
+            return self.store.count_query(
+                kind=kind,
+                kinds=kinds,
+                tag=tag,
+                tags=tags,
+                list_id=list_id,
+                since=since,
+                status=status,
+                include_deleted=include_deleted,
+            )
+        return len(
+            self.recent(
+                kind=kind,
+                kinds=kinds,
+                category=category,
+                tag=tag,
+                tags=tags,
+                list_id=list_id,
+                since=since,
+                status=status,
+                include_deleted=include_deleted,
+                limit=None,
+                offset=0,
+            )
+        )
 
     def category_counts(self) -> dict[str, int]:
         """How many items sit under each category.
@@ -3551,27 +3798,44 @@ class LibraryService:
         # infers a category for an item stored as null or 'general', computed
         # directly from row columns in-memory without hitting disk for text files.
         unfiled = self.store.conn.execute(
-            "SELECT kind, tags, resources FROM library_items WHERE (category IS NULL OR category = ''"
-            " OR category = 'general') AND (deleted_at IS NULL OR deleted_at = '')"
+            "SELECT kind, title, summary, notes, tags, resources FROM library_items "
+            "WHERE (category IS NULL OR category = '' OR category = 'general') "
+            "  AND (deleted_at IS NULL OR deleted_at = '')"
         ).fetchall()
         from backend.library.enrich import infer_category
         for row in unfiled:
             tags = _json_list(row["tags"])
             resources = _json_list(row["resources"])
-            name = infer_category(resources, tags, kind=row["kind"] or "") or "general"
+            name = infer_category(
+                resources,
+                tags,
+                kind=row["kind"] or "",
+                title=row["title"] or "",
+                text=f"{row['summary'] or ''}\n{row['notes'] or ''}",
+            ) or "general"
             counts[name] = counts.get(name, 0) + 1
         return counts
 
     def tag_counts(self) -> dict[str, int]:
+        from backend.library.tag_utils import parse_raw_tags
+
         try:
             rows = self.store.conn.execute(
-                "SELECT json_each.value AS tag, COUNT(DISTINCT library_items.id) AS count "
-                "FROM library_items, json_each(library_items.tags) "
-                "WHERE library_items.tags IS NOT NULL "
-                "  AND (library_items.deleted_at IS NULL OR library_items.deleted_at = '') "
-                "GROUP BY json_each.value ORDER BY count DESC, tag ASC LIMIT 100"
+                "SELECT DISTINCT it.item_id AS item_id, t.name AS tag "
+                "FROM library_tags t "
+                "JOIN library_item_tags it ON it.tag_id = t.id "
+                "JOIN library_items i ON i.id = it.item_id "
+                "WHERE (i.deleted_at IS NULL OR i.deleted_at = '')"
             ).fetchall()
-            return {row["tag"]: row["count"] for row in rows}
+            tag_items: dict[str, set[int]] = {}
+            for row in rows:
+                for key in parse_raw_tags(row["tag"]):
+                    tag_items.setdefault(key.lower(), set()).add(int(row["item_id"]))
+            sorted_counts = sorted(
+                ((tag, len(ids)) for tag, ids in tag_items.items() if ids),
+                key=lambda pair: (-pair[1], pair[0]),
+            )[:100]
+            return dict(sorted_counts)
         except Exception:
             return {}
 
@@ -3593,17 +3857,18 @@ class LibraryService:
     def consolidate_tags(self) -> dict[str, int]:
         """Normalize and consolidate all existing tags in SQLite to canonical topics."""
         from backend.library.enrich import canonicalize_tags
+        from backend.library.tag_utils import parse_raw_tags
 
         rows = self.store.list(limit=5000)
         updated = 0
         for row in rows:
-            raw = _json_list(row["tags"])
+            raw = parse_raw_tags(row["tags"])
             if not raw:
                 continue
             canonical = canonicalize_tags(raw)
             if not canonical and raw:
                 canonical = [r.strip().lower() for r in raw[:2]]
-            if canonical != raw:
+            if canonical != _json_list(row["tags"]):
                 self.store.update(row["id"], tags=json.dumps(canonical))
                 updated += 1
         return {"updated_items": updated, "distinct_tags": len(self.tag_counts())}
@@ -3674,16 +3939,19 @@ class LibraryService:
 
         return {"deleted_files": deleted_count, "cleared_rows": cleared_count}
 
-    async def search(self, query: str, *, limit: int = 50) -> list[dict]:
+    async def search(self, query: str, *, limit: int | None = 50) -> list[dict]:
         """Find library items by meaning and by keyword, ranked together.
 
         Searches across titles, notes, private notes, tags, summaries, authors, and URLs,
         blended with vector index matches.
         """
+        from backend.library.query import parse_search_query
+
         query = (query or "").strip()
         if not query:
             return []
 
+        tag_filters, text_tokens = parse_search_query(query)
         out: list[dict] = []
         seen: set[int] = set()
 
@@ -3702,41 +3970,56 @@ class LibraryService:
         except Exception:
             pass
 
-        # 2. Vector semantic search
-        try:
-            searcher = SearchService()
-            hits = await searcher.search(query, limit=limit * 2, source="library")
-            self.last_search_degraded = searcher.degraded
-            if hits:
-                conn = get_connection()
-                placeholders = ",".join("?" * len(hits))
-                rows = conn.execute(
-                    "SELECT c.id AS chunk_id, c.document_id FROM document_chunks c"
-                    f" WHERE c.id IN ({placeholders})",
-                    [hit.chunk_id for hit in hits],
-                ).fetchall()
-                document_for = {row["chunk_id"]: row["document_id"] for row in rows}
-                items = self.store.by_document_ids(sorted({row["document_id"] for row in rows}))
-                item_ids = [it["id"] for it in items.values() if "id" in it.keys()]
-                cols_map = self.store.get_items_collections_batch(item_ids)
+        # 2. Vector semantic search (skip on pure #tag queries; enforce active & #tag constraints)
+        if text_tokens and (limit is None or len(out) < limit):
+            try:
+                searcher = SearchService()
+                semantic_query = " ".join(text_tokens)
+                vec_limit = 1000 if limit is None else max(limit * 2, 10)
+                hits = await searcher.search(semantic_query, limit=vec_limit, source="library")
+                self.last_search_degraded = searcher.degraded
+                if hits:
+                    conn = get_connection()
+                    placeholders = ",".join("?" * len(hits))
+                    rows = conn.execute(
+                        "SELECT c.id AS chunk_id, c.document_id FROM document_chunks c"
+                        f" WHERE c.id IN ({placeholders})",
+                        [hit.chunk_id for hit in hits],
+                    ).fetchall()
+                    document_for = {row["chunk_id"]: row["document_id"] for row in rows}
+                    items = self.store.by_document_ids(sorted({row["document_id"] for row in rows}))
+                    active_items = {
+                        doc_id: it
+                        for doc_id, it in items.items()
+                        if not (it["deleted_at"] if "deleted_at" in it.keys() else None)
+                    }
+                    candidate_ids = [int(it["id"]) for it in active_items.values() if "id" in it.keys()]
+                    allowed_tag_ids = (
+                        self.store.filter_ids_by_tags(candidate_ids, tag_filters)
+                        if tag_filters
+                        else None
+                    )
+                    cols_map = self.store.get_items_collections_batch(candidate_ids)
 
-                for hit in hits:
-                    document_id = document_for.get(hit.chunk_id)
-                    item = items.get(document_id) if document_id else None
-                    if item is None or item["id"] in seen:
-                        continue
-                    seen.add(item["id"])
-                    out.append({
-                        **as_dict(item, include_content=False, store=self.store, collections_map=cols_map),
-                        "excerpt": _excerpt(hit.content),
-                        "score": hit.score,
-                    })
-                    if len(out) >= limit:
-                        break
-        except Exception:
-            pass
+                    for hit in hits:
+                        document_id = document_for.get(hit.chunk_id)
+                        item = active_items.get(document_id) if document_id else None
+                        if item is None or item["id"] in seen:
+                            continue
+                        if allowed_tag_ids is not None and item["id"] not in allowed_tag_ids:
+                            continue
+                        seen.add(item["id"])
+                        out.append({
+                            **as_dict(item, include_content=False, store=self.store, collections_map=cols_map),
+                            "excerpt": _excerpt(hit.content),
+                            "score": hit.score,
+                        })
+                        if limit is not None and len(out) >= limit:
+                            break
+            except Exception:
+                pass
 
-        return out[:limit]
+        return out if limit is None else out[:limit]
 
     async def sweep_unsummarized(self, max_items: int = 50, force: bool = False) -> int:
         """Find items that lack summaries and enrich them sequentially.
@@ -3808,28 +4091,31 @@ class LibraryService:
 
     def browse_tags(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        import json
-        from backend.library.query import encode_cursor
+        from backend.library.query import encode_cursor, escape_like
+        from backend.library.tag_utils import parse_raw_tags
 
         limit = max(1, min(limit, 100))
         where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
         params: list[Any] = []
         if q and q.strip():
-            where.append("t.name LIKE ?")
-            params.append(f"%{q.strip().lower()}%")
+            q_clean = q.strip().lstrip("#").strip().lower()
+            if q_clean:
+                where.append("LOWER(t.name) LIKE ? ESCAPE '\\'")
+                params.append(f"%{escape_like(q_clean)}%")
 
         where_clause = " WHERE " + " AND ".join(where)
         sql = f"""
-            SELECT t.id, t.name, COUNT(DISTINCT i.id) as item_count
+            SELECT MIN(t.id) AS id, LOWER(TRIM(t.name)) AS name, COUNT(DISTINCT i.id) as item_count
             FROM library_tags t
             JOIN library_item_tags it ON it.tag_id = t.id
             JOIN library_items i ON i.id = it.item_id
             {where_clause}
-            GROUP BY t.id
+            GROUP BY LOWER(TRIM(t.name))
             HAVING item_count > 0
-            ORDER BY item_count DESC, t.name ASC
+            ORDER BY item_count DESC, name ASC
         """
-        rows = self.store.conn.execute(sql, params).fetchall()
+        raw_rows = self.store.conn.execute(sql, params).fetchall()
+        rows = [r for r in raw_rows if parse_raw_tags(r["name"]) == [r["name"]]]
 
         cur_data = None
         if cursor and cursor.strip():
@@ -3863,11 +4149,12 @@ class LibraryService:
                 """
                 SELECT i.id, i.thumbnail_path, i.url
                 FROM library_item_tags it
+                JOIN library_tags lt ON lt.id = it.tag_id
                 JOIN library_items i ON i.id = it.item_id
-                WHERE it.tag_id = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
+                WHERE LOWER(TRIM(lt.name)) = ? AND (i.deleted_at IS NULL OR i.deleted_at = '')
                 ORDER BY COALESCE(i.saved_at, i.created_at) DESC LIMIT 3
                 """,
-                (tid,),
+                (tname,),
             ).fetchall()
             samples = [{"item_id": sr[0], "thumbnail_url": f"/api/library/{sr[0]}/thumbnail"} for sr in sample_rows]
             result_items.append({"name": tname, "count": cnt, "sample_items": samples})
@@ -3876,15 +4163,14 @@ class LibraryService:
 
     def browse_creators(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        import json
-        from backend.library.query import encode_cursor
+        from backend.library.query import encode_cursor, escape_like
 
         limit = max(1, min(limit, 100))
         where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
         params: list[Any] = []
         if q and q.strip():
-            where.append("c.name LIKE ?")
-            params.append(f"%{q.strip().lower()}%")
+            where.append("LOWER(c.name) LIKE ? ESCAPE '\\'")
+            params.append(f"%{escape_like(q.strip().lower())}%")
 
         where_clause = " WHERE " + " AND ".join(where)
         sql = f"""
@@ -3894,7 +4180,7 @@ class LibraryService:
             {where_clause}
             GROUP BY c.id
             HAVING item_count > 0
-            ORDER BY item_count DESC, c.name ASC
+            ORDER BY item_count DESC, LOWER(c.name) ASC, c.id ASC
         """
         rows = self.store.conn.execute(sql, params).fetchall()
 
@@ -3908,9 +4194,13 @@ class LibraryService:
         start_idx = 0
         if cur_data and cur_data.get("browse") == "creators":
             cur_c = cur_data.get("c", 0)
+            cur_n = str(cur_data.get("n") or "").lower()
             cur_id = cur_data.get("id", 0)
             for idx, r in enumerate(rows):
-                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
+                r_n = str(r["name"] or "").lower()
+                if (r["item_count"] < cur_c) or (
+                    r["item_count"] == cur_c and (r_n > cur_n or (r_n == cur_n and r["id"] > cur_id))
+                ):
                     start_idx = idx
                     break
             else:
@@ -3921,7 +4211,9 @@ class LibraryService:
         next_cursor = None
         if has_more and page:
             last = page[-1]
-            next_cursor = encode_cursor({"browse": "creators", "c": last["item_count"], "id": last["id"]})
+            next_cursor = encode_cursor(
+                {"browse": "creators", "c": last["item_count"], "n": last["name"], "id": last["id"]}
+            )
 
         result_items = []
         for r in page:
@@ -3949,15 +4241,15 @@ class LibraryService:
 
     def browse_sources(self, limit: int = 40, cursor: str | None = None, q: str | None = None) -> dict[str, Any]:
         import base64
-        import json
-        from backend.library.query import encode_cursor
+        from backend.library.query import encode_cursor, escape_like
 
         limit = max(1, min(limit, 100))
         where = ["(i.deleted_at IS NULL OR i.deleted_at = '')"]
         params: list[Any] = []
         if q and q.strip():
-            where.append("(s.host LIKE ? OR s.name LIKE ?)")
-            params.extend([f"%{q.strip().lower()}%", f"%{q.strip().lower()}%"])
+            q_escaped = f"%{escape_like(q.strip().lower())}%"
+            where.append("(LOWER(s.host) LIKE ? ESCAPE '\\' OR LOWER(s.name) LIKE ? ESCAPE '\\')")
+            params.extend([q_escaped, q_escaped])
 
         where_clause = " WHERE " + " AND ".join(where)
         sql = f"""
@@ -3967,7 +4259,7 @@ class LibraryService:
             {where_clause}
             GROUP BY s.id
             HAVING item_count > 0
-            ORDER BY item_count DESC, s.host ASC
+            ORDER BY item_count DESC, LOWER(s.host) ASC, s.id ASC
         """
         rows = self.store.conn.execute(sql, params).fetchall()
 
@@ -3981,9 +4273,13 @@ class LibraryService:
         start_idx = 0
         if cur_data and cur_data.get("browse") == "sources":
             cur_c = cur_data.get("c", 0)
+            cur_h = str(cur_data.get("h") or "").lower()
             cur_id = cur_data.get("id", 0)
             for idx, r in enumerate(rows):
-                if (r["item_count"] < cur_c) or (r["item_count"] == cur_c and r["id"] > cur_id):
+                r_h = str(r["host"] or "").lower()
+                if (r["item_count"] < cur_c) or (
+                    r["item_count"] == cur_c and (r_h > cur_h or (r_h == cur_h and r["id"] > cur_id))
+                ):
                     start_idx = idx
                     break
             else:
@@ -3994,7 +4290,9 @@ class LibraryService:
         next_cursor = None
         if has_more and page:
             last = page[-1]
-            next_cursor = encode_cursor({"browse": "sources", "c": last["item_count"], "id": last["id"]})
+            next_cursor = encode_cursor(
+                {"browse": "sources", "c": last["item_count"], "h": last["host"], "id": last["id"]}
+            )
 
         result_items = []
         for r in page:

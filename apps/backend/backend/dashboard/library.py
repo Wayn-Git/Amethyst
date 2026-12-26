@@ -38,10 +38,15 @@ async def provide(widget_id):
                 "SELECT tag FROM dashboard_library_collections ORDER BY tag"
             )
         ]
+        from backend.library.tag_utils import parse_raw_tags
+
+        normalized_collections = [
+            t for c in collections for t in parse_raw_tags(c)
+        ]
         return {
             "tag": tag,
             "collections": collections,
-            "tags": sorted(set(library.tag_counts()) | set(collections)),
+            "tags": sorted(set(library.tag_counts()) | set(normalized_collections)),
             "notes": [display(item) for item in library.recent(kind="note", limit=100)],
             "items": [
                 {**display(item), "tags": item["tags"]}

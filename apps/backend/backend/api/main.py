@@ -9093,7 +9093,8 @@ class LibraryBody(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     location: str | None = None
-    extra_data: dict | None = None
+    extra_data: dict[str, Any] | None = None
+    source_ref: str | None = None
     collection: str | None = None
     collection_id: int | None = None
     tags: list[str] | None = None
@@ -9118,7 +9119,8 @@ class LibraryPatch(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     location: str | None = None
-    extra_data: dict | None = None
+    extra_data: dict[str, Any] | None = None
+    source_ref: str | None = None
     collection: str | None = None
     collection_id: int | None = None
     tags: list[str] | None = None
@@ -9353,6 +9355,67 @@ def delete_library_tag(tag: str) -> dict[str, Any]:
     return {"ok": True, "deleted": count}
 
 
+@app.get("/api/library/browse/tags")
+def browse_library_tags(
+    limit: int = 40,
+    cursor: str | None = None,
+    q: str | None = None,
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_tags(limit=limit, cursor=cursor, q=q)
+
+
+@app.get("/api/library/browse/creators")
+def browse_library_creators(
+    limit: int = 40,
+    cursor: str | None = None,
+    q: str | None = None,
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_creators(limit=limit, cursor=cursor, q=q)
+
+
+@app.get("/api/library/browse/sources")
+def browse_library_sources(
+    limit: int = 40,
+    cursor: str | None = None,
+    q: str | None = None,
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_sources(limit=limit, cursor=cursor, q=q)
+
+
+@app.get("/api/library/browse/dates")
+def browse_library_dates(
+    limit: int = 40,
+    cursor: str | None = None,
+    tz: str | None = None,
+) -> dict[str, Any]:
+    from backend.library.service import LibraryService
+
+    return LibraryService().browse_dates(limit=limit, cursor=cursor, tz=tz)
+
+
+class RepairLibraryBody(BaseModel):
+    dry_run: bool = False
+
+
+@app.post("/api/library/repair")
+def repair_library_endpoint(
+    dry_run: bool = False,
+    body: RepairLibraryBody | None = None,
+) -> dict[str, Any]:
+    from backend.library.repair import repair_library_database
+    from backend.library.service import LibraryService
+
+    effective_dry_run = bool(dry_run or (body.dry_run if body is not None else False))
+    store = LibraryService().store
+    return repair_library_database(store.conn, dry_run=effective_dry_run)
+
+
 @app.get("/api/library")
 async def list_library(
     q: str | None = None,
@@ -9360,7 +9423,8 @@ async def list_library(
     types: str | None = None,
     category: str | None = None,
     tag: str | None = None,
-    tags_filter: str | None = Query(None, alias="tags"),
+    tags_filter: list[str] | None = Query(None, alias="tags"),
+    tags_brackets: list[str] | None = Query(None, alias="tags[]"),
     list_id: int | None = None,
     order: str = "desc",
     sort: str | None = None,
@@ -9370,64 +9434,125 @@ async def list_library(
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
+    from backend.library.query import normalize_filter_tags, parse_search_query
     from backend.library.service import LibraryService
+    from backend.library.tag_utils import parse_raw_tags
 
     service = LibraryService()
     limit = max(1, min(limit, 500))
+    offset = max(0, offset)
     resolved_kind = kind or types or ""
-    resolved_tag = tag or tags_filter or ""
-    kinds = {value.strip() for value in resolved_kind.split(",") if value.strip()}
-    categories = {value.strip() for value in (category or "").split(",") if value.strip()}
-    tags = {value.strip() for value in resolved_tag.split(",") if value.strip()}
+    kinds = {value.strip().lower() for value in resolved_kind.split(",") if value.strip()}
+    categories = {value.strip().lower() for value in (category or "").split(",") if value.strip()}
+    raw_tag_inputs: list[Any] = []
+    if tags_filter:
+        raw_tag_inputs.extend(tags_filter)
+    if tags_brackets:
+        raw_tag_inputs.extend(tags_brackets)
+    normalized_tags = normalize_filter_tags(tag=tag, tags=raw_tag_inputs or None)
 
     if q and q.strip():
-        items = await service.search(q, limit=max(limit, 200))
+        q_tags, _ = parse_search_query(q)
+        items = await service.search(q, limit=None)
         if not include_deleted:
             items = [it for it in items if not it.get("deleted_at")]
         if status:
             items = [it for it in items if it.get("status") == status or it.get("progress") == status]
         if list_id is not None:
-            items = [it for it in items if list_id in [c.get("id") for c in it.get("collection_details", [])]]
+            allowed_list_ids = {
+                r["id"]
+                for r in service.store.list(
+                    list_id=list_id,
+                    include_deleted=include_deleted,
+                    limit=None,
+                )
+            }
+            items = [it for it in items if it.get("id") in allowed_list_ids]
+        if from_date:
+            items = [it for it in items if (it.get("consumed_on") or "") >= from_date]
         if kinds:
-            items = [it for it in items if it.get("kind") in kinds]
+            items = [it for it in items if str(it.get("kind") or "").lower() in kinds]
         if categories:
-            items = [it for it in items if it.get("category") in categories]
-        if tags:
-            items = [it for it in items if tags.intersection((it.get("tags") or []) + ([it.get("app")] if it.get("app") else []))]
+            items = [it for it in items if str(it.get("category") or "").lower() in categories]
+        wanted_tags = set(normalized_tags) | set(q_tags)
+        if wanted_tags:
+            candidate_ids = [int(it["id"]) for it in items if it.get("id") is not None]
+            allowed_tag_ids = service.store.filter_ids_by_tags(candidate_ids, sorted(wanted_tags))
+            filtered_items = []
+            for it in items:
+                item_id = it.get("id")
+                if item_id is not None and int(item_id) in allowed_tag_ids:
+                    filtered_items.append(it)
+                    continue
+                item_tags = set(parse_raw_tags(it.get("tags") or []))
+                if it.get("app"):
+                    item_tags.add(str(it["app"]).strip().lower())
+                if wanted_tags.issubset(item_tags):
+                    filtered_items.append(it)
+            items = filtered_items
         if str(sort or order).lower() in ("asc", "oldest"):
             items.reverse()
+        filtered_total = len(items)
+        items = items[offset : offset + limit]
     else:
-        if len(kinds) <= 1 and len(categories) <= 1 and len(tags) <= 1:
-            items = service.recent(
-                kind=next(iter(kinds), None),
-                category=next(iter(categories), None),
-                tag=next(iter(tags), None),
-                list_id=list_id,
-                order=order,
-                since=from_date,
-                status=status,
-                sort=sort,
-                include_deleted=include_deleted,
-                limit=limit,
-                offset=offset,
-            )
+        if len(kinds) <= 1 and len(categories) <= 1:
+            kind_arg = next(iter(kinds), None)
+            cat_arg = next(iter(categories), None)
+            if cat_arg is None:
+                filtered_total = service.count_recent(
+                    kind=kind_arg,
+                    tags=normalized_tags or None,
+                    list_id=list_id,
+                    since=from_date,
+                    status=status,
+                    include_deleted=include_deleted,
+                )
+                items = service.recent(
+                    kind=kind_arg,
+                    tags=normalized_tags or None,
+                    list_id=list_id,
+                    order=order,
+                    since=from_date,
+                    status=status,
+                    sort=sort,
+                    include_deleted=include_deleted,
+                    limit=limit,
+                    offset=offset,
+                )
+            else:
+                matched = service.recent(
+                    kind=kind_arg,
+                    category=cat_arg,
+                    tags=normalized_tags or None,
+                    list_id=list_id,
+                    order=order,
+                    since=from_date,
+                    status=status,
+                    sort=sort,
+                    include_deleted=include_deleted,
+                    limit=None,
+                    offset=0,
+                )
+                filtered_total = len(matched)
+                items = matched[offset : offset + limit]
         else:
-            items = service.recent(
+            matched = service.recent(
+                tags=normalized_tags or None,
                 list_id=list_id,
                 order=order,
                 since=from_date,
                 status=status,
                 sort=sort,
                 include_deleted=include_deleted,
-                limit=5000,
+                limit=None,
+                offset=0,
             )
             if kinds:
-                items = [it for it in items if it.get("kind") in kinds]
+                matched = [it for it in matched if str(it.get("kind") or "").lower() in kinds]
             if categories:
-                items = [it for it in items if it.get("category") in categories]
-            if tags:
-                items = [it for it in items if tags.intersection((it.get("tags") or []) + ([it.get("app")] if it.get("app") else []))]
-            items = items[offset : offset + limit]
+                matched = [it for it in matched if str(it.get("category") or "").lower() in categories]
+            filtered_total = len(matched)
+            items = matched[offset : offset + limit]
 
     for it in items:
         webp_data = _webp_thumb_cache.get(it["id"])
@@ -9438,6 +9563,7 @@ async def list_library(
 
     return {
         "items": items,
+        "filtered_total": filtered_total,
         "counts": service.counts(),
         "category_counts": service.category_counts(),
         "tag_counts": service.tag_counts(),
@@ -9447,9 +9573,15 @@ async def list_library(
 
 @app.post("/api/library", status_code=201)
 async def add_library_item(body: LibraryBody) -> dict[str, Any]:
-    from backend.library.service import LibraryError, LibraryService
+    from backend.library.service import LibraryError, LibraryService, as_dict as _as_dict
 
     service = LibraryService()
+    clean_source_ref = body.source_ref.strip() if isinstance(body.source_ref, str) and body.source_ref.strip() else None
+    if clean_source_ref:
+        existing = service.store.by_source_ref(clean_source_ref)
+        if existing is not None and not existing["deleted_at"]:
+            return {**_as_dict(existing, store=service.store), "already_logged": True}
+
     KIND_ALIASES = {
         "quote": "note",
         "image": "other",
@@ -9471,7 +9603,22 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
         if parsed:
             body.checklist = parsed
     try:
-        if body.text and body.text.strip():
+        manual_note_text = (body.text or body.notes or "").strip()
+        if normalized_kind == "note" and manual_note_text:
+            captured = await service.log_manual(
+                title=body.title or "",
+                kind="note",
+                category=body.category,
+                text=manual_note_text,
+                url=body.url,
+                author=body.author,
+                notes=body.notes or manual_note_text,
+                consumed_on=body.consumed_on,
+                rating=body.rating,
+                source_ref=clean_source_ref,
+                tags=body.tags,
+            )
+        elif body.text and body.text.strip():
             text_content = body.text.strip()
             if body.url and not text_content.startswith(">"):
                 text_content = f"> {text_content}\n\nSource: [{body.title or body.url}]({body.url})"
@@ -9480,10 +9627,13 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
                 kind=normalized_kind or "note",
                 category=body.category,
                 text=text_content,
+                url=body.url,
                 author=body.author,
                 notes=body.notes or (f"Captured from {body.url}" if body.url else None),
                 consumed_on=body.consumed_on,
                 rating=body.rating,
+                source_ref=clean_source_ref,
+                tags=body.tags,
             )
         elif body.url and body.url.strip():
             captured = await service.capture_url(
@@ -9534,6 +9684,8 @@ async def add_library_item(body: LibraryBody) -> dict[str, Any]:
             "remind_action": body.remind_action,
             "private_notes": body.private_notes,
             "checklist": json.dumps(body.checklist) if body.checklist else None,
+            "source_ref": clean_source_ref,
+            "extra_data": json.dumps(body.extra_data) if body.extra_data is not None else None,
         }.items()
         if value is not None
     }
@@ -10145,12 +10297,34 @@ async def enrich_library_item(
 
     provider = body.get("provider") if isinstance(body, dict) else None
     model = body.get("model") if isinstance(body, dict) else None
+    force = bool(body.get("force", True)) if isinstance(body, dict) else True
+    re_extract = bool(body.get("re_extract", False)) if isinstance(body, dict) else False
 
     try:
-        res = await LibraryService().enrich(item_id, provider=provider, model=model)
+        res = await LibraryService().enrich(
+            item_id,
+            provider=provider,
+            model=model,
+            force=force,
+            re_extract=re_extract,
+        )
         if res and not res.get("summary") and res.get("enrichment_note"):
             note = str(res["enrichment_note"])
-            if any(k in note.lower() for k in ("failed", "could not", "timed out", "error", "refused", "rate limit", "not configured")):
+            if any(
+                k in note.lower()
+                for k in (
+                    "failed",
+                    "could not",
+                    "timed out",
+                    "error",
+                    "refused",
+                    "rate limit",
+                    "not configured",
+                    "quota",
+                    "429",
+                    "resource_exhausted",
+                )
+            ):
                 raise HTTPException(502, note)
         return res
     except LibraryError as exc:

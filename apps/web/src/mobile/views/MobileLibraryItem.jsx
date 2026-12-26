@@ -22,7 +22,11 @@ import SavingToast from '../components/library/SavingToast.jsx'
 import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 import { INK, MUTED } from '../components/library/tokens.js'
-import { buildSyntheticEntityItem, applyNestedEntityPatch } from '../components/library/entityDedup.js'
+import {
+  buildSyntheticEntityItem,
+  applyNestedEntityPatch,
+  buildLibraryNotePayload,
+} from '../components/library/entityDedup.js'
 
 import './libraryItem.css'
 
@@ -38,6 +42,19 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
   const [reminderOpen, setReminderOpen] = useState(false)
   const [isEnriching, setIsEnriching] = useState(false)
+  const [savingToLibrary, setSavingToLibrary] = useState(false)
+  const [savingAllNotes, setSavingAllNotes] = useState(false)
+  const [savedNotesByRef, setSavedNotesByRef] = useState(() => {
+    const map = {}
+    try {
+      const local = loadSavedItems()
+      for (const it of local) {
+        const ref = it?.source_ref || it?.extra_data?.source_ref
+        if (ref) map[ref] = it
+      }
+    } catch {}
+    return map
+  })
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '' })
 
   const showToast = (message, status = 'success') => {
@@ -50,6 +67,27 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       mainScrollRef.current.scrollTop = 0
     }
   }, [initialItem?.id])
+
+  // Hydrate savedNotesByRef from remote library so cross-device saved notes show "Saved ✓"
+  useEffect(() => {
+    let cancelled = false
+    api.library?.({ kind: 'note', limit: 200 })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.items)) return
+        setSavedNotesByRef((prev) => {
+          const next = { ...prev }
+          for (const it of res.items) {
+            const ref = it?.source_ref || it?.extra_data?.source_ref
+            if (ref && !next[ref]) next[ref] = it
+          }
+          return next
+        })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Load latest enriched item details & links if id exists
   useEffect(() => {
@@ -174,6 +212,93 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     })
     return () => cancelAnimationFrame(raf)
   }, [activeEntityScreen, item?.id])
+
+  const savedSourceRefs = useMemo(() => new Set(Object.keys(savedNotesByRef)), [savedNotesByRef])
+
+  const activeChildSourceRef = activeEntityScreen?.item?.source_ref || activeEntityScreen?.item?.extra_data?.source_ref || null
+  const savedChildNote = activeChildSourceRef ? (savedNotesByRef[activeChildSourceRef] || null) : null
+
+  const saveEntityNote = async (targetEntry) => {
+    const payload = buildLibraryNotePayload(item, targetEntry?.foundEntry || targetEntry)
+    if (!payload) return null
+    if (savedNotesByRef[payload.source_ref]) {
+      return savedNotesByRef[payload.source_ref]
+    }
+
+    let created = null
+    try {
+      const remote = await api.createLibraryItem(payload)
+      if (remote && remote.id) {
+        created = { ...payload, ...remote, backend_id: remote.id, local_only: false }
+      }
+    } catch {}
+
+    if (!created) {
+      created = {
+        ...payload,
+        id: `local-note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        local_only: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }
+    }
+
+    try {
+      const saved = loadSavedItems()
+      const existsIdx = saved.findIndex((s) => (s?.source_ref || s?.extra_data?.source_ref) === payload.source_ref)
+      if (existsIdx >= 0) {
+        saved[existsIdx] = { ...saved[existsIdx], ...created }
+      } else {
+        saved.unshift(created)
+      }
+      persistSavedItems(saved)
+    } catch {}
+
+    setSavedNotesByRef((prev) => ({ ...prev, [payload.source_ref]: created }))
+    window.dispatchEvent(new CustomEvent('amethyst:library:item-added', { detail: created }))
+    return created
+  }
+
+  const handleSaveToLibrary = async (targetItem) => {
+    if (savingToLibrary) return
+    setSavingToLibrary(true)
+    try {
+      const saved = await saveEntityNote(targetItem)
+      if (saved) {
+        showToast(saved.local_only ? 'Saved note offline' : 'Saved to Library')
+      }
+    } catch {
+      showToast('Could not save note', 'error')
+    } finally {
+      setSavingToLibrary(false)
+    }
+  }
+
+  const handleSaveAllNotes = async (foundList) => {
+    if (savingAllNotes || !Array.isArray(foundList) || foundList.length === 0) return
+    setSavingAllNotes(true)
+    try {
+      let count = 0
+      for (const fi of foundList) {
+        const ref = fi?.source_ref
+        if (ref && savedNotesByRef[ref]) continue
+        const res = await saveEntityNote(fi)
+        if (res) count += 1
+      }
+      showToast(count > 0 ? `Saved ${count} ${count === 1 ? 'note' : 'notes'} to Library` : 'All notes already saved')
+    } catch {
+      showToast('Could not save notes', 'error')
+    } finally {
+      setSavingAllNotes(false)
+    }
+  }
+
+  const handleOpenSavedNote = (savedNote) => {
+    if (!savedNote) return
+    setActiveEntityScreen(null)
+    setItem(savedNote)
+    setResources(Array.isArray(savedNote.resources) ? savedNote.resources : [])
+  }
 
   const handleNavigateToEntity = (found) => {
     if (!found) return
@@ -626,6 +751,14 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               showToast={showToast}
               onNavigateToEntity={handleNavigateToEntity}
               onBackToParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+              onSaveToLibrary={handleSaveToLibrary}
+              savedChildNote={savedChildNote}
+              savingToLibrary={savingToLibrary}
+              onOpenSavedNote={handleOpenSavedNote}
+              onOpenParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+              onSaveAllNotes={handleSaveAllNotes}
+              savedSourceRefs={savedSourceRefs}
+              savingAllNotes={savingAllNotes}
             />
           </motion.div>
         </AnimatePresence>

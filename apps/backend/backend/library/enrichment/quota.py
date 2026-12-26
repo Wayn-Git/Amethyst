@@ -30,6 +30,7 @@ def is_quota_error(exc_or_msg: Any) -> bool:
     low = text.lower()
     return (
         "resource_exhausted" in low
+        or "quotaexceeded" in low
         or "generate_content_free_tier_requests" in low
         or "quota exceeded" in low
         or "exceeded your current quota" in low
