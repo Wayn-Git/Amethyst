@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, shell, Notification, globalShortcut } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, shell, Notification, nativeImage, globalShortcut } = require('electron');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -867,6 +867,39 @@ ipcMain.handle('desktop:set-tray-enabled', (_e, enabled) => {
 });
 ipcMain.handle('desktop:open-logs', () => {
   return shell.openPath(getLogsDir());
+});
+ipcMain.handle('desktop:notify', (_e, opts = {}) => {
+  if (!Notification.isSupported()) return { ok: false };
+  try {
+    let iconImg;
+    if (typeof opts.iconDataUrl === 'string' && opts.iconDataUrl.startsWith('data:image/')) {
+      try {
+        const parsed = nativeImage.createFromDataURL(opts.iconDataUrl);
+        if (parsed && !parsed.isEmpty()) iconImg = parsed;
+      } catch {}
+    }
+    const notif = new Notification({
+      title: String(opts.title || 'Amethyst Phone').slice(0, 180),
+      body: String(opts.body || '').slice(0, 500),
+      subtitle: opts.subtitle ? String(opts.subtitle).slice(0, 120) : undefined,
+      icon: iconImg,
+      silent: Boolean(opts.silent),
+    });
+    notif.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        if (opts.viewId) {
+          mainWindow.webContents.send('desktop:navigate', { viewId: String(opts.viewId) });
+        }
+      }
+    });
+    notif.show();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Notification failed' };
+  }
 });
 ipcMain.handle('desktop:window-minimize', () => {
   mainWindow?.minimize();

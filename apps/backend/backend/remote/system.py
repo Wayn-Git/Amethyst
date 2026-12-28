@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -298,14 +299,110 @@ def kill_process(pid: int, signal_type: str = "SIGTERM") -> dict[str, Any]:
         return {"ok": False, "error": str(e)}
 
 
+_ICON_CACHE_TTL_SECONDS = 300.0
+_ICON_RESULT_CACHE_MAX = 2048
+_ICON_CACHE_LOCK = threading.Lock()
+# Maps icon query string -> (expires_monotonic, resolved_path_or_None)
+_ICON_RESULT_CACHE: dict[str, tuple[float, str | None]] = {}
+# Cached stem -> best file path under /usr/share/icons
+_USR_SHARE_ICON_INDEX: dict[str, str] | None = None
+_USR_SHARE_ICON_INDEX_EXPIRES: float = 0.0
+_SIMPLE_ICONS_DIR = os.path.abspath(
+    os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "web", "node_modules", "simple-icons", "icons"
+    )
+)
+
+
+def clear_icon_cache() -> None:
+    """Clear in-memory icon path and directory index caches."""
+    global _USR_SHARE_ICON_INDEX, _USR_SHARE_ICON_INDEX_EXPIRES
+    with _ICON_CACHE_LOCK:
+        _ICON_RESULT_CACHE.clear()
+        _USR_SHARE_ICON_INDEX = None
+        _USR_SHARE_ICON_INDEX_EXPIRES = 0.0
+
+
+def _icon_rank(path: str) -> tuple[int, int, int]:
+    """Score icon candidates so scalable/apps/svg win deterministically."""
+    low = path.lower()
+    is_svg = 1 if low.endswith(".svg") else 0
+    is_apps = 1 if "/apps/" in low or "/scalable/" in low else 0
+    is_hicolor = 1 if "/hicolor/" in low else 0
+    return (is_svg, is_apps, is_hicolor)
+
+
+def _get_usr_share_icon_index(root: str = "/usr/share/icons") -> dict[str, str]:
+    """Build or return a TTL-cached stem -> icon path index for /usr/share/icons."""
+    global _USR_SHARE_ICON_INDEX, _USR_SHARE_ICON_INDEX_EXPIRES
+    now = time.monotonic()
+    with _ICON_CACHE_LOCK:
+        if _USR_SHARE_ICON_INDEX is not None and now < _USR_SHARE_ICON_INDEX_EXPIRES:
+            return _USR_SHARE_ICON_INDEX
+
+    index: dict[str, str] = {}
+    if os.path.isdir(root):
+        visited_dirs: set[tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            try:
+                st = os.stat(dirpath)
+                dev_ino = (st.st_dev, st.st_ino)
+                if dev_ino in visited_dirs:
+                    dirnames[:] = []
+                    continue
+                visited_dirs.add(dev_ino)
+            except OSError:
+                dirnames[:] = []
+                continue
+            for fname in filenames:
+                stem, ext = os.path.splitext(fname)
+                if ext.lower() not in (".svg", ".png"):
+                    continue
+                full = os.path.join(dirpath, fname)
+                prev = index.get(stem)
+                if prev is None or _icon_rank(full) > _icon_rank(prev):
+                    index[stem] = full
+
+    with _ICON_CACHE_LOCK:
+        _USR_SHARE_ICON_INDEX = index
+        _USR_SHARE_ICON_INDEX_EXPIRES = time.monotonic() + _ICON_CACHE_TTL_SECONDS
+    return index
+
+
 def find_application_icon_path(name: str) -> str | None:
-    """Resolve an icon name or path to an absolute image file on the host."""
+    """Resolve an icon name or path to an absolute image file on the host (TTL-cached)."""
     if not name or ".." in name:
         return None
-    if os.path.isabs(name) and os.path.isfile(name):
-        return name
+    if os.path.isabs(name):
+        return name if os.path.isfile(name) else None
 
-    raw_name = name.strip()
+    cache_key = name.strip()
+    if not cache_key:
+        return None
+
+    now = time.monotonic()
+    with _ICON_CACHE_LOCK:
+        cached = _ICON_RESULT_CACHE.get(cache_key)
+        if cached is not None:
+            expires_at, cached_path = cached
+            if now < expires_at and (cached_path is None or os.path.isfile(cached_path)):
+                return cached_path
+            _ICON_RESULT_CACHE.pop(cache_key, None)
+
+    resolved = _resolve_application_icon_path_uncached(cache_key)
+
+    with _ICON_CACHE_LOCK:
+        if len(_ICON_RESULT_CACHE) >= _ICON_RESULT_CACHE_MAX:
+            # Drop oldest quarter to keep cache bounded without churning everything
+            drop_count = max(1, _ICON_RESULT_CACHE_MAX // 4)
+            for k in list(_ICON_RESULT_CACHE.keys())[:drop_count]:
+                _ICON_RESULT_CACHE.pop(k, None)
+        _ICON_RESULT_CACHE[cache_key] = (time.monotonic() + _ICON_CACHE_TTL_SECONDS, resolved)
+
+    return resolved
+
+
+def _resolve_application_icon_path_uncached(raw_name: str) -> str | None:
     for ext in (".png", ".svg", ".xpm"):
         if raw_name.endswith(ext):
             raw_name = raw_name[:-len(ext)]
@@ -328,7 +425,9 @@ def find_application_icon_path(name: str) -> str | None:
     alias_map = {
         "code": ["visual-studio-code", "vscode", "com.visualstudio.code"],
         "spotify": ["spotify-client", "com.spotify.Client"],
-        "terminal": ["utilities-terminal", "terminal", "org.gnome.Terminal", "kitty", "alacritty", "ptyxis"],
+        "terminal": (
+            "utilities-terminal", "terminal", "org.gnome.Terminal", "kitty", "alacritty", "ptyxis"
+        ),
         "files": ["system-file-manager", "org.gnome.Nautilus", "file-manager"],
         "nautilus": ["org.gnome.Nautilus", "system-file-manager"],
         "settings": ["preferences-system", "gnome-control-center"],
@@ -341,7 +440,9 @@ def find_application_icon_path(name: str) -> str | None:
     }
     for a in list(aliases):
         if a.lower() in alias_map:
-            aliases.extend(alias_map[a.lower()])
+            for extra in alias_map[a.lower()]:
+                if extra not in aliases:
+                    aliases.append(extra)
 
     home = Path.home()
     search_dirs = [
@@ -360,32 +461,30 @@ def find_application_icon_path(name: str) -> str | None:
         "/usr/share/icons/hicolor/48x48/apps",
         "/usr/share/pixmaps",
     ]
+    existing_dirs = [d for d in search_dirs if os.path.isdir(d)]
 
     for candidate_name in aliases:
-        for d in search_dirs:
-            if not os.path.isdir(d):
-                continue
+        for d in existing_dirs:
             for ext in (".svg", ".png"):
                 cand = os.path.join(d, f"{candidate_name}{ext}")
                 if os.path.isfile(cand):
                     return cand
 
-    # Simple icons in frontend/node_modules
-    for candidate_name in aliases:
-        simple_icon_path = os.path.abspath(os.path.join(
-            os.path.dirname(__file__), "..", "..", "frontend", "node_modules", "simple-icons", "icons", f"{candidate_name}.svg"
-        ))
-        if os.path.isfile(simple_icon_path):
-            return simple_icon_path
+    # Simple icons in apps/web/node_modules/simple-icons/icons
+    if os.path.isdir(_SIMPLE_ICONS_DIR):
+        for candidate_name in aliases:
+            slug = candidate_name.lower().replace(" ", "")
+            for stem in (candidate_name, slug):
+                simple_icon_path = os.path.join(_SIMPLE_ICONS_DIR, f"{stem}.svg")
+                if os.path.isfile(simple_icon_path):
+                    return simple_icon_path
 
-    # Fallback search across icon themes
+    # Indexed fallback search across /usr/share/icons (avoids repeated recursive glob)
+    icon_index = _get_usr_share_icon_index()
     for candidate_name in aliases:
-        matches = glob.glob(f"/usr/share/icons/**/{candidate_name}.*", recursive=True)
-        for m in matches:
-            if os.path.isfile(m):
-                ext = os.path.splitext(m)[1].lower()
-                if ext in (".svg", ".png"):
-                    return m
+        matched = icon_index.get(candidate_name)
+        if matched and os.path.isfile(matched):
+            return matched
     return None
 
 

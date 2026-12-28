@@ -138,3 +138,31 @@ assert.deepEqual(parseRecipe('## Ingredients\n- 2 cloves garlic\n\n### Preparati
   assert.match(podSrc, /Re-enrich/)
   assert.match(uiSrc, /list-row-enrich-skeleton/)
 }
+
+// Non-movie aesthetic guard: "cinematic" / "cinema" tags or unverified resources must not promote non-film posts to movie screen
+{
+  assert.equal(
+    getLibraryDetailScreen(
+      {
+        kind: 'post',
+        category: 'tool',
+        title: 'Cinematic Minecraft Mods',
+        tags: ['cinema', 'minecraft', 'shaders'],
+      },
+      [{ type: 'movie', name: 'Cinematic Shaders' }]
+    ),
+    'post'
+  )
+  assert.equal(
+    getLibraryDetailScreen(
+      {
+        kind: 'article',
+        category: 'tutorial',
+        title: 'Cinematic Color Grading in DaVinci Resolve',
+        tags: ['cinema', 'color-grading'],
+      },
+      [{ type: 'film', name: 'Film Emulation LUT' }]
+    ),
+    'article'
+  )
+}

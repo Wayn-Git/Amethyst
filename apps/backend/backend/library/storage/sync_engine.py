@@ -20,9 +20,11 @@ from typing import Any
 from urllib.parse import unquote
 
 from backend.db.connection import get_connection
+from backend.library.markdown_utils import split_frontmatter
 from backend.library.storage.base import StorageError, StorageUnavailableError
 from backend.library.storage.gdrive_bridge import GoogleDriveBridge, MARKER_FILE_NAME
 from backend.library.store import LibraryStore, library_dir
+from backend.library.tag_utils import parse_raw_tags
 
 log = logging.getLogger(__name__)
 
@@ -58,30 +60,9 @@ def _is_stub_item(title: str | None, url: str | None = None, body: str | None = 
     return False
 
 
-def _split_yaml_frontmatter(text_str: str) -> tuple[dict[str, str], str]:
-    """Extract simple key: value YAML frontmatter if present at the top of markdown."""
-    stripped = text_str.lstrip("\ufeff")
-    if not stripped.startswith("---"):
-        return {}, text_str
-    lines = stripped.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return {}, text_str
-    meta: dict[str, str] = {}
-    end_idx = None
-    for idx in range(1, min(len(lines), 80)):
-        line = lines[idx].strip()
-        if line == "---":
-            end_idx = idx
-            break
-        if ":" in line:
-            k, v = line.split(":", 1)
-            key = k.strip().lower().replace("-", "_")
-            val = v.strip().strip('"').strip("'")
-            if key and val and val.lower() not in ("none", "null", "n/a"):
-                meta[key] = val
-    if end_idx is None:
-        return {}, text_str
-    return meta, "\n".join(lines[end_idx + 1 :])
+def _split_yaml_frontmatter(text_str: str) -> tuple[dict[str, Any], str]:
+    """Extract YAML frontmatter if present at the top of markdown."""
+    return split_frontmatter(text_str)
 
 
 def _infer_kind_from_hint(hint: str | None, fallback: str) -> str:
@@ -409,8 +390,8 @@ class LibrarySyncEngine:
                                 break
                     if (not extracted_title or _HEX_HASH_STEM_RE.match(extracted_title)) and parsed_summary:
                         extracted_title = parsed_summary.splitlines()[0][:80].strip()
-                    if isinstance(payload.get("tags"), list):
-                        parsed_tags = [str(t).strip().lstrip("#").lower() for t in payload["tags"] if str(t).strip()]
+                    if payload.get("tags"):
+                        parsed_tags = parse_raw_tags(payload.get("tags"))
                     if isinstance(payload.get("resources"), list):
                         parsed_resources = [r for r in payload["resources"] if isinstance(r, dict)]
                     owner = payload.get("owner")
@@ -451,21 +432,21 @@ class LibrarySyncEngine:
             try:
                 text_str = content.decode("utf-8", errors="replace")
                 fm, body_str = _split_yaml_frontmatter(text_str)
-                if fm.get("url") and not any(x in fm["url"] for x in ["drive.google.com", "support.google.com", "aistudio.google.com"]):
-                    real_url = fm["url"]
+                if fm.get("url") and not any(x in str(fm["url"]) for x in ["drive.google.com", "support.google.com", "aistudio.google.com"]):
+                    real_url = str(fm["url"])
                 if fm.get("title"):
-                    extracted_title = fm["title"]
+                    extracted_title = str(fm["title"])
                 if fm.get("author") or fm.get("artist"):
-                    parsed_author = fm.get("author") or fm.get("artist")
+                    parsed_author = str(fm.get("author") or fm.get("artist"))
                 if fm.get("category"):
-                    parsed_category = fm["category"]
+                    parsed_category = str(fm["category"])
                 if fm.get("kind") or fm.get("media_type"):
-                    kind = _infer_kind_from_hint(fm.get("kind") or fm.get("media_type"), kind)
+                    kind = _infer_kind_from_hint(str(fm.get("kind") or fm.get("media_type")), kind)
                 if fm.get("tags"):
-                    parsed_tags = [t.strip().lstrip("#").lower() for t in fm["tags"].split(",") if t.strip()]
+                    parsed_tags = parse_raw_tags(fm.get("tags"))
                 fm_date = fm.get("consumed_on") or fm.get("saved_at") or fm.get("created_at")
-                if fm_date and len(fm_date) >= 10:
-                    parsed_consumed_on = fm_date[:10]
+                if fm_date and len(str(fm_date)) >= 10:
+                    parsed_consumed_on = str(fm_date)[:10]
 
                 lines = body_str.splitlines()
 
@@ -506,7 +487,7 @@ class LibrarySyncEngine:
                     elif hkey in ("kind", "type"):
                         kind = _infer_kind_from_hint(hval, kind)
                     elif hkey == "tags" and not parsed_tags:
-                        parsed_tags = [t.strip().lstrip("#").lower() for t in hval.split(",") if t.strip()]
+                        parsed_tags = parse_raw_tags(hval)
 
                 # Strip metadata lines for fallback prose scanning
                 body_prose = re.sub(
@@ -645,7 +626,7 @@ class LibrarySyncEngine:
                 if not parsed_tags:
                     tags_m = re.search(r"Tags:\s*([^\n]+)", body_str)
                     if tags_m:
-                        parsed_tags = [t.strip().lstrip("#").lower() for t in tags_m.group(1).split(",") if t.strip()]
+                        parsed_tags = parse_raw_tags(tags_m.group(1))
                 if not parsed_tags:
                     hashtags = re.findall(r"#([a-zA-Z0-9_-]+)", body_str)
                     parsed_tags = list(set([h.lower() for h in hashtags if len(h) > 2 and h.lower() not in ("ad", "link")]))[:5]

@@ -565,6 +565,31 @@ export async function executeNativePhoneOp(op, payload = {}) {
   return plugin.execute({ op, payload })
 }
 
+export async function updateNativePanelNotification(payload = {}) {
+  const plugin = getNativePhone()
+  if (!plugin || !Capacitor.isNativePlatform() || typeof plugin.updatePanelNotification !== 'function') {
+    return null
+  }
+  try {
+    return await plugin.updatePanelNotification(payload)
+  } catch {
+    return null
+  }
+}
+
+export async function consumePendingNativeRoute() {
+  const plugin = getNativePhone()
+  if (!plugin || !Capacitor.isNativePlatform() || typeof plugin.consumePendingRoute !== 'function') {
+    return ''
+  }
+  try {
+    const res = await plugin.consumePendingRoute()
+    return typeof res?.path === 'string' ? res.path : ''
+  } catch {
+    return ''
+  }
+}
+
 export async function shareContentNative({ title = '', text = '', url = '' } = {}) {
   const cleanTitle = String(title || '').trim()
   const cleanText = String(text || '').trim()
@@ -1758,27 +1783,106 @@ export async function scanLiveNearbyDevices() {
   }
 }
 
+const _mobileAppIconCache = new Map()
+
+export async function fetchLiveAppIcons(packages = []) {
+  const unique = Array.from(
+    new Set((packages || []).filter((p) => typeof p === 'string' && p.trim().length > 0))
+  )
+  const missing = unique.filter((p) => !_mobileAppIconCache.has(p))
+  if (missing.length > 0) {
+    try {
+      for (let i = 0; i < missing.length; i += 24) {
+        const batch = missing.slice(i, i + 24)
+        const res = await executeNativePhoneOp('apps.icons', { packages: batch.join(',') })
+        const icons = res?.icons && typeof res.icons === 'object' ? res.icons : {}
+        for (const [pkg, dataUrl] of Object.entries(icons)) {
+          if (pkg && typeof dataUrl === 'string' && dataUrl) {
+            _mobileAppIconCache.set(pkg, dataUrl)
+          }
+        }
+      }
+    } catch {
+      // Ignore icon lookup failure when bridge is offline.
+    }
+  }
+  const out = {}
+  for (const pkg of unique) {
+    if (_mobileAppIconCache.has(pkg)) out[pkg] = _mobileAppIconCache.get(pkg)
+  }
+  return out
+}
+
+function formatMobileNotifAge(tsMs) {
+  const num = Number(tsMs || 0)
+  if (!num || Number.isNaN(num)) return 'Now'
+  const diffSec = Math.max(0, Math.round((Date.now() - num) / 1000))
+  if (diffSec < 60) return 'Now'
+  const mins = Math.floor(diffSec / 60)
+  if (mins < 60) return `${mins}m`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 24) return `${hrs}h`
+  return new Date(num).toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+
+function extractMobileOtp(text) {
+  const m = String(text || '').match(
+    /(?:code|otp|pin|verification|verify|passcode|token)[^\d]{0,16}(\d{4,8})|(\d{4,8})[^\d]{0,16}(?:code|otp|pin|verification)/i
+  )
+  return m ? (m[1] || m[2] || '') : ''
+}
+
 export async function fetchLiveNotifications() {
   try {
-    const res = await executeNativePhoneOp('notifications.list', { limit: 30 })
-    const items = Array.isArray(res?.notifications) ? res.notifications : null
+    const res = await executeNativePhoneOp('notifications.list', { limit: 40 })
+    const items = Array.isArray(res?.items)
+      ? res.items
+      : Array.isArray(res?.notifications)
+        ? res.notifications
+        : null
     if (!items) return null
-    return items.map((n, idx) => ({
-      id: n.key || `native-notif-${idx}`,
-      key: n.key || '',
-      app: n.appName || n.packageName || 'Notification',
-      packageName: n.packageName || '',
-      title: n.title || n.appName || 'Alert',
-      body: n.text || '',
-      timeLabel: 'Now',
-      group: 'now',
-      category: 'system',
-      icon: 'bell',
-      actionLabel: 'Clear',
-      actionType: 'clear',
-      read: false,
-      sensitive: false,
-    }))
+    return items
+      .filter((n) => n && n.package !== 'app.amethyst.companion' && n.packageName !== 'app.amethyst.companion')
+      .map((n, idx) => {
+        const app = n.app || n.appName || n.package || n.packageName || 'Notification'
+        const packageName = n.package || n.packageName || ''
+        const title = n.title || app
+        const bigText = typeof n.bigText === 'string' ? n.bigText : ''
+        const rawBody = typeof n.text === 'string' ? n.text : typeof n.body === 'string' ? n.body : ''
+        const body = bigText.length > rawBody.length ? bigText : rawBody
+        const actions = Array.isArray(n.actions) ? n.actions : []
+        const messages = Array.isArray(n.messages) ? n.messages.filter((m) => m && m.text) : []
+        const canReply = typeof n.canReply === 'boolean' ? n.canReply : actions.some((a) => a && a.reply)
+        const otpCode = extractMobileOtp(`${title} ${body}`)
+        const postTime = Number(n.when || n.postTime || Date.now())
+        const rawCat = String(n.category || '').toLowerCase()
+        const isChat = canReply || rawCat === 'msg' || messages.length > 0
+        const category = otpCode ? 'codes' : isChat ? 'chats' : 'system'
+        const ageMs = Math.max(0, Date.now() - postTime)
+        return {
+          id: n.key || `native-notif-${idx}`,
+          key: n.key || '',
+          app,
+          packageName,
+          title,
+          conversationTitle: typeof n.conversationTitle === 'string' ? n.conversationTitle : '',
+          subtext: typeof n.subtext === 'string' ? n.subtext : typeof n.summary === 'string' ? n.summary : '',
+          body,
+          messages,
+          canReply,
+          actions,
+          otpCode,
+          postTime,
+          timeLabel: formatMobileNotifAge(postTime),
+          group: ageMs < 2 * 3600 * 1000 ? 'now' : 'earlier',
+          category,
+          icon: otpCode ? 'shield' : rawCat === 'call' ? 'call' : isChat ? 'msg' : 'bell',
+          actionLabel: otpCode ? 'Copy code' : canReply ? 'Reply' : 'Clear',
+          actionType: otpCode ? 'copy-code' : canReply ? 'reply' : 'clear',
+          read: false,
+          sensitive: Boolean(otpCode),
+        }
+      })
   } catch {
     return null
   }
@@ -1893,6 +1997,10 @@ function ensureRemoteSocket() {
         if (msg?.type === 'host_revoked') {
           emitSyncEvent({ type: 'sync_event', event: 'host_revoked', data: msg })
           unpairFromBackend().catch(() => {})
+          return
+        }
+        if (msg?.type === 'permissions_updated') {
+          emitSyncEvent({ type: 'sync_event', event: 'permissions_updated', data: msg })
           return
         }
         if (msg?.type === 'sync_event') {
@@ -2512,48 +2620,66 @@ export async function syncAppearanceToBackend(appearance) {
   }
 }
 
-export async function fetchLivePhotosMeta(limit = 160) {
+export async function fetchLivePhotosMeta(limit = 24, { withThumbnails = false, offset = 0, album = '' } = {}) {
   try {
-    const res = await executeNativePhoneOp('photos.list', { limit })
+    const res = await executeNativePhoneOp('photos.list', { limit, offset, album })
     if (!res) return null
     const items = Array.isArray(res?.items) ? res.items : []
-    const enriched = await Promise.all(
-      items.slice(0, limit).map(async (item, idx) => {
-        let thumbUrl = ''
-        if (item.id) {
-          try {
+    const slice = items.slice(0, limit)
+    const thumbLimit = withThumbnails ? Math.min(slice.length, 12) : 0
+    const thumbResults = thumbLimit > 0
+      ? await Promise.allSettled(
+          slice.slice(0, thumbLimit).map(async (item) => {
+            if (!item.id) return ''
             const thumb = await executeNativePhoneOp('photos.thumbnail', { id: String(item.id), size: 220 })
-            if (thumb?.ok && thumb?.dataUrl) thumbUrl = thumb.dataUrl
-          } catch {}
-        }
-        const hue = ['#1E3A5F', '#0D2F6E', '#236AD8', '#3B82F6'][idx % 4]
-        const bucketLow = String(item.bucket || '').toLowerCase()
-        const category =
-          item.kind === 'video'
-            ? 'videos'
-            : bucketLow.includes('screenshot')
-              ? 'screenshots'
-              : 'camera'
-        return {
-          id: item.id ? `native-photo-${item.id}` : `native-photo-${idx}`,
-          nativeId: item.id ? String(item.id) : '',
-          fileName: item.name || `Photo_${idx + 1}.jpg`,
-          mime: item.kind === 'video' ? 'video/mp4' : 'image/jpeg',
-          type: item.kind === 'video' ? 'video' : 'photo',
-          category,
-          dateLabel: 'Recent',
-          bytes: Number(item.size || 0),
-          modifiedAt: Number(item.modified || Date.now()),
-          dateGroup: 'Recent',
-          thumbUrl,
-          bg: `linear-gradient(135deg, ${hue}, #0A5FE0)`,
-          hue,
-        }
-      })
-    )
+            return thumb?.ok !== false && thumb?.dataUrl ? thumb.dataUrl : ''
+          })
+        )
+      : []
+    const enriched = slice.map((item, idx) => {
+      const thumbUrl = idx < thumbResults.length && thumbResults[idx]?.status === 'fulfilled'
+        ? (thumbResults[idx].value || '')
+        : ''
+      const hue = ['#1E3A5F', '#0D2F6E', '#236AD8', '#3B82F6'][idx % 4]
+      const bucketLow = String(item.folder || item.bucket || '').toLowerCase()
+      const category =
+        item.kind === 'video'
+          ? 'videos'
+          : bucketLow.includes('screenshot')
+            ? 'screenshots'
+            : 'camera'
+      const tsMs = Number(item.dateTaken || item.modified || Date.now())
+      return {
+        id: item.id ? `native-photo-${item.id}` : `native-photo-${idx}`,
+        nativeId: item.id ? String(item.id) : '',
+        contentUri: item.contentUri || '',
+        fileName: item.name || `Photo_${idx + 1}.jpg`,
+        mime: item.kind === 'video' ? 'video/mp4' : 'image/jpeg',
+        type: item.kind === 'video' ? 'video' : 'photo',
+        category,
+        bucket: item.bucket || '',
+        folder: item.folder || item.bucket || 'Other',
+        relativePath: item.relativePath || '',
+        width: Number(item.width || 0),
+        height: Number(item.height || 0),
+        durationMs: Number(item.durationMs || 0),
+        dateLabel: tsMs ? fmtShortDate(new Date(tsMs).toISOString()) : 'Recent',
+        bytes: Number(item.size || 0),
+        modifiedAt: tsMs,
+        dateTaken: tsMs,
+        dateGroup: fmtDayGroup(new Date(tsMs).toISOString()),
+        thumbUrl,
+        bg: `linear-gradient(135deg, ${hue}, #0A5FE0)`,
+        hue,
+      }
+    })
     return {
       items: enriched,
+      albums: Array.isArray(res?.albums) ? res.albums : [],
       total: typeof res?.total === 'number' ? res.total : enriched.length,
+      filteredTotal: typeof res?.filteredTotal === 'number' ? res.filteredTotal : enriched.length,
+      offset: typeof res?.offset === 'number' ? res.offset : offset,
+      hasMore: Boolean(res?.hasMore),
       requiresPermission: res?.requiresPermission || null,
       limited: Boolean(res?.limited),
       mediaFull: res?.mediaFull !== false && !res?.requiresPermission,
@@ -2563,8 +2689,8 @@ export async function fetchLivePhotosMeta(limit = 160) {
   }
 }
 
-export async function fetchLivePhotos(limit = 160) {
-  const meta = await fetchLivePhotosMeta(limit)
+export async function fetchLivePhotos(limit = 24, opts = {}) {
+  const meta = await fetchLivePhotosMeta(limit, opts)
   return meta ? meta.items : null
 }
 

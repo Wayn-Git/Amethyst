@@ -8,9 +8,10 @@ import { storedIdentity } from '../lib/credentials.js'
 import { safeStorage } from '../lib/storage.js'
 import { getTransportManager } from '../lib/sync/transportManager.js'
 import { addLinkNetworkListener, ensureLinkTunnel, getCachedTunnelUrl, refreshLinkStatus, stopLinkTunnel } from '../lib/phone/link.js'
-import { stopRelay } from '../lib/phone/native.js'
+import { addPermissionListener, stopRelay } from '../lib/phone/native.js'
 import {
   captureRemoteScreenshot,
+  consumePendingNativeRoute,
   dialLiveNumber,
   dispatchRemoteCommand,
   downloadPcFileToPhone,
@@ -33,6 +34,7 @@ import {
   fetchLiveTimeline,
   fetchRemoteFilesQueue,
   fetchSharedFolder,
+  getNativeCapabilities,
   getRemoteTransferThumbUrl,
   hydratePhase2Snapshot,
   hydratePhase5Snapshot,
@@ -41,6 +43,7 @@ import {
   normalizeMediaPayload,
   normalizeRadiosPayload,
   normalizeTaskRow,
+  openNativePermissionSettings,
   prefetchRemoteAssets,
   probePcReconnect,
   readPhoneClipboardText,
@@ -62,6 +65,7 @@ import {
   triggerPowerAction,
   triggerRingPc,
   unpairFromBackend,
+  updateNativePanelNotification,
   uploadFileToPc,
 } from './liveBridge.js'
 import {
@@ -160,6 +164,7 @@ import {
   cancel as cancelTransfer,
   drainOfflineQueue,
   enqueue as enqueueTransfer,
+  formatBytes as formatTransferBytes,
   getTransferSummary,
   loadLiveTransferQueue,
   pause as pauseTransfer,
@@ -512,6 +517,125 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     [syncRoutePath, tab]
   )
 
+  const seenTransferStatesRef = useRef(new Map())
+  const panelSigRef = useRef('')
+
+  // Sync live PC media playback + active transfer progress into Android's notification shade
+  useEffect(() => {
+    const activeJobs = (transferQueue || []).filter((j) => j && (j.status === 'working' || j.status === 'queued'))
+    const workingJob = activeJobs.find((j) => j.status === 'working') || activeJobs[0] || null
+    let avgPct = 0
+    if (activeJobs.length > 0) {
+      avgPct = Math.round(activeJobs.reduce((sum, j) => sum + Number(j.progress || 0), 0) / activeJobs.length)
+    }
+    const txSub = workingJob
+      ? activeJobs.length === 1
+        ? `${formatTransferBytes(workingJob.transferredBytes || 0)} / ${formatTransferBytes(workingJob.size || 0)}${workingJob.rate ? ` · ${workingJob.rate}` : ''}`
+        : `${workingJob.fileName} (${workingJob.progress || 0}%) · ${activeJobs.length} queued`
+      : ''
+
+    // Detect newly completed or failed transfers once for Android completion alerts
+    let finishedNotice = null
+    const seen = seenTransferStatesRef.current
+    if (seen.size === 0 && Array.isArray(transferQueue)) {
+      for (const j of transferQueue) {
+        if (j?.id) seen.set(j.id, j.status)
+      }
+    } else if (Array.isArray(transferQueue)) {
+      for (const j of transferQueue) {
+        if (!j?.id) continue
+        const prevStatus = seen.get(j.id)
+        seen.set(j.id, j.status)
+        if (prevStatus && prevStatus !== j.status && (j.status === 'complete' || j.status === 'failed')) {
+          finishedNotice = {
+            fileName: j.fileName || 'File transfer',
+            ok: j.status === 'complete',
+            detail: j.status === 'complete'
+              ? (j.direction === 'pc-to-phone' ? 'Saved to phone Downloads' : `Saved to ${state.pc?.name || 'PC'} Transfers`)
+              : (j.error || 'Transfer failed — tap to retry'),
+          }
+        }
+      }
+    }
+
+    const connMode = phase3.connection?.mode
+    const transportLabel = !state.pc?.connected
+      ? 'Reconnecting'
+      : connMode === 'tunnel'
+        ? 'Tunnel'
+        : 'Wi-Fi'
+
+    const m = state.pc?.media
+    const mediaPayload = m && m.title
+      ? {
+          status: m.playing ? 'Playing' : 'Paused',
+          title: m.title || '',
+          artist: m.artist || '',
+          album: m.album || '',
+          app_name: m.appName || m.siteName || '',
+          player_id: m.playerId || '',
+          artwork_url: m.artworkUrl || m.siteIconUrl || '',
+          art_key: m.artKey || m.artworkUrl || '',
+          duration: m.durationSec || 0,
+          position: m.positionSec || 0,
+        }
+      : { status: 'Stopped', title: '' }
+
+    const sig = JSON.stringify([
+      Boolean(state.pc?.connected),
+      state.pc?.name || '',
+      transportLabel,
+      activeJobs.length,
+      workingJob?.fileName || '',
+      avgPct,
+      mediaPayload.status,
+      mediaPayload.title,
+      mediaPayload.artist,
+      mediaPayload.artwork_url,
+    ])
+    if (sig === panelSigRef.current && !finishedNotice) return
+    panelSigRef.current = sig
+    updateNativePanelNotification({
+      connected: Boolean(state.pc?.connected),
+      pcName: state.pc?.name || 'Paired PC',
+      transportLabel,
+      transferActiveCount: activeJobs.length,
+      transferLabel: workingJob?.fileName || '',
+      transferSubtitle: txSub,
+      transferProgressPct: avgPct,
+      transferIndeterminate: Boolean(activeJobs.length > 0 && avgPct <= 0),
+      media: mediaPayload,
+      ...(finishedNotice ? { transferFinished: finishedNotice } : {}),
+    })
+  }, [transferQueue, state.pc?.connected, state.pc?.name, state.pc?.media, phase3.connection?.mode])
+
+  // Open target overlay when tapping a notification action (Transfers / Media / Home)
+  useEffect(() => {
+    const routePath = (rawPath) => {
+      const clean = String(rawPath || '').toLowerCase()
+      if (!clean || clean === '/') {
+        setTab('home')
+        commitOverlayStack([])
+        return
+      }
+      if (clean === '/pc/files' || clean === '/pc/transfers') {
+        setTab('home')
+        commitOverlayStack([{ type: 'files' }])
+      } else if (clean === '/pc/remote' || clean === '/pc/media') {
+        setTab('home')
+        commitOverlayStack([{ type: 'remote' }])
+      }
+    }
+    const onOpenRoute = (ev) => {
+      if (ev?.detail?.path) routePath(ev.detail.path)
+    }
+    window.addEventListener('amethyst:openRoute', onOpenRoute)
+    consumePendingNativeRoute().then((p) => {
+      if (p) routePath(p)
+    })
+    return () => window.removeEventListener('amethyst:openRoute', onOpenRoute)
+  }, [commitOverlayStack])
+
   const setOverlay = useCallback(
     (next) => {
       const prev = overlayStackRef.current
@@ -572,6 +696,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
   const lastLocalVolumeAtRef = useRef(0)
   const scrollPositionsRef = useRef({})
   const liveTransferAssetsRef = useRef(new Map())
+  const runPhase3HydrationRef = useRef(null)
 
   // Live appearance propagation (text size + reduced motion override)
   useEffect(() => {
@@ -837,19 +962,122 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       }
     }
     runHydration()
+    const applyPermissionsSnapshot = (rawCaps) => {
+      if (!rawCaps || typeof rawCaps !== 'object') return
+      const p = rawCaps.permissions && typeof rawCaps.permissions === 'object' ? rawCaps.permissions : rawCaps
+      const hasAnyFlag =
+        'notificationAccess' in p ||
+        'notificationListenerConnected' in p ||
+        'camera' in p ||
+        'microphone' in p ||
+        'media' in p
+      if (!hasAnyFlag) return
+      const granted = {
+        notifications: Boolean(rawCaps.notificationListenerConnected || p.notificationListenerConnected || p.notificationAccess || rawCaps.notifications),
+        camera: Boolean(p.camera),
+        microphone: Boolean(p.microphone),
+        photos_videos: Boolean(p.media),
+        files: Boolean(p.allFiles || p.media),
+        nearby_devices: Boolean(p.bluetooth),
+        sms_contacts: Boolean(p.sms && p.contacts),
+        phone_calls: Boolean(p.callLog || p.callPhone),
+        battery: Boolean(p.battery),
+        accessibility: Boolean(p.accessibility),
+        usage_access: Boolean(p.usageAccess),
+        wireless_debug: Boolean(p.wirelessDebug),
+      }
+      setOnboardingState((prev) => {
+        let changed = false
+        const nextPerms = (prev.permissions || []).map((item) => {
+          if (!(item.key in granted)) return item
+          const nextState = granted[item.key] ? 'allowed' : (item.key === 'wireless_debug' ? 'setup' : (item.state === 'denied' ? 'denied' : 'unasked'))
+          if (item.state !== nextState) {
+            changed = true
+            return { ...item, state: nextState }
+          }
+          return item
+        })
+        if (!changed) return prev
+        const next = { ...prev, permissions: nextPerms }
+        saveOnboardingState(next)
+        return next
+      })
+      if ('media' in p || 'mediaLimited' in p) {
+        const nextPhotosAccess = p.media ? (p.mediaLimited ? 'limited' : 'allowed') : 'denied'
+        setPhase3((prev) => {
+          if (prev.photosAccess === nextPhotosAccess) return prev
+          const next = { ...prev, photosAccess: nextPhotosAccess }
+          saveLivePhase3State(next)
+          return next
+        })
+      }
+    }
+    const refreshPhonePermissions = async (overrideCaps = null) => {
+      try {
+        if (overrideCaps) {
+          applyPermissionsSnapshot(overrideCaps)
+        }
+        const caps = await getNativeCapabilities()
+        if (active && caps?.native) {
+          applyPermissionsSnapshot(caps)
+        }
+      } catch {
+        // Ignore non-native environments
+      }
+    }
+    refreshPhonePermissions()
+    let unsubPerms = () => {}
+    addPermissionListener((ev) => {
+      if (!active) return
+      refreshPhonePermissions(ev?.permissions || null)
+      if (ev?.permissions?.phone === true && !manualDisconnectRef.current && !isManuallyDisconnected()) {
+        ensureNativePhoneRelayRunning().catch(() => {})
+      }
+      runHydration()
+      runPhase3HydrationRef.current?.()
+    }).then((fn) => {
+      if (active) unsubPerms = fn
+      else fn?.()
+    })
+    const handleForegroundResume = () => {
+      if (!active || manualDisconnectRef.current || isManuallyDisconnected()) return
+      tm.probe().catch(() => {})
+      ensureNativePhoneRelayRunning().catch(() => {})
+      reconnectRemoteSocket()
+      runHydration()
+      refreshPhonePermissions()
+    }
     const onVisibility = () => {
-      if (manualDisconnectRef.current || isManuallyDisconnected()) return
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        reconnectRemoteSocket()
-        runHydration()
+        handleForegroundResume()
       }
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibility)
     }
+    let appStateHandle = null
+    App.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        handleForegroundResume()
+      }
+    })
+      .then((h) => {
+        if (active) appStateHandle = h
+        else h?.remove?.()
+      })
+      .catch(() => {})
     const unsubSync = subscribeRemoteSyncEvents((msg) => {
       if (!active) return
       const ev = msg?.event
+      if (ev === 'permissions_updated') {
+        if (msg?.data?.permissions?.phone === true && !manualDisconnectRef.current && !isManuallyDisconnected()) {
+          ensureNativePhoneRelayRunning().catch(() => {})
+        }
+        refreshPhonePermissions()
+        runHydration()
+        runPhase3HydrationRef.current?.()
+        return
+      }
       if (ev === 'host_disconnect') {
         manualDisconnectRef.current = true
         setManualDisconnect(true)
@@ -1035,8 +1263,10 @@ export default function Companion({ onUnpair, onOpenPairing }) {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility)
       }
+      appStateHandle?.remove?.()
       if (netTimer) clearTimeout(netTimer)
       unsubNet()
+      unsubPerms()
       unsubSync()
       tm.stopAutoProbe()
     }
@@ -1087,13 +1317,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         fetchRemoteFilesQueue(state.pc?.name || 'cavelinux'),
         fetchSharedFolder(),
         fetchLiveNotifications(),
-        fetchLivePhotosMeta(160),
+        fetchLivePhotosMeta(24, { withThumbnails: false }),
         fetchLiveSmsThreads(20),
         fetchLiveContacts(120),
         fetchLiveCallRecents(25),
         fetchLivePcApps(),
       ])
       if (!active) return
+      const photosOverlayOpen = overlayStackRef.current.some((o) => o?.type === 'photos')
       commitPhase3((prev) => {
         let nextClips = prev.clips
         if (clipsRes.status === 'fulfilled' && Array.isArray(clipsRes.value) && clipsRes.value.length > 0) {
@@ -1113,9 +1344,22 @@ export default function Companion({ onUnpair, onOpenPairing }) {
             ? alertsRes.value
             : prev.notifications
         const photosVal = photosRes.status === 'fulfilled' ? photosRes.value : null
+        const prevThumbById = new Map(
+          (prev.photos || [])
+            .filter((p) => p && p.thumbUrl)
+            .flatMap((p) => {
+              const entries = []
+              if (p.id) entries.push([String(p.id), p.thumbUrl])
+              if (p.nativeId) entries.push([String(p.nativeId), p.thumbUrl])
+              return entries
+            })
+        )
         const nextPhotos =
-          photosVal && Array.isArray(photosVal.items) && photosVal.items.length > 0
-            ? photosVal.items
+          !photosOverlayOpen && photosVal && Array.isArray(photosVal.items) && photosVal.items.length > 0
+            ? photosVal.items.map((item) => {
+                const preserved = item.thumbUrl || prevThumbById.get(String(item.id || '')) || prevThumbById.get(String(item.nativeId || '')) || ''
+                return preserved ? { ...item, thumbUrl: preserved } : item
+              })
             : prev.photos
         const nextPhotosAccess = photosVal
           ? photosVal.requiresPermission
@@ -1163,29 +1407,68 @@ export default function Companion({ onUnpair, onOpenPairing }) {
         mergeRemoteTransferFiles(filesRes.value)
       }
     }
+    runPhase3HydrationRef.current = runPhase3Hydration
     if (isLiveBackendAvailable()) runPhase3Hydration()
     return () => {
       active = false
+      if (runPhase3HydrationRef.current === runPhase3Hydration) {
+        runPhase3HydrationRef.current = null
+      }
     }
   }, [state.pc?.name, commitPhase3, commitPhase4, mergeRemoteTransferFiles])
 
-  // Keep phone Photos gallery synced directly with Android runtime permissions even offline or on open.
+  // Keep Home phone Photos preview synced with real thumbnails without overwriting paginated PhotosScreen state.
+  const homePhotosPerm = (onboardingState.permissions || []).find((p) => p.key === 'photos_videos')?.state || 'unasked'
   useEffect(() => {
     let active = true
-    if (overlay?.type !== 'photos' && tab !== 'home') return undefined
-    fetchLivePhotosMeta(200).then((meta) => {
-      if (!active || !meta) return
+    if (overlay?.type === 'photos' || tab !== 'home') return undefined
+    fetchLivePhotosMeta(6, { withThumbnails: true }).then((meta) => {
+      if (!active || !meta || overlayStackRef.current.some((o) => o?.type === 'photos')) return
       const nextAccess = meta.requiresPermission ? 'denied' : meta.limited ? 'limited' : 'allowed'
-      commitPhase3((prev) => ({
-        ...prev,
-        photos: meta.items.length > 0 || meta.requiresPermission ? meta.items : prev.photos,
-        photosAccess: nextAccess,
-      }))
+      commitPhase3((prev) => {
+        const prevThumbById = new Map(
+          (prev.photos || [])
+            .filter((p) => p && p.thumbUrl)
+            .flatMap((p) => [
+              ...(p.id ? [[String(p.id), p.thumbUrl]] : []),
+              ...(p.nativeId ? [[String(p.nativeId), p.thumbUrl]] : []),
+            ])
+        )
+        const nextItems = meta.items.length > 0
+          ? meta.items.map((item) => {
+              const preserved = item.thumbUrl || prevThumbById.get(String(item.id || '')) || prevThumbById.get(String(item.nativeId || '')) || ''
+              return preserved ? { ...item, thumbUrl: preserved } : item
+            })
+          : prev.photos
+        return {
+          ...prev,
+          photos: meta.items.length > 0 || meta.requiresPermission ? nextItems : prev.photos,
+          photosAccess: nextAccess,
+        }
+      })
     })
     return () => {
       active = false
     }
-  }, [overlay?.type, tab, commitPhase3])
+  }, [overlay?.type, tab, homePhotosPerm, commitPhase3])
+
+  // Refresh live phone notifications whenever opening the Alerts overlay
+  useEffect(() => {
+    if (overlay?.type !== 'alerts') return undefined
+    let active = true
+    fetchLiveNotifications()
+      .then((items) => {
+        if (!active || !Array.isArray(items)) return
+        commitPhase3((prev) => ({
+          ...prev,
+          notifications: items,
+        }))
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [overlay?.type, commitPhase3])
 
   // Hydrate Phase 5 settings, PC telemetry, and appearance from backend
   useEffect(() => {
@@ -3106,16 +3389,6 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   }
                   onRequestPhotoPermission={() => {
                     handleUpdatePermission('photos_videos', 'allowed')
-                    setTimeout(() => {
-                      fetchLivePhotosMeta(200).then((meta) => {
-                        if (!meta) return
-                        commitPhase3((prev) => ({
-                          ...prev,
-                          photos: meta.items,
-                          photosAccess: meta.requiresPermission ? 'denied' : meta.limited ? 'limited' : 'allowed',
-                        }))
-                      })
-                    }, 900)
                     showToast('Allow all photos and videos in the prompt')
                   }}
                   onOpenPhotoSettings={() => {
@@ -3123,7 +3396,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     showToast('Open Permissions -> Photos and videos -> Always allow all')
                   }}
                   onRefreshPhotos={async () => {
-                    const meta = await fetchLivePhotosMeta(200)
+                    const meta = await fetchLivePhotosMeta(48, { withThumbnails: false })
                     if (!meta) return
                     commitPhase3((prev) => ({
                       ...prev,
@@ -3190,10 +3463,14 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   bankingPause={phase3.bankingPause}
                   lockScreenUnlocked={phase3.lockScreenUnlocked}
                   optedInApps={phase3.optedInNotificationApps}
+                  mutedApps={phase3.mutedNotificationApps || []}
                   onBack={popOverlay}
-                  onToggleMirroringPaused={(val) =>
+                  onToggleMirroringPaused={(val) => {
                     commitPhase3((prev) => ({ ...prev, mirroringPaused: val }))
-                  }
+                    if (isLiveBackendAvailable()) {
+                      api.post('/phone/notifications/prefs', { desktop_notifications: !val }).catch(() => {})
+                    }
+                  }}
                   onToggleOptInApp={(appName) =>
                     commitPhase3((prev) => {
                       const has = prev.optedInNotificationApps.includes(appName)
@@ -3205,9 +3482,59 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                       }
                     })
                   }
+                  onToggleMuteApp={(appName) => {
+                    const prevMuted = phase3.mutedNotificationApps || []
+                    const exists = prevMuted.some((a) => String(a).toLowerCase() === String(appName).toLowerCase())
+                    const nextMuted = exists
+                      ? prevMuted.filter((a) => String(a).toLowerCase() !== String(appName).toLowerCase())
+                      : [...prevMuted, appName]
+                    commitPhase3((prev) => ({
+                      ...prev,
+                      mutedNotificationApps: nextMuted,
+                    }))
+                    if (isLiveBackendAvailable()) {
+                      api.post('/phone/notifications/prefs', { blocked_apps: nextMuted }).catch(() => {})
+                    }
+                  }}
                   onRequestNotificationAccess={() => {
+                    openNativePermissionSettings('notifications')
                     handleUpdatePermission('notifications', 'allowed')
-                    showToast('Notification access allowed')
+                    showToast('Opening Notification Access settings')
+                  }}
+                  onRefreshNotifications={async () => {
+                    const items = await fetchLiveNotifications()
+                    if (Array.isArray(items)) {
+                      commitPhase3((prev) => ({ ...prev, notifications: items }))
+                      showToast('Notifications refreshed')
+                    }
+                  }}
+                  onReplyNotification={async (item, text) => {
+                    if (!item?.key) {
+                      showToast(`Sent reply: ${text}`)
+                      return true
+                    }
+                    try {
+                      const res = await executeNativePhoneOp('notification.reply', { key: item.key, text })
+                      if (res?.ok === false) throw new Error('Reply unsupported for this alert')
+                      showToast(`Replied on ${item.app}`)
+                      return true
+                    } catch (err) {
+                      showToast(err?.message || 'Reply failed')
+                      return false
+                    }
+                  }}
+                  onActionNotification={async (item, action) => {
+                    if (!item?.key) return false
+                    try {
+                      const index = typeof action?.index === 'number' ? action.index : 0
+                      const res = await executeNativePhoneOp('notification.action', { key: item.key, index })
+                      if (res?.ok === false) throw new Error('Action could not run')
+                      showToast(`${action?.title || 'Action'} sent`)
+                      return true
+                    } catch (err) {
+                      showToast(err?.message || 'Action failed')
+                      return false
+                    }
                   }}
                   onClearNotification={(id) => {
                     const removed = phase3.notifications.find((n) => n.id === id)

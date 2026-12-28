@@ -32,6 +32,16 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from backend.library.enrichment.json_repair import (
+    complete_json_with_continuation,
+    extract_response_text_and_reason,
+    has_placeholder_copy,
+    has_substantive_prose,
+    looks_truncated,
+    repair_truncated_json,
+)
+from backend.library.markdown_utils import strip_frontmatter
+from backend.library.tag_utils import normalize_tags, parse_raw_tags
 from backend.runtime import availability
 from backend.runtime.failures import FailureKind
 from backend.runtime.registry import default_chain, resolve
@@ -201,32 +211,8 @@ TOPIC_SYNONYMS: dict[str, str] = {
 
 
 def canonicalize_tags(tags: list[str] | tuple[str, ...]) -> list[str]:
-    """Map raw or ad-hoc tags to normalized canonical topics, capped at MAX_TAGS."""
-    cleaned: list[str] = []
-    seen: set[str] = set()
-
-    for raw in tags:
-        if not raw or not isinstance(raw, str):
-            continue
-        tag = raw.strip().lower()
-        tag = re.sub(r"^#+", "", tag).strip()
-        if not tag:
-            continue
-
-        canonical = TOPIC_SYNONYMS.get(tag)
-        if not canonical:
-            if tag.endswith("s") and tag[:-1] in TOPIC_SYNONYMS:
-                canonical = TOPIC_SYNONYMS[tag[:-1]]
-            elif tag in CANONICAL_TOPICS:
-                canonical = tag
-            else:
-                continue
-
-        if canonical and canonical not in seen:
-            seen.add(canonical)
-            cleaned.append(canonical)
-            if len(cleaned) >= MAX_TAGS:
-                break
+    """Map raw or ad-hoc tags to normalized canonical tags, capped at MAX_TAGS."""
+    cleaned = normalize_tags(tags, apply_synonyms=True, max_tags=MAX_TAGS)
 
     # If item has cinema or streaming, remove any accidental 'society' tag
     if ("cinema" in cleaned or "streaming" in cleaned) and "society" in cleaned:
@@ -236,20 +222,41 @@ def canonicalize_tags(tags: list[str] | tuple[str, ...]) -> list[str]:
 
 
 RESOURCE_TYPES = (
+    "tool",
+    "library",
+    "repo",
+    "code",
+    "mod",
+    "shader",
+    "plugin",
+    "extension",
+    "model",
+    "dataset",
+    "app",
+    "workflow",
+    "book",
+    "article",
+    "paper",
     "movie",
     "show",
+    "game",
+    "music",
+    "podcast",
+    "video",
+    "creator",
+    "recipe",
+    "ingredient",
+    "place",
+    "product",
+    "course",
+    "event",
+    "technique",
+    "resource",
     "travel",
     "destination",
     "food",
     "restaurant",
     "cafe",
-    "recipe",
-    "tool",
-    "product",
-    "repo",
-    "code",
-    "book",
-    "place",
     "person",
     "link",
     "other",
@@ -282,145 +289,99 @@ REAL_TEXT_SOURCES = (
     "file",
 )
 
+CONTENT_DOMAINS = (
+    "roundup",
+    "tutorial",
+    "review",
+    "analysis",
+    "reference",
+    "story",
+    "recipe",
+    "travel",
+    "media",
+    "general",
+)
+
 PROMPT = """\
-You are an expert knowledge curator extracting high-value synthesis, concrete concepts, and actionable insights from saved material.
+You are an expert knowledge curator extracting structured, untruncated synthesis from saved material.
 
 Reply with JSON and nothing else:
 
-{"category": "movie|travel|food|tool|book|general",
+{"title": "Concise informative headline (no @handle or raw URL)",
+ "content_domain": "roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general",
+ "category": "movie|game|travel|food|tool|book|music|general",
+ "what_it_is": "1-2 crisp sentences stating what this item is.",
  "summary": "...",
  "tags": ["..."],
+ "key_points": ["Concrete high-signal takeaway"],
+ "sections": [
+   {"heading": "Section heading", "body": "Complete explanation for this section", "items": ["Optional concrete item"]}
+ ],
+ "entities": [
+   {"name": "Exact named thing", "type": "...", "detail": "Concise factual description", "url": null, "specs": {}, "source_excerpt": "Short verbatim excerpt"}
+ ],
+ "overview_block": {
+   "type": "entity_checklist|ingredients_and_steps|places_and_tips|pros_and_cons|steps|takeaways",
+   "list_title": "Optional heading",
+   "list_kind": "movie|book|game|product|place",
+   "items": [],
+   "ingredients": [],
+   "steps": [],
+   "places": [],
+   "tips": [],
+   "pros": [],
+   "cons": [],
+   "takeaways": []
+ },
  "entity": {
-   "title": "Exact Title of Film, Tool, Book, Place, or Article",
-   "type": "movie|show|book|game|place|product|tool|app|website|article|other",
-   "subtitle": "Creator/Director · Category (e.g. 'Jake Lewis · Horror Comedy' or 'Vercel · Frontend Framework')",
-   "rating": "e.g. '10.0/10 TMDB', '4.8/5 Goodreads', '4.9★ Google', or null",
-   "synopsis": "1-2 sentence compelling summary of the core work itself.",
-   "actions": [
-     {"label": "Watch trailer", "url": "https://...", "kind": "trailer"},
-     {"label": "Open details", "url": "https://...", "kind": "details"}
-   ],
-   "attributes": {
-     "Genre": "...",
-     "Rating": "...",
-     "Cast": "...",
-     "Creator": "...",
-     "Runtime": "...",
-     "Released": "..."
-   }
+   "title": "Exact primary subject title, or null",
+   "type": "...",
+   "subtitle": "Creator · Category",
+   "rating": "Verified rating or null",
+   "synopsis": "1-2 factual sentences describing the core work itself.",
+   "actions": [{"label": "Open link", "url": "https://...", "kind": "details"}],
+   "attributes": {}
  },
  "resources": [{"type": "...", "name": "...", "detail": "...", "url": "..."}]}
 
 Rules:
-- Language: ALWAYS write "summary", "tags", "entity", and "resources" in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
-- Core Subject vs Secondary References:
-  * CRITICAL: Distinguish the CORE SUBJECT (e.g. the movie, short film, tech tool, book, destination) from illustrative jokes, background memes, or passing quotes.
-  * For example, if a video is about the film "Remain Calm" (a horror-comedy short starring Pauly Shore and directed by Jake Lewis), the entity title is "Remain Calm", the creator is "Jake Lewis", cast is "Pauly Shore, ...". DO NOT set the entity or primary subject to secondary comedy references (e.g. Will Ferrell, Step Brothers).
-- category: one of movie|travel|food|tool|book|general. Pick:
-  - "movie" for films, cinema, tv shows, series, anime, documentaries, streaming watchlists, clips or reels discussing movies/shows/actors/characters. NEVER mark movies, films, or series as "general" or "society".
-  - "travel" for travel spots, vacation destinations, cities, sights, trip itineraries.
-  - "food" for restaurants, cafes, street food, dishes to try, recipes, dining spots.
-  - "tool" for software, developer tools, AI apps, SaaS, hardware, tech utilities.
-  - "book" for books, reading lists, literature, papers.
-  - "general" for other topics only when none of the above fit.
-- entity:
-  * title: The clean, official name of the work, product, book, place, or article.
-  * subtitle: Creator and category (e.g. "Christopher Nolan · Sci-Fi", "Anthropic · AI Research").
-  * rating: Official rating or score if mentioned or known (e.g. "8.8/10 IMDb", "9.1/10 TMDB", "4.6★"), else null.
-  * synopsis: 1-2 factual sentences describing what the item actually is.
-  * actions: 1 to 2 prominent action links (e.g. trailer, official site, repository, paper, buy/read link).
-  * attributes: Key-value dictionary tailored to the category:
-    - For movie/series: Genre, Rating, Cast, Creator/Director, Runtime, Released.
-    - For tool/software: Category, Creator/Team, Platforms, License/Pricing, Released.
-    - For book/reading: Author, Genre, Publisher, Pages/Length, Published.
-    - For recipe/cooking: Cuisine, Category (e.g. Quick Recipe, Pasta, Dessert), Prep Time, Servings, Difficulty. NEVER include Location or Hours/Season for recipes.
-    - For travel/restaurant/place: Location, Cuisine/Category, Best For, Hours/Season.
-    - For general/article: Author, Publication, Topic, Read Time.
-- summary: Thorough, high-signal, easy-to-process synthesis scaled to the actual substance of the source content so the user gets full understanding without leaving the app (never pad ultra-short quotes into bloat, and never truncate or rush rich material).
-  * Length scaling:
-    - Short posts, announcements, or single-tool highlights: 1 clear, informative paragraph (3-5 sentences) explaining what it is, how it works or why it matters, and all concrete specs/prices/codes/platforms/links.
-    - Rich tutorials, multi-item videos, deep threads, or long articles: 2-3 cohesive paragraphs covering the thesis, mechanics, and practical takeaways cleanly (while enumerated steps/items/tools belong exhaustively in structured fields/resources).
-  * Tone & Quality:
-    - Use `<today>` and `<web_research>` (when provided) to ground facts in current reality (e.g., whether an announced game/mod/movie has already released, exact creator identity, real platform URLs, or updated versions) without hallucinating unverified claims.
-    - Explain *what it is*, *how and why it works*, and *what makes it worth knowing* — demonstrate deep, accurate understanding rather than shallow bullet restatement. Retain exact model names, prices, promo codes, library/mod names, versions, platforms, release dates, URLs, and creator handles.
-    - NEVER pad with repetitive filler or meta-commentary ("This video describes...", "In this reel...", "The speaker shares...", "This post is about..."). State facts and insights directly.
-    - NEVER invent missing details, search links, or synthetic URLs when content is sparse or auth-walled.
-- tags: two to three lowercase canonical topic words (e.g. ai, algorithms, programming, tools, design, cinema, streaming, data-science, reading). For movies/series/actors/films, always use "cinema" or "streaming" as primary tag.
-- resources: extract EVERY concrete named thing the text names that the user could go and find, use, read, visit, or watch (never stop after the first 1 or 2 when a carousel, thread, or list names multiple tools/mods/items — extract all up to 50):
-  - repo / codebase: open-source software, library, GitHub repository. Set type: "repo", name: "owner/repo" or project name, and url: "https://github.com/owner/repo" or verified repo URL. NEVER invent a synthetic ".com" domain for open-source repositories or code libraries.
-  - book: title, author, key context.
-  - tool/product: app/software/hardware/library/mod/plugin name, what it does.
-  - movie/show/game: title, genre/platform, key context.
-  - food/restaurant/cafe/recipe: dish name, restaurant/cafe, cuisine.
-  - travel/destination: city/country, spot name.
-  - link/person/place/other: exact named entity, handles, creators, or external services.
+- Language: ALWAYS write all fields in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
+- Domain-agnostic coverage: Classify `content_domain` accurately as one of roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general and handle every entity type uniformly.
+- No placeholders or truncation: NEVER emit placeholder text ("Mod 1 summary", "Item 1 summary", "Step 1 placeholder"), trailing ellipsis ("..." or "…") shortcuts, or YAML frontmatter prefixes (e.g. "category:"). Cover every item, section, and step completely.
+- Core Subject vs Secondary References: Distinguish the core subject from passing jokes, quotes, or examples.
+- category: one of movie|game|travel|food|tool|book|music|general. Pick the closest domain match; use "general" when none apply.
+- what_it_is: 1-2 crisp factual sentences stating what the saved item is and why it matters.
+- key_points: concrete, specific takeaways preserving exact names, versions, numbers, prices, and trade-offs.
+- sections: break long or multi-part content into complete, readable sections without dropping trailing parts.
+- entities: extract EVERY concrete named entity the source names uniformly across domains (up to 50), including structured `specs` key/values when stated and a short verbatim `source_excerpt`.
+- entity: optional primary-subject metadata card (attributes tailored to the subject's domain: Creator/Author/Director, Released, Pricing/License, Platforms, Cuisine/Servings/Prep Time, Location, etc.).
+- summary: Thorough, high-signal, easy-to-process synthesis scaled to the actual substance of the source content so the user gets full understanding without leaving the app (never pad ultra-short quotes, never truncate rich material).
+  * Use `<today>` and `<web_research>` (when provided) to ground current status without hallucinating unverified claims.
+  * Retain exact names, numbers, versions, prices, dates, platforms, URLs, and creator handles.
+  * State facts directly; avoid meta-commentary ("This video describes...", "In this reel...", "The speaker shares...").
+- tags: two to five lowercase canonical topic words.
+- resources: extract EVERY concrete named thing the user could look up, use, read, visit, or watch (up to 50).
   `type` must be one of movie|show|game|travel|destination|food|restaurant|cafe|\
 recipe|tool|repo|code|product|book|place|person|link|other.
-  `detail` is helpful, concrete context (up to 25 words) explaining what the item is or does.
-  `url`: You MUST use an exact URL from `<known_links>` or `<web_research>` when one matches this resource. NEVER invent random, fake, `google.com/search`, or broken URLs. If no verified link exists in `<known_links>` or `<web_research>`, leave `url` null so the resolver searches it.
-- An empty list is the right answer when the text names nothing. Do not invent entities.
+  `detail` is concrete context (up to 25 words).
+  `url`: Use an exact URL from `<known_links>` or `<web_research>` when verified. NEVER invent fake domains or `google.com/search` URLs; leave `url` null when unverified.
+- An empty list is right when the text names nothing. Do not invent entities.
 - If the text is too thin to say anything true about, reply \
-{"category": "general", "summary": null, "tags": [], "entity": null, "resources": []}."""
+{"title": null, "content_domain": "general", "category": "general", "what_it_is": null, "summary": null, "tags": [], "key_points": [], "sections": [], "entities": [], "overview_block": null, "entity": null, "resources": []}."""
 
 
 def infer_category(
     resources: list[dict] | tuple[dict, ...],
     tags: list[str] | tuple[str, ...],
     kind: str = "",
+    *,
+    title: str = "",
+    text: str = "",
 ) -> str:
-    """Derive primary category from resources, details, tags, or item kind.
+    """Derive primary category using contextual guards in classification.py."""
+    from backend.library.enrichment.classification import infer_category as _infer_category
 
-    Ordered by how strongly each source says it: a resource's own `type`
-    beats a word in its detail, which beats a tag, which beats the item's
-    kind. Plain sets and membership rather than cleverness, because this
-    runs on every library read (`as_dict`) and must never be the reason one
-    is slow.
-    """
-    # (category, resource types, words looked for in the detail)
-    by_resource = (
-        ("movie", ("movie", "show", "film", "series"),
-         ("film", "movie", "cinema", "tv series", "series", "documentary", "actor", "premiere", "character")),
-        ("travel", ("travel", "destination", "spot"),
-         ("destination", "hotel", "visit", "trip", "city", "tourist")),
-        ("food", ("food", "restaurant", "cafe", "recipe", "dish"),
-         ("restaurant", "cafe", "recipe", "dish", "cuisine", "food")),
-        ("tool", ("tool",), ("software", "app", "tool", "saas", "platform")),
-        ("book", ("book",), ("book", "novel", "author")),
-        ("music", ("music", "song", "track", "album", "artist", "audio"),
-         ("song", "track", "album", "artist", "singer", "rapper", "dj", "remix", "beat", "playlist")),
-    )
-    for r in resources:
-        rtype = str(r.get("type") or "").lower()
-        detail = str(r.get("detail") or "").lower()
-        for category, types, words in by_resource:
-            if rtype in types or any(w in detail for w in words):
-                return category
-
-    # (category, tags)
-    by_tag = (
-        ("movie", ("movie", "movies", "film", "films", "cinema", "netflix",
-                   "series", "tv", "show", "shows", "science fiction", "fiction", "crush", "drama", "thriller", "comedy", "action", "romance", "archie")),
-        ("travel", ("travel", "destination", "trip", "hotel", "explore",
-                    "vacation", "tourism", "city", "places")),
-        ("food", ("food", "restaurant", "cafe", "recipe", "dining", "dish",
-                  "cooking", "dessert", "coffee")),
-        ("tool", ("tool", "tools", "software", "ai", "saas", "tech", "app",
-                  "startup", "code")),
-        ("book", ("book", "books", "reading", "author", "paper", "literature")),
-        ("music", ("music", "song", "track", "album", "artist", "playlist",
-                   "spotify", "soundcloud", "apple-music", "bandcamp", "rapper",
-                   "hip-hop", "rap", "r&b", "pop", "rock", "jazz", "electronic")),
-    )
-    tag_set = {t.lower() for t in tags}
-    for category, wanted in by_tag:
-        if any(t in tag_set for t in wanted):
-            return category
-
-    if kind == "book":
-        return "book"
-    if kind == "music":
-        return "music"
-    return "general"
+    return _infer_category(resources, tags, kind=kind, title=title, text=text)
 
 
 @dataclass(frozen=True)
@@ -434,15 +395,33 @@ class Enrichment:
     note: str | None = None
     provider: str | None = None
     model: str | None = None
+    title: str | None = None
+    what_it_is: str | None = None
+    content_domain: str | None = None
+    key_points: tuple[str, ...] = ()
+    sections: tuple[dict, ...] = ()
+    entities: tuple[dict, ...] = ()
+    overview_block: dict | None = None
 
     @property
     def empty(self) -> bool:
-        return not (self.summary or self.tags or self.resources or self.entity)
+        return not (
+            self.summary
+            or self.what_it_is
+            or self.tags
+            or self.resources
+            or self.entity
+            or self.entities
+            or self.key_points
+            or self.sections
+        )
 
 
 def _clean_tag(value: object) -> str | None:
-    tag = re.sub(r"\s+", " ", str(value or "")).strip().lower()[:40]
-    return tag or None
+    parsed = parse_raw_tags(value)
+    if not parsed:
+        return None
+    return parsed[0][:40] or None
 
 
 _NON_DOMAIN_EXTENSIONS = frozenset({
@@ -459,120 +438,11 @@ URL_PATTERN = re.compile(
 )
 
 
-_KIND_HOSTS = {
-    "recipe": (
-        "allrecipes.com", "seriouseats.com", "bonappetit.com", "epicurious.com",
-        "foodnetwork.com", "simplyrecipes.com", "cookingclassy.com", "lovingitvegan.com",
-        "minimalistbaker.com", "budgetbytes.com", "jamieoliver.com", "food52.com",
-        "nytcooking.com", "cooking.nytimes.com", "kitchenstories.com", "hellofresh.com",
-        "blueapron.com", "taste.com.au", "recipetineats.com", "pinchofyum.com",
-        "gimmesomeoven.com", "howtobake", "baking",
-    ),
-    "movie": (
-        "imdb.com", "letterboxd.com", "themoviedb.org", "rottentomatoes.com",
-        "netflix.com", "hulu.com", "disneyplus.com", "primevideo.com", "max.com",
-        "paramountplus.com", "peacocktv.com", "apple.co", "tv.apple.com",
-        "movies.apple.com", "justwatch.com", "metacritic.com/movie",
-    ),
-    "game": (
-        "steampowered.com", "store.steampowered.com", "epicgames.com", "itch.io",
-        "playstation.com", "nintendo.com", "xbox.com", "gog.com", "humblebundle.com",
-        "rockstargames.com", "ea.com", "ubisoft.com", "blizzard.com", "riotgames.com",
-        "square-enix", "bungie.net", "metacritic.com/game", "ign.com", "opencritic.com",
-    ),
-    "video": (
-        "youtube.com", "youtu.be", "vimeo.com", "dailymotion.com", "twitch.tv",
-        "bilibili.com", "tubitv.com", "rivial", "streamable.com", "vidmy",
-    ),
-}
-
-_KIND_PATH_HINTS = {
-    "recipe": ("/recipe", "/recipes", "/cooking", "ingredients", "servings"),
-    "movie": ("/movie", "/movies", "/film", "/films", "/title/", "/watch", "/series", "/tv/"),
-    "game": ("/game", "/games", "/app/", "/store/", "/buy", "/wishlist"),
-    "video": ("/watch", "/video", "/videos", "/shorts", "/reel", "/clip"),
-    "article": ("/blog", "/article", "/articles", "/post", "/news", "/guide", "/story", "/p/"),
-}
-
-
 def infer_kind(url: str | None = None, title: str = "", text: str = "") -> str:
-    """Guess what kind of thing a capture is when the caller did not say.
+    """Guess what kind of thing a capture is via contextual classification guards."""
+    from backend.library.enrichment.classification import infer_kind as _infer_kind
 
-    Host and path beats title beats body. Returns a KINDS value or "other";
-    never raises -- a wrong guess costs one patch, a crash costs the capture.
-    """
-    host = ""
-    path = ""
-    if url:
-        try:
-            parsed = urlparse(url if re.match(r"^https?://", url) else f"https://{url}")
-            host = (parsed.netloc or "").lower().removeprefix("www.")
-            path = (parsed.path or "").lower()
-        except Exception:
-            host = url.lower()[:120]
-
-    def host_matches(kind: str) -> bool:
-        return any(h in host for h in _KIND_HOSTS.get(kind, ()))
-
-    for kind in ("recipe", "movie", "game", "video"):
-        if host and host_matches(kind):
-            # Recipe/video sites can also be .com domains for other kinds; a
-            # stronger path hint wins first, then the host match stands.
-            return kind
-
-    # A host that is not specific enough: article and note hosts never guessed
-    # above, so try the path hints.
-    for kind in ("recipe", "movie", "game", "video", "article"):
-        for hint in _KIND_PATH_HINTS.get(kind, ()):
-            if hint and hint in path:
-                return kind
-
-    haystack_title = f" {title.lower()} "
-    RECIPE_TITLE_WORDS = (
-        " recipe ", " recipes ", " how to cook ", " how to make ", " ingredients:", " ingredients ",
-        " pasta ", " spaghetti ", " rigatoni ", " carbonara ", " fettuccine ", " salad ",
-        " curry ", " roast ", " soup ", " cookies ", " baking ", " bake ", " creamy ",
-        " dinner idea", " lunch idea", " breakfast idea", " stir fry ", " casserole ",
-        " cheesecake ", " skillet ", " prep time ", " cook time ", " meal prep "
-    )
-    if any(w in haystack_title for w in RECIPE_TITLE_WORDS):
-        return "recipe"
-    if any(w in haystack_title for w in (" movie ", " film ", " review —", " trailer ")):
-        return "movie"
-    if any(w in haystack_title for w in (" game ", " gameplay ", " review —")):
-        return "game"
-
-    body = (text or "")[:4000].lower()
-    if body:
-        ingredient_lines = sum(
-            1 for line in body.splitlines()
-            if any(u in line for u in ("tbsp", "tsp", "tablespoon", "teaspoon", "cup", "cups", "g ", "kg ", "oz", "ml", "cloves", "pinch"))
-        )
-        has_recipe_terms = any(term in body for term in ("ingredients", "ingredient", "instructions", "prep time", "cook time", "preheat", "servings", "serves"))
-        if ingredient_lines >= 2 or (has_recipe_terms and ingredient_lines >= 1) or ("step 1" in body and "ingredients" in body):
-            return "recipe"
-        if "season " in body and "episode" in body and ("netflix" in body or "streaming" in body or "watch" in body):
-            return "movie"
-
-    if not url:
-        return "note"
-    if host and any(
-        h in host
-        for h in ("x.com", "twitter.com", "threads.net", "threads.com", "reddit.com", "instagram.com", "tiktok.com", "linkedin.com")
-    ):
-        return "post"
-    if host and any(
-        h in host
-        for h in (
-            "news.ycombinator.com", "nytimes.com", "theguardian.com", "washingtonpost.com",
-            "bbc.", "cnn.com", "reuters.com", "theverge.com", "techcrunch.com", "arstechnica.com",
-            "wired.com", "vox.com", "arxiv.org", "nature.com", "science.org", "nautil.us",
-            "substack.com", "medium.com", "blog", "dev.to", "hashnode.",
-            "notion.site", "github.io",
-        )
-    ):
-        return "article"
-    return "article"
+    return _infer_kind(url=url, title=title, text=text)
 
 
 def normalize_url(raw: str) -> str:
@@ -821,98 +691,113 @@ def is_internal_or_cdn_url(url: str) -> bool:
 
 
 def resolve_entity_url(name: str, kind: str) -> str:
-    """Resolve a missing entity URL to an authoritative platform link.
+    """Resolve an entity name to a known curated URL or labeled platform search URL.
 
-    Covers movies/shows (TMDB), books (Goodreads), places/food (Google Maps),
-    music (Spotify), code/repos (GitHub), known tools (official domain), and general (Google).
+    Never fabricates or guesses direct domains.
     """
-    from urllib.parse import quote_plus
+    from backend.library.enrichment.links_resolver import build_search_url
 
-    q = quote_plus(name.strip())
     name_clean = re.sub(r"[^a-z0-9]", "", name.lower())
-
     for tool_key, tool_url in KNOWN_TOOL_URLS.items():
         if name_clean == re.sub(r"[^a-z0-9]", "", tool_key):
             return tool_url
 
-    if kind in ("movie", "show", "film", "series", "tv", "cinema"):
-        return f"https://www.themoviedb.org/search?query={q}"
-    if kind in ("book", "novel", "reading", "author"):
-        return f"https://www.goodreads.com/search?q={q}"
-    if kind in ("place", "restaurant", "cafe", "food", "travel", "destination", "hotel"):
-        return f"https://www.google.com/maps/search/?api=1&query={q}"
-    if kind in ("music", "song", "artist", "album", "audio", "track", "podcast"):
-        return f"https://open.spotify.com/search/{q}"
     if kind in ("code", "repo", "library", "framework", "package", "github"):
         if re.match(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$", name.strip()):
             return f"https://github.com/{name.strip()}"
-        return f"https://github.com/search?q={q}"
 
-    return f"https://www.google.com/search?q={q}"
+    return build_search_url(name, kind)
 
 
 def _clean_resource(entry: object, text_urls: list[str] | None = None) -> dict | None:
+    from backend.library.enrichment.links_resolver import build_search_url, is_search_stub_url
+
     if not isinstance(entry, dict):
         return None
     name = str(entry.get("name") or "").strip()[:120]
     if not name:
         return None
     kind = str(entry.get("type") or "other").strip().lower()
+    detail = str(entry.get("detail") or "").strip()[:200]
     raw_url = str(entry.get("url") or "").strip()
 
-    normalized = normalize_url(raw_url)
+    normalized: str | None = normalize_url(raw_url)
+    search_url: str | None = entry.get("search_url") if isinstance(entry.get("search_url"), str) and entry.get("search_url") else None
+    inferred_verified: bool | None = entry.get("url_verified") if isinstance(entry.get("url_verified"), bool) else None
+    inferred_provider: str | None = entry.get("provider") if isinstance(entry.get("provider"), str) else None
+
+    # If caller/model placed a generated search stub in `url`, move it to `search_url`.
+    if normalized and is_search_stub_url(normalized):
+        search_url = search_url or normalized
+        normalized = None
+        inferred_verified = False
 
     # Check for direct github repository paths like "owner/repo"
     repo_pattern = r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$"
     if re.match(repo_pattern, raw_url):
         normalized = f"https://github.com/{raw_url}"
-    elif not normalized and (kind in ("repo", "code") or re.match(repo_pattern, name)):
-        if re.match(repo_pattern, name):
-            normalized = f"https://github.com/{name}"
-        else:
-            normalized = resolve_entity_url(name, "code")
+    elif not normalized and re.match(repo_pattern, name.strip()):
+        normalized = f"https://github.com/{name.strip()}"
 
     # If url was display text (e.g. "Dust", "Relay") or empty, see if a matching
     # URL exists in the source text
     if not normalized and text_urls:
         name_lower = re.sub(r"[^a-z0-9]", "", name.lower())
         for u in text_urls:
+            if is_search_stub_url(u):
+                continue
             host = (urlparse(u).hostname or "").lower()
             host_clean = re.sub(r"[^a-z0-9]", "", host)
             if name_lower and (name_lower in host_clean or host_clean in name_lower):
                 normalized = u
+                if inferred_verified is None:
+                    inferred_verified = True
+                if not inferred_provider:
+                    inferred_provider = "explicit_post_url"
                 break
 
-    # If the model didn't provide a URL, auto-resolve to a curated platform search or known tool.
+    # Curated known tool URLs are verified direct mappings.
     if not normalized:
         name_clean = re.sub(r"[^a-z0-9]", "", name.lower())
         for tool_key, tool_url in KNOWN_TOOL_URLS.items():
             if name_clean == re.sub(r"[^a-z0-9]", "", tool_key):
                 normalized = tool_url
+                inferred_verified = True
+                inferred_provider = inferred_provider or "known_tool"
                 break
-        if not normalized and not raw_url:
-            # For media/entity types, resolve to the authoritative curated search URL
-            if kind in ("movie", "show", "film", "series", "tv", "cinema",
-                        "book", "novel", "reading", "author",
-                        "music", "song", "artist", "album", "audio", "track", "podcast",
-                        "place", "restaurant", "cafe", "food", "travel", "destination", "hotel"):
-                normalized = resolve_entity_url(name, kind)
-            elif kind in ("repo", "code") or re.match(repo_pattern, name.strip()):
-                resolved = resolve_entity_url(name, "code")
-                if resolved and "/search?" not in resolved:
-                    normalized = resolved
 
-    # Drop only generic Google search results (not curated platform searches like TMDB, Goodreads, Spotify)
-    GENERIC_SEARCH_PATTERNS = ("google.com/search", "search_query=")
-    if normalized and any(p in normalized for p in GENERIC_SEARCH_PATTERNS):
+    # Never place generated platform search stubs into `url`; store them in `search_url`.
+    if not normalized and not raw_url:
         normalized = None
+        inferred_verified = False
+        if kind in (
+            "movie", "show", "film", "series", "tv", "cinema",
+            "book", "novel", "reading", "author",
+            "music", "song", "artist", "album", "audio", "track", "podcast",
+            "place", "restaurant", "cafe", "food", "travel", "destination", "hotel",
+            "repo", "code", "library", "mod", "shader", "game", "paper", "model", "dataset",
+        ):
+            search_url = search_url or build_search_url(name, kind, detail_hint=detail)
 
-    return {
+    if not normalized:
+        inferred_verified = False
+
+    cleaned_res: dict[str, Any] = {
         "type": kind if kind in RESOURCE_TYPES else "other",
         "name": name,
-        "detail": str(entry.get("detail") or "").strip()[:200],
+        "detail": detail,
         "url": normalized,
     }
+    if inferred_verified is not None:
+        cleaned_res["url_verified"] = inferred_verified
+    if search_url:
+        cleaned_res["search_url"] = search_url
+    if inferred_provider:
+        cleaned_res["provider"] = inferred_provider
+    for meta_key in ("source_urls", "specs"):
+        if meta_key in entry and entry.get(meta_key) is not None:
+            cleaned_res[meta_key] = entry.get(meta_key)
+    return cleaned_res
 
 
 _TRACKING_QUERY_PARAMS = frozenset({
@@ -1214,32 +1099,89 @@ def _clean_entity(raw: object, category: str = "general", text_urls: list[str] |
     }
 
 
-def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | None = None) -> Enrichment | None:
-    """Read the model's reply, keeping only what is the right shape."""
-    body = (text or "").strip()
-    if not body:
-        return None
-    if body.startswith("```"):
-        body = re.sub(r"^```[a-z]*\s*", "", body)
-        body = re.sub(r"\s*```$", "", body)
-    if not body.startswith("{"):
-        start, end = body.find("{"), body.rfind("}")
-        if start == -1 or end <= start:
-            return None
-        body = body[start : end + 1]
+def _clean_structured_entities(raw_entities: object, text_urls: list[str] | None = None) -> tuple[dict, ...]:
+    if not isinstance(raw_entities, list):
+        return ()
+    cleaned_list: list[dict] = []
+    for entry in raw_entities[:MAX_RESOURCES]:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or entry.get("title") or "").strip()[:140]
+        if not name:
+            continue
+        item: dict[str, Any] = {
+            "name": name,
+            "type": str(entry.get("type") or entry.get("kind") or "other").strip().lower()[:40],
+            "detail": str(entry.get("detail") or entry.get("note") or "").strip(),
+        }
+        raw_url = str(entry.get("url") or "").strip()
+        norm_url = normalize_url(raw_url) if raw_url else ""
+        if norm_url:
+            item["url"] = norm_url
+        specs = entry.get("specs")
+        if isinstance(specs, dict):
+            item["specs"] = {
+                str(k).strip()[:60]: v
+                for k, v in specs.items()
+                if str(k).strip() and v is not None and str(v).strip()
+            }
+        excerpt = str(entry.get("source_excerpt") or entry.get("evidence") or "").strip()
+        if excerpt:
+            item["source_excerpt"] = excerpt
+        cleaned_list.append(item)
+    return tuple(cleaned_list)
 
-    try:
-        data = json.loads(body)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(data, dict):
-        return None
+
+def _clean_sections(raw_sections: object) -> tuple[dict, ...]:
+    if not isinstance(raw_sections, list):
+        return ()
+    out: list[dict] = []
+    for entry in raw_sections:
+        if not isinstance(entry, dict):
+            continue
+        heading = str(entry.get("heading") or entry.get("title") or "").strip()
+        body = str(entry.get("body") or entry.get("content") or "").strip()
+        raw_items = entry.get("items")
+        items = [str(it).strip() for it in raw_items if str(it).strip()] if isinstance(raw_items, list) else []
+        if heading or body or items:
+            out.append({"heading": heading, "body": body, "items": items})
+    return tuple(out)
+
+
+def _clean_key_points(raw_points: object) -> tuple[str, ...]:
+    if not isinstance(raw_points, list):
+        return ()
+    out: list[str] = []
+    for p in raw_points:
+        s = str(p).strip()
+        if s and s not in out:
+            out.append(s)
+    return tuple(out)
+
+
+def _enrichment_from_dict(
+    data: dict[str, Any],
+    source_text: str = "",
+    known_urls: list[str] | None = None,
+) -> Enrichment:
+    raw_title = data.get("title")
+    title = re.sub(r"\s+", " ", str(raw_title)).strip().strip('"\'')[:160] if isinstance(raw_title, str) and raw_title.strip() else None
+
+    raw_domain = str(data.get("content_domain") or "").strip().lower()
+    content_domain = raw_domain if raw_domain in CONTENT_DOMAINS else None
+
+    raw_what = data.get("what_it_is")
+    what_it_is = str(raw_what).strip() if isinstance(raw_what, str) and raw_what.strip() else None
 
     summary = data.get("summary")
     summary = str(summary).strip() if isinstance(summary, str) and summary.strip() else None
 
+    key_points = _clean_key_points(data.get("key_points"))
+    sections = _clean_sections(data.get("sections"))
+    overview_block = data.get("overview_block") if isinstance(data.get("overview_block"), dict) else None
+
     tags = []
-    for value in data.get("tags") or []:
+    for value in parse_raw_tags(data.get("tags") or []):
         tag = _clean_tag(value)
         if tag and tag not in tags:
             tags.append(tag)
@@ -1247,9 +1189,12 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
     extracted = extract_urls(source_text) if source_text else []
     text_urls = list(dict.fromkeys([*(known_urls or []), *extracted]))
 
+    structured_entities = _clean_structured_entities(data.get("entities"), text_urls=text_urls)
+    raw_resources = data.get("resources") if "resources" in data else list(structured_entities)
+
     resources = []
     seen_urls: set[str] = set()
-    for entry in data.get("resources") or []:
+    for entry in raw_resources or []:
         cleaned = _clean_resource(entry, text_urls=text_urls)
         if cleaned:
             resources.append(cleaned)
@@ -1298,9 +1243,16 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
             seen_urls.add(u_key)
 
     raw_cat = str(data.get("category") or "").strip().lower()
-    category = raw_cat if raw_cat in CATEGORIES and raw_cat != "general" else infer_category(resources, tags)
-    if category == "general":
-        category = infer_category(resources, tags)
+    inferred_cat = infer_category(resources, tags, title=title or "", text=source_text)
+    if raw_cat in CATEGORIES and raw_cat != "general":
+        if raw_cat == "movie":
+            from backend.library.enrichment.classification import is_genuine_movie_context
+
+            category = "movie" if is_genuine_movie_context(title or "", source_text, tags) else inferred_cat
+        else:
+            category = raw_cat
+    else:
+        category = inferred_cat
 
     canonical_tags = canonicalize_tags(tags)
     if not canonical_tags and tags:
@@ -1318,7 +1270,41 @@ def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | N
         tags=tuple(canonical_tags[:MAX_TAGS]),
         resources=tuple(resources[:MAX_RESOURCES]),
         entity=cleaned_entity,
+        title=title,
+        what_it_is=what_it_is,
+        content_domain=content_domain,
+        key_points=key_points,
+        sections=sections,
+        entities=structured_entities,
+        overview_block=overview_block,
     )
+
+
+def _decode_json_dict(text: str) -> dict[str, Any] | None:
+    body = (text or "").strip()
+    if not body:
+        return None
+    if body.startswith("```"):
+        body = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", body)
+        body = re.sub(r"\s*```$", "", body)
+    if not body.startswith("{"):
+        start, end = body.find("{"), body.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        body = body[start : end + 1]
+    try:
+        data = json.loads(body, strict=False)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def parse_enrichment(text: str, source_text: str = "", known_urls: list[str] | None = None) -> Enrichment | None:
+    """Read the model's reply, keeping only what is the right shape."""
+    data = _decode_json_dict(text)
+    if data is None:
+        return None
+    return _enrichment_from_dict(data, source_text=source_text, known_urls=known_urls)
 
 
 def _refusal(text: str, text_source: str | None) -> str | None:
@@ -1437,7 +1423,7 @@ def _extractive_enrichment(
     if valid_takeaways:
         summary_parts.append('Key Takeaways:\n' + '\n'.join(f'- {t}' for t in valid_takeaways[:4]))
 
-    full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text[:300])
+    full_summary = '\n\n'.join(summary_parts) if summary_parts else (overview or clean_text)
 
     tags = []
     lower_text = (title + ' ' + clean_text).lower()
@@ -1484,7 +1470,7 @@ def _extractive_enrichment(
             pass
 
     return Enrichment(
-        category=infer_category(res_list, tags, kind=kind),
+        category=infer_category(res_list, tags, kind=kind, title=title, text=body),
         summary=full_summary,
         tags=tuple(tags),
         resources=tuple(res_list),
@@ -1494,12 +1480,104 @@ def _extractive_enrichment(
     )
 
 
+def _is_quota_or_rate_error(exc_or_msg: Any) -> bool:
+    from backend.library.enrichment.quota import is_quota_error
+    if is_quota_error(exc_or_msg):
+        return True
+    low = str(exc_or_msg or "").lower()
+    return "quotaexceeded" in low or "resource_exhausted" in low
+
+
+def _is_eol_error(exc_or_msg: Any) -> bool:
+    low = str(exc_or_msg or "").lower()
+    return "410" in low or "end of life" in low or "reached its end of life" in low
+
+
+def _unpack_candidate(entry: Any) -> tuple[str | None, str | None, Any]:
+    if isinstance(entry, tuple) and len(entry) == 3:
+        return entry[0], entry[1], entry[2]
+    prov = getattr(entry, "provider", None) or getattr(entry, "name", None)
+    mod = getattr(entry, "model", None)
+    return prov, mod, entry
+
+
+def _candidate_clients(
+    provider: str | None = None,
+    model: str | None = None,
+    *,
+    is_explicit: bool = False,
+) -> list[tuple[str, str, Any]]:
+    """Build ordered, deduplicated candidate clients for enrichment."""
+    import time as _time
+    from backend.config import load_library, load_providers
+    from backend.library.enrichment.quota import is_model_quota_exhausted
+    from backend.provider_catalogue import preset as find_preset
+
+    lib_settings = load_library()
+    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
+    target_model = model or (lib_settings.enrich_model if lib_settings else None)
+    if not target_model and target_provider in ("google", "gemini"):
+        target_model = "gemini-3.5-flash"
+
+    if target_provider and not target_model:
+        cfgs = load_providers()
+        cfg = cfgs.get(target_provider)
+        if cfg and cfg.default_model:
+            target_model = cfg.default_model
+        else:
+            pr = find_preset(target_provider)
+            if pr and pr.default_model:
+                target_model = pr.default_model
+
+    pairs: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+
+    def _add_pair(p: str | None, m: str | None) -> None:
+        if not p or not m or (p, m) in seen_pairs:
+            return
+        seen_pairs.add((p, m))
+        pairs.append((p, m))
+
+    if target_provider and target_model:
+        _add_pair(target_provider, target_model)
+        if target_provider in ("google", "gemini") and (
+            not is_explicit or target_model in _GOOGLE_ENRICH_FALLBACKS or target_model == "gemini-3.5-flash-lite"
+        ):
+            for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
+                _add_pair(target_provider, fb_mod)
+
+    if not is_explicit:
+        for tier in ("default", "fast"):
+            for link in default_chain(tier=tier, limit=BACKGROUND_FALLBACK_LINKS):
+                _add_pair(link.provider, link.model)
+
+    now_m = _time.monotonic()
+    resolved_clients: list[tuple[str, str, Any]] = []
+    for cand_prov, cand_mod in pairs:
+        if cand_prov in ("google", "gemini"):
+            from backend import secrets
+            gem_key = secrets.get_secret("amethyst/google") or os.environ.get("GEMINI_API_KEY", "").strip()
+            if not gem_key:
+                continue
+            if _GOOGLE_QUOTA_COOLDOWN.get(cand_mod, 0.0) > now_m or is_model_quota_exhausted(cand_mod):
+                continue
+        elif is_model_quota_exhausted(cand_mod):
+            continue
+        try:
+            resolved = resolve(cand_prov, cand_mod)
+            resolved_clients.append((cand_prov, cand_mod, resolved.client))
+        except Exception as exc:
+            log.warning("enrichment model %s:%s failed to resolve: %s", cand_prov, cand_mod, exc)
+    return resolved_clients
+
+
 async def enrich_text(
     text: str,
     *,
-    title: str,
+    title: str = "",
     kind: str = "video",
-    text_source: str = "none",
+    url: str | None = None,
+    text_source: str | None = None,
     client=None,
     provider: str | None = None,
     model: str | None = None,
@@ -1507,10 +1585,11 @@ async def enrich_text(
     web_research: str = "",
 ) -> Enrichment:
     """Summary, tags and resources for some text -- or a stated reason there are none."""
-    if kind == "note" or text_source in ("note", "notes", "manual"):
+    effective_source = text_source if text_source is not None else ("page" if (text and text.strip()) else "none")
+    if kind == "note" or effective_source in ("note", "notes", "manual"):
         return Enrichment(note="personal notes are preserved verbatim and not summarized")
 
-    refusal = _refusal(text, text_source)
+    refusal = _refusal(text, effective_source)
     if refusal:
         # Returns before any client is resolved. This is the guard, and it is
         # structural on purpose: a prompt can be edited, a return cannot.
@@ -1534,9 +1613,11 @@ async def enrich_text(
     user_parts = [
         f"<title>{title}</title>",
         f"<kind>{kind}</kind>",
-        f"<source>{text_source}</source>",
+        f"<source>{effective_source}</source>",
         f"<today>{date.today().isoformat()}</today>",
     ]
+    if url:
+        user_parts.append(f"<url>{url}</url>")
     if merged_known:
         user_parts.append("<known_links>\n" + "\n".join(f"- {u}" for u in merged_known[:20]) + "\n</known_links>")
     if research_text:
@@ -1549,296 +1630,206 @@ async def enrich_text(
     ]
 
     if client is not None:
-        return await _ask(client, messages, None, None, source_text=grounding_text, known_urls=merged_known)
+        return await _ask(client, messages, provider, model, source_text=grounding_text, known_urls=merged_known)
 
-    from backend.config import load_library, load_providers
-    from backend.provider_catalogue import preset as find_preset
+    import time as _time
+    from backend.library.enrichment.quota import (
+        pause_sweep,
+        record_model_success,
+        record_quota_exhausted,
+    )
 
-    lib_settings = load_library()
     is_explicit = bool(provider or model)
-    target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
-    target_model = model or (lib_settings.enrich_model if lib_settings else None) or "gemini-3.5-flash"
+    raw_candidates = _candidate_clients(provider, model, is_explicit=is_explicit)
+    candidates = [_unpack_candidate(c) for c in raw_candidates]
 
-    if target_provider in ("google", "gemini"):
-        from backend import secrets
-        gem_key = secrets.get_secret("amethyst/google") or os.environ.get("GEMINI_API_KEY", "").strip()
-        if not gem_key:
-            extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
-            return Enrichment(
-                category=extractive.category if extractive else "general",
-                summary=None,
-                tags=extractive.tags if extractive else [],
-                resources=extractive.resources if extractive else [],
-                provider="google",
-                model=target_model,
-                note="No model configured for Library. Please configure your Gemini API Key in Settings.",
-            )
-
-    if target_provider and not target_model:
-        cfgs = load_providers()
-        cfg = cfgs.get(target_provider)
-        if cfg and cfg.default_model:
-            target_model = cfg.default_model
-        else:
-            pr = find_preset(target_provider)
-            if pr and pr.default_model:
-                target_model = pr.default_model
-
-    if target_provider and target_model:
-        import time as _time
-        from backend.library.enrichment.quota import (
-            is_model_quota_exhausted,
-            is_quota_error,
-            pause_sweep,
-            record_model_success,
-            record_quota_exhausted,
-        )
-        now_m = _time.monotonic()
-        candidate_models = [target_model]
-        if target_provider in ("google", "gemini") and (
-            not is_explicit or target_model in _GOOGLE_ENRICH_FALLBACKS or target_model == "gemini-3.5-flash-lite"
-        ):
-            for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
-                if fb_mod not in candidate_models:
-                    candidate_models.append(fb_mod)
-            active_cands = [
-                cm
-                for cm in candidate_models
-                if _GOOGLE_QUOTA_COOLDOWN.get(cm, 0.0) <= now_m and not is_model_quota_exhausted(cm)
-            ]
-            candidate_models = active_cands
-
-        last_err_res: Enrichment | None = None
-        last_exc: Exception | None = None
-        saw_quota = False
-        last_quota_msg: Any = None
-        last_quota_mod: str | None = None
-
-        if not candidate_models:
-            pause_sweep("All configured Gemini models are currently quota-exhausted", model=target_model, provider=target_provider)
-            return Enrichment(
-                note="Gemini API quota exceeded (429 RESOURCE_EXHAUSTED). Auto-enrichment paused.",
-                provider=target_provider,
-                model=target_model,
-            )
-
-        for cand_model in candidate_models:
-            try:
-                m = resolve(target_provider, cand_model)
-                res = await _ask(
-                    m.client,
-                    messages,
-                    target_provider,
-                    cand_model,
-                    source_text=grounding_text,
-                    known_urls=merged_known,
-                )
-                if not res.empty:
-                    availability.record_success(target_provider)
-                    record_model_success(cand_model)
-                    return res
-                if res.provider and res.note is None:
-                    availability.record_success(target_provider)
-                    record_model_success(cand_model)
-                    clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
-                    return Enrichment(
-                        category=res.category,
-                        summary=clean_fallback,
-                        tags=res.tags,
-                        resources=res.resources,
-                        entity=res.entity,
-                        provider=res.provider,
-                        model=res.model,
-                        note=None if clean_fallback else "the text was too brief to extract further insights from.",
-                    )
-                if res.note and is_quota_error(res.note):
-                    _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
-                    record_quota_exhausted(model=cand_model, message=res.note, provider=target_provider)
-                    saw_quota = True
-                    last_quota_msg = res.note
-                    last_quota_mod = cand_model
-                last_err_res = res
-            except Exception as exc:
-                last_exc = exc
-                if is_quota_error(exc):
-                    _GOOGLE_QUOTA_COOLDOWN[cand_model] = _time.monotonic() + 1800.0
-                    record_quota_exhausted(model=cand_model, message=exc, provider=target_provider)
-                    saw_quota = True
-                    last_quota_msg = exc
-                    last_quota_mod = cand_model
-                log.warning("enrichment model %s:%s failed: %s", target_provider, cand_model, exc)
-
-        if saw_quota:
-            pause_sweep(last_quota_msg or "Quota exceeded", model=last_quota_mod or target_model, provider=target_provider)
-
+    if not candidates:
         if is_explicit:
-            if last_exc is not None and last_err_res is None:
-                return Enrichment(
-                    note=f"Model {target_provider}:{target_model} failed: {last_exc}",
-                    provider=target_provider,
-                    model=target_model,
-                )
-            extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
-            if extractive and extractive.summary:
-                return extractive
-            if last_err_res is not None:
-                return last_err_res
+            label = f"{provider or 'unknown'}:{model or 'default'}"
             return Enrichment(
-                note=f"Model {target_provider}:{target_model} failed",
-                provider=target_provider,
-                model=target_model,
+                note=f"Model {label} failed: could not be resolved or is not configured",
+                provider=provider,
+                model=model,
             )
-
-    # Use default chain only when no explicit model was requested
-    links = default_chain(tier="default", limit=BACKGROUND_FALLBACK_LINKS)
-    if not links:
-        links = default_chain(tier="fast", limit=BACKGROUND_FALLBACK_LINKS)
-    if not links:
-        extractive = _extractive_enrichment(body, title, kind, known_urls=merged_known)
-        if extractive and extractive.summary:
-            return extractive
         return Enrichment(
             note="no model is configured, so there is no summary. The text above is"
             " what was actually said."
         )
 
     last: Enrichment | None = None
-    for link in links:
-        try:
-            m_resolved = resolve(link.provider, link.model)
-        except Exception as exc:
-            last = Enrichment(note=f"{link.provider} could not be resolved: {exc}")
-            continue
-        result = await _ask(m_resolved.client, messages, link.provider, link.model, source_text=grounding_text, known_urls=merged_known)
-        if not result.empty:
-            availability.record_success(link.provider)
+    saw_quota = False
+    all_failed_were_quota = True
+    last_quota_msg: str | None = None
+    last_quota_prov: str | None = None
+    last_quota_mod: str | None = None
+    tried_labels: list[str] = []
+
+    for cand_prov, cand_mod, cand_client in candidates:
+        label = f"{cand_prov or 'unknown'}/{cand_mod}" if cand_mod else (cand_prov or "model")
+        tried_labels.append(label)
+        result = await _ask(
+            cand_client,
+            messages,
+            cand_prov,
+            cand_mod,
+            source_text=grounding_text,
+            known_urls=merged_known,
+        )
+        if not result.empty and result.note is None and (result.summary or result.what_it_is):
+            if cand_prov:
+                availability.record_success(cand_prov)
+            if cand_mod:
+                record_model_success(cand_mod)
             return result
-        if result.provider and result.note is None:
-            availability.record_success(link.provider)
-            clean_fallback = body.strip() if (10 <= len(body.strip()) <= 320) else None
-            return Enrichment(
-                category=result.category,
-                summary=clean_fallback,
-                tags=result.tags,
-                resources=result.resources,
-                entity=result.entity,
-                provider=result.provider,
-                model=result.model,
-                note=None if clean_fallback else "the text was too brief to extract further insights from.",
-            )
+        if result.note and _is_quota_or_rate_error(result.note):
+            if cand_mod:
+                _GOOGLE_QUOTA_COOLDOWN[cand_mod] = _time.monotonic() + 1800.0
+                record_quota_exhausted(model=cand_mod, message=result.note, provider=cand_prov or "google")
+            saw_quota = True
+            last_quota_msg = result.note
+            last_quota_prov = cand_prov
+            last_quota_mod = cand_mod
+        else:
+            all_failed_were_quota = False
+            if result.note and _is_eol_error(result.note):
+                log.warning("enrichment model %s returned 410/EOL; cascading", label)
         last = result
 
-    extractive = _extractive_enrichment(body, title, kind, known_urls=known_urls)
-    if extractive and extractive.summary:
-        return extractive
+    if saw_quota and all_failed_were_quota and not is_explicit:
+        pause_sweep(
+            last_quota_msg or "Quota exceeded",
+            model=last_quota_mod or model,
+            provider=last_quota_prov or provider or "google",
+        )
 
-    tried = ", ".join(str(link) for link in links)
+    if is_explicit:
+        reason = last.note if last and last.note else "no usable output returned"
+        return Enrichment(
+            note=f"Model {provider or 'unknown'}:{model or 'default'} failed: {reason}",
+            provider=provider,
+            model=model,
+        )
+
+    tried = ", ".join(tried_labels)
     reason = last.note if last and last.note else "nothing came back"
     return Enrichment(note=f"none of the configured providers answered ({tried}). {reason}")
 
 
 async def _verify_single_url(url: str, client: Any) -> bool:
-    if not url or not url.startswith("http"):
+    from backend.library.enrichment import links_resolver
+
+    if not url or not url.startswith(("http://", "https://")):
         return False
-    try:
-        from backend.mcp.ssrf import check_url_async
-        await check_url_async(url)
-    except Exception:
+    res = await links_resolver.safe_fetch_url(
+        url,
+        client=client,
+        method="GET",
+        max_redirects=links_resolver.MAX_REDIRECT_HOPS,
+        max_bytes=links_resolver.MAX_FETCH_BYTES,
+        timeout=links_resolver.DEFAULT_HTTP_TIMEOUT,
+    )
+    if res is None or not (200 <= res["status_code"] < 400):
         return False
-    try:
-        r = await client.head(url, follow_redirects=True, timeout=2.5, headers={"User-Agent": "Mozilla/5.0"})
-        if r.status_code < 400:
-            return True
-        r = await client.get(url, follow_redirects=True, timeout=2.5, headers={"User-Agent": "Mozilla/5.0"})
-        return r.status_code < 400
-    except Exception:
-        return False
+    ctype = (res["headers"].get("content-type") or res["headers"].get("Content-Type") or "").lower()
+    raw_body = res["text"] or ""
+    if "html" in ctype or "<title" in raw_body.lower() or "<html" in raw_body.lower():
+        page_title, page_text = links_resolver._extract_html_title_and_text(raw_body)
+        if links_resolver._is_soft_404_or_parked(page_title, page_text):
+            return False
+    return True
 
 
-async def _resolve_working_resource_url(res: dict, client: Any) -> dict:
+async def _resolve_working_resource_url(res: dict, client: Any = None) -> dict:
+    from backend.library.enrichment import links_resolver
+
     item = dict(res)
-    name = item.get("name", "").strip()
-    raw_url = item.get("url", "").strip()
-    kind = item.get("type", "other")
+    name = str(item.get("name") or "").strip()
+    raw_url = str(item.get("url") or "").strip()
+    kind = str(item.get("type") or "other").strip().lower()
+    detail = str(item.get("detail") or "").strip()
+    search_url = links_resolver.build_search_url(name, kind, detail_hint=detail) if name else None
+
+    item.setdefault("specs", {})
+    item.setdefault("source_urls", [])
+    item["search_url"] = item.get("search_url") or search_url
 
     clean_name = re.sub(r"[^a-z0-9]", "", name.lower())
     if clean_name in KNOWN_TOOL_URLS:
-        item["url"] = KNOWN_TOOL_URLS[clean_name]
+        known = KNOWN_TOOL_URLS[clean_name]
+        item["url"] = known
+        item["url_verified"] = True
+        item["provider"] = "known_tool"
+        item["source_urls"] = [known]
         return item
 
     if raw_url:
         clean_raw = re.sub(r"[^a-z0-9]", "", raw_url.lower())
         if clean_raw in KNOWN_TOOL_URLS:
-            item["url"] = KNOWN_TOOL_URLS[clean_raw]
+            known = KNOWN_TOOL_URLS[clean_raw]
+            item["url"] = known
+            item["url_verified"] = True
+            item["provider"] = "known_tool"
+            item["source_urls"] = [known]
             return item
 
-    # If raw_url is provided and not a generic domain / search page, verify it
-    if raw_url and not any(raw_url.startswith(s) for s in ("https://www.google.com/search", "https://github.com/search")):
+    # Verify explicitly supplied URLs (never generic roots or search stubs).
+    if raw_url and not links_resolver.is_search_stub_url(raw_url):
         is_generic_root = raw_url.rstrip("/") in ("https://github.com", "https://google.com", "http://github.com", "https://motion.dev")
-        if not is_generic_root:
+        if not is_generic_root and client is not None:
             if await _verify_single_url(raw_url, client):
                 item["url"] = raw_url
+                item["url_verified"] = True
+                item["provider"] = item.get("provider") or "direct"
+                item["source_urls"] = list(dict.fromkeys([raw_url, *list(item.get("source_urls") or [])]))
                 return item
 
-    # Never search code/GitHub for people, actors, directors, movies, shows, books, or places
-    import urllib.parse
+    # People / creators never hit package registries or GitHub search.
     if kind in ("person", "actor", "director", "author", "creator", "cast"):
-        if not raw_url or "github.com" in raw_url:
-            handle_match = re.search(r"@([a-zA-Z0-9_.]+)", f"{name} {item.get('detail', '')}")
-            if handle_match:
-                handle = handle_match.group(1).rstrip(".")
-                item["url"] = f"https://www.instagram.com/{handle}/"
-            elif kind in ("actor", "director", "cast") or re.search(r"\b(?:actor|actress|director|film|cinema|movie)\b", str(item.get("detail") or ""), re.I):
-                q = urllib.parse.quote_plus(name.strip())
-                item["url"] = f"https://www.imdb.com/find/?q={q}&s=nm"
-            else:
-                item["url"] = None
+        handle_match = re.search(r"@([a-zA-Z0-9_.]+)", f"{name} {detail}")
+        if handle_match:
+            handle = handle_match.group(1).rstrip(".")
+            item["url"] = f"https://www.instagram.com/{handle}/"
+            item["url_verified"] = False
+            item["provider"] = "instagram"
+            return item
+        import urllib.parse
+
+        if kind in ("actor", "director", "cast") or re.search(r"\b(?:actor|actress|director|film|cinema|movie)\b", detail, re.I):
+            item["search_url"] = f"https://www.imdb.com/find/?q={urllib.parse.quote_plus(name)}&s=nm"
+        item["url"] = None
+        item["url_verified"] = False
+        item["provider"] = None
         return item
 
-    if kind in ("movie", "show", "film", "series", "tv", "cinema"):
-        if not raw_url or "github.com" in raw_url:
-            q = urllib.parse.quote_plus(name.strip())
-            item["url"] = f"https://www.themoviedb.org/search?query={q}"
-        return item
+    # Zero-key domain registries when an HTTP client is available.
+    if client is not None and name:
+        reg_hit = await links_resolver.resolve_via_registries(name, kind, detail, client=client)
+        if reg_hit:
+            item["url"] = reg_hit["url"]
+            item["url_verified"] = True
+            item["provider"] = reg_hit["provider"]
+            item["source_urls"] = reg_hit.get("source_urls") or [reg_hit["url"]]
+            if reg_hit.get("specs"):
+                merged_specs = dict(item.get("specs") or {})
+                merged_specs.update(reg_hit["specs"])
+                item["specs"] = merged_specs
+            return item
 
-    if kind in ("book", "novel", "reading"):
-        if not raw_url or "github.com" in raw_url:
-            q = urllib.parse.quote_plus(name.strip())
-            item["url"] = f"https://www.goodreads.com/search?q={q}"
-        return item
+    # Contextual web search with HTTP + content verification; NEVER guess TLDs blindly.
+    if name:
+        query = links_resolver._build_contextual_query(name, detail_hint=detail, ent_type=kind)
+        hits = await links_resolver.search_verified_web_links(query, name, client=client)
+        if hits:
+            top = hits[0]
+            item["url"] = top["url"]
+            item["url_verified"] = True
+            item["provider"] = "web_search"
+            item["source_urls"] = top.get("source_urls") or [top["url"]]
+            return item
 
-    # Remove duplicate web searches inside _ask so links_resolver owns single rate-limited search pass
-    # Try common domain candidate patterns for tools/products
-    if kind in ("tool", "product", "app", "software", "streaming"):
-        slug = re.sub(r"\s+", "-", name.strip().lower())
-        slug_clean = re.sub(r"[^a-z0-9\-]", "", slug)
-        if slug_clean:
-            candidates = [
-                f"https://{slug_clean}.com",
-                f"https://{slug_clean}.dev",
-                f"https://{slug_clean}.io",
-                f"https://ui.{slug_clean}.sh",
-                f"https://{slug_clean}.org",
-                f"https://{slug_clean}.app",
-            ]
-            for cand in candidates:
-                if await _verify_single_url(cand, client):
-                    item["url"] = cand
-                    return item
-
-    # Search GitHub ONLY for developer/code tools, repos, libraries, and frameworks
-    if kind in ("code", "repo", "library", "framework", "package", "github"):
-        try:
-            from backend.web.search_service import search_github
-            gh_results = await search_github(name, limit=1)
-            if gh_results and gh_results[0].get("url"):
-                gh_url = gh_results[0]["url"]
-                if await _verify_single_url(gh_url, client):
-                    item["url"] = gh_url
-                    return item
-        except Exception:
-            pass
-
+    item["url"] = None
+    item["url_verified"] = False
+    item["provider"] = None
     return item
 
 
@@ -1847,7 +1838,13 @@ async def resolve_and_verify_resource_urls(resources: tuple[dict, ...] | list[di
         return ()
     try:
         import httpx
-        async with httpx.AsyncClient() as client:
+        from backend.library.enrichment.links_resolver import DEFAULT_HTTP_TIMEOUT, DEFAULT_USER_AGENT
+
+        async with httpx.AsyncClient(
+            timeout=DEFAULT_HTTP_TIMEOUT,
+            follow_redirects=False,
+            headers={"User-Agent": DEFAULT_USER_AGENT},
+        ) as client:
             tasks = [_resolve_working_resource_url(r, client) for r in resources]
             results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=12.0)
             return tuple(
@@ -1868,14 +1865,17 @@ async def _ask(
     known_urls: list[str] | None = None,
 ) -> Enrichment:
     try:
-        call_kwargs: dict[str, Any] = {"tools": None}
+        call_kwargs: dict[str, Any] = {}
         try:
             sig = inspect.signature(client.complete)
-            if "params" in sig.parameters:
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if "tools" in sig.parameters or has_varkw:
+                call_kwargs["tools"] = None
+            if "params" in sig.parameters or has_varkw:
                 from backend.runtime.types import ModelParameters
-                call_kwargs["params"] = ModelParameters(temperature=0.1, max_tokens=4096)
+                call_kwargs["params"] = ModelParameters(temperature=0.1, max_tokens=8192)
         except Exception:
-            pass
+            call_kwargs["tools"] = None
         response = await asyncio.wait_for(
             client.complete(messages, **call_kwargs), timeout=ENRICH_TIMEOUT
         )
@@ -1883,21 +1883,39 @@ async def _ask(
         late = f"{provider or 'the model'} did not answer within {ENRICH_TIMEOUT:.0f}s"
         if provider:
             availability.record_failure(provider, FailureKind.RETRYABLE, late)
-        return Enrichment(note=late)
+        return Enrichment(note=late, provider=provider, model=model)
     except Exception as exc:
         log.warning("enrichment failed on %s: %s", provider or "the model", exc)
         if provider:
             availability.record_failure(
                 provider, getattr(exc, "kind", FailureKind.RETRYABLE), str(exc)
             )
-        return Enrichment(note=f"{provider or 'the model'} could not be reached: {exc}")
+        return Enrichment(note=f"{provider or 'the model'} could not be reached: {exc}", provider=provider, model=model)
 
-    raw_text = getattr(response, "text", "") or ""
-    parsed = parse_enrichment(raw_text, source_text=source_text, known_urls=known_urls)
-    if parsed is None:
+    raw_text, finish_reason = extract_response_text_and_reason(response)
+    data: dict[str, Any] | None = None
+    if looks_truncated(raw_text, finish_reason):
+        data = await complete_json_with_continuation(client, messages, raw_text, max_tokens=8192)
+        if data is None:
+            data = repair_truncated_json(raw_text)
+    else:
+        data = _decode_json_dict(raw_text)
+        if data is None:
+            data = repair_truncated_json(raw_text)
+
+    if data is None:
         return Enrichment(
             note="the model did not answer in the expected format", provider=provider, model=model
         )
+    if has_placeholder_copy(data):
+        return Enrichment(
+            note="the model returned placeholder or incomplete copy", provider=provider, model=model
+        )
+    if not has_substantive_prose(data):
+        return Enrichment(
+            note="the model returned incomplete or non-substantive output", provider=provider, model=model
+        )
+    parsed = _enrichment_from_dict(data, source_text=source_text, known_urls=known_urls)
     verified_resources = await resolve_and_verify_resource_urls(parsed.resources)
     return Enrichment(
         category=parsed.category,
@@ -1907,6 +1925,13 @@ async def _ask(
         entity=parsed.entity,
         provider=provider,
         model=model,
+        title=parsed.title,
+        what_it_is=parsed.what_it_is,
+        content_domain=parsed.content_domain,
+        key_points=parsed.key_points,
+        sections=parsed.sections,
+        entities=parsed.entities,
+        overview_block=parsed.overview_block,
     )
 
 
@@ -1990,7 +2015,7 @@ def body_of(markdown: str) -> tuple[str, str]:
     `render_markdown` is the only writer of these files, so this is a parse of a
     format we control rather than a guess at someone else's.
     """
-    text = markdown or ""
+    text = strip_frontmatter(markdown or "")
     match = _HEADING.search(text)
     if match:
         body = text[match.end() :]

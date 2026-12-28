@@ -1382,7 +1382,7 @@ def _list_sink_inputs() -> list[dict[str, Any]]:
             if cur is not None:
                 streams.append(cur)
             sid = line.removeprefix("Sink Input #").strip()
-            cur = {"id": sid, "corked": False, "muted": False, "volume": None, "app": "", "binary": "", "title": ""}
+            cur = {"id": sid, "corked": False, "muted": False, "volume": None, "app": "", "binary": "", "title": "", "role": ""}
             continue
         if cur is None:
             continue
@@ -1400,6 +1400,8 @@ def _list_sink_inputs() -> list[dict[str, Any]]:
             cur["binary"] = line.split("=", 1)[1].strip().strip('"')
         elif line.startswith("media.name ="):
             cur["title"] = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("media.role ="):
+            cur["role"] = line.split("=", 1)[1].strip().strip('"')
     if cur is not None:
         streams.append(cur)
 
@@ -1407,11 +1409,19 @@ def _list_sink_inputs() -> list[dict[str, Any]]:
     for st in streams:
         app_raw = st["app"]
         binary_raw = st.get("binary", "")
+        role_low = st.get("role", "").strip().lower()
         identity_low = f"{app_raw} {binary_raw}".lower()
         title = st["title"]
+        if role_low in {"notification", "event", "a11y", "test"}:
+            continue
         if not app_raw or "amethyst" in identity_low or "nectarlink" in identity_low:
             continue
-        if title.lower() in {"audiocallbackdriver", "playback", "playstream", "recstream"}:
+        if any(tok in identity_low for tok in ("pw-play", "paplay", "aplay", "canberra-gtk-play")):
+            continue
+        if title.lower() in {"audiocallbackdriver", "playstream", "recstream", "-", "chime"}:
+            continue
+        is_browser = any(tok in identity_low for tok in ("chrome", "chromium", "brave", "vivaldi", "edge", "zen", "firefox"))
+        if title.lower() == "playback" and not is_browser:
             continue
         if app_raw.strip().lower() == "webrtc voiceengine":
             continue
@@ -1691,8 +1701,19 @@ def get_playback_status(player: str | None = None) -> dict[str, Any]:
             continue
     # Merge real PipeWire/PulseAudio sink-inputs with open browser tab URLs and favicons.
     sink_inputs = _list_sink_inputs()
+    _browser_family = lambda name: (
+        "chromium" if any(k in (name or "").lower() for k in ("chrome", "chromium", "brave", "vivaldi", "edge"))
+        else ("firefox" if any(k in (name or "").lower() for k in ("firefox", "zen")) else (name or "").lower())
+    )
+    browser_si_counts: dict[str, int] = {}
+    for si in sink_inputs:
+        fam = _browser_family(si["app_name"])
+        browser_si_counts[fam] = browser_si_counts.get(fam, 0) + 1
+
+    extra_stream_num: dict[str, int] = {}
     for si in sink_inputs:
         si_app = si["app_name"]
+        si_fam = _browser_family(si_app)
         si_title = si["title"]
         si_low = si_title.strip().lower()
         if si_low in _DUMMY_STREAM_TITLES:
@@ -1700,21 +1721,30 @@ def get_playback_status(player: str | None = None) -> dict[str, Any]:
         matched_mpris = next(
             (
                 s for s in sessions
-                if (s.get("app_name") or "").lower() == si_app.lower()
+                if (
+                    (s.get("app_name") or "").lower() == si_app.lower()
+                    or (_browser_family(s.get("app_name")) == si_fam and si_fam in {"chromium", "firefox"})
+                )
+                and not s.get("sink_input_id")
                 and (
                     (s.get("title") or "").strip().lower() == si_low
                     or si_low in (s.get("title") or "").strip().lower()
                     or (s.get("title") or "").strip().lower() in si_low
-                    or (len([x for x in sink_inputs if x["app_name"].lower() == si_app.lower()]) == 1 and not s.get("sink_input_id"))
+                    or si_low == "playback"
+                    or len([x for x in sink_inputs if _browser_family(x["app_name"]) == si_fam]) == 1
                 )
             ),
             None,
         )
-        if matched_mpris is not None and not matched_mpris.get("sink_input_id"):
+        if matched_mpris is not None:
             matched_mpris["sink_input_id"] = si["id"]
             if si.get("volume") is not None:
                 matched_mpris["volume"] = si["volume"]
             continue
+
+        if si_low == "playback":
+            extra_stream_num[si_fam] = extra_stream_num.get(si_fam, 0) + 1
+            si_title = f"{si_app} · Audio stream #{extra_stream_num[si_fam] + 1}"
 
         matched_tab = _match_browser_tab(si_title, None, browser_tabs)
         tab_url = matched_tab.get("url") if matched_tab else None

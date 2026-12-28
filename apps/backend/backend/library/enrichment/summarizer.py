@@ -28,6 +28,14 @@ import re
 from typing import Any
 
 from backend.library.enrichment.grounding import filter_grounded_entities
+from backend.library.enrichment.json_repair import (
+    complete_json_with_continuation,
+    extract_response_text_and_reason,
+    has_placeholder_copy,
+    has_substantive_prose,
+    looks_truncated,
+    repair_truncated_json,
+)
 from backend.library.enrichment.overview_block import (
     build_overview_block,
     detect_overview_block_type,
@@ -35,14 +43,68 @@ from backend.library.enrichment.overview_block import (
     render_overview_block_markdown,
 )
 from backend.library.providers.cache import ProviderCache
+from backend.library.tag_utils import normalize_tags
 
 log = logging.getLogger(__name__)
 
 MAX_INPUT_CHARS = 24_000
+RETRY_INPUT_CHARS = 12_000
 SUMMARIZER_TIMEOUT = 90.0
 _GOOGLE_SUMMARIZER_FALLBACKS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite")
 _SUMMARIZER_QUOTA_COOLDOWN: dict[str, float] = {}
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_CONTENT_DOMAINS = frozenset({
+    "roundup",
+    "tutorial",
+    "review",
+    "analysis",
+    "reference",
+    "story",
+    "recipe",
+    "travel",
+    "media",
+    "general",
+})
+
+
+def _is_quota_or_rate_error(exc_or_msg: Any) -> bool:
+    from backend.library.enrichment.quota import is_quota_error
+    if is_quota_error(exc_or_msg):
+        return True
+    low = str(exc_or_msg or "").lower()
+    return "quotaexceeded" in low or "resource_exhausted" in low
+
+
+def _is_eol_error(exc_or_msg: Any) -> bool:
+    low = str(exc_or_msg or "").lower()
+    return "410" in low or "end of life" in low or "reached its end of life" in low
+
+
+def _normalize_sections(raw_sections: object) -> list[dict[str, Any]]:
+    if not isinstance(raw_sections, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw_sections:
+        if not isinstance(entry, dict):
+            continue
+        heading = str(entry.get("heading") or entry.get("title") or "").strip()
+        body = str(entry.get("body") or entry.get("content") or "").strip()
+        raw_items = entry.get("items")
+        items = [str(it).strip() for it in raw_items if str(it).strip()] if isinstance(raw_items, list) else []
+        if heading or body or items:
+            out.append({"heading": heading, "body": body, "items": items})
+    return out
+
+
+def _normalize_key_points(raw_points: object) -> list[str]:
+    if not isinstance(raw_points, list):
+        return []
+    out: list[str] = []
+    for entry in raw_points:
+        s = str(entry).strip()
+        if s and s not in out:
+            out.append(s)
+    return out
 
 
 def _clean_suggested_title(raw_title: object, source_text: str) -> str | None:
@@ -63,30 +125,40 @@ def _clean_suggested_title(raw_title: object, source_text: str) -> str | None:
     return cleaned
 
 STRUCTURED_SYSTEM_PROMPT = """\
-You are an expert knowledge curator analyzing saved content.
+You are an expert knowledge curator analyzing saved content across all domains.
 Your outputs must be strictly grounded in the provided source text.
-NEVER invent entities, names, ingredients, or places not mentioned in the source.
+NEVER invent entities, names, ingredients, specs, or places not mentioned in the source.
 
 Rules:
-- language: ALWAYS write your entire JSON response ("title", "summary", "tags", "entities", "overview_block") in ENGLISH, unless the source text is clearly written in another language. NEVER hallucinate Chinese characters for English, music-only, or sparse inputs.
+- language: ALWAYS write your entire JSON response in ENGLISH, unless the source text is clearly written in another language. NEVER hallucinate Chinese characters for English, music-only, or sparse inputs.
+- content_domain: Classify uniformly as one of roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general.
 - title: Write a concise 5-9 word informative headline describing the topic or entity (no @handle prefix, no raw URL).
-- summary: Write a thorough, insightful, cohesive explanation scaled to the source complexity so the reader achieves real understanding without searching elsewhere (one rich 4-6 sentence analytical paragraph for concise highlights; 2-4 crisp paragraphs for deep tutorials, mods, games, movies, articles, or multi-slide posts). Use `<today>` and `<web_research>` (when provided) to capture verified current release status (for instance, whether a game/movie/mod already shipped vs early access), creator context, concrete mechanics/parameters/prices/platforms, and practical trade-offs. Do NOT copy-paste raw captions or rush through shallow filler. Never start with meta-phrases like "The tweet announces" or "In this video". State facts and explanations directly.
-- overview_block: Must extract structured details from the text (and verified entities from `<web_research>` when relevant).
-  * When the text recommends or ranks 2 or more discrete, external catalogable works (movies, books, games, products, or places — e.g. "Top 10 Sci-Fi Movies", "5 Must-Read Books", "7 Best Desk Gadgets"), set `overview_block.type = "entity_checklist"` with `list_title`, `list_kind`, and `items` (every single enumerated work, never truncated).
-  * NEVER use `entity_checklist` for bug lists, app fixes ("10 things to fix"), engineering tasks, habits, advice, tips, laws, principles, or tutorials.
-  * When the text enumerates a numbered list of ways, tips, laws, principles, rules, techniques, builds, or sequential workflow steps (e.g. "20 Ways to Make AI Animations Beautiful", "12 Minecraft Build Ideas"), set `overview_block.type = "steps"` and extract EVERY SINGLE enumerated item into `steps` (`[{"step": 1, "instruction": "**Item Title:** concrete explanation"}]`). NEVER truncate a multi-slide list down to 1-3 items!
-  * When the text showcases or compares external tools, mods, UI/animation libraries, websites, or GitHub repos, extract EVERY SINGLE named library/mod/tool into `entities` (with exact name, `type: "tool"|"website"|"repo"|"game"|"product"`, and `detail` noting platform/purpose) AND list ALL of them cleanly with what each does and its URL/domain in `takeaways` (never drop items down to 1!).
-  * For general single-topic posts with no enumerated list, provide 3-5 distinct, concrete, high-information bullet points in `takeaways`.
-  * Extract creators, authors, directors, or people mentioned by name with `type: "person"` (NEVER tag a person as `"app"` or `"tool"`).
+- what_it_is: 1-2 crisp factual sentences stating what this saved item is and why it matters.
+- summary: Write a thorough, insightful, cohesive explanation scaled to the source complexity so the reader achieves real understanding without searching elsewhere (one rich 4-6 sentence paragraph for concise highlights; 2-4 crisp paragraphs for deep tutorials, reviews, analyses, or multi-item posts). Use `<today>` and `<web_research>` (when provided) to capture verified current status and concrete details/trade-offs. Do NOT copy-paste raw captions or start with meta-phrases like "The tweet announces" or "In this video". State facts directly.
+- no placeholders or truncation: NEVER output placeholder copy (e.g. "Mod 1 summary", "Item 1 summary", "Step 1 placeholder"), trailing ellipsis ("..." or "…") shortcuts, or YAML frontmatter prefixes (e.g. "category:"). Cover every item, section, and step completely.
+- key_points: Concrete, high-signal takeaways preserving exact names, versions, numbers, prices, and trade-offs.
+- sections: Complete structured breakdown (`[{"heading": "...", "body": "...", "items": [...]}]`) preserving every part of rich or multi-item material without dropping trailing entries.
+- entities: Extract every named entity uniformly across domains with exact `name`, `type`, `detail`, optional structured `specs` dict, and short verbatim `source_excerpt`. Tag people as `type: "person"`.
+- overview_block: Extract structured details from the text (and verified entities from `<web_research>` when relevant):
+  * For roundups ranking or recommending 2+ discrete external catalogable works (movies, books, games, products, places), set `type = "entity_checklist"` with `list_title`, `list_kind`, and ALL enumerated `items`.
+  * NEVER use `entity_checklist` for bug lists, tasks, habits, tips, laws, principles, or tutorials.
+  * For numbered tips, techniques, rules, or sequential workflow steps, set `type = "steps"` and extract EVERY item into `steps`.
+  * For recipes use `ingredients_and_steps`; for travel/places use `places_and_tips`; for comparisons/reviews use `pros_and_cons`; otherwise use `takeaways` with 3-5 concrete points.
 
 Respond with valid JSON only, using this schema:
 {
   "title": "Concise 5-9 word informative headline describing the topic or entity (no @handle prefix)",
-  "summary": "Thorough, deep explanation (1 rich 4-6 sentence paragraph or 2-4 paragraphs for deep topics) stating core mechanics, verified current status, creator/platform context, and practical insight.",
+  "content_domain": "roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general",
+  "what_it_is": "1-2 crisp factual sentences explaining what this item is.",
+  "summary": "Thorough, untruncated explanation stating core mechanics, verified current status, creator/platform context, and practical insight.",
   "category": "movie|travel|food|tool|book|music|general",
   "tags": ["3-5 lowercase relevant tags"],
+  "key_points": ["concrete takeaway"],
+  "sections": [
+    {"heading": "Section heading", "body": "Complete explanation", "items": ["optional item"]}
+  ],
   "entities": [
-    {"name": "Exact Name Mentioned in Text", "type": "movie|game|book|place|tool|app|music|website|product|person", "detail": "optional 1-sentence note"}
+    {"name": "Exact Name Mentioned in Text", "type": "movie|game|book|place|tool|app|music|website|product|person|repo|other", "detail": "optional 1-sentence note", "specs": {}, "source_excerpt": "short verbatim excerpt"}
   ],
   "overview_block": {
     "type": "entity_checklist|ingredients_and_steps|places_and_tips|pros_and_cons|steps|takeaways",
@@ -155,22 +227,26 @@ class LibrarySummarizer:
 
         # 1. Check cache
         cache_key = hashlib.sha256(
-            f"v6-deep:{title}:{source_body[:4000]}:{model or 'default'}:{research_hash}".encode("utf-8")
+            f"v7-resilient:{title}:{source_body[:4000]}:{model or 'default'}:{research_hash}".encode("utf-8")
         ).hexdigest()
         cached = None if bypass_cache else self.cache.get("summarizer", cache_key)
         if cached:
             return cached
 
         # 2. Resolve candidate clients (respecting explicit client or monkeypatched _resolve_client first)
+        is_explicit = bool(provider or model)
         if client is not None:
             candidates = [(provider, model, client)]
         else:
             candidates = []
-            primary_client = self._resolve_client(provider, model)
-            if primary_client is not None:
-                candidates.append((provider, model, primary_client))
+            # Call _resolve_client separately only when overridden/monkeypatched;
+            # the default implementation delegates directly to _resolve_candidate_clients.
+            if getattr(self._resolve_client, "__func__", None) is not LibrarySummarizer._resolve_client:
+                primary_client = self._resolve_client(provider, model)
+                if primary_client is not None:
+                    candidates.append((provider, model, primary_client))
             for cp, cm, cli in self._resolve_candidate_clients(provider, model):
-                if cli is not primary_client and all(existing_cli is not cli for _, _, existing_cli in candidates):
+                if all(existing_cli is not cli for _, _, existing_cli in candidates):
                     candidates.append((cp, cm, cli))
 
         # If no client available, fall back to deterministic extraction
@@ -195,62 +271,118 @@ class LibrarySummarizer:
             {"role": "user", "content": "\n".join(user_parts)},
         ]
 
-        # 4. Execute structured model call with resilient candidate fallback
+        # 4. Execute structured model call with continuation, repair, quality gate, and cascade
         last_err_msg = ""
+        saw_quota = False
+        all_failed_were_quota = True
+        last_quota_msg: str | None = None
+        last_quota_prov: str | None = None
+        last_quota_mod: str | None = None
         parsed: dict[str, Any] | None = None
         used_provider = provider
         used_model = model
         for cand_prov, cand_mod, active_client in candidates:
             call_count = 1
             try:
-                call_kwargs: dict[str, Any] = {"tools": None}
+                call_kwargs: dict[str, Any] = {}
                 try:
                     sig = inspect.signature(active_client.complete)
-                    if "params" in sig.parameters:
+                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                    if "tools" in sig.parameters or has_varkw:
+                        call_kwargs["tools"] = None
+                    if "params" in sig.parameters or has_varkw:
                         from backend.runtime.types import ModelParameters
                         call_kwargs["params"] = ModelParameters(temperature=0.0, max_tokens=8192)
                     elif hasattr(active_client, "temperature"):
                         call_kwargs["temperature"] = 0.0
                 except Exception:
-                    if hasattr(active_client, "temperature"):
-                        call_kwargs["temperature"] = 0.0
+                    call_kwargs["tools"] = None
 
                 response = await asyncio.wait_for(
                     active_client.complete(messages, **call_kwargs),
                     timeout=SUMMARIZER_TIMEOUT,
                 )
-                raw_text = getattr(response, "text", "") or ""
-                parsed = self._parse_json_response(raw_text)
+                raw_text, finish_reason = extract_response_text_and_reason(response)
+                is_trunc = looks_truncated(raw_text, finish_reason)
+                parsed = None if is_trunc else self._parse_json_response(raw_text)
 
-                if not parsed and call_count < 2:
+                if (not parsed or is_trunc) and call_count < 2:
                     call_count += 1
-                    retry_messages = [
-                        {"role": "system", "content": "You must output ONLY valid JSON adhering to the specified schema."},
-                        {"role": "user", "content": f"Format this response into valid JSON:\n{raw_text[:2000]}"},
-                    ]
-                    retry_resp = await asyncio.wait_for(
-                        active_client.complete(retry_messages, tools=None),
-                        timeout=15.0,
-                    )
-                    parsed = self._parse_json_response(getattr(retry_resp, "text", ""))
+                    if is_trunc:
+                        parsed = await complete_json_with_continuation(
+                            active_client,
+                            messages,
+                            raw_text,
+                            max_tokens=8192,
+                        )
+                    else:
+                        retry_messages = [
+                            {"role": "system", "content": "You must output ONLY valid JSON adhering to the specified schema."},
+                            {"role": "user", "content": f"Format this response into valid JSON:\n{raw_text[:RETRY_INPUT_CHARS]}"},
+                        ]
+                        retry_resp = await asyncio.wait_for(
+                            active_client.complete(retry_messages, **call_kwargs),
+                            timeout=30.0,
+                        )
+                        retry_text, retry_reason = extract_response_text_and_reason(retry_resp)
+                        parsed = self._parse_json_response(retry_text)
+                        if not parsed and looks_truncated(retry_text, retry_reason):
+                            parsed = repair_truncated_json(retry_text)
 
-                if parsed:
-                    used_provider = cand_prov or used_provider
-                    used_model = cand_mod or used_model
-                    break
+                if not parsed:
+                    parsed = repair_truncated_json(raw_text)
+
+                if parsed and has_placeholder_copy(parsed):
+                    last_err_msg = "placeholder or incomplete copy"
+                    all_failed_were_quota = False
+                    log.warning("summarization candidate %s:%s returned placeholder copy; cascading", cand_prov, cand_mod)
+                    parsed = None
+                    continue
+
+                if parsed and not has_substantive_prose(parsed):
+                    last_err_msg = "incomplete or non-substantive output"
+                    all_failed_were_quota = False
+                    log.warning("summarization candidate %s:%s returned non-substantive output; cascading", cand_prov, cand_mod)
+                    parsed = None
+                    continue
+
+                if not parsed:
+                    last_err_msg = "invalid JSON output"
+                    all_failed_were_quota = False
+                    continue
+
+                from backend.library.enrichment.quota import record_model_success
+                used_provider = cand_prov or used_provider
+                used_model = cand_mod or used_model
+                if cand_mod:
+                    record_model_success(cand_mod)
+                break
             except Exception as exc:
                 last_err_msg = f"{type(exc).__name__}: {exc}".strip(": ")
-                from backend.library.enrichment.quota import is_quota_error, record_quota_exhausted
-                if cand_mod and is_quota_error(last_err_msg):
-                    import time as _t
-                    _SUMMARIZER_QUOTA_COOLDOWN[cand_mod] = _t.monotonic() + 1800.0
-                    record_quota_exhausted(model=cand_mod, message=last_err_msg, provider=cand_prov or "google")
+                from backend.library.enrichment.quota import record_quota_exhausted
+                if _is_quota_or_rate_error(last_err_msg):
+                    saw_quota = True
+                    last_quota_msg = last_err_msg
+                    last_quota_prov = cand_prov
+                    last_quota_mod = cand_mod
+                    if cand_mod:
+                        import time as _t
+                        _SUMMARIZER_QUOTA_COOLDOWN[cand_mod] = _t.monotonic() + 1800.0
+                        record_quota_exhausted(model=cand_mod, message=last_err_msg, provider=cand_prov or "google")
+                else:
+                    all_failed_were_quota = False
+                    if _is_eol_error(last_err_msg):
+                        log.warning("summarization candidate %s:%s returned 410/EOL; cascading", cand_prov, cand_mod)
                 log.warning("summarization candidate %s:%s failed: %s", cand_prov, cand_mod, last_err_msg)
 
         if not parsed:
-            from backend.library.enrichment.quota import is_quota_error, pause_sweep
-            if last_err_msg and is_quota_error(last_err_msg):
-                pause_sweep(last_err_msg, model=model, provider=provider or "google")
+            from backend.library.enrichment.quota import pause_sweep
+            if saw_quota and all_failed_were_quota and not is_explicit:
+                pause_sweep(
+                    last_quota_msg or "Quota exceeded",
+                    model=last_quota_mod or model,
+                    provider=last_quota_prov or provider or "google",
+                )
             fallback = self._build_extractive_fallback(title, source_body, kind, category)
             if last_err_msg:
                 fallback["note"] = f"model fallback: {last_err_msg}"
@@ -325,32 +457,43 @@ class LibrarySummarizer:
                 full_summary = summary_narrative
 
             suggested_title = _clean_suggested_title(parsed.get("title"), grounding_corpus)
+            raw_domain = str(parsed.get("content_domain") or "").strip().lower()
+            content_domain = raw_domain if raw_domain in _CONTENT_DOMAINS else "general"
+            what_it_is = str(parsed.get("what_it_is") or "").strip() or summary_narrative
+            sections = _normalize_sections(parsed.get("sections"))
+            derived_takeaways = (
+                overview_block.get("takeaways")
+                or [
+                    f"Step {st['step']}: {st['instruction']}" if st.get("step") else st["instruction"]
+                    for st in overview_block.get("steps", [])
+                    if st.get("instruction")
+                ]
+                or [
+                    f"{it['title']} — {it['note']}" if it.get("note") else it["title"]
+                    for it in overview_block.get("items", [])
+                    if it.get("title")
+                ]
+                or [ing["name"] for ing in overview_block.get("ingredients", [])]
+                or overview_block.get("tips")
+                or overview_block.get("pros")
+                or []
+            )
+            key_points = _normalize_key_points(parsed.get("key_points")) or list(derived_takeaways)
+            normalized_tags = normalize_tags(parsed.get("tags") or [], max_tags=5)
 
             result = {
                 "suggested_title": suggested_title,
+                "content_domain": content_domain,
+                "what_it_is": what_it_is,
                 "summary": full_summary,
                 "executive_summary": summary_narrative,
                 "category": parsed.get("category") or category,
-                "tags": parsed.get("tags") or [],
+                "tags": normalized_tags,
                 "entities": grounded_entities,
+                "sections": sections,
+                "key_points": key_points,
                 "overview_block": overview_block,
-                "takeaways": (
-                    overview_block.get("takeaways")
-                    or [
-                        f"Step {st['step']}: {st['instruction']}" if st.get("step") else st["instruction"]
-                        for st in overview_block.get("steps", [])
-                        if st.get("instruction")
-                    ]
-                    or [
-                        f"{it['title']} — {it['note']}" if it.get("note") else it["title"]
-                        for it in overview_block.get("items", [])
-                        if it.get("title")
-                    ]
-                    or [ing["name"] for ing in overview_block.get("ingredients", [])]
-                    or overview_block.get("tips")
-                    or overview_block.get("pros")
-                    or []
-                ),
+                "takeaways": derived_takeaways or key_points,
                 "provider": used_provider,
                 "model": used_model,
                 "grounded": True,
@@ -368,14 +511,15 @@ class LibrarySummarizer:
             return fallback
 
     def _resolve_candidate_clients(self, provider: str | None, model: str | None) -> list[tuple[str, str, Any]]:
-        """Resolve primary client plus resilient Google fallbacks when configured."""
+        """Resolve primary client plus Google and configured-chain fallbacks."""
         resolved_list: list[tuple[str, str, Any]] = []
         seen: set[tuple[str, str]] = set()
         try:
-            from backend.runtime.registry import resolve
+            from backend.runtime.registry import default_chain, resolve
             from backend.config import load_library
 
             settings = load_library()
+            is_explicit = bool(provider or model)
             p = provider or (settings.enrich_provider if settings else None)
             m = model or (settings.enrich_model if settings else None)
             candidate_pairs: list[tuple[str, str]] = []
@@ -384,6 +528,10 @@ class LibrarySummarizer:
             if p in (None, "google", "gemini"):
                 for fb in _GOOGLE_SUMMARIZER_FALLBACKS:
                     candidate_pairs.append(("google", fb))
+            if not is_explicit:
+                for tier in ("default", "fast"):
+                    for link in default_chain(tier=tier, limit=4):
+                        candidate_pairs.append((link.provider, link.model))
             for cp, cm in candidate_pairs:
                 if (cp, cm) in seen:
                     continue
@@ -435,7 +583,7 @@ class LibrarySummarizer:
             body = body[start : end + 1]
 
         try:
-            data = json.loads(body)
+            data = json.loads(body, strict=False)
             return data if isinstance(data, dict) else None
         except Exception:
             return None
@@ -463,8 +611,6 @@ class LibrarySummarizer:
 
         extracted = _extractive_enrichment(text, title, kind)
         summary_text = extracted.summary if extracted and extracted.summary else text.split("\n\n")[0].strip()
-        if len(summary_text) > 280:
-            summary_text = summary_text[:277].rsplit(" ", 1)[0] + "…"
 
         block_type = detect_overview_block_type(kind, category, text, title)
         bullet_lines = [

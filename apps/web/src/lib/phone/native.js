@@ -119,3 +119,28 @@ export async function stopNativeWebcam() {
     return { ok: false }
   }
 }
+
+export async function addNativePhoneListener(eventName, handler) {
+  if (!isNativePhone() || !eventName || typeof handler !== 'function') return () => {}
+  try {
+    const handle = await NativePhone.addListener(eventName, handler)
+    return () => {
+      handle?.remove?.().catch?.(() => {})
+    }
+  } catch {
+    return () => {}
+  }
+}
+
+export async function addPermissionListener(handler) {
+  if (!isNativePhone() || typeof handler !== 'function') return () => {}
+  const unsubs = await Promise.all([
+    addNativePhoneListener('permissionsChanged', (payload) => handler({ source: 'native', permissions: payload })),
+    addNativePhoneListener('permissionsUpdated', (payload) => handler({ source: 'backend', ...(payload || {}) })),
+  ])
+  return () => {
+    for (const fn of unsubs) {
+      try { fn() } catch {}
+    }
+  }
+}

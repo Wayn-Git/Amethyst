@@ -171,8 +171,20 @@ export function getLibraryDetailScreen(item, resources = []) {
 
   // 5. Extracted resource overrides only when resources represent a primary focus (not a casual
   // book/place/show reference inside a multi-link tech article or gaming video)
+  const nonFilmCategories = new Set([
+    'tool', 'general', 'tutorial', 'reference', 'analysis', 'roundup', 'review', 'guide', 'tech', 'gaming', 'game',
+  ])
+  const hasNonFilmAestheticSignal = /\b(minecraft|mods?|shaders?|color\s*grading|lut|davinci|premiere|photoshop|blender|ui\s*motion|animation)\b/i.test(
+    String(item?.title || '')
+  )
   const mappedResourceScreens = resources
-    .map((resource) => RESOURCE_SCREENS[String(resource?.type || '').toLowerCase()])
+    .map((resource) => {
+      const screen = RESOURCE_SCREENS[String(resource?.type || '').toLowerCase()]
+      if (screen === 'movie' && (nonFilmCategories.has(category) || hasNonFilmAestheticSignal)) {
+        return null
+      }
+      return screen
+    })
     .filter(Boolean)
   const firstMappedScreen = mappedResourceScreens[0] || null
   const hasHostArticleOrVideo = ['article', 'video', 'post'].includes(kind)

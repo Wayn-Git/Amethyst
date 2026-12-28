@@ -12,6 +12,8 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
+import time
 import wave
 from typing import Any
 
@@ -98,7 +100,7 @@ class SpeakerPlayer:
                         "pactl",
                         "load-module",
                         "module-pipe-source",
-                        f"source_name=amethyst_phone_mic",
+                        "source_name=amethyst_phone_mic",
                         f"file={pipe_path}",
                         f"rate={self.sample_rate}",
                         "channels=1",
@@ -284,9 +286,6 @@ class IntercomRecorder:
             self.proc = None
 
 
-def _build_chime_wav(sample_rate: int = 24000) -> bytes:
-    """Synthesize a clean two-tone Amethyst notification chime WAV."""
-    buf = io.BytesIO()
 def _build_chime_wav(gain: float = 1.0) -> bytes:
     """Generate a short pleasant 2-tone chime WAV (24kHz mono s16le) for phone notifications."""
     buf = io.BytesIO()
@@ -308,28 +307,60 @@ def _build_chime_wav(gain: float = 1.0) -> bytes:
 
 
 _CHIME_WAV = _build_chime_wav(1.0)
+_CHIME_LOCK = threading.Lock()
+_LAST_CHIME_AT = 0.0
+_CHIME_MIN_INTERVAL_SEC = 2.0
 
 
-def play_notification_chime(volume: int = 100) -> bool:
-    """Play a brief notification chime on the PC speakers."""
+def play_notification_chime(volume: int = 100, *, force: bool = False) -> bool:
+    """Play a brief notification chime on the PC speakers tagged as Notification audio."""
+    global _LAST_CHIME_AT
     if volume <= 0:
         return False
+    with _CHIME_LOCK:
+        now = time.monotonic()
+        if not force and (now - _LAST_CHIME_AT) < _CHIME_MIN_INTERVAL_SEC:
+            return False
+        _LAST_CHIME_AT = now
     wav_bytes = _CHIME_WAV if volume >= 98 else _build_chime_wav(volume / 100.0)
     for player_cmd in (
-        ["pw-play", "-"],
-        ["paplay"],
+        [
+            "pw-play",
+            "--media-category=Playback",
+            "--media-role=Notification",
+            "--properties=application.name=amethyst-chime media.role=Notification media.name=amethyst-chime",
+            "-",
+        ],
+        [
+            "paplay",
+            "--property=media.role=event",
+            "--client-name=amethyst-chime",
+            "--stream-name=amethyst-chime",
+        ],
         ["aplay", "-q", "-"],
     ):
         if shutil.which(player_cmd[0]):
+            proc = None
             try:
-                subprocess.Popen(
+                proc = subprocess.Popen(
                     player_cmd,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
-                ).communicate(input=wav_bytes, timeout=1.5)
-                return True
+                )
+                proc.communicate(input=wav_bytes, timeout=1.5)
+                if proc.returncode == 0:
+                    return True
+            except subprocess.TimeoutExpired:
+                if proc is not None:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                        proc.communicate(timeout=0.5)
+                continue
             except Exception:
+                if proc is not None:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
                 continue
     return False

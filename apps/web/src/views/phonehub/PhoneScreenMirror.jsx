@@ -345,10 +345,10 @@ export default function PhoneMirrorPanel() {
 
   const tryUsbMirror = async () => {
     try {
-      const res = await api.post('/phone/mirror', {})
-      setNotice?.(res?.already_running ? 'Phone mirror window already open.' : 'Opened live phone mirror window.')
+      const res = await api.post('/phone/mirror', { ...(deviceId ? { device_id: deviceId } : {}) })
+      setNotice?.(res?.already_running ? 'Phone mirror window already open.' : 'Opened isolated phone mirror window.')
     } catch (err) {
-      setError(err.message || 'Mirroring requires USB ADB connection + scrcpy.')
+      setError(err.message || 'Mirroring requires USB/Wireless ADB + scrcpy.')
     }
   }
 
@@ -502,7 +502,7 @@ export default function PhoneMirrorPanel() {
                   </button>
                 )}
                 <button type="button" className="phx-b phx-btn-sm" onClick={tryUsbMirror}>
-                  Open USB window
+                  Open isolated window
                 </button>
               </div>
             </div>

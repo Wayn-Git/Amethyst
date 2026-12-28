@@ -383,7 +383,7 @@ async def test_collections_reuse_library_tags_and_filtering(db):
     assert json.loads(store.get(note)["tags"]) == ["existing"]
     pending = draft("lib.collections", "tag", CollectionInput(tag="Research", id=note))
     await decide("lib.collections", pending["draft_id"], True)
-    assert json.loads(store.get(note)["tags"]) == ["existing", "Research"]
+    assert json.loads(store.get(note)["tags"]) == ["existing", "research"]
     settings_write("lib.collections", {"tag": "Research"})
     assert [item["id"] for item in (await provide("lib.collections"))["items"]] == [note]
     settings_write("lib.collections", {"tag": "missing"})

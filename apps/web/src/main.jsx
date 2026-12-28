@@ -32,6 +32,7 @@ import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { initializeCredentials, isNativeMobile } from './lib/credentials.js'
 import { initializeNative } from './mobile/native.js'
 import CommandPalette from './components/CommandPalette.jsx'
+import PhoneMirrorWindow from './views/phonehub/PhoneMirrorWindow.jsx'
 import { AppProvider } from './store.jsx'
 import { ToastStackProvider } from './components/arc/toast-stack/toast-stack'
 
@@ -51,6 +52,7 @@ const isDevUI = import.meta.env.DEV && window.location.pathname === '/dev/ui'
 
 const params = new URLSearchParams(window.location.search)
 const SPOTLIGHT = params.get('spotlight') === '1' || params.get('cmd') === 'palette' || params.get('mode') === 'spotlight'
+const MIRROR_WINDOW = params.get('phoneMirror') === '1'
 if (SPOTLIGHT) {
   document.documentElement.classList.add('spotlight-only-mode')
   if (typeof document !== 'undefined' && document.body) {
@@ -75,7 +77,7 @@ createRoot(document.getElementById('root')).render(
   <StrictMode>
     {/* Outside AppProvider: the store reads useNavigate/useLocation to make
         the URL the source of truth for which view is open. */}
-    {isDevWidgets ? <Suspense fallback={null}><DevWidgets /></Suspense> : isDevUI ? <Suspense fallback={null}><DevUI /></Suspense> : <BrowserRouter>
+    {isDevWidgets ? <Suspense fallback={null}><DevWidgets /></Suspense> : isDevUI ? <Suspense fallback={null}><DevUI /></Suspense> : MIRROR_WINDOW ? <ErrorBoundary><ToastStackProvider><PhoneMirrorWindow /></ToastStackProvider></ErrorBoundary> : <BrowserRouter>
       <ErrorBoundary><ToastStackProvider><AppProvider>
         {SPOTLIGHT ? <CommandPalette bare /> : <App />}
       </AppProvider></ToastStackProvider></ErrorBoundary>

@@ -7,13 +7,18 @@ sanitized on the way out, so the tool registry keeps exactly one representation.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from backend.agent.trace import record_llm_call
 from backend.config import ProviderConfig
-from backend.runtime.http import MAX_RETRIES, post_json
+from backend.runtime.failures import FailureKind
+from backend.runtime.http import MAX_RETRIES, ProviderHTTPError, _client, post_json
 from backend.runtime.types import (
     Capabilities,
     ModelParameters,
@@ -25,6 +30,7 @@ from backend.runtime.types import (
 from backend.secrets import resolve_api_key
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
+INLINE_MAX_BYTES = 14 * 1024 * 1024
 #: Alias for the probe's sake, which reads `DEFAULT_BASE_URL` from every
 #: adapter rather than knowing each one's private name for it.
 DEFAULT_BASE_URL = BASE
@@ -165,13 +171,38 @@ def _to_contents(messages: list[dict[str, Any]]) -> tuple[str | None, list[dict]
                 if b.get("type") == "text":
                     parts.append({"text": b.get("text", "")})
                 elif b.get("type") == "image":
-                    mime = b.get("media_type", "image/jpeg")
-                    parts.append({
-                        "inlineData": {
-                            "mimeType": mime,
-                            "data": b.get("data")
-                        }
-                    })
+                    mime = b.get("media_type") or b.get("mime_type") or "image/jpeg"
+                    if b.get("file_uri"):
+                        parts.append({
+                            "fileData": {
+                                "mimeType": mime,
+                                "fileUri": b["file_uri"],
+                            }
+                        })
+                    elif b.get("data"):
+                        parts.append({
+                            "inlineData": {
+                                "mimeType": mime,
+                                "data": b.get("data"),
+                            }
+                        })
+                elif b.get("type") in ("audio", "video"):
+                    default_mime = "audio/mpeg" if b.get("type") == "audio" else "video/mp4"
+                    mime = b.get("mime_type") or b.get("media_type") or default_mime
+                    if b.get("file_uri"):
+                        parts.append({
+                            "fileData": {
+                                "mimeType": mime,
+                                "fileUri": b["file_uri"],
+                            }
+                        })
+                    elif b.get("data"):
+                        parts.append({
+                            "inlineData": {
+                                "mimeType": mime,
+                                "data": b["data"],
+                            }
+                        })
             contents.append({
                 "role": "model" if role == "assistant" else "user",
                 "parts": parts
@@ -187,6 +218,8 @@ def _to_contents(messages: list[dict[str, Any]]) -> tuple[str | None, list[dict]
 
 
 class GeminiClient:
+    _to_contents = staticmethod(_to_contents)
+
     def __init__(
         self,
         *,
@@ -205,6 +238,154 @@ class GeminiClient:
         #: a three-provider chain costs the same order of wall clock as one
         #: provider rather than three times it.
         self.max_retries = max_retries
+
+    def _upload_base_url(self) -> str:
+        if "/v1beta" in self.base_url:
+            origin, _, _ = self.base_url.partition("/v1beta")
+            return f"{origin}/upload/v1beta/files"
+        return f"{self.base_url}/upload/files"
+
+    @staticmethod
+    def _extract_file_name(file_uri_or_name: str) -> str:
+        raw = (file_uri_or_name or "").strip()
+        if "/files/" in raw:
+            tail = raw.split("/files/", 1)[1].split("?", 1)[0].strip("/")
+            return f"files/{tail}"
+        if raw.startswith("files/"):
+            return raw.split("?", 1)[0].strip("/")
+        return f"files/{raw.strip('/')}"
+
+    async def upload_file(
+        self,
+        path: Path,
+        mime_type: str,
+        *,
+        display_name: str | None = None,
+        poll_timeout: float = 120.0,
+        poll_interval: float = 1.5,
+    ) -> dict[str, Any]:
+        """Upload a local media file via Gemini resumable Files API and wait until ACTIVE."""
+        file_path = Path(path)
+        data = await asyncio.to_thread(file_path.read_bytes)
+        num_bytes = len(data)
+        client = _client(self.timeout)
+        headers = auth_headers(self.api_key or "")
+
+        start_url = self._upload_base_url()
+        start_headers = {
+            **headers,
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(num_bytes),
+            "X-Goog-Upload-Header-Content-Type": mime_type,
+            "Content-Type": "application/json",
+        }
+        start_resp = await client.post(
+            start_url,
+            headers=start_headers,
+            json={"file": {"display_name": display_name or file_path.name}},
+            timeout=self.timeout,
+        )
+        if start_resp.status_code >= 400:
+            raise ProviderHTTPError(
+                f"Gemini upload start failed ({start_resp.status_code}): {start_resp.text[:300]}",
+                kind=FailureKind.UPSTREAM_UNHEALTHY,
+                status=start_resp.status_code,
+                body=start_resp.text[:300],
+            )
+        session_url = (
+            start_resp.headers.get("x-goog-upload-url")
+            or start_resp.headers.get("X-Goog-Upload-URL")
+        )
+        if not session_url:
+            raise ProviderHTTPError(
+                "Gemini upload start response missing x-goog-upload-url header",
+                kind=FailureKind.UPSTREAM_UNHEALTHY,
+            )
+
+        fin_headers = {
+            "Content-Length": str(num_bytes),
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        }
+        fin_resp = await client.post(
+            session_url,
+            headers=fin_headers,
+            content=data,
+            timeout=self.timeout,
+        )
+        if fin_resp.status_code >= 400:
+            raise ProviderHTTPError(
+                f"Gemini file upload failed ({fin_resp.status_code}): {fin_resp.text[:300]}",
+                kind=FailureKind.UPSTREAM_UNHEALTHY,
+                status=fin_resp.status_code,
+                body=fin_resp.text[:300],
+            )
+        raw = fin_resp.json()
+        info = raw.get("file") if isinstance(raw, dict) and isinstance(raw.get("file"), dict) else raw
+        name = str(info.get("name") or "")
+        uri = str(info.get("uri") or "")
+        state = str(info.get("state") or "ACTIVE").upper()
+
+        deadline = time.monotonic() + poll_timeout
+        try:
+            while state == "PROCESSING":
+                if time.monotonic() >= deadline:
+                    raise ProviderHTTPError(
+                        f"Gemini file {name} stayed PROCESSING past {poll_timeout:.0f}s",
+                        kind=FailureKind.UPSTREAM_UNHEALTHY,
+                    )
+                if poll_interval > 0:
+                    await asyncio.sleep(poll_interval)
+                poll_resp = await client.get(
+                    f"{self.base_url}/{name}",
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+                if poll_resp.status_code >= 400:
+                    raise ProviderHTTPError(
+                        f"Gemini file status check failed ({poll_resp.status_code}): {poll_resp.text[:300]}",
+                        kind=FailureKind.UPSTREAM_UNHEALTHY,
+                        status=poll_resp.status_code,
+                        body=poll_resp.text[:300],
+                    )
+                poll_raw = poll_resp.json()
+                info = (
+                    poll_raw.get("file")
+                    if isinstance(poll_raw, dict) and isinstance(poll_raw.get("file"), dict)
+                    else poll_raw
+                )
+                uri = str(info.get("uri") or uri)
+                state = str(info.get("state") or "ACTIVE").upper()
+
+            if state != "ACTIVE":
+                raise ProviderHTTPError(
+                    f"Gemini file {name} failed processing with state={state}",
+                    kind=FailureKind.UPSTREAM_UNHEALTHY,
+                )
+        except Exception:
+            if name:
+                with contextlib.suppress(Exception):
+                    await self.delete_file(name)
+            raise
+        return {
+            "name": name,
+            "uri": uri,
+            "mime_type": str(info.get("mimeType") or mime_type),
+            "state": state,
+        }
+
+    async def delete_file(self, file_uri_or_name: str) -> bool:
+        """Delete an uploaded Gemini Files API object; returns True if deleted or absent."""
+        if not file_uri_or_name:
+            return False
+        file_name = self._extract_file_name(file_uri_or_name)
+        resp = await _client(self.timeout).delete(
+            f"{self.base_url}/{file_name}",
+            headers=auth_headers(self.api_key or ""),
+            timeout=self.timeout,
+        )
+        return resp.status_code < 400 or resp.status_code == 404
 
     async def complete(
         self,

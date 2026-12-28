@@ -38,6 +38,10 @@ MAX_EVENT_ROWS = 2_000
 #: The largest payload a command or event may carry, in characters of JSON.
 MAX_PAYLOAD_CHARS = 65_536
 
+#: Larger ceiling for command results returned by the phone (e.g. `photos.list`,
+#: `apps.list`, `apps.icons` batches).
+MAX_RESULT_CHARS = 2_097_152
+
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
@@ -136,6 +140,7 @@ def enqueue(
     payload: dict[str, Any] | None = None,
     *,
     ttl: float = COMMAND_TTL_SECONDS,
+    initial_state: str = "pending",
 ) -> dict[str, Any]:
     """Store one request for `device_id` and return the row as the host sees it."""
     ensure_schema(conn)
@@ -144,13 +149,14 @@ def enqueue(
         raise ValueError("command payload is too large")
     now_iso = _now_iso()
     command_id = uuid.uuid4().hex
+    state = "running" if initial_state == "running" else "pending"
     conn.execute(
         """
         INSERT INTO phone_commands
             (id, device_id, op, payload, state, created_at, updated_at, expires_at)
-        VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (command_id, device_id, op, body, now_iso, now_iso, time.time() + ttl),
+        (command_id, device_id, op, body, state, now_iso, now_iso, time.time() + ttl),
     )
     conn.commit()
     row = conn.execute("SELECT * FROM phone_commands WHERE id = ?", (command_id,)).fetchone()
@@ -203,6 +209,16 @@ def mark_running(conn: sqlite3.Connection, command_id: str) -> None:
     conn.commit()
 
 
+def requeue_pending(conn: sqlite3.Connection, command_id: str) -> None:
+    """Return a pre-claimed WS command to pending if the socket send fails."""
+    ensure_schema(conn)
+    conn.execute(
+        "UPDATE phone_commands SET state = 'pending', updated_at = ? WHERE id = ? AND state = 'running'",
+        (_now_iso(), command_id),
+    )
+    conn.commit()
+
+
 def complete(
     conn: sqlite3.Connection,
     device_id: str,
@@ -214,7 +230,7 @@ def complete(
     """Record the phone's answer. Returns False when the row is not this device's."""
     ensure_schema(conn)
     body = json.dumps(result, separators=(",", ":")) if result is not None else None
-    if body is not None and len(body) > MAX_PAYLOAD_CHARS:
+    if body is not None and len(body) > MAX_RESULT_CHARS:
         raise ValueError("command result is too large")
     state = "failed" if error else "done"
     cursor = conn.execute(

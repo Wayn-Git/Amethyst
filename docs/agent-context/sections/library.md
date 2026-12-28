@@ -3,25 +3,21 @@
 The knowledge vault at `/library`: capture anything with a URL, store the text
 as a Markdown file, enrich it, index it, and search it by keyword or meaning.
 
-**Verified 2026-12-15 · Pre-Phase-0 Desktop Library + Backend (`b5202faf`) with existing dark/light visual tokens.**
+**Verified 2026-12-26 · Generalized Library Intelligence (`feat/library-intelligence`) across PC backend + mobile UI.**
 
 ## Entry points
 
 | Layer | Path |
 |---|---|
-| View | `frontend/src/views/Library.jsx` |
-| UI modules | `frontend/src/views/library/` (`LibraryTagRail`, `LibraryToolbar`, `LibraryFilterBar`, `LibraryListsShelf`, `LibraryGrid`, `LibraryCard`, `LibraryListView`, `LibraryRow`, `LibraryDetailModal`) |
-| Client | `frontend/src/api.js` → `api.library`, `api.libraryItem`, `api.addLibraryItem`, `api.enrichLibraryItem`, `api.reindexLibraryItem`, `api.libraryCounts`, `api.libraryResume`, `api.libraryDetect`, `api.libraryBulk*`, `api.libraryKeys`, `api.librarySyncStart`, `api.librarySyncStatus`, `api.librarySyncDetect` |
-| Routes | `backend/api/main.py` (`/api/library*`, `/api/library/sync/*`) |
-| Service | `backend/library/service.py` |
-| Enrichment | `backend/library/enrich.py` |
-| Link Harvester | `backend/library/links.py` |
-| Semantic Clustering | `backend/library/clustering.py` |
-| Reels | `backend/library/reels.py` |
-| Background sweep | `backend/library/runner.py` |
-| Store | `backend/library/store.py` |
-| Retrieval | `backend/retrieval/` |
-| Tables | `library_items`, `library_lists`, `library_list_members`, `library_extracted_links`, `library_tags` |
+| Desktop View | `apps/web/src/views/Library.jsx` (`apps/web/src/views/library/`) |
+| Mobile Views | `apps/web/src/mobile/views/MobileLibrary.jsx`, `MobileLibraryItem.jsx`, `libraryPresentation.js`, `mapSavedPipelineItem.js` |
+| Mobile Components | `apps/web/src/mobile/components/library/` (`FoundInPostSection.jsx`, `NoteChecklistScreen.jsx`, `GenerativeSummaryCard.jsx`, `generativeSummary.js`, `entityDedup.js`, `LibrarySearchScreen.jsx`, `librarySearchUtils.js`, `FilterSortSheet.jsx`, `TagManagerSheet.jsx`) |
+| Client | `apps/web/src/api.js` → `api.library`, `api.libraryItem`, `api.addLibraryItem`, `api.enrichLibraryItem`, `api.browseLibraryTags`, `api.browseLibraryCreators`, `api.browseLibrarySources`, `api.browseLibraryDates`, `api.repairLibrary`, `api.libraryCounts`, `api.libraryResume`, `api.libraryDetect`, `api.libraryBulk*`, `api.libraryKeys`, `api.librarySync*` |
+| Routes | `apps/backend/backend/api/main.py` (`/api/library*`, `/api/library/browse/{tags,creators,sources,dates}`, `/api/library/repair`, `/api/library/sync/*`) |
+| Service & Store | `apps/backend/backend/library/service.py`, `store.py`, `query.py`, `tag_utils.py`, `markdown_utils.py`, `repair.py` |
+| Enrichment & Media | `apps/backend/backend/library/enrich.py`, `reels.py`, `enrichment/{summarizer,json_repair,classification,links_resolver,web_research,quota}.py`, `media/vision.py` |
+| Retrieval | `apps/backend/backend/retrieval/` |
+| Tables | `library_items`, `library_lists`, `library_list_members`, `library_extracted_links`, `library_tags`, `library_item_tags`, `library_creators`, `library_sources`, `library_items_fts` |
 
 ## UI structure
 
@@ -105,7 +101,10 @@ flowchart LR
   to background workers (with no persistent `.mp4` video downloads or Google Drive video sync).
 - Playback uses native `<video>` served by `/api/library/{id}/media`, carousel slide frames (`/api/library/{id}/slides/{idx}`), or platform embeds.
 - Legacy video files can be cleaned up using `POST /api/library/purge-media` (`LibraryService.purge_legacy_video_files`).
-- `backend/library/enrich.py` runs structured LLM summarization, entity extraction, tagging, and transcript refinement (`backend/library/runner.py` sweeps unsummarized items in the background).
+- `apps/backend/backend/library/enrich.py` + `enrichment/{summarizer,json_repair,classification,links_resolver}.py` run structured LLM summarization (`max_tokens >= 8192`), 1-turn JSON continuation & balanced prefix repair, 429/410/placeholder cascade across configured providers, non-film `"cinematic"` context guards (`is_genuine_movie_context`), zero-key registry resolvers (Modrinth, PyPI, npm, GitHub, HuggingFace, arXiv, Steam) + SSRF-safe contextual web search verification (`url_verified` + `search_url`, no `.com` TLD guessing).
+- `markdown_utils.py` preserves all raw `## Caption` / `## Transcript` / `## Visual Content` / `## Slide Analysis` sections across frontmatter updates and `re_extract=True`; `tag_utils.py` + `repair.py` keep `library_items.tags` 1:1 synced with `library_tags`/`library_item_tags` and repair legacy YAML/tag/movie rows idempotently (`POST /api/library/repair`).
+- Mobile detail views (`VideoDetailScreen`, `PostArticleScreen`) display full expanded summaries (`GenerativeSummaryCard`) and unified bottom **"Found in this post"** cards (`FoundInPostSection.jsx`) opening into rich `NoteChecklistScreen` child notes with specs, verified links, and idempotent 1-tap **"Save to Library"** (`source_ref`).
+- `GET /api/library` returns pre-slice `filtered_total` and supports `#tag` search + multi-tag intersection; `LibrarySearchScreen.jsx` wires `Tags`, `Creators`, `Sources`, and `Date saved` to `/api/library/browse/*` with local fallback.
 - Polling in `Library.jsx` updates grid cards and any open detail modal when background processing finishes.
 - `backend/retrieval/indexer.py` chunks and indexes. `search.py` combines
   keyword and vector candidates.

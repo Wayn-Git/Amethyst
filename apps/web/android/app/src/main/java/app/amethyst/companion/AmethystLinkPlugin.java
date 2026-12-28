@@ -3,6 +3,7 @@ package app.amethyst.companion;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.util.Log;
 
@@ -47,6 +48,7 @@ public class AmethystLinkPlugin extends Plugin {
     private static native String nativeStatus();
 
     private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile String lastTransportSignature = "";
     private static volatile String activeTunnelUrl = "";
     private static final Object TUNNEL_LOCK = new Object();
 
@@ -99,11 +101,29 @@ public class AmethystLinkPlugin extends Plugin {
 
                 @Override
                 public void onLost(Network network) {
+                    lastTransportSignature = "";
                     try {
                         nativeNetworkChanged();
                     } catch (Throwable ignored) {
                     }
                     notifyListeners("networkChanged", new JSObject().put("event", "lost"));
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps == null) return;
+                    String sig = network.toString()
+                        + ":w=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        + ":c=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                        + ":e=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        + ":v=" + caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                    if (sig.equals(lastTransportSignature)) return;
+                    lastTransportSignature = sig;
+                    try {
+                        nativeNetworkChanged();
+                    } catch (Throwable ignored) {
+                    }
+                    notifyListeners("networkChanged", new JSObject().put("event", "capabilities"));
                 }
             };
             cm.registerNetworkCallback(new NetworkRequest.Builder().build(), networkCallback);

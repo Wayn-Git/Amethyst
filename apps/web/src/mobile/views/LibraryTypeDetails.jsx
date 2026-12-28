@@ -45,6 +45,14 @@ export default function LibraryTypeDetails({
   showToast,
   onNavigateToEntity,
   onBackToParent,
+  onSaveToLibrary,
+  savedChildNote = null,
+  savingToLibrary = false,
+  onOpenSavedNote,
+  onOpenParent,
+  onSaveAllNotes,
+  savedSourceRefs = null,
+  savingAllNotes = false,
 }) {
   const Screen = SCREENS[screen] || SCREENS.article
   const slides =
@@ -71,6 +79,14 @@ export default function LibraryTypeDetails({
         showToast={showToast}
         onNavigateToEntity={onNavigateToEntity}
         onBackToParent={onBackToParent}
+        onSaveToLibrary={onSaveToLibrary}
+        savedChildNote={savedChildNote}
+        savingToLibrary={savingToLibrary}
+        onOpenSavedNote={onOpenSavedNote}
+        onOpenParent={onOpenParent}
+        onSaveAllNotes={onSaveAllNotes}
+        savedSourceRefs={savedSourceRefs}
+        savingAllNotes={savingAllNotes}
       />
     </>
   )

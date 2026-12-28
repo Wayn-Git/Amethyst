@@ -594,6 +594,24 @@ CREATE TABLE IF NOT EXISTS library_items (
     sync_state       TEXT DEFAULT 'synced', -- synced | pending | syncing | failed
     checksum         TEXT,              -- sha256 checksum for verification
     last_synced_at   TEXT,              -- ISO/naive local timestamp of last successful sync
+    category         TEXT,
+    status           TEXT DEFAULT 'ready',
+    entity           TEXT,
+    checklist        TEXT,
+    deleted_at       TEXT,
+    latitude         REAL,
+    longitude        REAL,
+    extra_data       TEXT,
+    is_favorite      INTEGER DEFAULT 0,
+    saved_at         TEXT,
+    last_opened_at   TEXT,
+    opened_count     INTEGER DEFAULT 0,
+    position_value   REAL,
+    position_unit    TEXT,
+    position_total   REAL,
+    creator_id       INTEGER,
+    source_id        INTEGER,
+    summary_fields   TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
     -- A name that does not depend on insertion order, so a phone and a machine
@@ -623,6 +641,85 @@ CREATE INDEX IF NOT EXISTS idx_library_sync_state
 -- twice. Capture looks here first and offers what it finds rather than refusing.
 CREATE INDEX IF NOT EXISTS idx_library_url ON library_items(url) WHERE url IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_library_consumed ON library_items(consumed_on DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_library_creator ON library_items(creator_id);
+CREATE INDEX IF NOT EXISTS idx_library_source ON library_items(source_id);
+
+CREATE TABLE IF NOT EXISTS library_tags (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS library_item_tags (
+    item_id INTEGER NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+    tag_id  INTEGER NOT NULL REFERENCES library_tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON library_item_tags(tag_id, item_id);
+
+CREATE TABLE IF NOT EXISTS library_creators (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL COLLATE NOCASE,
+    platform   TEXT NOT NULL COLLATE NOCASE,
+    avatar_url TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(platform, name)
+);
+
+CREATE TABLE IF NOT EXISTS library_sources (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    host       TEXT NOT NULL UNIQUE,
+    name       TEXT,
+    icon_url   TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS provider_cache (
+    provider   TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    response   TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (provider, key)
+);
+CREATE INDEX IF NOT EXISTS idx_provider_cache_expiry ON provider_cache(provider, expires_at);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS library_items_fts USING fts5(
+    title,
+    summary,
+    notes,
+    tags,
+    author,
+    site,
+    content='library_items',
+    content_rowid='id',
+    prefix='2 3'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_library_items_fts_ai AFTER INSERT ON library_items BEGIN
+    INSERT INTO library_items_fts(rowid, title, summary, notes, tags, author, site)
+    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.summary, ''),
+            COALESCE(new.notes, ''), COALESCE(new.tags, ''),
+            COALESCE(new.author, ''), COALESCE(new.site, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_library_items_fts_ad AFTER DELETE ON library_items BEGIN
+    INSERT INTO library_items_fts(library_items_fts, rowid, title, summary, notes, tags, author, site)
+    VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.summary, ''),
+            COALESCE(old.notes, ''), COALESCE(old.tags, ''),
+            COALESCE(old.author, ''), COALESCE(old.site, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_library_items_fts_au AFTER UPDATE ON library_items BEGIN
+    INSERT INTO library_items_fts(library_items_fts, rowid, title, summary, notes, tags, author, site)
+    VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.summary, ''),
+            COALESCE(old.notes, ''), COALESCE(old.tags, ''),
+            COALESCE(old.author, ''), COALESCE(old.site, ''));
+    INSERT INTO library_items_fts(rowid, title, summary, notes, tags, author, site)
+    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.summary, ''),
+            COALESCE(new.notes, ''), COALESCE(new.tags, ''),
+            COALESCE(new.author, ''), COALESCE(new.site, ''));
+END;
 
 CREATE TABLE IF NOT EXISTS library_extracted_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -645,6 +742,9 @@ CREATE TABLE IF NOT EXISTS library_lists (
     description TEXT DEFAULT '',
     icon TEXT DEFAULT 'bookmark',
     is_smart BOOLEAN DEFAULT 0,
+    rule TEXT DEFAULT NULL,
+    is_system INTEGER NOT NULL DEFAULT 0,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
     updated_hlc TEXT

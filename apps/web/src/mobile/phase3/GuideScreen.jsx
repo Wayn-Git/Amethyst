@@ -3,6 +3,7 @@ import { Check, Clipboard, LayoutGrid, Lock, Phone, Tablet, Usb, Video, Volume2 
 import AppButton from '../../components/ui/AppButton.jsx'
 import { Phase2Switch } from '../phase2/Phase2Primitives.jsx'
 import { Phase3SkyShell } from './Phase3Chrome.jsx'
+import { openNativePermissionSettings } from '../liveBridge.js'
 
 export default function GuideScreen({
   pcName = 'cavelinux',
@@ -241,9 +242,11 @@ export default function GuideScreen({
       {elevatedSheetOpen && (
         <div className="m3-sheet-backdrop" role="dialog" aria-modal="true" aria-label="Elevated control setup">
           <div className="m3-modal-sheet">
-            <h2 className="m2-section-h2">Elevated control</h2>
-            <p style={{ fontSize: 13, color: '#5B6270', lineHeight: 1.45 }}>
-              Wireless debugging enables per-app window capture and system call audio routing on Android.
+            <h2 className="m2-section-h2">Wireless app windows</h2>
+            <p style={{ fontSize: 13, color: '#5B6270', lineHeight: 1.5, margin: '6px 0 0' }}>
+              1. On PC, open <b>Apps → Wireless ADB</b> (or plug in a USB cable once for 1-click setup).
+              <br />
+              2. If needed on phone: <b>Settings → About phone → tap Build number 7 times</b>, then switch on <b>Wireless debugging</b>.
             </p>
             <div className="m3-action-row">
               <AppButton variant="plain" className="m3-btn m3-btn--secondary" onClick={() => setElevatedSheetOpen(false)}>
@@ -254,10 +257,10 @@ export default function GuideScreen({
                 className="m3-btn m3-btn--primary"
                 onClick={() => {
                   setElevatedSheetOpen(false)
-                  onOpenPermissions()
+                  openNativePermissionSettings('wireless').catch(() => onOpenPermissions?.())
                 }}
               >
-                Open permissions
+                Open phone settings
               </AppButton>
             </div>
           </div>

@@ -226,7 +226,9 @@ export default function OnbPermissions({
             </div>
 
             <p style={{ marginTop: 8, fontSize: 14, lineHeight: 1.5, color: 'var(--onb-muted)' }}>
-              {activePerm.reason}. You can change this anytime in system Settings.
+              {activePerm.key === 'wireless_debug'
+                ? '1. If Developer options is hidden: Settings → About phone → tap Build number 7 times.\n2. Turn on Wireless debugging.\n3. Open Apps → Wireless ADB on your PC (or plug USB once for 1-click setup).'
+                : `${activePerm.reason}. You can change this anytime in system Settings.`}
             </p>
 
             <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
@@ -242,7 +244,7 @@ export default function OnbPermissions({
                 className="sky-btn sky-btn--primary"
                 onClick={handleAllow}
               >
-                Allow
+                {activePerm.key === 'wireless_debug' ? 'Open Settings' : 'Allow'}
               </AppButton>
             </div>
           </div>

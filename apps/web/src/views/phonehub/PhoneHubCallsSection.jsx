@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePhoneHub } from './PhoneHubContext.jsx'
-import { EmptyState, Segmented } from './PhoneHubChrome.jsx'
+import { EmptyState } from './PhoneHubChrome.jsx'
 import { Icon } from './PhoneHubIcons.jsx'
-import { AppIconBadge } from './AppIconBadge.jsx'
-import { runNativePhoneCommand } from '../phoneHubClient.js'
+import { getCachedPhoneCommand, invalidatePhoneCache, runNativePhoneCommand } from '../phoneHubClient.js'
 import { formatClockTime, formatDateLabel, formatSecs } from './phonehubUtils.js'
 
 const DIAL_KEYS = [
@@ -13,26 +12,52 @@ const DIAL_KEYS = [
   ['*', ''], ['0', '+'], ['#', ''],
 ]
 
+function syncLabel(ts) {
+  if (!ts) return 'Not synced yet'
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000))
+  if (sec < 45) return 'Synced just now'
+  const mins = Math.max(1, Math.round(sec / 60))
+  if (mins < 60) return `Synced ${mins} min ago`
+  return `Synced ${Math.round(mins / 60)} h ago`
+}
+
 export default function PhoneHubCallsSection() {
   const ctx = usePhoneHub()
   const {
     activeDevice, online, phonePerms, askPermission, pcRadios, togglePcRadio, setNotice, setError,
-    setSmsPrefill, navigate, busy,
+    setSmsPrefill, navigate, busy, visibleNotifications, actionNotification, phoneControls,
   } = ctx
   const nativeId = activeDevice?.nativeDevice?.id
   const canPhone = Boolean(nativeId && activeDevice?.nativeDevice?.permissions?.phone)
   const canQuery = Boolean(canPhone && online)
 
   const [subTab, setSubTab] = useState('recent')
-  const [calls, setCalls] = useState([])
-  const [contacts, setContacts] = useState([])
+  const [calls, setCalls] = useState(() => {
+    const cached = canPhone ? getCachedPhoneCommand(nativeId, 'calls.recents', { limit: 50 }) : null
+    return Array.isArray(cached?.data?.items) ? cached.data.items : []
+  })
+  const [contacts, setContacts] = useState(() => {
+    const cached = canPhone ? getCachedPhoneCommand(nativeId, 'contacts.list', { limit: 200 }) : null
+    return Array.isArray(cached?.data?.items) ? cached.data.items : []
+  })
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => Date.now())
+  const [tick, setTick] = useState(0)
   const [search, setSearch] = useState('')
   const [dialValue, setDialValue] = useState('')
   const [dialing, setDialing] = useState(false)
+  const prevPermsRef = useRef({
+    callLog: Boolean(phonePerms?.callLog),
+    contacts: Boolean(phonePerms?.contacts),
+  })
 
-  const loadData = useCallback(async () => {
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((n) => n + 1), 30000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const loadData = useCallback(async ({ force = false } = {}) => {
     if (!canPhone) {
       setCalls([])
       setContacts([])
@@ -40,24 +65,55 @@ export default function PhoneHubCallsSection() {
       setLoading(false)
       return
     }
+    const cachedCalls = getCachedPhoneCommand(nativeId, 'calls.recents', { limit: 50 })
+    const cachedContacts = getCachedPhoneCommand(nativeId, 'contacts.list', { limit: 200 })
+    if (Array.isArray(cachedCalls?.data?.items)) setCalls(cachedCalls.data.items)
+    if (Array.isArray(cachedContacts?.data?.items)) setContacts(cachedContacts.data.items)
+
     if (!online) {
-      setLoadError('Phone is offline. Reconnect from Home to refresh calls and contacts.')
+      const hasAnyCached = Boolean(cachedCalls?.data?.items?.length || cachedContacts?.data?.items?.length)
+      setLoadError(hasAnyCached ? '' : 'Phone is offline. Reconnect from Home to refresh calls and contacts.')
       setLoading(false)
       return
     }
+
+    const callsFresh = !force && cachedCalls && !cachedCalls.stale
+    const contactsFresh = !force && cachedContacts && !cachedContacts.stale
+    if (callsFresh && contactsFresh) {
+      setLoadError('')
+      setLoading(false)
+      return
+    }
+
     setLoading(true)
     setLoadError('')
     try {
       const [cRes, ctRes] = await Promise.allSettled([
-        runNativePhoneCommand(nativeId, 'calls.recents', { limit: 50 }, 9000),
-        runNativePhoneCommand(nativeId, 'contacts.list', { limit: 200 }, 9000),
+        runNativePhoneCommand(nativeId, 'calls.recents', { limit: 50 }, 9000, {
+          force,
+          swr: !force,
+          onRevalidate: (fresh) => {
+            if (Array.isArray(fresh?.items)) {
+              setCalls(fresh.items)
+              setLastSyncedAt(Date.now())
+            }
+          },
+        }),
+        runNativePhoneCommand(nativeId, 'contacts.list', { limit: 200 }, 9000, {
+          force,
+          swr: !force,
+          onRevalidate: (fresh) => {
+            if (Array.isArray(fresh?.items)) setContacts(fresh.items)
+          },
+        }),
       ])
       const cOk = cRes.status === 'fulfilled'
       const ctOk = ctRes.status === 'fulfilled'
       if (cOk && Array.isArray(cRes.value?.items)) setCalls(cRes.value.items)
       if (ctOk && Array.isArray(ctRes.value?.items)) setContacts(ctRes.value.items)
+      if (cOk || ctOk) setLastSyncedAt(Date.now())
       if (!cOk && !ctOk) {
-        const reason = cRes.reason?.message || ctRes.reason?.message || 'Phone did not respond'
+        const reason = cRes.reason?.message || cRes.reason?.message || 'Phone did not respond'
         setLoadError(reason)
       }
     } catch (err) {
@@ -70,6 +126,31 @@ export default function PhoneHubCallsSection() {
   useEffect(() => {
     Promise.resolve().then(() => loadData())
   }, [loadData])
+
+  // Auto-re-query immediately when callLog or contacts permission transitions missing -> granted
+  useEffect(() => {
+    const curCallLog = Boolean(phonePerms?.callLog)
+    const curContacts = Boolean(phonePerms?.contacts)
+    const prev = prevPermsRef.current
+    const grantedNow = (curCallLog && !prev.callLog) || (curContacts && !prev.contacts)
+    prevPermsRef.current = { callLog: curCallLog, contacts: curContacts }
+    if (grantedNow && canPhone && online) {
+      invalidatePhoneCache(nativeId, 'calls.')
+      invalidatePhoneCache(nativeId, 'contacts.')
+      Promise.resolve().then(() => loadData({ force: true }))
+    }
+  }, [phonePerms?.callLog, phonePerms?.contacts, canPhone, online, nativeId, loadData])
+
+  const activeCallNotif = useMemo(
+    () => (Array.isArray(visibleNotifications)
+      ? visibleNotifications.find((n) => String(n.category || '').toLowerCase() === 'call') || null
+      : null),
+    [visibleNotifications],
+  )
+  const callActions = useMemo(
+    () => (Array.isArray(activeCallNotif?.actions) ? activeCallNotif.actions.filter((a) => a && a.title && !a.reply) : []),
+    [activeCallNotif],
+  )
 
   const filteredCalls = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -99,6 +180,7 @@ export default function PhoneHubCallsSection() {
   const handleDial = async (numArg) => {
     const target = String(numArg ?? dialValue).trim()
     if (!target) return
+    if (numArg) setDialValue(target)
     if (!nativeId || !online) {
       setError('Connect your Amethyst Android phone before placing a call.')
       return
@@ -133,34 +215,46 @@ export default function PhoneHubCallsSection() {
   }
 
   const permMissing = subTab === 'recent' ? phonePerms && !phonePerms.callLog : phonePerms && !phonePerms.contacts
+  const speakerOn = Boolean(phoneControls?.speakerphone)
 
   return (
-    <div className="phx-view" style={{ flex: 1, minHeight: 0 }}>
-      <div className="phx-split phx-lay--calls" style={{ flex: 1, minHeight: 0 }}>
-        <aside className="phx-col phx-list-col" aria-label="Recent calls">
+    <div className="phx-view phx-subview is-fill">
+      {/* Full-width Page Header */}
+      <header className="phx-page-head">
+        <div className="phx-page-head-title">
+          <h1>Calls</h1>
+          <p className="phx-mut">Calls on this PC</p>
+        </div>
+        <div className="phx-page-head-actions">
+          <span className="phx-sync-ts" key={`${lastSyncedAt}-${tick}`}>{syncLabel(lastSyncedAt)}</span>
+          <button
+            type="button"
+            className="phx-b phx-btn-sm"
+            disabled={loading || !canQuery}
+            onClick={() => loadData({ force: true })}
+          >
+            <Icon name={loading ? 'loader' : 'refresh'} size={14} />
+            <span>{loading ? 'Syncing…' : 'Sync'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Borderless Two-Column Split */}
+      <div className="phx-calls-split">
+        {/* Left Column: Recent / Contacts + Search + Grouped Call Log */}
+        <section className="phx-calls-list-col" aria-label="Call history and contacts">
           <div className="phx-list-head">
-            <div className="phx-row-actions" style={{ marginBottom: 8, justifyContent: 'space-between', flexWrap: 'nowrap' }}>
-              <Segmented
-                label="Call list"
-                options={[
-                  { value: 'recent', label: 'Recent' },
-                  { value: 'contacts', label: `Contacts (${contacts.length})` },
-                ]}
-                value={subTab}
-                onChange={setSubTab}
-              />
-              <button
-                type="button"
-                className="phx-icon-btn"
-                aria-label="Refresh calls"
-                title="Refresh calls"
-                disabled={loading || !canQuery}
-                onClick={loadData}
-              >
-                <Icon name="refresh" size={15} />
+            <div className="phx-tabs" role="tablist" aria-label="Calls view" style={{ marginBottom: 10 }}>
+              <button type="button" role="tab" aria-selected={subTab === 'recent'} className={subTab === 'recent' ? 'is-sel' : ''} onClick={() => setSubTab('recent')}>
+                <span>Recent</span>
+              </button>
+              <button type="button" role="tab" aria-selected={subTab === 'contacts'} className={subTab === 'contacts' ? 'is-sel' : ''} onClick={() => setSubTab('contacts')}>
+                <span>Contacts</span>
+                <span className="phx-count">{contacts.length}</span>
               </button>
             </div>
-            <div className="phx-search-wrap">
+
+            <div className="phx-search-wrap phx-calls-search">
               <Icon name="search" size={16} />
               <input
                 className="phx-srch"
@@ -196,51 +290,72 @@ export default function PhoneHubCallsSection() {
             </div>
           )}
 
-          <div className="phx-list-scroll">
+          {loadError && (calls.length > 0 || contacts.length > 0) && (
+            <div className="phx-inline-error" role="alert">
+              <span className="phx-inline-error-msg">{loadError}</span>
+              {canQuery && (
+                <button type="button" className="phx-b phx-btn-sm" onClick={() => loadData({ force: true })}>Retry</button>
+              )}
+            </div>
+          )}
+
+          <div className="phx-list-scroll phx-calls-scroll">
             {subTab === 'recent' ? (
               filteredCalls.length === 0 ? (
-                <div className="phx-well is-plain" style={{ marginTop: 2 }}>
-                  <EmptyState
-                    compact
-                    icon="calls"
-                    title={loading ? 'Loading calls…' : search ? 'No matching calls' : 'No recent calls'}
-                    text={
-                      loading
-                        ? undefined
-                        : loadError || (canQuery ? 'Calls made or received on your phone appear here.' : !canPhone ? 'Phone access is required.' : 'Reconnect your phone to load the call log.')
-                    }
-                  >
-                    {!loading && canQuery && loadError && (
-                      <button type="button" className="phx-b phx-btn-sm" onClick={loadData}>Try again</button>
+                loading ? (
+                  <div className="phx-skel-list" aria-busy="true" aria-label="Loading recent calls">
+                    {Array.from({ length: 6 }, (_, idx) => (
+                      <div className="phx-skel-row" key={idx}>
+                        <div className="phx-skel-block phx-skel-avatar" />
+                        <div className="phx-skel-lines">
+                          <div className="phx-skel-block phx-skel-line is-title" />
+                          <div className="phx-skel-block phx-skel-line is-sub" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="phx-empty-dashed">
+                    <span className="phx-empty-dashed-ico"><Icon name="calls" size={20} /></span>
+                    <b>{search ? 'No matching calls' : 'No recent calls'}</b>
+                    <span>
+                      {loadError || (canQuery ? 'Calls made or received on your phone appear here.' : !canPhone ? 'Phone access is required.' : 'Reconnect your phone to load the call log.')}
+                    </span>
+                    {canQuery && loadError && (
+                      <button type="button" className="phx-b phx-btn-sm" onClick={() => loadData({ force: true })}>Try again</button>
                     )}
-                  </EmptyState>
-                </div>
+                  </div>
+                )
               ) : (
                 filteredCalls.map(([label, items]) => (
-                  <div key={label} style={{ marginBottom: 10 }}>
-                    <p className="phx-gh" style={{ marginTop: 4 }}>{label}</p>
-                    <div className="phx-well">
+                  <div className="phx-calls-group" key={label}>
+                    <span className="phx-calls-group-label">{label}</span>
+                    <div className="phx-bcard phx-calls-group-card">
                       {items.map((c) => {
                         const who = c.name || c.number || 'Unknown'
                         const dur = Number(c.duration) > 0 ? formatSecs(Number(c.duration)) : ''
                         const dirLabel = c.missed ? 'Missed' : c.direction === 'outgoing' ? 'Outgoing' : 'Incoming'
-                        const dirKind = c.missed ? 'call_missed' : c.direction === 'outgoing' ? 'call_outgoing' : 'call_incoming'
+                        const dirIcon = c.missed ? 'phone_missed' : c.direction === 'outgoing' ? 'phone_outgoing' : 'phone_incoming'
                         return (
-                          <div className="phx-row" key={c.id || `${c.number}-${c.date}`}>
-                            <AppIconBadge app="Phone" kind={dirKind} size={32} radius={9} />
-                            <div className="phx-t">
-                              <b>{who}</b>
-                              <span className={`phx-mut${c.missed ? ' phx-bad' : ''}`}>
-                                {[dirLabel, dur, c.date ? formatClockTime(c.date) : ''].filter(Boolean).join(' · ')}
+                          <div className="phx-call-list-row" key={c.id || `${c.number}-${c.date}`}>
+                            <div className="phx-call-list-left">
+                              <span className={`phx-call-dir-badge${c.missed ? ' is-missed' : ' is-ok'}`}>
+                                <Icon name={dirIcon} size={16} />
                               </span>
+                              <div className="phx-call-list-meta">
+                                <b>{who}</b>
+                                <span className={`phx-call-list-sub${c.missed ? ' is-missed' : ''}`}>
+                                  {[dirLabel, dur, c.date ? formatClockTime(c.date) : ''].filter(Boolean).join(' · ')}
+                                </span>
+                              </div>
                             </div>
-                            <div className="phx-row-actions">
+                            <div className="phx-call-list-acts">
                               {c.number && (
                                 <button
                                   type="button"
-                                  className="phx-icon-btn"
-                                  aria-label={`Text ${who}`}
-                                  title={`Text ${who}`}
+                                  className="phx-box-ib"
+                                  aria-label={`Message ${who}`}
+                                  title={`Message ${who}`}
                                   onClick={() => handleText(c.number)}
                                 >
                                   <Icon name="messages" size={15} />
@@ -249,7 +364,7 @@ export default function PhoneHubCallsSection() {
                               {c.number && (
                                 <button
                                   type="button"
-                                  className="phx-icon-btn"
+                                  className="phx-box-ib is-call"
                                   aria-label={`Call ${who}`}
                                   title={`Call ${who}`}
                                   disabled={!nativeId || !online || dialing}
@@ -267,134 +382,211 @@ export default function PhoneHubCallsSection() {
                 ))
               )
             ) : filteredContacts.length === 0 ? (
-              <div className="phx-well is-plain" style={{ marginTop: 2 }}>
-                <EmptyState
-                  compact
-                  icon="users"
-                  title={loading ? 'Loading contacts…' : search ? 'No matching contacts' : 'No contacts found'}
-                  text={loading ? undefined : loadError || (canQuery ? 'Contacts on your phone appear here.' : 'Reconnect your phone or allow contacts access.')}
-                />
-              </div>
-            ) : (
-              <div className="phx-well">
-                {filteredContacts.map((ct, idx) => {
-                  const who = ct.name || ct.number || 'Unknown'
-                  return (
-                    <div className="phx-row" key={`${ct.id}-${idx}`}>
-                      <AppIconBadge app={who} kind="call" size={32} radius={9} />
-                      <div className="phx-t">
-                        <b>{who}</b>
-                        <span className="phx-mut">{ct.number}</span>
-                      </div>
-                      <div className="phx-row-actions">
-                        {ct.number && (
-                          <button
-                            type="button"
-                            className="phx-icon-btn"
-                            aria-label={`Text ${who}`}
-                            title="Text"
-                            onClick={() => handleText(ct.number)}
-                          >
-                            <Icon name="messages" size={15} />
-                          </button>
-                        )}
-                        {ct.number && (
-                          <button
-                            type="button"
-                            className="phx-icon-btn"
-                            aria-label={`Call ${who}`}
-                            title="Call"
-                            disabled={!nativeId || !online || dialing}
-                            onClick={() => handleDial(ct.number)}
-                          >
-                            <Icon name="calls" size={15} />
-                          </button>
-                        )}
+              loading ? (
+                <div className="phx-skel-list" aria-busy="true" aria-label="Loading contacts">
+                  {Array.from({ length: 6 }, (_, idx) => (
+                    <div className="phx-skel-row" key={idx}>
+                      <div className="phx-skel-block phx-skel-avatar" />
+                      <div className="phx-skel-lines">
+                        <div className="phx-skel-block phx-skel-line is-title" />
+                        <div className="phx-skel-block phx-skel-line is-short" />
                       </div>
                     </div>
-                  )
-                })}
+                  ))}
+                </div>
+              ) : (
+                <div className="phx-empty-dashed">
+                  <span className="phx-empty-dashed-ico"><Icon name="users" size={20} /></span>
+                  <b>{search ? 'No matching contacts' : 'No contacts found'}</b>
+                  <span>{loadError || (canQuery ? 'Contacts on your phone appear here.' : 'Reconnect your phone or allow contacts access.')}</span>
+                  {canQuery && loadError && (
+                    <button type="button" className="phx-b phx-btn-sm" onClick={() => loadData({ force: true })}>Try again</button>
+                  )}
+                </div>
+              )
+            ) : (
+              <div className="phx-calls-group">
+                <span className="phx-calls-group-label">Phone contacts</span>
+                <div className="phx-bcard phx-calls-group-card">
+                  {filteredContacts.map((ct, idx) => {
+                    const who = ct.name || ct.number || 'Unknown'
+                    const initial = String(who).trim().slice(0, 1).toUpperCase() || '?'
+                    return (
+                      <div className="phx-call-list-row" key={`${ct.id}-${idx}`}>
+                        <div className="phx-call-list-left">
+                          <span className="phx-contact-initial">{initial}</span>
+                          <div className="phx-call-list-meta">
+                            <b>{who}</b>
+                            <span className="phx-call-list-sub">{ct.number}</span>
+                          </div>
+                        </div>
+                        <div className="phx-call-list-acts">
+                          {ct.number && (
+                            <button
+                              type="button"
+                              className="phx-box-ib"
+                              aria-label={`Message ${who}`}
+                              title={`Message ${who}`}
+                              onClick={() => handleText(ct.number)}
+                            >
+                              <Icon name="messages" size={15} />
+                            </button>
+                          )}
+                          {ct.number && (
+                            <button
+                              type="button"
+                              className="phx-box-ib is-call"
+                              aria-label={`Call ${who}`}
+                              title={`Call ${who}`}
+                              disabled={!nativeId || !online || dialing}
+                              onClick={() => handleDial(ct.number)}
+                            >
+                              <Icon name="calls" size={15} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             )}
           </div>
-        </aside>
+        </section>
 
-        <aside className="phx-col phx-detail-col" aria-label="Dial pad" style={{ alignItems: 'center', justifyContent: 'center', gap: 14 }}>
-          <div className="phx-bcard" style={{ width: '100%', maxWidth: 380, background: 'var(--phx-card-low)' }}>
-            <div className="phx-numrow">
-              <input
-                className="phx-numin"
-                aria-label="Phone number"
-                placeholder="Enter a number"
-                value={dialValue}
-                onChange={(e) => setDialValue(e.target.value)}
-                inputMode="tel"
-              />
-              <button
-                type="button"
-                className="phx-icon-btn"
-                aria-label="Delete digit"
-                title="Delete digit"
-                disabled={!dialValue}
-                onClick={() => setDialValue((v) => v.slice(0, -1))}
-              >
-                <Icon name="backspace" size={16} />
-              </button>
+        {/* Right Column: Live Active Call + Dialpad + PC Call Audio */}
+        <aside className="phx-calls-right-col" aria-label="Dial pad and call audio">
+          {activeCallNotif && (
+            <div className="phx-bcard phx-active-call-banner">
+              <div className="phx-active-call-left">
+                <span className="phx-active-call-avatar">
+                  {String(activeCallNotif.title || 'C').slice(0, 1).toUpperCase()}
+                </span>
+                <div className="phx-active-call-info">
+                  <div className="phx-active-call-title">
+                    <b>{activeCallNotif.title || activeCallNotif.app || 'Active call'}</b>
+                    <span className="phx-live-pill">Active</span>
+                  </div>
+                  <span>{activeCallNotif.body || (speakerOn ? `Audio on ${activeDevice.name}` : 'Audio on This PC')}</span>
+                </div>
+              </div>
+              <div className="phx-active-call-acts">
+                {callActions.map((act, idx) => {
+                  const isEnd = /hang|end|decline|reject|dismiss/i.test(act.title)
+                  return (
+                    <button
+                      key={`${act.title}-${idx}`}
+                      type="button"
+                      className={isEnd ? 'phx-p is-danger' : 'phx-b'}
+                      disabled={!online}
+                      onClick={() => actionNotification?.(activeCallNotif, act.index ?? idx)}
+                    >
+                      {act.title}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-            <div className="phx-kp">
-              {DIAL_KEYS.map(([digit, letters]) => (
+          )}
+
+          <div className="phx-calls-tools-grid">
+            {/* Dialer Keypad Card */}
+            <div className="phx-bcard phx-dialer-card">
+              <div className="phx-dialer-input-row">
+                <input
+                  className="phx-dialer-input"
+                  aria-label="Phone number"
+                  placeholder="Enter a number"
+                  value={dialValue}
+                  onChange={(e) => setDialValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && dialValue.trim()) {
+                      e.preventDefault()
+                      handleDial()
+                    }
+                  }}
+                  inputMode="tel"
+                />
                 <button
-                  key={digit}
                   type="button"
-                  aria-label={letters ? `${digit} ${letters}` : digit}
-                  onClick={() => setDialValue((v) => `${v}${digit}`)}
+                  className="phx-box-ib is-lg"
+                  aria-label="Backspace"
+                  title="Delete digit"
+                  disabled={!dialValue}
+                  onClick={() => setDialValue((v) => v.slice(0, -1))}
                 >
-                  {digit}
-                  {letters ? <small>{letters}</small> : null}
+                  <Icon name="backspace" size={18} />
                 </button>
-              ))}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, paddingTop: 4 }}>
-              <button
-                type="button"
-                className="phx-b"
-                disabled={!dialValue.trim()}
-                onClick={() => handleText(dialValue.trim())}
-              >
-                <Icon name="messages" size={15} /> Text
-              </button>
-              <button
-                type="button"
-                className="phx-p"
-                disabled={!dialValue.trim() || !nativeId || !online || dialing}
-                onClick={() => handleDial()}
-              >
-                <Icon name="calls" size={15} /> {dialing ? 'Calling…' : 'Call'}
-              </button>
-            </div>
-          </div>
+              </div>
 
-          <div className="phx-bcard" style={{ width: '100%', maxWidth: 380, background: 'var(--phx-card-low)' }}>
-            <div className="phx-bcard-head">
-              <h3 style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--phx-fs-base)' }}>
-                <Icon name="bluetooth" size={15} /> PC call audio (Bluetooth)
-              </h3>
+              <div className="phx-dialer-grid">
+                {DIAL_KEYS.map(([digit, letters]) => (
+                  <button
+                    key={digit}
+                    type="button"
+                    className="phx-dial-key"
+                    aria-label={letters ? `${digit} ${letters}` : digit}
+                    onClick={() => setDialValue((v) => `${v}${digit}`)}
+                  >
+                    <span className="phx-dial-digit">{digit}</span>
+                    {letters ? <span className="phx-dial-letters">{letters}</span> : <span className="phx-dial-letters is-empty">.</span>}
+                  </button>
+                ))}
+              </div>
+
+              <div className="phx-dialer-actions">
+                <button
+                  type="button"
+                  className="phx-b phx-dialer-action-btn"
+                  disabled={!dialValue.trim()}
+                  onClick={() => handleText(dialValue.trim())}
+                >
+                  <Icon name="messages" size={16} />
+                  <span>Text</span>
+                </button>
+                <button
+                  type="button"
+                  className="phx-p phx-dialer-action-btn"
+                  disabled={!dialValue.trim() || !nativeId || !online || dialing}
+                  onClick={() => handleDial()}
+                >
+                  <Icon name="calls" size={16} />
+                  <span>{dialing ? 'Calling…' : 'Call'}</span>
+                </button>
+              </div>
+
+              <div className="phx-dialer-footer">
+                <span>Dials via {activeDevice.name}</span>
+                <span>{pcRadios?.bluetooth ? 'Bluetooth ready' : 'Phone audio'}</span>
+              </div>
             </div>
-            <p className="phx-mut">
-              {pcRadios?.bluetooth
-                ? 'Host Bluetooth is on. Pair your phone with this PC in system Bluetooth settings to route call audio here.'
-                : 'Host Bluetooth is off. Turn Bluetooth on to use PC speakers and microphone during phone calls.'}
-            </p>
-            <button
-              type="button"
-              className="phx-b phx-btn-sm"
-              style={{ alignSelf: 'flex-start' }}
-              disabled={busy || !pcRadios?.bluetooth_available}
-              title={pcRadios?.bluetooth_available === false ? 'No Bluetooth adapter detected' : undefined}
-              onClick={() => togglePcRadio({ bluetooth: !pcRadios?.bluetooth })}
-            >
-              {pcRadios?.bluetooth ? 'Turn off PC Bluetooth' : 'Turn on PC Bluetooth'}
-            </button>
+
+            {/* PC Call Audio (Bluetooth) Card */}
+            <div className="phx-bcard phx-bt-audio-card">
+              <div className="phx-bt-audio-head">
+                <div className="phx-bt-audio-title">
+                  <Icon name="bluetooth" size={18} />
+                  <h2>PC call audio</h2>
+                </div>
+                <span className={`phx-bt-pill${pcRadios?.bluetooth ? ' is-on' : ''}`}>
+                  {pcRadios?.bluetooth ? 'On' : 'Off'}
+                </span>
+              </div>
+              <p className="phx-bt-audio-desc">
+                {pcRadios?.bluetooth
+                  ? 'Host Bluetooth is on. Pair your phone with this PC in system Bluetooth settings to route call audio here.'
+                  : 'Host Bluetooth is off. Turn Bluetooth on to use PC speakers and microphone during phone calls.'}
+              </p>
+              <button
+                type="button"
+                className="phx-b phx-bt-toggle-btn"
+                disabled={busy || !pcRadios?.bluetooth_available}
+                title={pcRadios?.bluetooth_available === false ? 'No Bluetooth adapter detected' : undefined}
+                onClick={() => togglePcRadio({ bluetooth: !pcRadios?.bluetooth })}
+              >
+                {pcRadios?.bluetooth ? 'Turn off PC Bluetooth' : 'Turn on PC Bluetooth'}
+              </button>
+            </div>
           </div>
         </aside>
       </div>

@@ -77,6 +77,29 @@ def _ensure_dir() -> Path:
     return TRANSFER_DIR
 
 
+def open_folder_on_host(folder: Path) -> bool:
+    """Open a local directory in the host desktop file manager cleanly."""
+    import sys
+
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return True
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return True
+        opener = shutil.which("xdg-open") or shutil.which("gio")
+        if not opener:
+            return False
+        cmd = [opener, "open", str(folder)] if opener.endswith("gio") else [opener, str(folder)]
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except Exception as exc:
+        log.warning("Could not open folder %s: %s", folder, exc)
+        return False
+
+
 def list_transfer_files() -> list[dict[str, Any]]:
     """List all files in the Amethyst transfer directory."""
     d = _ensure_dir()
@@ -112,23 +135,25 @@ def _human_size(bytes_val: int) -> str:
     return f"{bytes_val:.1f} TB"
 
 
-def save_transfer_file(filename: str, content: bytes) -> dict[str, Any]:
-    """Save an uploaded file safely inside the transfer directory."""
-    d = _ensure_dir()
-    # Strip any directory path components to prevent path traversal
-    safe_name = Path(filename).name
-    if not safe_name:
-        safe_name = "transfer_file.bin"
-
-    target = d / safe_name
-    # Avoid accidental overwrites by renaming if duplicate exists
-    counter = 1
-    base_stem = target.stem
-    base_suffix = target.suffix
-    while target.exists():
-        target = d / f"{base_stem} ({counter}){base_suffix}"
-        counter += 1
-
+def _save_to_directory(
+    directory: Path,
+    filename: str,
+    content: bytes,
+    *,
+    fallback_name: str,
+    replace: bool = False,
+) -> dict[str, Any]:
+    """Save bytes inside `directory`, either replacing same name or auto-numbering collisions."""
+    directory.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename).name or fallback_name
+    target = directory / safe_name
+    if not replace:
+        counter = 1
+        base_stem = target.stem
+        base_suffix = target.suffix
+        while target.exists():
+            target = directory / f"{base_stem} ({counter}){base_suffix}"
+            counter += 1
     target.write_bytes(content)
     st = target.stat()
     meta = _classify_file(target)
@@ -138,9 +163,16 @@ def save_transfer_file(filename: str, content: bytes) -> dict[str, Any]:
         "size": st.st_size,
         "size_bytes": st.st_size,
         "size_human": _human_size(st.st_size),
+        "modified": st.st_mtime,
+        "modified_at": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
         "path": str(target),
         **meta,
     }
+
+
+def save_transfer_file(filename: str, content: bytes) -> dict[str, Any]:
+    """Save an uploaded file safely inside the transfer directory."""
+    return _save_to_directory(_ensure_dir(), filename, content, fallback_name="transfer_file.bin", replace=False)
 
 
 def get_transfer_path(filename: str) -> Path | None:
@@ -446,29 +478,23 @@ def list_synced_files() -> list[dict[str, Any]]:
     return files
 
 
-def save_synced_file(filename: str, content: bytes) -> dict[str, Any]:
+def save_synced_file(filename: str, content: bytes, *, replace: bool = False) -> dict[str, Any]:
     """Save an uploaded file safely inside the dedicated Synced folder."""
-    d = _ensure_synced_dir()
-    safe_name = Path(filename).name or "synced_file.bin"
-    target = d / safe_name
-    counter = 1
-    base_stem = target.stem
-    base_suffix = target.suffix
-    while target.exists():
-        target = d / f"{base_stem} ({counter}){base_suffix}"
-        counter += 1
-    target.write_bytes(content)
-    st = target.stat()
-    meta = _classify_file(target)
-    return {
-        "ok": True,
-        "name": target.name,
-        "size": st.st_size,
-        "size_bytes": st.st_size,
-        "size_human": _human_size(st.st_size),
-        "path": str(target),
-        **meta,
-    }
+    return _save_to_directory(
+        _ensure_synced_dir(),
+        filename,
+        content,
+        fallback_name="synced_file.bin",
+        replace=replace,
+    )
+
+
+def copy_transfer_to_synced(filename: str) -> dict[str, Any] | None:
+    """Copy a file from Amethyst Transfers into the Synced folder."""
+    target = get_transfer_path(filename)
+    if not target or not target.is_file():
+        return None
+    return save_synced_file(target.name, target.read_bytes(), replace=False)
 
 
 def get_synced_file_path(filename: str) -> Path | None:

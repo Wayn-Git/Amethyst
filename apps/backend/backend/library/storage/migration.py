@@ -110,7 +110,9 @@ def ensure_item_markdown_file(conn: Any, item_id: int, *, force: bool = False) -
 
     # Synthesize clean structured markdown from item fields & metadata
     from backend.config import write_atomic
+    from backend.library.markdown_utils import merge_frontmatter_preserving_body
     from backend.library.store import text_path
+    from backend.library.tag_utils import normalize_tags
     import json
 
     def _col(name: str, default: Any = None) -> Any:
@@ -123,68 +125,45 @@ def ensure_item_markdown_file(conn: Any, item_id: int, *, force: bool = False) -
     kind = _col("kind") or "article"
     dest = text_path(row["id"], title)
 
-    tags_list: list[str] = []
-    if _col("tags"):
-        try:
-            t_data = json.loads(_col("tags")) if isinstance(_col("tags"), str) else _col("tags")
-            if isinstance(t_data, list):
-                tags_list = [str(t).strip() for t in t_data if str(t).strip()]
-            elif t_data:
-                tags_list = [str(t_data).strip()]
-        except Exception:
-            pass
+    tags_list = normalize_tags(_col("tags"), apply_synonyms=False)
 
-    def _yaml_scalar(v: Any) -> str:
-        return json.dumps("" if v is None else str(v), ensure_ascii=False)
-
-    fm_lines = [
-        "---",
-        f"id: {int(row['id'])}",
-        f"uuid: {_yaml_scalar(_col('uuid') or '')}",
-        f"kind: {_yaml_scalar(kind)}",
-        f"category: {_yaml_scalar(_col('category') or 'general')}",
-        f"title: {_yaml_scalar(title)}",
-        f"url: {_yaml_scalar(_col('url') or '')}",
-        f"author: {_yaml_scalar(_col('author') or '')}",
-        f"site: {_yaml_scalar(_col('site') or '')}",
-        f"consumed_on: {_yaml_scalar(_col('consumed_on') or '')}",
-        f"tags: {json.dumps(tags_list, ensure_ascii=False)}",
-        "---",
-        "",
-    ]
-
-    lines = fm_lines + [f"# {title}", ""]
-    if row["url"]:
-        lines.append(f"**URL:** {row['url']}")
-        lines.append("")
-    if row["author"]:
-        lines.append(f"**Author:** {row['author']}")
-        lines.append("")
-    if row["consumed_on"]:
-        lines.append(f"**Date:** {row['consumed_on']}")
-        lines.append("")
-
-    if row["summary"]:
-        lines.append("## Summary")
-        lines.append(str(row["summary"]).strip())
-        lines.append("")
-
-    if row["notes"]:
-        lines.append("## Notes")
-        lines.append(str(row["notes"]).strip())
-        lines.append("")
-
+    existing_md = ""
     if tp_str:
         old_p = Path(tp_str).expanduser()
-        if old_p.is_file() and old_p.stat().st_size > 0 and old_p.resolve() != dest.resolve():
-            old_txt = old_p.read_text(encoding="utf-8", errors="replace").strip()
-            if old_txt and not old_txt.startswith("---\n") and not row["summary"]:
-                lines.append("## Content")
-                lines.append(old_txt)
-                lines.append("")
+        if old_p.is_file() and old_p.stat().st_size > 0:
+            existing_md = old_p.read_text(encoding="utf-8", errors="replace")
+    if not existing_md and dest.is_file() and dest.stat().st_size > 0:
+        existing_md = dest.read_text(encoding="utf-8", errors="replace")
+
+    meta: dict[str, Any] = {
+        "id": int(row["id"]),
+        "uuid": _col("uuid") or "",
+        "kind": kind,
+        "category": _col("category") or "general",
+        "title": title,
+        "url": _col("url") or "",
+        "author": _col("author") or "",
+        "site": _col("site") or "",
+        "consumed_on": _col("consumed_on") or "",
+        "tags": tags_list,
+    }
+
+    body_sections: list[str] = [f"# {title}"]
+    if _col("url"):
+        body_sections.append(f"**URL:** {_col('url')}")
+    if _col("author"):
+        body_sections.append(f"**Author:** {_col('author')}")
+    if _col("consumed_on"):
+        body_sections.append(f"**Date:** {_col('consumed_on')}")
+
+    if _col("summary"):
+        body_sections.append(f"## Summary\n{str(_col('summary')).strip()}")
+
+    if _col("notes"):
+        body_sections.append(f"## Notes\n{str(_col('notes')).strip()}")
 
     # Parse entity/extra_data for recipes, places, structured items
-    raw_entity = row["entity"] or row["extra_data"]
+    raw_entity = _col("entity") or _col("extra_data")
     if raw_entity:
         try:
             ent = json.loads(raw_entity) if isinstance(raw_entity, str) else raw_entity
@@ -198,38 +177,37 @@ def ensure_item_markdown_file(conn: Any, item_id: int, *, force: bool = False) -
                     if ent.get("servings"):
                         meta_parts.append(f"Servings: {ent['servings']}")
                     if meta_parts:
-                        lines.append(f"*{' · '.join(meta_parts)}*")
-                        lines.append("")
+                        body_sections.append(f"*{' · '.join(meta_parts)}*")
                     if ent.get("ingredients"):
-                        lines.append("## Ingredients")
+                        ing_lines = ["## Ingredients"]
                         for ing in ent["ingredients"]:
                             if isinstance(ing, dict):
                                 amt = ing.get("amount", "")
                                 unit = ing.get("unit", "")
                                 name = ing.get("name", "")
                                 prefix = f"{amt} {unit}".strip()
-                                lines.append(f"- {f'{prefix} ' if prefix else ''}{name}".strip())
+                                ing_lines.append(f"- {f'{prefix} ' if prefix else ''}{name}".strip())
                             else:
-                                lines.append(f"- {ing}")
-                        lines.append("")
+                                ing_lines.append(f"- {ing}")
+                        body_sections.append("\n".join(ing_lines))
                     if ent.get("steps"):
-                        lines.append("## Steps")
+                        step_lines = ["## Steps"]
                         for i, step in enumerate(ent["steps"], 1):
-                            lines.append(f"{i}. {step}")
-                        lines.append("")
+                            step_lines.append(f"{i}. {step}")
+                        body_sections.append("\n".join(step_lines))
                 elif kind == "place" or "address" in ent or "hours" in ent:
-                    lines.append("## Location Details")
+                    loc_lines = ["## Location Details"]
                     if ent.get("address"):
-                        lines.append(f"- **Address:** {ent['address']}")
+                        loc_lines.append(f"- **Address:** {ent['address']}")
                     if ent.get("hours"):
-                        lines.append(f"- **Hours:** {ent['hours']}")
+                        loc_lines.append(f"- **Hours:** {ent['hours']}")
                     if ent.get("website"):
-                        lines.append(f"- **Website:** {ent['website']}")
+                        loc_lines.append(f"- **Website:** {ent['website']}")
                     if ent.get("category"):
-                        lines.append(f"- **Category:** {ent['category']}")
-                    if row["latitude"] and row["longitude"]:
-                        lines.append(f"- **Coordinates:** {row['latitude']}, {row['longitude']}")
-                    lines.append("")
+                        loc_lines.append(f"- **Category:** {ent['category']}")
+                    if _col("latitude") and _col("longitude"):
+                        loc_lines.append(f"- **Coordinates:** {_col('latitude')}, {_col('longitude')}")
+                    body_sections.append("\n".join(loc_lines))
                 else:
                     skip_detail_keys = {
                         "overview_block", "slide_urls", "slides", "key_points", "takeaways",
@@ -242,39 +220,30 @@ def ensure_item_markdown_file(conn: Any, item_id: int, *, force: bool = False) -
                         if k not in skip_detail_keys and not isinstance(v, (dict, list)) and v not in (None, "")
                     ]
                     if detail_lines:
-                        lines.append("## Details")
-                        lines.extend(detail_lines)
-                    lines.append("")
+                        body_sections.append("\n".join(["## Details", *detail_lines]))
         except Exception:
             pass
 
     # Checklist
-    if row["checklist"]:
+    if _col("checklist"):
         try:
-            cl = json.loads(row["checklist"]) if isinstance(row["checklist"], str) else row["checklist"]
+            cl_raw = _col("checklist")
+            cl = json.loads(cl_raw) if isinstance(cl_raw, str) else cl_raw
             if isinstance(cl, list) and cl:
-                lines.append("## Checklist")
+                cl_lines = ["## Checklist"]
                 for c in cl:
                     mark = "x" if c.get("done") else " "
-                    lines.append(f"- [{mark}] {c.get('text', '')}")
-                lines.append("")
+                    cl_lines.append(f"- [{mark}] {c.get('text', '')}")
+                body_sections.append("\n".join(cl_lines))
         except Exception:
             pass
 
     # Tags
-    if row["tags"]:
-        try:
-            t_data = json.loads(row["tags"]) if isinstance(row["tags"], str) else row["tags"]
-            if isinstance(t_data, list):
-                tag_str = ", ".join(f"#{t.lstrip('#')}" for t in t_data)
-            else:
-                tag_str = str(t_data)
-            lines.append(f"Tags: {tag_str}")
-            lines.append("")
-        except Exception:
-            pass
+    if tags_list:
+        tag_str = ", ".join(f"#{t.lstrip('#')}" for t in tags_list)
+        body_sections.append(f"Tags: {tag_str}")
 
-    body_text = "\n".join(lines).strip() + "\n"
+    body_text = merge_frontmatter_preserving_body(existing_md, meta, body_sections=body_sections)
     write_atomic(dest, body_text)
     conn.execute("UPDATE library_items SET text_path = ? WHERE id = ?", (str(dest), row["id"]))
     conn.commit()

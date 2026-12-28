@@ -4,7 +4,9 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import { motion, MotionConfig } from 'framer-motion'
+import { copyText } from '../../../api.js'
 import { RealLinkIcon } from '../../linkIcons.jsx'
+import { safeHttpUrl } from './entityDedup.js'
 import './note.css'
 
 const EASE = [0.16, 1, 0.3, 1]
@@ -80,6 +82,12 @@ export default function NoteChecklistScreen({
   onUpdate,
   onOpenLink,
   showToast,
+  onSaveToLibrary,
+  savedChildNote = null,
+  savingToLibrary = false,
+  onOpenSavedNote,
+  onOpenParent,
+  onBackToParent,
 }) {
   const [noteText, setNoteText] = useState(item?.notes || item?.text_content || '')
   const [saving, setSaving] = useState(false)
@@ -92,30 +100,33 @@ export default function NoteChecklistScreen({
   }, [item?.notes, item?.text_content])
 
   // Parse checklist items with sample fallback
-  const [checklist, setChecklist] = useState(() => {
-    if (Array.isArray(item?.checklist) && item.checklist.length > 0) {
-      return item.checklist
+  const parseChecklistFromItem = (src) => {
+    if (Array.isArray(src?.checklist) && src.checklist.length > 0) {
+      return src.checklist
     }
-    if (typeof item?.checklist === 'string') {
+    if (typeof src?.checklist === 'string') {
       try {
-        const parsed = JSON.parse(item.checklist)
+        const parsed = JSON.parse(src.checklist)
         if (Array.isArray(parsed) && parsed.length > 0) return parsed
       } catch {}
     }
-    // Check if markdown has checkbox list items
-    const raw = item?.notes || item?.text_content || ''
+    const raw = src?.notes || src?.text_content || ''
     const mdItems = []
-    const lines = raw.split('\n')
-    for (const line of lines) {
+    for (const line of raw.split('\n')) {
       const match = line.match(/^\s*[-*]\s*\[([ xX])\]\s*(.+)$/)
       if (match) {
         mdItems.push({ text: match[2].trim(), done: match[1].toLowerCase() === 'x' })
       }
     }
-    if (mdItems.length > 0) return mdItems
+    return mdItems
+  }
 
-    return []
-  })
+  const [checklist, setChecklist] = useState(() => parseChecklistFromItem(item))
+
+  useEffect(() => {
+    setChecklist(parseChecklistFromItem(item))
+    setReminderSet(Boolean(item?.reminder?.set || item?.reminder_at))
+  }, [item?.id, item?.source_ref, item?.checklist, item?.reminder, item?.reminder_at])
 
   // Tags
   const tags = useMemo(() => {
@@ -220,13 +231,100 @@ export default function NoteChecklistScreen({
 
   const editedTimeStr = formatEditedTime(item?.updated_at || item?.created_at)
 
+  const specEntries = useMemo(() => {
+    const raw = item?.specs || item?.entity?.specs || item?.extra_data?.specs
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+    return Object.entries(raw).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+  }, [item?.specs, item?.entity?.specs, item?.extra_data?.specs])
+
+  const structuredLinks = useMemo(() => {
+    const raw = item?.links || item?.entity?.links || item?.extra_data?.links
+    if (Array.isArray(raw) && raw.length > 0) {
+      return raw
+        .map((l) => ({
+          ...l,
+          url: safeHttpUrl(l?.url) || null,
+          search_url: safeHttpUrl(l?.search_url) || null,
+        }))
+        .filter((l) => l.url || l.search_url)
+    }
+    const safeUrl = safeHttpUrl(item?.url)
+    if (safeUrl && item?.url_verified !== false && !/^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(safeUrl)) {
+      return [{ label: 'Source', url: safeUrl, url_verified: true }]
+    }
+    const safeSearch = safeHttpUrl(item?.search_url)
+    if (safeSearch) {
+      return [{ label: 'Web search', url: null, url_verified: false, search_url: safeSearch }]
+    }
+    return []
+  }, [item?.links, item?.entity?.links, item?.extra_data?.links, item?.url, item?.url_verified, item?.search_url])
+
+  const parentTitle = item?.savedFrom?.title || item?.extra_data?.parent_title || ''
+  const parentUrl = safeHttpUrl(item?.savedFrom?.url || item?.extra_data?.parent_url)
+  const isSyntheticChild = Boolean(item?.synthetic || item?.savedFrom)
+
+  const handleCopyLink = async (url) => {
+    if (!url) return
+    const ok = await copyText(url)
+    showToast?.(ok ? 'Link copied' : 'Could not copy link', ok ? 'success' : 'error')
+  }
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="nt-root">
         {/* Title and tags header */}
         <Section delay={0.02} className="nt-header">
-          <span className="nt-edited-badge">{editedTimeStr}</span>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <span className="nt-edited-badge">{editedTimeStr}</span>
+            {item?.kind && item.kind !== 'note' && (
+              <span
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: 8,
+                  background: '#E4EDFC',
+                  color: '#0A55C4',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                }}
+              >
+                {item.kind}
+              </span>
+            )}
+          </div>
           <h1 className="nt-title">{item?.title || 'Note'}</h1>
+          {parentTitle && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isSyntheticChild && (onOpenParent || onBackToParent)) {
+                  ;(onOpenParent || onBackToParent)()
+                } else if (parentUrl) {
+                  onOpenLink?.(parentUrl)
+                }
+              }}
+              style={{
+                marginTop: 8,
+                padding: '4px 10px',
+                borderRadius: 10,
+                border: 0,
+                background: 'rgba(0,0,0,0.05)',
+                color: '#3A3A3C',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: (isSyntheticChild || parentUrl) ? 'pointer' : 'default',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                maxWidth: '100%',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                From: {parentTitle}
+              </span>
+            </button>
+          )}
           {tags.length > 0 && (
             <div className="nt-tags">
               {tags.map((t) => (
@@ -237,6 +335,160 @@ export default function NoteChecklistScreen({
             </div>
           )}
         </Section>
+
+        {/* 1-Tap Save to Library CTA for synthetic child notes */}
+        {isSyntheticChild && (onSaveToLibrary || savedChildNote) && (
+          <Section delay={0.04}>
+            <div style={{ marginTop: 14 }}>
+              {savedChildNote ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenSavedNote?.(savedChildNote)}
+                  style={{
+                    width: '100%',
+                    height: 48,
+                    borderRadius: 24,
+                    border: '1px solid rgba(27,94,32,0.2)',
+                    background: '#E8F5E9',
+                    color: '#1B5E20',
+                    fontSize: 15,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                  }}
+                >
+                  Saved ✓ — View Note
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingToLibrary}
+                  onClick={() => onSaveToLibrary?.(item)}
+                  style={{
+                    width: '100%',
+                    height: 48,
+                    borderRadius: 24,
+                    border: 0,
+                    background: '#0B5FD9',
+                    color: '#fff',
+                    fontSize: 16,
+                    fontWeight: 700,
+                    cursor: savingToLibrary ? 'default' : 'pointer',
+                    opacity: savingToLibrary ? 0.7 : 1,
+                    boxShadow: 'inset 0 1.5px 0 rgba(255,255,255,.45), 0 8px 20px rgba(11,95,217,.26)',
+                  }}
+                >
+                  {savingToLibrary ? 'Saving to Library…' : 'Save to Library'}
+                </button>
+              )}
+            </div>
+          </Section>
+        )}
+
+        {/* Structured Specs & Compatibility Badges */}
+        {specEntries.length > 0 && (
+          <Section delay={0.05}>
+            <div className="nt-section-header" style={{ marginBottom: 8 }}>
+              <h2 className="nt-label">Specs & Compatibility</h2>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {specEntries.map(([k, v]) => (
+                <div
+                  key={k}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 12,
+                    background: '#FFFFFF',
+                    border: '1px solid rgba(0,0,0,0.06)',
+                    boxShadow: '0 1px 4px rgba(0,0,0,0.04)',
+                    fontSize: 13,
+                    color: '#151517',
+                  }}
+                >
+                  <span style={{ color: '#636366', fontWeight: 600 }}>{k}: </span>
+                  <span style={{ fontWeight: 700 }}>{v}</span>
+                </div>
+              ))}
+            </div>
+          </Section>
+        )}
+
+        {/* Verified Direct Links & Web Search Shortcuts */}
+        {structuredLinks.length > 0 && (
+          <Section delay={0.055}>
+            <div className="nt-section-header" style={{ marginBottom: 8 }}>
+              <h2 className="nt-label">Links</h2>
+            </div>
+            <div className="nt-card" style={{ padding: '6px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {structuredLinks.map((lnk, idx) => {
+                const isVerified = Boolean(lnk.url && lnk.url_verified !== false)
+                const targetUrl = isVerified ? lnk.url : lnk.search_url
+                if (!targetUrl) return null
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '8px 0',
+                      borderBottom: idx < structuredLinks.length - 1 ? '1px solid #ECECF0' : 'none',
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: '#151517', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {isVerified ? (lnk.label || 'Official Link') : `Web search shortcut: ${lnk.label || 'Search'}`}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#636366', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {targetUrl}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyLink(targetUrl)}
+                        style={{
+                          height: 30,
+                          padding: '0 10px',
+                          borderRadius: 15,
+                          border: '1px solid rgba(0,0,0,0.1)',
+                          background: '#F5F5F7',
+                          color: '#151517',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLink?.(targetUrl)}
+                        style={{
+                          height: 30,
+                          padding: '0 12px',
+                          borderRadius: 15,
+                          border: 0,
+                          background: isVerified ? '#0B5FD9' : '#636366',
+                          color: '#fff',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Open
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </Section>
+        )}
 
         {/* Note Body Card */}
         <Section delay={0.06}>

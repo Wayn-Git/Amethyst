@@ -1,6 +1,7 @@
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import { Capacitor } from '@capacitor/core'
 import { httpGet, httpPost } from './nativeHttp.js'
+import { validateAndNormalizeLlmOutput } from './llmClient.js'
 
 export const GEMINI_MODEL = 'gemini-3.5-flash'
 const MIN_REQUEST_INTERVAL_MS = 4000 // 15 RPM Free Tier ceiling
@@ -215,12 +216,36 @@ CRITICAL RULES:
 - If the video lists numbered ways, rules, laws, or multiple tools/libraries (e.g. "20 ways...", "5 UI libraries"), transcribe ALL of them in "transcript" in order so none are skipped.
 - If there is only background music or ambient sound (no speech) with on-screen text/list items, capture ALL visible on-screen text and items in "transcript" and summarize the full video in "summary". If completely silent with no text, set "transcript" to "" and describe what happens visually in "summary".
 - Ground "title" strictly in what is actually shown or said in the video and caption (4-9 words, concise and specific). Do NOT invent unrelated topics.
+- Classify "category" into one of: "roundup", "tutorial", "review", "analysis", "reference", "story", "recipe", "travel", "media", "general". Do NOT classify non-film visual topics (like "cinematic" lighting, game mods, shaders, color grading, or UI motion) as movies/cinema/film.
+- NEVER emit placeholder text like "Mod 1 summary", "Item 1 summary", or YAML frontmatter.
 
 Return a valid JSON object matching this schema exactly:
 {
   "title": "string: concise 4-9 word descriptive title based on the video and caption",
+  "category": "roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general",
+  "topic_type": "string: specific domain label (e.g. 'minecraft mods', 'ui animation', 'color grading')",
+  "what_it_is": "string: crisp 1-sentence definition of what this item is",
   "transcript": "string: accurate spoken audio transcript (empty string if music-only or silent)",
   "summary": "string: clear 2-3 sentence English summary grounded in the video visuals, on-screen text, speech, and caption",
+  "key_points": ["string: concise key takeaways"],
+  "sections": [
+    {
+      "title": "string: e.g. 'Steps', 'Featured List', 'Pros and Cons', 'Compatibility & Requirements'",
+      "type": "steps|list|pros_and_cons|places_and_tips|compatibility|analysis",
+      "items": [{"label": "string", "detail": "string", "badge": "string"}]
+    }
+  ],
+  "entities": [
+    {
+      "name": "string",
+      "type": "tool|app|book|movie|game|place|product|person|website|other",
+      "role": "subject|referenced",
+      "detail": "string",
+      "url": "string",
+      "specs": {},
+      "source_excerpt": "string"
+    }
+  ],
   "tags": ["string: 3 to 7 relevant English categorization tags"],
   "resources": ["string: URLs, books, tools, or references shown or mentioned in the video or caption"]
 }`
@@ -241,6 +266,7 @@ Return a valid JSON object matching this schema exactly:
     generationConfig: {
       response_mime_type: 'application/json',
       temperature: 0.2,
+      maxOutputTokens: 8192,
     },
   }
 
@@ -250,7 +276,7 @@ Return a valid JSON object matching this schema exactly:
     throw new Error('Gemini returned empty candidate response')
   }
 
-  return JSON.parse(candidateText)
+  return JSON.parse(validateAndNormalizeLlmOutput(candidateText, true))
 }
 
 /**
@@ -287,10 +313,15 @@ Post caption: "${caption}"
 CRITICAL RULES:
 - ALWAYS write "title", "summary", and "tags" in English, unless the slides and caption are clearly in another language. NEVER output Chinese characters for English or sparse content.
 - Ground everything strictly in visible slide text, slide visuals, and caption. Extract EVERY numbered item, law, library, tool, and URL shown on every slide without skipping any. Do not invent facts.
+- Classify "category" into one of: "roundup", "tutorial", "review", "analysis", "reference", "story", "recipe", "travel", "media", "general". Do NOT classify non-film visual topics (like "cinematic" lighting, game mods, shaders, color grading, or UI motion) as movies/cinema/film.
+- NEVER emit placeholder text like "Mod 1 summary", "Item 1 summary", or YAML frontmatter.
 
 Analyze all slides sequentially and return a single valid JSON object:
 {
   "title": "concise 4-9 word descriptive English title grounded in the slides and caption",
+  "category": "roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general",
+  "topic_type": "specific domain label",
+  "what_it_is": "crisp 1-sentence definition of what this post covers",
   "slides": [
     {
       "slideIndex": 1,
@@ -299,6 +330,25 @@ Analyze all slides sequentially and return a single valid JSON object:
     }
   ],
   "summary": "comprehensive English summary of entire carousel",
+  "key_points": ["concise key takeaways"],
+  "sections": [
+    {
+      "title": "section heading",
+      "type": "steps|list|pros_and_tips|pros_and_cons|compatibility|analysis",
+      "items": [{"label": "string", "detail": "string", "badge": "string"}]
+    }
+  ],
+  "entities": [
+    {
+      "name": "string",
+      "type": "tool|app|book|movie|game|place|product|person|website|other",
+      "role": "subject|referenced",
+      "detail": "string",
+      "url": "string",
+      "specs": {},
+      "source_excerpt": "string"
+    }
+  ],
   "tags": ["3 to 7 English tags"],
   "resources": ["any URLs, tools or resources referenced"]
 }`
@@ -310,6 +360,7 @@ Analyze all slides sequentially and return a single valid JSON object:
     generationConfig: {
       response_mime_type: 'application/json',
       temperature: 0.2,
+      maxOutputTokens: 8192,
     },
   }
 
@@ -319,6 +370,6 @@ Analyze all slides sequentially and return a single valid JSON object:
     throw new Error('Gemini returned empty candidate response')
   }
 
-  return JSON.parse(candidateText)
+  return JSON.parse(validateAndNormalizeLlmOutput(candidateText, true))
 }
 

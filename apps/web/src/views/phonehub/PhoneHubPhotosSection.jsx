@@ -22,6 +22,15 @@ function formatDateTime(ts) {
   })
 }
 
+function syncLabel(ts) {
+  if (!ts) return 'Synced just now'
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000))
+  if (sec < 45) return 'Synced just now'
+  const mins = Math.max(1, Math.round(sec / 60))
+  if (mins < 60) return `Synced ${mins} min ago`
+  return `Synced ${Math.round(mins / 60)} h ago`
+}
+
 function mimeLabel(item) {
   const name = String(item?.name || '').toLowerCase()
   const ext = name.includes('.') ? name.split('.').pop() : ''
@@ -54,11 +63,92 @@ function isFolderEntry(entry) {
   return Boolean(entry.dir || entry.isDir || entry.is_directory || entry.type === 'dir' || entry.kind === 'folder')
 }
 
+function normalizeAlbumLabel(name) {
+  const raw = String(name || '').trim()
+  if (!raw) return ''
+  const low = raw.toLowerCase()
+  if (low === 'download' || low === 'downloads') return 'Downloads'
+  return raw
+}
+
+function StorageSummaryCard({ storage }) {
+  const totalBytes = Number(storage?.totalBytes || 0)
+  const usedBytes = Number(storage?.usedBytes || 0)
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null
+  const pct = Math.max(0, Math.min(100, Math.round((usedBytes / totalBytes) * 100)))
+  return (
+    <div className="phx-bcard phx-storage-card">
+      <div className="phx-storage-head">
+        <span>Internal Storage</span>
+        <b>{pct}%</b>
+      </div>
+      <div className="phx-storage-bar" aria-hidden="true">
+        <div className="phx-storage-fill" style={{ transform: `scaleX(${pct / 100})` }} />
+      </div>
+      <span className="phx-storage-sub">{formatSize(usedBytes) || '0 B'} of {formatSize(totalBytes)}</span>
+    </div>
+  )
+}
+
+function PhotosCollagePreview({
+  previewImages = [],
+  icon = 'photos',
+  title,
+  text,
+  actionLabel,
+  onAction,
+  secondaryLabel,
+  onSecondary,
+}) {
+  const slots = [
+    { key: 'hero', icon: 'image', mod: 'is-hero' },
+    { key: 'top', icon: 'camera', mod: 'is-accent' },
+    { key: 'mid', icon: 'film', mod: '' },
+    { key: 'wide', icon: 'photos', mod: 'is-wide' },
+    { key: 'corner', icon: 'scan', mod: '' },
+  ]
+  return (
+    <div className="phx-photos-collage-hero">
+      <div className="phx-collage-mosaic" aria-hidden="true">
+        {slots.map((slot, idx) => {
+          const realImg = previewImages[idx]
+          return (
+            <div key={slot.key} className={`phx-collage-tile ${slot.mod}${realImg ? ' has-img' : ''}`}>
+              {realImg ? (
+                <img src={realImg} alt="" loading="lazy" />
+              ) : (
+                <Icon name={slot.icon} size={idx === 0 ? 24 : 17} strokeWidth={1.75} />
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div className="phx-collage-copy">
+        <span className="phx-empty-icon" aria-hidden="true">
+          <Icon name={icon} size={20} strokeWidth={1.75} />
+        </span>
+        <h2>{title}</h2>
+        {text ? <p className="phx-mut">{text}</p> : null}
+        {(actionLabel || secondaryLabel) && (
+          <div className="phx-actions-row">
+            {actionLabel && onAction && (
+              <button type="button" className="phx-p" onClick={onAction}>{actionLabel}</button>
+            )}
+            {secondaryLabel && onSecondary && (
+              <button type="button" className="phx-b" onClick={onSecondary}>{secondaryLabel}</button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function PhotosPanel() {
   const ctx = usePhoneHub()
   const {
-    activeDevice, online, phonePerms, askPermission, photoSelectMode, setPhotoSelectMode,
-    openCamera, setNotice, setError, refreshTransfers, navigate, copyText,
+    activeDevice, online, phonePerms, phoneStatus, askPermission, photoSelectMode, setPhotoSelectMode,
+    openCamera, setNotice, setError, refreshTransfers, navigate, copyText, photos: homePhotos,
   } = ctx
   const nativeId = activeDevice?.nativeDevice?.id
   const canPhone = Boolean(nativeId && activeDevice?.nativeDevice?.permissions?.phone)
@@ -67,56 +157,93 @@ function PhotosPanel() {
   const [album, setAlbum] = useState('')
   const [albums, setAlbums] = useState([])
   const [total, setTotal] = useState(0)
+  const [filteredTotal, setFilteredTotal] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [items, setItems] = useState([])
   const [thumbs, setThumbs] = useState({})
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => Date.now())
   const [mediaAccessState, setMediaAccessState] = useState('unknown')
   const [selectedIds, setSelectedIds] = useState([])
   const [saving, setSaving] = useState(false)
+  const [featuredId, setFeaturedId] = useState('')
   const [previewId, setPreviewId] = useState('')
   const [previewThumbs, setPreviewThumbs] = useState({})
   const [previewLoading, setPreviewLoading] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(true)
+  const [tick, setTick] = useState(0)
   const loadingThumbsRef = useRef(new Set())
   const thumbsRef = useRef({})
   thumbsRef.current = thumbs
+  const prevMediaPermsRef = useRef({
+    media: Boolean(phonePerms?.media),
+    limited: Boolean(phonePerms?.mediaLimited),
+    full: Boolean(phonePerms?.mediaFull),
+    canPhone,
+  })
 
-  const loadPhotos = useCallback(async (wantedAlbum = '') => {
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((n) => n + 1), 30000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const loadPhotos = useCallback(async (wantedAlbum = '', { offset = 0, append = false, force = false } = {}) => {
     if (!canPhone) {
       setItems([])
       setAlbums([])
       setTotal(0)
+      setFilteredTotal(0)
+      setHasMore(false)
       setLoading(false)
+      setLoadingMore(false)
       setLoadError('')
       return
     }
     if (!online) {
-      setItems([])
+      if (!append) setItems([])
       setLoading(false)
+      setLoadingMore(false)
       setLoadError('Phone is offline. Reconnect from Home to load photos.')
       return
     }
-    setLoading(true)
+    if (append) setLoadingMore(true)
+    else setLoading(true)
     setLoadError('')
+    if (!append) loadingThumbsRef.current.clear()
     try {
-      const payload = wantedAlbum ? { limit: 240, album: wantedAlbum } : { limit: 240 }
-      const res = await runNativePhoneCommand(nativeId, 'photos.list', payload, 12000)
+      const payload = wantedAlbum
+        ? { limit: 120, offset, album: wantedAlbum }
+        : { limit: 120, offset }
+      const res = await runNativePhoneCommand(nativeId, 'photos.list', payload, 15000, { force })
       if (res?.requiresPermission) {
         setItems([])
+        setHasMore(false)
         setMediaAccessState('denied')
         setLoadError('Photos and videos access is off on your phone. Open Amethyst on your phone -> Permissions -> Photos and videos -> Always allow all.')
         return
       }
       setMediaAccessState(res?.limited ? 'limited' : 'full')
-      if (Array.isArray(res?.items)) setItems(res.items)
+      if (Array.isArray(res?.items)) {
+        setItems((prev) => {
+          if (!append) return res.items
+          const seen = new Set(prev.map((x) => x.id))
+          const extra = res.items.filter((x) => x?.id && !seen.has(x.id))
+          return [...prev, ...extra]
+        })
+      }
       if (Array.isArray(res?.albums)) setAlbums(res.albums)
       if (typeof res?.total === 'number') setTotal(res.total)
+      if (typeof res?.filteredTotal === 'number') setFilteredTotal(res.filteredTotal)
+      setHasMore(Boolean(res?.hasMore))
+      setLastSyncedAt(Date.now())
     } catch (err) {
-      setItems([])
+      if (!append) setItems([])
       setLoadError(err?.message || 'Could not load photos')
     } finally {
       setLoading(false)
+      setLoadingMore(false)
     }
   }, [canPhone, nativeId, online])
 
@@ -125,46 +252,139 @@ function PhotosPanel() {
   }, [album, loadPhotos])
 
   useEffect(() => {
+    const prev = prevMediaPermsRef.current
+    const curMedia = Boolean(phonePerms?.media)
+    const curLimited = Boolean(phonePerms?.mediaLimited)
+    const curFull = Boolean(phonePerms?.mediaFull)
+    const curCanPhone = Boolean(canPhone)
+    prevMediaPermsRef.current = {
+      media: curMedia,
+      limited: curLimited,
+      full: curFull,
+      canPhone: curCanPhone,
+    }
+    const upgradedToFull = (prev.limited && !curLimited && curMedia) || (!prev.full && curFull)
+    const becameGranted = (!prev.media && curMedia) || (!prev.canPhone && curCanPhone)
+    if ((becameGranted || upgradedToFull) && online) {
+      loadPhotos(album)
+    }
+  }, [phonePerms?.media, phonePerms?.mediaLimited, phonePerms?.mediaFull, canPhone, online, album, loadPhotos])
+
+  useEffect(() => {
     if (!photoSelectMode) setSelectedIds([])
   }, [photoSelectMode])
 
   useEffect(() => {
-    if (!nativeId || !online || items.length === 0) return undefined
+    if (items.length === 0) {
+      if (featuredId) setFeaturedId('')
+      return
+    }
+    if (!featuredId || !items.some((it) => it.id === featuredId)) {
+      setFeaturedId(items[0].id)
+    }
+  }, [items, featuredId])
+
+  const normalizedAlbums = useMemo(() => {
+    const merged = new Map()
+    for (const alb of albums) {
+      if (!alb) continue
+      const label = normalizeAlbumLabel(alb.name || alb.bucket)
+      if (!label) continue
+      const query = String(alb.bucket || alb.name || label).trim()
+      const count = Number(alb.count) || 0
+      const coverId = String(alb.coverId || '').trim()
+      const existing = merged.get(label)
+      if (existing) {
+        existing.count += count
+        if (!existing.coverId && coverId) existing.coverId = coverId
+      } else {
+        merged.set(label, { label, query, count, coverId })
+      }
+    }
+    return Array.from(merged.values())
+  }, [albums])
+
+  const activeAlbumLabel = useMemo(() => {
+    if (!album) return 'All photos'
+    const match = normalizedAlbums.find((a) => a.query === album || a.label === album)
+    return match ? match.label : normalizeAlbumLabel(album)
+  }, [album, normalizedAlbums])
+
+  const collagePreviewImages = useMemo(() => {
+    const urls = []
+    for (const it of items) {
+      const u = it?.id ? thumbs[it.id] : ''
+      if (u && !urls.includes(u) && urls.length < 5) urls.push(u)
+    }
+    if (urls.length < 5) {
+      for (const alb of normalizedAlbums) {
+        const u = alb.coverId ? thumbs[alb.coverId] : ''
+        if (u && !urls.includes(u) && urls.length < 5) urls.push(u)
+      }
+    }
+    if (urls.length < 5) {
+      for (const val of Object.values(thumbs)) {
+        if (val && !urls.includes(val) && urls.length < 5) urls.push(val)
+      }
+    }
+    if (urls.length < 5 && Array.isArray(homePhotos)) {
+      for (const ph of homePhotos) {
+        if (ph?.thumbUrl && !urls.includes(ph.thumbUrl) && urls.length < 5) {
+          urls.push(ph.thumbUrl)
+        }
+      }
+    }
+    return urls
+  }, [items, normalizedAlbums, thumbs, homePhotos])
+
+  useEffect(() => {
+    if (!nativeId || !online) return undefined
+    const coverIds = normalizedAlbums.map((a) => a.coverId).filter(Boolean)
+    const gridIds = items.map((it) => it.id).filter(Boolean).slice(0, 80)
+    const pendingIds = Array.from(new Set([...coverIds, ...gridIds]))
+      .filter((id) => id && !thumbsRef.current[id] && !loadingThumbsRef.current.has(id))
+    if (pendingIds.length === 0) return undefined
     let cancelled = false
-    const pending = items
-      .filter((it) => it.id && !thumbsRef.current[it.id] && !loadingThumbsRef.current.has(it.id))
-      .slice(0, 80)
-    if (pending.length === 0) return undefined
     let idx = 0
     const worker = async () => {
-      while (!cancelled && idx < pending.length) {
-        const cur = pending[idx++]
-        if (!cur?.id) continue
-        loadingThumbsRef.current.add(cur.id)
+      while (!cancelled && idx < pendingIds.length) {
+        const targetId = pendingIds[idx++]
+        if (!targetId) continue
+        loadingThumbsRef.current.add(targetId)
         try {
-          const res = await runNativePhoneCommand(nativeId, 'photos.thumbnail', { id: cur.id, size: 320 }, 10000)
+          const res = await runNativePhoneCommand(nativeId, 'photos.thumbnail', { id: targetId, size: 320 }, 10000)
           if (!cancelled && res?.ok && res?.dataUrl) {
-            thumbsRef.current = { ...thumbsRef.current, [cur.id]: res.dataUrl }
-            setThumbs((prev) => ({ ...prev, [cur.id]: res.dataUrl }))
+            thumbsRef.current = { ...thumbsRef.current, [targetId]: res.dataUrl }
+            setThumbs((prev) => ({ ...prev, [targetId]: res.dataUrl }))
+          } else {
+            loadingThumbsRef.current.delete(targetId)
           }
         } catch {
-          // One unavailable thumbnail does not block the rest of the grid.
+          loadingThumbsRef.current.delete(targetId)
         }
       }
     }
     Promise.all([worker(), worker(), worker(), worker()])
     return () => { cancelled = true }
-  }, [items, nativeId, online])
+  }, [items, normalizedAlbums, nativeId, online])
 
   const grouped = useMemo(() => {
     const map = new Map()
     for (const item of items) {
-      const label = formatDateLabel(item.modified)
+      const label = formatDateLabel(item.dateTaken || item.modified)
       if (!map.has(label)) map.set(label, [])
       map.get(label).push(item)
     }
     return Array.from(map.entries())
   }, [items])
+
+  const featuredItem = useMemo(
+    () => items.find((it) => it.id === featuredId) || items[0] || null,
+    [items, featuredId],
+  )
+  const featuredData = featuredItem
+    ? previewThumbs[featuredItem.id] || thumbs[featuredItem.id] || ''
+    : ''
 
   const previewItem = useMemo(
     () => items.find((it) => it.id === previewId) || null,
@@ -178,22 +398,34 @@ function PhotosPanel() {
     ? previewThumbs[previewItem.id] || thumbs[previewItem.id] || ''
     : ''
 
+  const activeHiResTarget = previewItem || featuredItem
+
   useEffect(() => {
-    if (!previewItem || !nativeId || !online) return undefined
-    if (previewThumbs[previewItem.id] || previewItem.kind === 'video') return undefined
+    if (!activeHiResTarget || !nativeId || !online) return undefined
+    if (previewThumbs[activeHiResTarget.id] || activeHiResTarget.kind === 'video') return undefined
     let active = true
-    Promise.resolve().then(() => { if (active) setPreviewLoading(true) })
-    runNativePhoneCommand(nativeId, 'photos.thumbnail', { id: previewItem.id, size: 512 }, 12000)
+    if (previewItem) Promise.resolve().then(() => { if (active) setPreviewLoading(true) })
+    runNativePhoneCommand(nativeId, 'photos.thumbnail', { id: activeHiResTarget.id, size: 640 }, 12000)
       .then((res) => {
         if (!active) return
         if (res?.ok && res?.dataUrl) {
-          setPreviewThumbs((prev) => ({ ...prev, [previewItem.id]: res.dataUrl }))
+          setPreviewThumbs((prev) => ({ ...prev, [activeHiResTarget.id]: res.dataUrl }))
         }
       })
       .catch(() => {})
       .finally(() => { if (active) setPreviewLoading(false) })
     return () => { active = false }
-  }, [previewItem, previewThumbs, nativeId, online])
+  }, [activeHiResTarget, previewItem, previewThumbs, nativeId, online])
+
+  const stepFeatured = useCallback((delta) => {
+    if (items.length < 2) return
+    setFeaturedId((cur) => {
+      const idx = items.findIndex((it) => it.id === cur)
+      const base = idx >= 0 ? idx : 0
+      const next = (base + delta + items.length) % items.length
+      return items[next].id
+    })
+  }, [items])
 
   const stepPreview = useCallback((delta) => {
     if (items.length < 2) return
@@ -299,7 +531,8 @@ function PhotosPanel() {
 
   if (!activeDevice) {
     return (
-      <EmptyState
+      <PhotosCollagePreview
+        previewImages={collagePreviewImages}
         icon="photos"
         title="No photos yet"
         text="Connect a paired phone with photo access to browse albums, inspect photos and save them to this PC."
@@ -311,8 +544,8 @@ function PhotosPanel() {
 
   if (!canPhone) {
     return (
-      <EmptyState
-        compact
+      <PhotosCollagePreview
+        previewImages={collagePreviewImages}
         icon="shield"
         title="Phone access is off"
         text="Enable phone access for this paired device in Settings, Devices."
@@ -324,7 +557,8 @@ function PhotosPanel() {
 
   if (!online) {
     return (
-      <EmptyState
+      <PhotosCollagePreview
+        previewImages={collagePreviewImages}
         icon="wifi_off"
         title="Phone is offline"
         text="Reconnect your phone from Home to browse photos and files."
@@ -335,208 +569,353 @@ function PhotosPanel() {
   }
 
   const selectedSet = new Set(selectedIds)
+  const featuredMetaParts = featuredItem
+    ? [
+      formatDateTime(featuredItem.dateTaken || featuredItem.modified),
+      featuredItem.width && featuredItem.height ? `${featuredItem.width} × ${featuredItem.height}` : '',
+      formatSize(featuredItem.size),
+    ].filter(Boolean).join(' · ')
+    : ''
 
   return (
-    <div className="phx-view">
-      {photoSelectMode && (
-        <div className="phx-select-bar">
-          <span>{selectedIds.length === 0 ? 'Select photos to save to this PC.' : `${selectedIds.length} selected`}</span>
-          <div className="phx-row-actions">
-            {items.length > 0 && (
+    <div className="phx-photos-split">
+      {/* Left Sidebar: Albums & Internal Storage */}
+      <aside className="phx-col phx-photos-sidebar" aria-label="Albums">
+        <div className="phx-photos-sb-head">
+          <h2>Albums</h2>
+          <button
+            type="button"
+            className="phx-box-ib"
+            aria-label="Refresh albums"
+            title="Refresh albums"
+            disabled={loading || !canQuery}
+            onClick={() => loadPhotos(album, { force: true })}
+          >
+            <Icon name={loading ? 'loader' : 'refresh'} size={15} />
+          </button>
+        </div>
+
+        <nav className="phx-albums" aria-label="Photo albums">
+          <button
+            type="button"
+            className={`phx-album-row${album === '' ? ' is-active' : ''}`}
+            onClick={() => setAlbum('')}
+          >
+            <span className="phx-album-lead">
+              <span className="phx-album-thumb phx-album-collage" aria-hidden="true">
+                {[0, 1, 2, 3].map((idx) => {
+                  const miniSrc = collagePreviewImages[idx]
+                  return (
+                    <span key={idx} className="phx-album-collage-cell">
+                      {miniSrc ? <img src={miniSrc} alt="" loading="lazy" /> : null}
+                    </span>
+                  )
+                })}
+              </span>
+              <span className="phx-ellipsis">All photos</span>
+            </span>
+            <span className="phx-album-cnt">{total || items.length}</span>
+          </button>
+          {normalizedAlbums.map((alb) => {
+            const coverSrc = (alb.coverId && thumbs[alb.coverId])
+              || (() => {
+                const hit = items.find((it) => normalizeAlbumLabel(it.folder || it.bucket) === alb.label && thumbs[it.id])
+                return hit ? thumbs[hit.id] : ''
+              })()
+            const active = album === alb.query || activeAlbumLabel === alb.label
+            return (
+              <button
+                key={alb.label}
+                type="button"
+                className={`phx-album-row${active ? ' is-active' : ''}`}
+                onClick={() => setAlbum(alb.query)}
+              >
+                <span className="phx-album-lead">
+                  <span className="phx-album-thumb" aria-hidden="true">
+                    {coverSrc ? (
+                      <img src={coverSrc} alt="" loading="lazy" />
+                    ) : (
+                      <Icon name="folder" size={13} strokeWidth={1.8} />
+                    )}
+                  </span>
+                  <span className="phx-ellipsis">{alb.label}</span>
+                </span>
+                <span className="phx-album-cnt">{alb.count}</span>
+              </button>
+            )
+          })}
+        </nav>
+
+        <StorageSummaryCard storage={phoneStatus?.storage} />
+      </aside>
+
+      {/* Right Main Stage */}
+      <div className="phx-photos-stage">
+        {photoSelectMode && (
+          <div className="phx-bcard phx-photos-select-bar" role="status">
+            <div className="phx-photos-select-left">
+              <b>{selectedIds.length} selected</b>
+              {items.length > 0 && (
+                <button
+                  type="button"
+                  className="phx-lnk"
+                  onClick={() => setSelectedIds(selectedIds.length === items.length ? [] : items.map((it) => it.id))}
+                >
+                  {selectedIds.length === items.length ? 'Clear' : 'Select all shown'}
+                </button>
+              )}
+            </div>
+            <div className="phx-row-actions">
+              <button
+                type="button"
+                className="phx-p phx-btn-sm"
+                disabled={selectedIds.length === 0 || saving}
+                onClick={handleSaveSelected}
+              >
+                <Icon name="download" size={14} /> {saving ? 'Saving…' : 'Save to PC'}
+              </button>
               <button
                 type="button"
                 className="phx-b phx-btn-sm"
-                onClick={() => setSelectedIds(selectedIds.length === items.length ? [] : items.map((it) => it.id))}
+                onClick={() => { setPhotoSelectMode(false); setSelectedIds([]) }}
               >
-                {selectedIds.length === items.length ? 'Clear' : 'Select all'}
+                Done
               </button>
-            )}
-            <button
-              type="button"
-              className="phx-b phx-btn-sm"
-              onClick={() => { setPhotoSelectMode(false); setSelectedIds([]) }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="phx-p phx-btn-sm"
-              disabled={selectedIds.length === 0 || saving}
-              onClick={handleSaveSelected}
-            >
-              <Icon name="download" size={14} /> {saving ? 'Saving…' : `Save ${selectedIds.length || ''}`.trim()}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {(mediaAccessState === 'denied' || (phonePerms && !phonePerms.media)) && (
-        <div className="phx-select-bar" style={{ marginBottom: 10 }}>
-          <span>
-            Photos access is off on {activeDevice?.label || 'your phone'}. Prompt the phone and set Photos and videos to Always allow all.
-          </span>
-          <div className="phx-row-actions">
-            <button
-              type="button"
-              className="phx-p phx-btn-sm"
-              onClick={() => askPermission('media', 'Open Amethyst App Settings -> Permissions -> Photos and videos -> Always allow all.')}
-            >
-              Prompt phone
-            </button>
-            <button
-              type="button"
-              className="phx-b phx-btn-sm"
-              onClick={() => loadPhotos(album)}
-            >
-              Refresh
-            </button>
-          </div>
-        </div>
-      )}
-
-      {(mediaAccessState === 'limited' || phonePerms?.mediaLimited) && (
-        <div className="phx-select-bar" style={{ marginBottom: 10 }}>
-          <span>
-            Limited photo access on {activeDevice?.label || 'your phone'}: only selected photos appear. Switch to Always allow all in phone settings.
-          </span>
-          <div className="phx-row-actions">
-            <button
-              type="button"
-              className="phx-b phx-btn-sm"
-              onClick={() => askPermission('media', 'Switch Photos and videos to Always allow all so all photos appear on PC.')}
-            >
-              Allow all on phone
-            </button>
-            <button
-              type="button"
-              className="phx-b phx-btn-sm"
-              onClick={() => loadPhotos(album)}
-            >
-              Refresh
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="phx-split-photos" style={{ alignItems: 'start' }}>
-        <aside className="phx-col" aria-label="Albums" style={{ gap: 8 }}>
-          <div className="phx-hd" style={{ marginBottom: 0 }}>
-            <h2>Albums</h2>
-            <button
-              type="button"
-              className="phx-icon-btn"
-              aria-label="Refresh gallery"
-              title="Refresh gallery"
-              disabled={loading || !canQuery}
-              onClick={() => loadPhotos(album)}
-            >
-              <Icon name={loading ? 'loader' : 'refresh'} size={15} />
-            </button>
-          </div>
-          <div className="phx-albums">
-            <button
-              type="button"
-              className={`phx-album-row${album === '' ? ' is-active' : ''}`}
-              onClick={() => setAlbum('')}
-            >
-              <span>All photos</span>
-              <span className="phx-mut">{total || items.length}</span>
-            </button>
-            {albums.map((alb) => (
-              <button
-                key={alb.name}
-                type="button"
-                className={`phx-album-row${album === alb.name ? ' is-active' : ''}`}
-                onClick={() => setAlbum(alb.name)}
-              >
-                <span className="phx-ellipsis">{alb.name}</span>
-                <span className="phx-mut">{alb.count}</span>
-              </button>
-            ))}
-          </div>
-        </aside>
-
-        <section className="phx-sec" aria-label="Photos">
-          <div className="phx-toolbar is-between" style={{ marginBottom: 8 }}>
-            <div className="phx-t" style={{ overflow: 'visible' }}>
-              <b style={{ fontSize: 'var(--phx-fs-h2)' }}>{album || 'All photos'}</b>
-              <span className="phx-mut">
-                {loading ? 'Loading…' : `${items.length} shown${total && total > items.length ? ` of ${total}` : ''}`}
-              </span>
             </div>
-            <button
-              type="button"
-              className={`phx-b phx-btn-sm${photoSelectMode ? ' is-on' : ''}`}
-              aria-pressed={photoSelectMode}
-              disabled={items.length === 0 && !photoSelectMode}
-              onClick={() => setPhotoSelectMode((v) => !v)}
-            >
-              <Icon name={photoSelectMode ? 'x' : 'check'} size={14} /> {photoSelectMode ? 'Done' : 'Select'}
-            </button>
           </div>
+        )}
 
-          {loading && items.length === 0 ? (
-            <EmptyState compact icon="photos" title="Loading photos…" text="Reading albums and thumbnails from your phone." />
-          ) : loadError && items.length === 0 ? (
-            <EmptyState
-              compact
-              icon="photos"
-              title="Could not load photos"
-              text={loadError}
-              actionLabel="Try again"
-              onAction={() => loadPhotos(album)}
-            />
-          ) : items.length === 0 ? (
-            <EmptyState
-              compact
-              icon="photos"
-              title="No photos found"
-              text={album ? 'This album has no photos yet.' : 'Photos and videos on your phone appear here.'}
-              actionLabel="Take a photo"
-              onAction={() => openCamera({ mode: 'photo', source: 'phone' })}
-            />
-          ) : (
-            grouped.map(([label, groupItems]) => (
-              <div className="phx-photo-group" key={label}>
-                <p className="phx-gh">{label}</p>
-                <div className="phx-photo-grid">
-                  {groupItems.map((it) => {
-                    const thumb = thumbs[it.id]
-                    const selected = selectedSet.has(it.id)
-                    return (
-                      <button
-                        key={`${it.kind || 'item'}-${it.id}`}
-                        type="button"
-                        className={`phx-photo-cell${selected ? ' is-selected' : ''}`}
-                        aria-label={`${it.name || (it.kind === 'video' ? 'Video' : 'Photo')}${it.kind === 'video' ? ', video' : ''}`}
-                        onClick={() => {
-                          if (photoSelectMode) toggleSelect(it.id)
-                          else setPreviewId(it.id)
-                        }}
-                      >
-                        {thumb ? (
-                          <img src={thumb} alt="" loading="lazy" />
-                        ) : (
-                          <Icon name={it.kind === 'video' ? 'film' : 'image'} size={22} />
-                        )}
-                        {photoSelectMode && (
-                          <span className="phx-check-mark" aria-hidden="true">
-                            {selected ? <Icon name="check" size={13} strokeWidth={2.4} /> : null}
-                          </span>
-                        )}
-                        {it.kind === 'video' && (
-                          <span className="phx-video-badge">
-                            <Icon name="play" size={10} strokeWidth={2} /> {formatDurationMs(it.durationMs)}
-                          </span>
-                        )}
-                      </button>
-                    )
-                  })}
+        {(mediaAccessState === 'denied' || (phonePerms && !phonePerms.media)) && (
+          <div className="phx-select-bar">
+            <span>
+              Photos access is off on {activeDevice?.label || 'your phone'}. Prompt the phone and set Photos and videos to Always allow all.
+            </span>
+            <div className="phx-row-actions">
+              <button
+                type="button"
+                className="phx-p phx-btn-sm"
+                onClick={() => askPermission('media', 'Open Amethyst App Settings -> Permissions -> Photos and videos -> Always allow all.')}
+              >
+                Prompt phone
+              </button>
+              <button type="button" className="phx-b phx-btn-sm" onClick={() => loadPhotos(album)}>Refresh</button>
+            </div>
+          </div>
+        )}
+
+        {(mediaAccessState === 'limited' || phonePerms?.mediaLimited) && (
+          <div className="phx-select-bar">
+            <span>
+              Limited photo access on {activeDevice?.label || 'your phone'}: only selected photos appear. Switch to Always allow all in phone settings.
+            </span>
+            <div className="phx-row-actions">
+              <button
+                type="button"
+                className="phx-b phx-btn-sm"
+                onClick={() => askPermission('media', 'Switch Photos and videos to Always allow all so all photos appear on PC.')}
+              >
+                Allow all on phone
+              </button>
+              <button type="button" className="phx-b phx-btn-sm" onClick={() => loadPhotos(album)}>Refresh</button>
+            </div>
+          </div>
+        )}
+
+        {loading && items.length === 0 ? (
+          <PhotosCollagePreview
+            previewImages={collagePreviewImages}
+            icon="photos"
+            title="Loading photos…"
+            text="Reading albums and thumbnails from your phone."
+          />
+        ) : loadError && items.length === 0 ? (
+          <PhotosCollagePreview
+            previewImages={collagePreviewImages}
+            icon="photos"
+            title="Could not load photos"
+            text={loadError}
+            actionLabel="Try again"
+            onAction={() => loadPhotos(album)}
+          />
+        ) : items.length === 0 ? (
+          <PhotosCollagePreview
+            previewImages={collagePreviewImages}
+            icon="photos"
+            title="No photos found"
+            text={album ? 'This album has no photos yet.' : 'Photos and videos on your phone appear here.'}
+            actionLabel="Take a photo"
+            onAction={() => openCamera({ mode: 'photo', source: 'phone' })}
+            secondaryLabel="Scan document"
+            onSecondary={() => openCamera({ mode: 'scan', source: 'phone' })}
+          />
+        ) : (
+          <>
+            {/* Featured Preview Card */}
+            {featuredItem && (
+              <div className="phx-bcard phx-featured-photo-card">
+                <div className="phx-featured-photo-head">
+                  <div className="phx-featured-photo-title">
+                    <h2>{featuredItem.name || 'Photo'}</h2>
+                    <span className="phx-featured-folder-tag">
+                      {normalizeAlbumLabel(featuredItem.folder || featuredItem.bucket || activeAlbumLabel)}
+                    </span>
+                  </div>
+                  <div className="phx-featured-photo-nav">
+                    {featuredMetaParts && <span className="phx-featured-meta">{featuredMetaParts}</span>}
+                    <button
+                      type="button"
+                      className="phx-box-ib"
+                      aria-label="Previous item"
+                      disabled={items.length < 2}
+                      onClick={() => stepFeatured(-1)}
+                    >
+                      <Icon name="chevron_left" size={17} />
+                    </button>
+                    <button
+                      type="button"
+                      className="phx-box-ib"
+                      aria-label="Next item"
+                      disabled={items.length < 2}
+                      onClick={() => stepFeatured(1)}
+                    >
+                      <Icon name="chevron_right" size={17} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="phx-featured-frame">
+                  {featuredData ? (
+                    <img src={featuredData} alt={featuredItem.name || 'Featured photo'} />
+                  ) : (
+                    <div className="phx-featured-placeholder">
+                      <Icon name={featuredItem.kind === 'video' ? 'film' : 'image'} size={28} />
+                    </div>
+                  )}
+                  {featuredItem.kind === 'video' && (
+                    <div className="phx-featured-video-badge">
+                      <Icon name="play" size={13} />
+                      <span>{formatDurationMs(featuredItem.durationMs)}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="phx-featured-acts">
+                  <div className="phx-featured-acts-left">
+                    <button type="button" className="phx-p phx-btn-sm" onClick={() => handleCopyOne(featuredItem)}>
+                      <Icon name="copy" size={14} />
+                      <span>Copy</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="phx-b phx-btn-sm"
+                      disabled={!featuredItem.contentUri}
+                      onClick={() => handleSaveOne(featuredItem)}
+                    >
+                      <Icon name="download" size={14} />
+                      <span>Save to PC</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="phx-b phx-btn-sm"
+                      onClick={() => setPreviewId(featuredItem.id)}
+                    >
+                      <Icon name="external" size={14} />
+                      <span>Open in Photos</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="phx-b phx-btn-sm"
+                      onClick={() => { setDetailsOpen(true); setPreviewId(featuredItem.id) }}
+                    >
+                      <Icon name="info" size={14} />
+                      <span>Details</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-            ))
-          )}
-        </section>
+            )}
+
+            {/* Active Album Bar */}
+            <div className="phx-photos-grid-bar">
+              <div className="phx-photos-grid-bar-left">
+                <h3>{activeAlbumLabel}</h3>
+                <span>
+                  {loading
+                    ? 'Loading…'
+                    : `${items.length}${(album ? filteredTotal : total) > items.length ? ` of ${album ? filteredTotal : total}` : ''} items`}
+                </span>
+              </div>
+              <span className="phx-sync-ts" key={`${lastSyncedAt}-${tick}`}>{syncLabel(lastSyncedAt)}</span>
+            </div>
+
+            {/* Date-Grouped Media Grid */}
+            <div className="phx-photos-groups">
+              {grouped.map(([label, groupItems]) => (
+                <div className="phx-photo-group" key={label}>
+                  <h4 className="phx-photo-group-date">{label}</h4>
+                  <div className="phx-photo-grid">
+                    {groupItems.map((it) => {
+                      const thumb = thumbs[it.id]
+                      const selected = selectedSet.has(it.id)
+                      const isFeatured = featuredItem?.id === it.id && !photoSelectMode
+                      return (
+                        <button
+                          key={`${it.kind || 'item'}-${it.id}`}
+                          type="button"
+                          className={`phx-photo-cell${selected ? ' is-selected' : ''}${isFeatured ? ' is-featured' : ''}`}
+                          aria-label={`${it.name || (it.kind === 'video' ? 'Video' : 'Photo')}${it.kind === 'video' ? ', video' : ''}`}
+                          onClick={() => {
+                            if (photoSelectMode) toggleSelect(it.id)
+                            else setFeaturedId(it.id)
+                          }}
+                          onDoubleClick={() => {
+                            if (!photoSelectMode) setPreviewId(it.id)
+                          }}
+                        >
+                          <div className="phx-photo-cell-thumb">
+                            {thumb ? (
+                              <img src={thumb} alt="" loading="lazy" />
+                            ) : (
+                              <Icon name={it.kind === 'video' ? 'film' : 'image'} size={22} />
+                            )}
+                            {photoSelectMode && (
+                              <span className="phx-check-mark" aria-hidden="true">
+                                {selected ? <Icon name="check" size={13} strokeWidth={2.4} /> : null}
+                              </span>
+                            )}
+                            {it.kind === 'video' && (
+                              <span className="phx-video-badge">
+                                <Icon name="play" size={10} strokeWidth={2} /> {formatDurationMs(it.durationMs)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="phx-photo-cell-meta">
+                            <span className="phx-photo-cell-name">{it.name || 'Item'}</span>
+                            <span className="phx-photo-cell-size">{formatSize(it.size) || ''}</span>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {hasMore && items.length > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}>
+                <button
+                  type="button"
+                  className="phx-b phx-btn-sm"
+                  disabled={loadingMore}
+                  onClick={() => loadPhotos(album, { offset: items.length, append: true })}
+                >
+                  <Icon name={loadingMore ? 'loader' : 'plus'} size={14} />
+                  {loadingMore ? 'Loading more…' : 'Load more photos'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {previewItem && (
@@ -561,7 +940,7 @@ function PhotosPanel() {
               <div className="phx-viewer-title">
                 <b>{previewItem.name || 'Photo'}</b>
                 <span>
-                  {previewIndex + 1} of {items.length} in {album || 'All photos'}
+                  {previewIndex + 1} of {items.length} in {activeAlbumLabel}
                 </span>
               </div>
               <div className="phx-viewer-actions">
@@ -623,7 +1002,7 @@ function PhotosPanel() {
                   disabled={items.length < 2}
                   onClick={() => stepPreview(1)}
                 >
-                  <Icon name="chevron" size={18} />
+                  <Icon name="chevron_right" size={18} />
                 </button>
               </div>
 
@@ -637,7 +1016,7 @@ function PhotosPanel() {
                   ) : null}
                   <div className="phx-detail-row"><span>Size</span><b>{formatSize(previewItem.size) || 'Not reported'}</b></div>
                   <div className="phx-detail-row"><span>Type</span><b>{mimeLabel(previewItem)}</b></div>
-                  <div className="phx-detail-row"><span>Folder</span><b>{previewItem.bucket || album || 'Not reported'}</b></div>
+                  <div className="phx-detail-row"><span>Folder</span><b>{normalizeAlbumLabel(previewItem.folder || previewItem.bucket || activeAlbumLabel) || 'Not reported'}</b></div>
                   {previewItem.kind === 'video' && previewItem.durationMs ? (
                     <div className="phx-detail-row"><span>Duration</span><b>{formatDurationMs(previewItem.durationMs)}</b></div>
                   ) : null}
@@ -654,7 +1033,7 @@ function PhotosPanel() {
 
 function FilesPanel() {
   const ctx = usePhoneHub()
-  const { activeDevice, online, phonePerms, askPermission, navigate, setNotice, setError, refreshTransfers } = ctx
+  const { activeDevice, online, phonePerms, phoneStatus, askPermission, navigate, setNotice, setError, refreshTransfers } = ctx
   const nativeId = activeDevice?.nativeDevice?.id
   const canPhone = Boolean(nativeId && activeDevice?.nativeDevice?.permissions?.phone)
   const canQuery = Boolean(canPhone && online)
@@ -694,9 +1073,24 @@ function FilesPanel() {
     }
   }, [canPhone, nativeId, online])
 
+  const prevFilesPermRef = useRef({
+    allFiles: Boolean(phonePerms?.allFiles),
+    canPhone,
+  })
+
   useEffect(() => {
     Promise.resolve().then(() => load(''))
   }, [load])
+
+  useEffect(() => {
+    const prev = prevFilesPermRef.current
+    const curAllFiles = Boolean(phonePerms?.allFiles)
+    const curCanPhone = Boolean(canPhone)
+    prevFilesPermRef.current = { allFiles: curAllFiles, canPhone: curCanPhone }
+    if (((!prev.allFiles && curAllFiles) || (!prev.canPhone && curCanPhone)) && online) {
+      load(path)
+    }
+  }, [phonePerms?.allFiles, canPhone, online, path, load])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -775,10 +1169,17 @@ function FilesPanel() {
     )
   }
 
+  const statusText = loading
+    ? 'Loading folder…'
+    : !phonePerms?.allFiles && entries.length === 0
+      ? 'Waiting for folder access'
+      : `${filtered.length} ${filtered.length === 1 ? 'item' : 'items'}`
+
   return (
-    <div className="phx-lay phx-lay--wide">
-      <section className="phx-sec" aria-label="Phone files">
-        <div className="phx-search-wrap">
+    <div className="phx-files-split">
+      {/* Left Main Column */}
+      <section className="phx-files-main-col" aria-label="Phone files">
+        <div className="phx-search-wrap phx-files-search">
           <Icon name="search" size={16} />
           <input
             className="phx-srch"
@@ -794,21 +1195,22 @@ function FilesPanel() {
           )}
         </div>
 
-        <div className="phx-hd" style={{ marginBottom: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <nav className="phx-chip-row" aria-label="Folder path">
+        <div className="phx-files-crumb-bar">
+          <nav className="phx-files-crumbs" aria-label="Folder path">
             <button
               type="button"
-              className={`phx-filter-chip${segments.length === 0 ? ' is-on' : ''}`}
+              className="phx-p phx-btn-sm"
               onClick={() => load('')}
             >
-              <Icon name="folder" size={14} /> Phone storage
+              <Icon name="folder" size={15} />
+              <span>Phone storage</span>
             </button>
             {segments.map((seg, idx) => (
-              <span key={`${seg}-${idx}`} className="phx-chip-row" style={{ gap: 3 }}>
-                <Icon name="chevron" size={13} />
+              <span key={`${seg}-${idx}`} className="phx-files-crumb-seg">
+                <span>/</span>
                 <button
                   type="button"
-                  className={`phx-filter-chip${idx === segments.length - 1 ? ' is-on' : ''}`}
+                  className={`phx-b phx-btn-sm${idx === segments.length - 1 ? ' is-on' : ''}`}
                   onClick={() => goToSegment(idx)}
                 >
                   {seg}
@@ -816,7 +1218,9 @@ function FilesPanel() {
               </span>
             ))}
           </nav>
-          <div className="phx-row-actions">
+
+          <div className="phx-files-crumb-right">
+            <span className="phx-sync-ts">{statusText}</span>
             {segments.length > 0 && (
               <button type="button" className="phx-b phx-btn-sm" onClick={goUp}>
                 <Icon name="back" size={14} /> Up
@@ -824,7 +1228,7 @@ function FilesPanel() {
             )}
             <button
               type="button"
-              className="phx-icon-btn"
+              className="phx-box-ib"
               aria-label="Refresh phone files"
               title="Refresh folder"
               disabled={loading || !canQuery}
@@ -835,38 +1239,66 @@ function FilesPanel() {
           </div>
         </div>
 
-        <div className="phx-well">
-          {loading && entries.length === 0 ? (
-            <EmptyState compact icon="folder_open" title="Loading files…" text="Reading this folder from your phone." />
-          ) : loadError ? (
-            <EmptyState compact icon="folder_open" title="Could not read this folder" text={loadError} actionLabel="Try again" onAction={() => load(path)} />
-          ) : filtered.length === 0 ? (
-            <EmptyState
-              compact
-              icon="folder_open"
-              title={search ? 'No matching files' : 'This folder is empty'}
-              text={search ? 'Try a different file name.' : 'Files shared by the Amethyst Android app in this folder appear here.'}
-            />
-          ) : (
-            filtered.map((entry, idx) => {
+        {loading && entries.length === 0 ? (
+          <div className="phx-bcard phx-files-empty-card">
+            <span className="phx-empty-dashed-ico"><Icon name="loader" size={20} /></span>
+            <b>Loading files…</b>
+            <span>Reading this folder from your phone.</span>
+          </div>
+        ) : loadError ? (
+          <div className="phx-bcard phx-files-empty-card">
+            <span className="phx-empty-dashed-ico"><Icon name="folder_open" size={20} /></span>
+            <b>Could not read this folder</b>
+            <span>{loadError}</span>
+            <button type="button" className="phx-p phx-btn-sm" onClick={() => load(path)}>Try again</button>
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="phx-bcard phx-files-empty-card">
+            <span className="phx-empty-dashed-ico"><Icon name="folder_open" size={20} /></span>
+            <b>{search ? 'No matching files' : 'This folder is empty'}</b>
+            <span>
+              {search
+                ? 'Try a different file name.'
+                : 'Files shared by the Amethyst Android app in this folder appear here.'}
+            </span>
+            {!search && !phonePerms?.allFiles && (
+              <button
+                type="button"
+                className="phx-p phx-btn-sm"
+                style={{ marginTop: 4 }}
+                onClick={() => askPermission('all_files', 'Allow file access in Amethyst to browse shared storage.')}
+              >
+                <Icon name="folder_open" size={15} />
+                <span>Prompt file access</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="phx-bcard phx-list-group-card">
+            {filtered.map((entry, idx) => {
               const folder = isFolderEntry(entry)
               const name = basename(entry.name || entry.path || entry.uri)
               const uri = entry.uri || entry.path || entry.contentUri || ''
               return (
-                <div className="phx-row" key={entry.uri || entry.path || `${name}-${idx}`}>
-                  <span className="phx-ico"><Icon name={folder ? 'folder' : 'file'} size={17} /></span>
-                  <div className="phx-t">
-                    <b>{name}</b>
-                    <span className="phx-mut">
-                      {folder
-                        ? 'Folder'
-                        : [formatSize(entry.size), entry.modified ? formatNotifyTime(entry.modified) : ''].filter(Boolean).join(', ') || 'File'}
+                <div className="phx-file-row" key={entry.uri || entry.path || `${name}-${idx}`}>
+                  <div className="phx-file-row-left">
+                    <span className="phx-file-row-ico">
+                      <Icon name={folder ? 'folder' : 'file'} size={18} />
                     </span>
+                    <div className="phx-file-row-meta">
+                      <b>{name}</b>
+                      <span>
+                        {folder
+                          ? 'Folder'
+                          : [formatSize(entry.size), entry.modified ? formatNotifyTime(entry.modified) : ''].filter(Boolean).join(' · ') || 'File'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="phx-row-actions">
+                  <div className="phx-file-row-acts">
                     {folder ? (
                       <button type="button" className="phx-b phx-btn-sm" onClick={() => handleOpen(entry)}>
-                        Open
+                        <span>Open</span>
+                        <Icon name="chevron_right" size={14} />
                       </button>
                     ) : (
                       <button
@@ -875,24 +1307,26 @@ function FilesPanel() {
                         disabled={!uri || busyUri === uri || !online}
                         onClick={() => handleDownload(entry)}
                       >
-                        <Icon name="download" size={14} /> {busyUri === uri ? 'Saving…' : 'Download'}
+                        <Icon name="download" size={14} />
+                        <span>{busyUri === uri ? 'Saving…' : 'Download'}</span>
                       </button>
                     )}
                   </div>
                 </div>
               )
-            })
-          )}
-        </div>
+            })}
+          </div>
+        )}
       </section>
 
-      <aside className="phx-col" aria-label="Phone files help">
-        <section className="phx-well is-plain">
-          <h2 style={{ marginBottom: 6 }}>Downloads</h2>
-          <p className="phx-mut">
+      {/* Right Sidebar: Downloads & Where files come from */}
+      <aside className="phx-files-aside" aria-label="Phone files details">
+        <div className="phx-bcard phx-aside-info-card">
+          <h2>Downloads</h2>
+          <p>
             Files downloaded from the phone are saved to the Amethyst Transfers folder on this PC and appear in Share, Transfers.
           </p>
-          <div className="phx-actions-row">
+          <div className="phx-acts">
             <button type="button" className="phx-b phx-btn-sm" onClick={() => load(path)}>Refresh folder</button>
             {!phonePerms?.allFiles && (
               <button
@@ -904,22 +1338,88 @@ function FilesPanel() {
               </button>
             )}
           </div>
-        </section>
-        <section className="phx-well is-plain">
-          <h2 style={{ marginBottom: 6 }}>Where files come from</h2>
-          <p className="phx-mut">
+        </div>
+
+        <div className="phx-bcard phx-aside-info-card">
+          <h2>Where files come from</h2>
+          <p>
             The phone bridge browses folders shared inside Amethyst on your phone. Photos and videos live in the Photos tab.
           </p>
-        </section>
+        </div>
+
+        <StorageSummaryCard storage={phoneStatus?.storage} />
       </aside>
     </div>
   )
 }
 
 export default function PhoneHubPhotosSection() {
-  const { photoTab } = usePhoneHub()
+  const {
+    photoTab, setPhotoTab, photoSelectMode, setPhotoSelectMode, openCamera, activeDevice, online,
+  } = usePhoneHub()
+
   return (
-    <div className="phx-view">
+    <div className="phx-view phx-subview phx-photos-view">
+      {/* Full-Width Page Header */}
+      <header className="phx-page-head">
+        <div className="phx-page-head-title">
+          <h1>Photos and files</h1>
+          <p className="phx-mut">Folders, photos and the files on your phone</p>
+        </div>
+        <div className="phx-page-head-actions">
+          <div className="phx-tabs" role="tablist" aria-label="Media view mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={photoTab === 'photos'}
+              className={photoTab === 'photos' ? 'is-sel' : ''}
+              onClick={() => setPhotoTab('photos')}
+            >
+              Photos
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={photoTab === 'files'}
+              className={photoTab === 'files' ? 'is-sel' : ''}
+              onClick={() => { setPhotoTab('files'); setPhotoSelectMode(false) }}
+            >
+              Files
+            </button>
+          </div>
+          <button
+            type="button"
+            className="phx-b phx-btn-sm"
+            disabled={!activeDevice || !online}
+            onClick={() => openCamera({ mode: 'photo', source: 'phone' })}
+          >
+            <Icon name="camera" size={15} />
+            <span>Take a photo</span>
+          </button>
+          <button
+            type="button"
+            className="phx-b phx-btn-sm"
+            disabled={!activeDevice || !online}
+            onClick={() => openCamera({ mode: 'scan', source: 'phone' })}
+          >
+            <Icon name="scan" size={15} />
+            <span>Scan document</span>
+          </button>
+          {photoTab === 'photos' && (
+            <button
+              type="button"
+              className={`phx-b phx-btn-sm${photoSelectMode ? ' is-on' : ''}`}
+              aria-pressed={photoSelectMode}
+              disabled={!activeDevice || !online}
+              onClick={() => setPhotoSelectMode((v) => !v)}
+            >
+              <Icon name={photoSelectMode ? 'x' : 'check'} size={15} />
+              <span>{photoSelectMode ? 'Done' : 'Select'}</span>
+            </button>
+          )}
+        </div>
+      </header>
+
       {photoTab === 'files' ? <FilesPanel /> : <PhotosPanel />}
     </div>
   )

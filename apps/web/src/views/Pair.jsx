@@ -122,20 +122,15 @@ export default function Pair({ onPaired, onBack, onSkip, onEnterCode, direction 
 
   return (
     <motion.div
-      className="m-shell"
       style={{
         position: 'relative',
         width: '100%',
-        maxWidth: 480,
-        height: '100dvh',
-        margin: '0 auto',
-        overflow: 'hidden',
-        boxSizing: 'border-box',
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
-        color: '#0F0F12',
+        minHeight: '100dvh',
         background: 'radial-gradient(90% 38% at 12% 0%, rgba(86,92,255,0.75) 0%, rgba(86,92,255,0) 75%), radial-gradient(70% 30% at 100% 6%, rgba(255,160,186,0.9) 0%, rgba(255,160,186,0) 75%), linear-gradient(180deg,#C9CBFF 0%,#EEF0FF 30%,#FFFFFF 52%,#FFFFFF 100%)',
         display: 'flex',
-        flexDirection: 'column',
+        justifyContent: 'center',
+        overflowX: 'hidden',
+        overflowY: 'auto',
       }}
       custom={direction}
       variants={pageVariants}
@@ -143,101 +138,111 @@ export default function Pair({ onPaired, onBack, onSkip, onEnterCode, direction 
       animate="center"
       exit="exit"
     >
-      {/* Top Navigation Bar */}
       <div
+        className="m-shell"
         style={{
-          position: 'absolute',
-          left: 20,
-          right: 20,
-          top: 'max(48px, calc(env(safe-area-inset-top, 24px) + 20px))',
+          position: 'relative',
+          width: '100%',
+          maxWidth: 480,
+          minHeight: '100dvh',
+          height: 'auto',
+          margin: 0,
+          overflow: 'visible',
+          boxSizing: 'border-box',
+          fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+          color: '#0F0F12',
+          background: 'transparent',
           display: 'flex',
-          alignItems: 'center',
+          flexDirection: 'column',
           justifyContent: 'space-between',
-          zIndex: 10,
+          gap: 18,
+          padding: 'max(48px, calc(env(safe-area-inset-top, 16px) + 16px)) 22px max(28px, env(safe-area-inset-bottom, 20px))',
         }}
       >
-        <motion.button
-          type="button"
-          aria-label="Back"
-          onClick={handleBack}
+        {/* Top Navigation Bar */}
+        <div
           style={{
-            width: 44,
-            height: 44,
-            borderRadius: 999,
-            background: 'rgba(255, 255, 255, 0.9)',
-            border: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            zIndex: 10,
+            flex: 'none',
+          }}
+        >
+          <motion.button
+            type="button"
+            aria-label="Back"
+            onClick={handleBack}
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 999,
+              background: 'rgba(255, 255, 255, 0.9)',
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 6px 18px rgba(40, 40, 160, 0.18)',
+              cursor: 'pointer',
+            }}
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.92 }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0F0F12" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M15 6l-6 6 6 6" />
+            </svg>
+          </motion.button>
+          {typeof onSkip === 'function' ? (
+            <motion.button
+              type="button"
+              onClick={onSkip}
+              style={{
+                height: 44,
+                padding: '0 12px',
+                background: 'transparent',
+                border: 0,
+                display: 'flex',
+                alignItems: 'center',
+                fontSize: 16,
+                fontWeight: 700,
+                color: '#0F0F12',
+                cursor: 'pointer',
+              }}
+              whileHover={{ opacity: 0.7 }}
+              whileTap={{ scale: 0.94 }}
+            >
+              Skip
+            </motion.button>
+          ) : <span style={{ width: 44 }} />}
+        </div>
+
+        {/* Header */}
+        <div style={{ textAlign: 'center', zIndex: 10, flex: 'none' }}>
+          <h1 style={{ margin: 0, fontSize: 'clamp(32px, 8.5vw, 40px)', lineHeight: 1.04, fontWeight: 800, letterSpacing: '-0.045em', color: '#2D2DEB' }}>
+            Connect<br />your PC
+          </h1>
+          <p style={{ margin: '12px auto 0', maxWidth: 300, fontSize: 15, lineHeight: 1.45, color: '#16161C' }}>
+            Open Amethyst on your PC, go to <b>Settings</b>, then <b>Phone</b>, and scan the code it shows.
+          </p>
+        </div>
+
+        {/* Viewfinder Card */}
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: 264,
+            flex: 'none',
+            borderRadius: 32,
+            background: '#0B0B0E',
+            boxShadow: '0 24px 50px rgba(15, 15, 60, 0.3)',
+            overflow: 'hidden',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            boxShadow: '0 6px 18px rgba(40, 40, 160, 0.18)',
-            cursor: 'pointer',
+            zIndex: 10,
           }}
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.92 }}
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0F0F12" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M15 6l-6 6 6 6" />
-          </svg>
-        </motion.button>
-        <motion.button
-          type="button"
-          onClick={onSkip}
-          style={{
-            height: 44,
-            padding: '0 12px',
-            background: 'transparent',
-            border: 0,
-            display: 'flex',
-            alignItems: 'center',
-            fontSize: 16,
-            fontWeight: 700,
-            color: '#0F0F12',
-            cursor: 'pointer',
-          }}
-          whileHover={{ opacity: 0.7 }}
-          whileTap={{ scale: 0.94 }}
-        >
-          Skip
-        </motion.button>
-      </div>
-
-      {/* Header */}
-      <div
-        style={{
-          position: 'absolute',
-          left: 32,
-          right: 32,
-          top: 'max(110px, calc(env(safe-area-inset-top, 24px) + 70px))',
-          textAlign: 'center',
-          zIndex: 10,
-        }}
-      >
-        <h1 style={{ margin: 0, fontSize: 'clamp(32px, 8.5vw, 40px)', lineHeight: 1.04, fontWeight: 800, letterSpacing: '-0.045em', color: '#2D2DEB' }}>
-          Connect<br />your PC
-        </h1>
-        <p style={{ margin: '14px auto 0', maxWidth: 300, fontSize: 15, lineHeight: 1.45, color: '#16161C' }}>
-          Open Amethyst on your PC, go to <b>Settings</b>, then <b>Phone</b>, and scan the code it shows.
-        </p>
-      </div>
-
-      {/* Viewfinder Card */}
-      <div
-        style={{
-          position: 'absolute',
-          left: 24,
-          right: 24,
-          top: 'max(260px, calc(env(safe-area-inset-top, 24px) + 210px))',
-          height: 268,
-          borderRadius: 32,
-          background: '#0B0B0E',
-          boxShadow: '0 24px 50px rgba(15, 15, 60, 0.3)',
-          overflow: 'hidden',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 10,
-        }}
-      >
         {phase === 'scanning' ? (
           <QrScanner inline onScan={handleScan} onCancel={() => setPhase('idle')} />
         ) : phase === 'connecting' ? (
@@ -304,10 +309,6 @@ export default function Pair({ onPaired, onBack, onSkip, onEnterCode, direction 
       {/* Status Row */}
       <div
         style={{
-          position: 'absolute',
-          left: 24,
-          right: 24,
-          top: 'max(544px, calc(env(safe-area-inset-top, 24px) + 494px))',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -315,6 +316,7 @@ export default function Pair({ onPaired, onBack, onSkip, onEnterCode, direction 
           fontSize: 14,
           color: '#3A3C47',
           zIndex: 10,
+          flex: 'none',
         }}
       >
         <span style={{ width: 8, height: 8, borderRadius: 999, background: phase === 'trouble' ? '#EF4444' : '#2D2DEB', display: 'inline-block' }} />
@@ -324,15 +326,12 @@ export default function Pair({ onPaired, onBack, onSkip, onEnterCode, direction 
       {/* Bottom Action Buttons */}
       <motion.div
         style={{
-          position: 'absolute',
-          left: 24,
-          right: 24,
-          bottom: 'max(36px, env(safe-area-inset-bottom, 24px))',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           gap: 6,
           zIndex: 10,
+          flex: 'none',
         }}
       >
         {phase === 'scanning' ? (
@@ -403,28 +402,31 @@ export default function Pair({ onPaired, onBack, onSkip, onEnterCode, direction 
           </motion.button>
         )}
 
-        <motion.button
-          type="button"
-          onClick={onEnterCode}
-          style={{
-            height: 48,
-            padding: '0 20px',
-            background: 'transparent',
-            border: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#0F0F12',
-            fontSize: 16,
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-          whileHover={{ opacity: 0.7 }}
-          whileTap={{ scale: 0.96 }}
-        >
-          Enter code instead
-        </motion.button>
+        {typeof onEnterCode === 'function' && (
+          <motion.button
+            type="button"
+            onClick={onEnterCode}
+            style={{
+              height: 48,
+              padding: '0 20px',
+              background: 'transparent',
+              border: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#0F0F12',
+              fontSize: 16,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+            whileHover={{ opacity: 0.7 }}
+            whileTap={{ scale: 0.96 }}
+          >
+            Enter code instead
+          </motion.button>
+        )}
       </motion.div>
+      </div>
     </motion.div>
   )
 }

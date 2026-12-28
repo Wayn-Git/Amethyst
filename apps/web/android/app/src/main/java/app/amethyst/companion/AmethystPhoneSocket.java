@@ -70,8 +70,9 @@ public class AmethystPhoneSocket {
         } else {
             sock = new Socket();
         }
-        sock.connect(new InetSocketAddress(host, port), 1500);
+        sock.connect(new InetSocketAddress(host, port), 5000);
         sock.setTcpNoDelay(true);
+        sock.setKeepAlive(true);
         sock.setSoTimeout(20000);
         this.socket = sock;
 

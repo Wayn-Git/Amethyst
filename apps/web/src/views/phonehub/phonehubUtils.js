@@ -109,6 +109,39 @@ export function firstUrl(text) {
   return match ? match[0] : ''
 }
 
+export function formatNotificationHeading(n) {
+  const app = String(n?.app || n?.appName || 'Phone').trim() || 'Phone'
+  const rawTitle = String(n?.title || '').trim()
+  const rawConv = String(n?.conversationTitle || '').trim()
+  const rawSub = String(n?.subtext || n?.summary || '').trim()
+
+  const lowApp = app.toLowerCase()
+  const lowTitle = rawTitle.toLowerCase()
+  const lowConv = rawConv.toLowerCase()
+
+  let title = rawTitle || rawConv || app
+  let pill = ''
+  if (rawConv && lowConv !== lowApp) {
+    if (!rawTitle || lowTitle === lowApp || lowConv.includes(lowTitle)) {
+      title = rawConv
+    } else if (lowTitle.includes(lowConv)) {
+      title = rawTitle
+    } else {
+      title = rawTitle
+      pill = rawConv
+    }
+  }
+  const sub =
+    rawSub
+    && rawSub.toLowerCase() !== lowApp
+    && rawSub.toLowerCase() !== title.toLowerCase()
+    && rawSub.toLowerCase() !== lowConv
+      ? rawSub
+      : ''
+
+  return { app, title, pill, sub }
+}
+
 export function classifyNotification(n) {
   const text = `${n?.title || ''} ${n?.body || ''}`.toLowerCase()
   if (firstUrl(n?.body)) return 'link'

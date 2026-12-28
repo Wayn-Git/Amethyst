@@ -283,10 +283,18 @@ def test_movie_and_known_tools_auto_resolve_urls(db):
     parsed = parse_enrichment(reply, source_text="")
     assert parsed is not None
     res_by_name = {r["name"]: r for r in parsed.resources}
-    assert "themoviedb.org/search?query=Margin+Call" in res_by_name["Margin Call"]["url"]
+    assert res_by_name["Margin Call"]["url"] is None
+    assert res_by_name["Margin Call"]["url_verified"] is False
+    assert "themoviedb.org/search?query=Margin+Call" in res_by_name["Margin Call"]["search_url"]
     assert res_by_name["ChatGPT"]["url"] == "https://chatgpt.com"
     assert res_by_name["Claude"]["url"] == "https://claude.ai"
-    assert "goodreads.com/search?q=Atomic+Habits" in res_by_name["Atomic Habits"]["url"]
-    assert "google.com/maps/search/?api=1&query=Blue+Bottle+Coffee" in res_by_name["Blue Bottle Coffee"]["url"]
-    assert "spotify.com/search/Starboy" in res_by_name["Starboy"]["url"]
+    assert res_by_name["Atomic Habits"]["url"] is None
+    assert res_by_name["Atomic Habits"]["url_verified"] is False
+    assert "goodreads.com/search?q=Atomic+Habits" in res_by_name["Atomic Habits"]["search_url"]
+    assert res_by_name["Blue Bottle Coffee"]["url"] is None
+    assert res_by_name["Blue Bottle Coffee"]["url_verified"] is False
+    assert "google.com/maps/search/?api=1&query=Blue+Bottle+Coffee" in res_by_name["Blue Bottle Coffee"]["search_url"]
+    assert res_by_name["Starboy"]["url"] is None
+    assert res_by_name["Starboy"]["url_verified"] is False
+    assert "spotify.com/search/Starboy" in res_by_name["Starboy"]["search_url"]
 

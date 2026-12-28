@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('amethystDesktop', {
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
   setTrayEnabled: (enabled) => ipcRenderer.invoke('desktop:set-tray-enabled', enabled),
   openLogs: () => ipcRenderer.invoke('desktop:open-logs'),
+  showNotification: (opts) => ipcRenderer.invoke('desktop:notify', opts),
   minimize: () => ipcRenderer.invoke('desktop:window-minimize'),
   maximize: () => ipcRenderer.invoke('desktop:window-maximize'),
   isMaximized: () => ipcRenderer.invoke('desktop:window-is-maximized'),

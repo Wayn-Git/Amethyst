@@ -50,7 +50,7 @@ export default function FilesPCScreen({
   const currentPath = pathStack[pathStack.length - 1] || '/'
   const folderLabel =
     currentPath === '/Downloads/Amethyst Transfers'
-      ? 'Synced folder'
+      ? 'Transfers'
       : currentPath === '/'
         ? 'Home'
         : currentPath.split('/').filter(Boolean).pop()

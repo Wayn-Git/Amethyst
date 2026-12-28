@@ -73,10 +73,9 @@ const LEADING_BUY_RE = /^(?:buy|shop|order|get)\s+/i
 
 const KIND_ALIASES = {
   film: 'movie',
-  show: 'movie',
-  series: 'movie',
-  tv: 'movie',
-  cinema: 'movie',
+  show: 'show',
+  series: 'show',
+  tv: 'show',
   novel: 'book',
   reading: 'book',
   destination: 'place',
@@ -87,19 +86,127 @@ const KIND_ALIASES = {
   hardware: 'product',
   gear: 'product',
   gadget: 'product',
-  app: 'tool',
   software: 'tool',
-  library: 'tool',
-  framework: 'tool',
-  repo: 'tool',
-  code: 'tool',
-  website: 'website',
-  site: 'website',
+  framework: 'library',
+  code: 'repo',
+  website: 'resource',
+  site: 'resource',
 }
 
 const GENERIC_KINDS = new Set(['', 'link', 'other', 'url', 'entity'])
 const EXPLICIT_MOVIE_KINDS = new Set(['movie', 'film', 'show', 'series', 'tv', 'anime', 'documentary'])
-const NOTE_FALLBACK_KINDS = new Set(['tool', 'website', 'person', 'concept', 'article', 'post', 'note', 'general'])
+const DEDICATED_CHILD_SCREENS = new Set(['movie', 'show', 'book', 'game', 'place', 'product', 'podcast', 'recipe'])
+
+const FILM_URL_RE = /(?:imdb\.com\/title\/|letterboxd\.com\/film\/|themoviedb\.org\/(?:movie|tv)\/)/i
+// Case-sensitive proper-name match so phrases like "directed by passion" do not fire.
+const PROPER_CREDIT_RE = /\b(?:[Dd]irected\s+[Bb]y|[Ss]tarring)\s+[A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+){0,3}/
+const POSITIVE_RELEASE_RE = /\b(?:feature\s+film|in\s+theaters|in\s+cinemas|official\s+trailer|teaser\s+trailer|box\s+office|theatrical\s+release|now\s+playing|rotten\s+tomatoes|academy\s+award|oscar[- ]winning|world\s+premiere|festival\s+premiere|runtime\s*:|cast\s*:|season\s+\d+\s+episode\s+\d+)\b/i
+const STANDALONE_FILM_TAGS = new Set([
+  'movie', 'movies', 'film', 'films', 'tv', 'series', 'show', 'shows', 'television', 'anime', 'documentary',
+])
+const NON_FILM_TERMS_RE = /\b(?:cinematic|cinematography|shader|shaders|mod|mods|modding|modpack|plugin|plugins|extension|extensions|lut|luts|preset|presets|photorealistic|blender|unreal|unity|godot|minecraft|gameplay|gaming|playthrough|b-?roll|software|recipe|recipes|tutorial|programming|coding|library|framework|dataset|repo|github|npm|pypi|workflow|davinci|premiere|lightroom|after\s+effects|capcut|figma|css|webgl|three\.?js|color\s+grading|colour\s+grading|camera\s+settings|travel\s+reel|travel\s+vlog|film\s+look|film\s+grain|film\s+emulation|movie\s+look|movie\s+style|cinema\s+mode|cinema\s+camera|visual\s+pack|resource\s+pack|texture\s+pack|iris\s+loader|optifine|fabric\s+loader|forge\s+loader|game\s+mod|ai\s+video|video\s+editing|photo\s+editing|motion\s+graphics|lighting\s+preset|shader\s+graph)\b/i
+const STRICT_NON_FILM_TITLE_RE = /\b(?:minecraft|modpack|shader|shaders|iris\s+loader|optifine|fabric\s+loader|forge\s+loader|color\s+grading|colour\s+grading|lut|luts|camera\s+settings|travel\s+reel|travel\s+vlog|b-?roll|tutorial|recipe|recipes|davinci\s+resolve|blender|unreal\s+engine|gameplay|playthrough|video\s+editing|photo\s+editing|motion\s+graphics)\b/i
+const DOMINANT_NON_FILM_RE = /\b(?:mod|mods|modpack|modding|shader|shaders|iris\s+loader|optifine|fabric\s+loader|forge\s+loader|minecraft|plugin|plugins|extension|lut|luts|preset|presets|color\s+grading|colour\s+grading|camera\s+settings|travel\s+reel|travel\s+vlog|b-?roll|tutorial|recipe|recipes|ingredients|programming|coding|software|library|framework|dataset|repo|github|npm|pypi|workflow|davinci\s+resolve|blender|unreal\s+engine|unity|gameplay|playthrough|video\s+editing|photo\s+editing|motion\s+graphics)\b/gi
+const NON_FILM_TAG_SET = new Set([
+  'cinematic', 'mod', 'mods', 'shader', 'shaders', 'plugin', 'plugins', 'minecraft',
+  'gaming', 'gameplay', 'blender', 'unreal', 'unity', 'video-editing', 'photo-editing',
+  'color-grading', 'lut', 'luts', 'tutorial', 'recipe', 'cooking', 'food', 'travel',
+  'programming', 'coding', 'software', 'tools', 'tool', 'library', 'repo', 'workflow',
+  'colorgrading', 'gamedev', '3d', 'vfx', 'photography', 'videography', 'ai', 'framework',
+  'dataset', 'extension', 'extensions',
+])
+
+export function safeHttpUrl(raw) {
+  if (!raw || typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!/^https?:\/\//i.test(trimmed)) return ''
+  try {
+    const parsed = new URL(trimmed)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? trimmed : ''
+  } catch {
+    return ''
+  }
+}
+
+export function isGenuineMovieContext({
+  title = '',
+  text = '',
+  summary = '',
+  caption = '',
+  notes = '',
+  url = '',
+  tags = [],
+  extra_data = null,
+  verifiedTmdbMatch = false,
+} = {}) {
+  const titleStr = String(title || '')
+  const bodyStr = [text, summary, caption, notes, url]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .join('\n')
+  const combined = `${titleStr}\n${bodyStr}`
+
+  let tagList = []
+  if (Array.isArray(tags)) {
+    tagList = tags
+  } else if (typeof tags === 'string' && tags.trim()) {
+    tagList = tags.split(',')
+  } else if (Array.isArray(extra_data?.hashtags)) {
+    tagList = extra_data.hashtags
+  }
+  const tagSet = new Set(
+    tagList.map((t) => String(t || '').trim().toLowerCase().replace(/^#/, '')).filter(Boolean),
+  )
+
+  const hasFilmUrl = FILM_URL_RE.test(combined)
+  const hasProperCredit = PROPER_CREDIT_RE.test(combined)
+  const hasPositiveRelease = POSITIVE_RELEASE_RE.test(combined)
+  const hasReleaseEvidence = hasFilmUrl || hasProperCredit || hasPositiveRelease
+  const hasStandaloneFilmTag = [...tagSet].some((t) => STANDALONE_FILM_TAGS.has(t))
+
+  const titleConflictTerms = new Set(
+    (titleStr.match(DOMINANT_NON_FILM_RE) || []).map((m) => m.toLowerCase()),
+  )
+  const bodyConflictTerms = new Set(
+    (bodyStr.match(DOMINANT_NON_FILM_RE) || []).map((m) => m.toLowerCase()),
+  )
+  const tagConflictTerms = new Set(
+    [...tagSet].filter((t) => t !== 'cinematic' && NON_FILM_TAG_SET.has(t)),
+  )
+  const strictTitleConflict = STRICT_NON_FILM_TITLE_RE.test(titleStr)
+  const allConflictTerms = new Set([...titleConflictTerms, ...bodyConflictTerms, ...tagConflictTerms])
+  const hasClearNonFilmDomain = Boolean(
+    strictTitleConflict ||
+    allConflictTerms.size >= 2 ||
+    (titleConflictTerms.size > 0 && bodyConflictTerms.size > 0) ||
+    (tagConflictTerms.size > 0 && (titleConflictTerms.size > 0 || bodyConflictTerms.size > 0)),
+  )
+  const hasDominantConflict =
+    titleConflictTerms.size > 0 || bodyConflictTerms.size > 0 || tagConflictTerms.size > 0
+  const hasAnyNonFilm =
+    hasDominantConflict ||
+    [...tagSet].some((t) => NON_FILM_TAG_SET.has(t)) ||
+    NON_FILM_TERMS_RE.test(combined)
+
+  if (hasFilmUrl) return true
+  if (verifiedTmdbMatch) return !hasClearNonFilmDomain
+  if (strictTitleConflict) return false
+
+  if (titleConflictTerms.size > 0) {
+    return Boolean(hasProperCredit && hasPositiveRelease && !hasClearNonFilmDomain)
+  }
+
+  if (hasDominantConflict) {
+    if (hasProperCredit && hasPositiveRelease) return true
+    if (hasStandaloneFilmTag && !hasClearNonFilmDomain && tagConflictTerms.size === 0) return true
+    return false
+  }
+
+  if (hasAnyNonFilm) {
+    return Boolean(hasReleaseEvidence || (hasStandaloneFilmTag && bodyConflictTerms.size === 0))
+  }
+
+  return Boolean(hasReleaseEvidence || hasStandaloneFilmTag)
+}
 
 function isGoogleSearchStubUrl(url) {
   return /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(String(url || '').trim())
@@ -271,7 +378,7 @@ export function dedupeEntityEntries(entries) {
       for (const bucket of buckets) {
         const sharesUrl = [...entryUrlKeys].some((k) => bucket.urlKeys.has(k))
         const compatibleKind = !kind || !bucket.kind || kind === bucket.kind ||
-          (new Set(['tool', 'website']).has(kind) && new Set(['tool', 'website']).has(bucket.kind))
+          (new Set(['tool', 'website', 'resource']).has(kind) && new Set(['tool', 'website', 'resource']).has(bucket.kind))
         const sharesName = Boolean(normName && bucket.normName === normName && compatibleKind)
         if (sharesUrl || sharesName) {
           match = bucket
@@ -346,9 +453,21 @@ export function dedupeEntityEntries(entries) {
       byKey.set(`${match.kind}::${match.normName}`, match)
     }
 
-    if (!existing.poster && raw.poster) existing.poster = raw.poster
+    if (!existing.poster && raw.poster) existing.poster = safeHttpUrl(raw.poster) || existing.poster
     if (!existing.subtitle && raw.subtitle) existing.subtitle = raw.subtitle
     if (!existing.detail && raw.detail) existing.detail = raw.detail
+    if (!existing.source_excerpt && raw.source_excerpt) existing.source_excerpt = raw.source_excerpt
+    if (!existing.note_markdown && raw.note_markdown) existing.note_markdown = raw.note_markdown
+    if (!existing.search_url && raw.search_url) existing.search_url = safeHttpUrl(raw.search_url)
+    if (existing.url_verified === false && raw.url_verified === true && cleanRawUrl) {
+      existing.url_verified = true
+    }
+    if (raw.specs && typeof raw.specs === 'object') {
+      existing.specs = { ...sanitizeSpecs(raw.specs), ...sanitizeSpecs(existing.specs) }
+    }
+    if (Array.isArray(raw.links) && raw.links.length > 0) {
+      existing.links = normalizeFoundLinks([...(existing.links || []), ...raw.links], '', false, '')
+    }
     if ((!existing.url || isGoogleSearchStubUrl(existing.url) || canonicalUrlKey(existing.url) === parentUrlKey) && cleanRawUrl) {
       existing.url = cleanRawUrl
     }
@@ -437,6 +556,165 @@ function parseObjectField(raw) {
   return typeof raw === 'object' ? raw : {}
 }
 
+function sanitizeSpecs(rawSpecs) {
+  if (!rawSpecs || typeof rawSpecs !== 'object' || Array.isArray(rawSpecs)) return {}
+  const out = {}
+  for (const [k, v] of Object.entries(rawSpecs)) {
+    if (v === null || v === undefined) continue
+    const str = String(v).trim()
+    if (!str) continue
+    out[String(k).trim()] = str
+  }
+  return out
+}
+
+function normalizeFoundLinks(rawLinks, primaryUrl, urlVerified, searchUrl) {
+  const out = []
+  const seen = new Set()
+
+  const pushLink = (lnk) => {
+    if (!lnk || typeof lnk !== 'object') return
+    const rawU = safeHttpUrl(lnk.url)
+    const rawSearch = safeHttpUrl(lnk.search_url)
+    const isStub = isGoogleSearchStubUrl(rawU)
+    const verified = lnk.url_verified !== undefined ? Boolean(lnk.url_verified) : (Boolean(rawU) && !isStub)
+    const cleanUrl = (rawU && !isStub && verified) ? rawU : ''
+    const cleanSearch = rawSearch || (isStub ? rawU : '')
+    if (!cleanUrl && !cleanSearch) return
+    const dedupKey = cleanUrl ? `u:${canonicalUrlKey(cleanUrl)}` : `s:${cleanSearch}`
+    if (!dedupKey || seen.has(dedupKey)) return
+    seen.add(dedupKey)
+    out.push({
+      label: String(lnk.label || '').trim() || (cleanUrl ? hostOf(cleanUrl) : 'Web search'),
+      url: cleanUrl || null,
+      url_verified: Boolean(cleanUrl && verified),
+      ...(cleanSearch ? { search_url: cleanSearch } : {}),
+    })
+  }
+
+  if (Array.isArray(rawLinks)) {
+    for (const l of rawLinks) pushLink(l)
+  }
+  if (primaryUrl || searchUrl) {
+    pushLink({
+      label: primaryUrl ? hostOf(primaryUrl) : 'Web search',
+      url: primaryUrl || null,
+      url_verified: urlVerified,
+      search_url: searchUrl || undefined,
+    })
+  }
+  return out
+}
+
+export function buildEntitySourceRef(parentItem, found) {
+  const parentId = parentItem?.uuid || parentItem?.id || 'unknown'
+  const entityName = found?.title || found?.name || found?.entity?.title || 'item'
+  const entityKey = normalizeEntityKey(entityName) || 'item'
+  return `entity:${parentId}:${entityKey}`
+}
+
+export function buildRichEntityNoteMarkdown(parentItem, found) {
+  if (!found) return ''
+  if (typeof found.note_markdown === 'string' && found.note_markdown.trim()) {
+    return found.note_markdown.trim()
+  }
+
+  const lines = []
+  const summary = String(
+    found.detail || found.entity?.synopsis || found.note || found.description || '',
+  ).trim()
+  if (summary) {
+    lines.push('### What it does')
+    lines.push(summary)
+    lines.push('')
+  }
+
+  const specs = sanitizeSpecs(found.specs || found.entity?.specs)
+  const specEntries = Object.entries(specs)
+  if (specEntries.length > 0) {
+    lines.push('### Specs & Compatibility')
+    for (const [k, v] of specEntries) {
+      lines.push(`- **${k}**: ${v}`)
+    }
+    lines.push('')
+  }
+
+  const links = Array.isArray(found.links) ? found.links : []
+  if (links.length > 0 || (found.url && found.url_verified !== false) || found.search_url) {
+    lines.push('### Links')
+    const rendered = links.length > 0
+      ? links
+      : normalizeFoundLinks([], found.url, found.url_verified !== false, found.search_url)
+    for (const lnk of rendered) {
+      if (lnk.url && lnk.url_verified !== false) {
+        lines.push(`- [${lnk.label || hostOf(lnk.url)}](${lnk.url})`)
+      } else if (lnk.search_url) {
+        lines.push(`- Web search shortcut: [${lnk.label || 'Search'}](${lnk.search_url})`)
+      }
+    }
+    lines.push('')
+  }
+
+  const excerpt = String(found.source_excerpt || found.entity?.source_excerpt || '').trim()
+  if (excerpt) {
+    lines.push('### Source Excerpt')
+    lines.push(`> ${excerpt}`)
+    lines.push('')
+  }
+
+  if (parentItem?.title || parentItem?.url) {
+    const pTitle = String(parentItem.title || 'Original post').trim()
+    const pUrl = String(parentItem.url || '').trim()
+    lines.push(pUrl ? `From: [${pTitle}](${pUrl})` : `From: ${pTitle}`)
+  }
+
+  return lines.join('\n').trim()
+}
+
+export function buildLibraryNotePayload(parentItem, found) {
+  if (!found) return null
+  const cleanTitle = String(found.title || found.name || found.entity?.title || 'Saved Note').trim()
+  const canonicalType = String(found.type || found.kind || found.entity?.category || 'other').toLowerCase()
+  const sourceRef = found.source_ref || buildEntitySourceRef(parentItem, found)
+  const specs = sanitizeSpecs(found.specs || found.entity?.specs)
+  const links = Array.isArray(found.links) && found.links.length > 0
+    ? found.links
+    : normalizeFoundLinks([], found.url, found.url_verified !== false, found.search_url)
+  const firstVerifiedUrl = links.find((l) => l.url && l.url_verified !== false)?.url || (
+    found.url && found.url_verified !== false && !isGoogleSearchStubUrl(found.url) ? found.url : undefined
+  )
+  const parentTags = Array.isArray(parentItem?.tags)
+    ? parentItem.tags
+    : (typeof parentItem?.tags === 'string'
+        ? parentItem.tags.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean)
+        : [])
+  const mergedTags = Array.from(
+    new Set([...parentTags.map((t) => String(t).trim().replace(/^#/, '')).filter(Boolean), canonicalType].filter(Boolean)),
+  )
+
+  const richNotes = buildRichEntityNoteMarkdown(parentItem, found)
+  return {
+    kind: 'note',
+    title: cleanTitle,
+    text: richNotes,
+    notes: richNotes,
+    ...(firstVerifiedUrl ? { url: firstVerifiedUrl } : {}),
+    tags: mergedTags,
+    source_ref: sourceRef,
+    extra_data: {
+      source_ref: sourceRef,
+      entity_type: canonicalType,
+      specs,
+      links,
+      source_excerpt: String(found.source_excerpt || found.entity?.source_excerpt || '').trim(),
+      parent_id: parentItem?.id ?? null,
+      parent_uuid: parentItem?.uuid ?? null,
+      parent_title: parentItem?.title || '',
+      parent_url: parentItem?.url || '',
+    },
+  }
+}
+
 /**
  * Build an isolated synthetic child item from a parent library post and a tapped entity entry.
  * Parent post coordinates, location, progress, notes, and roundup overview_block never leak onto the child.
@@ -446,24 +724,36 @@ export function buildSyntheticEntityItem(parentItem, found) {
   const ent = parseObjectField(found.entity)
   const parentExtra = parseObjectField(parentItem.extra_data)
 
-  const rawKind = String(found.kind || ent.category || ent.type || '').toLowerCase()
+  const rawKind = String(found.type || found.kind || ent.category || ent.type || '').toLowerCase()
   const normalized = normalizeKind(rawKind)
   const parentCat = String(parentItem.category || '').toLowerCase()
   const parentKind = String(parentItem.kind || '').toLowerCase()
   const resolvedKind = normalized || (
-    (EXPLICIT_MOVIE_KINDS.has(parentCat) || EXPLICIT_MOVIE_KINDS.has(parentKind))
+    (EXPLICIT_MOVIE_KINDS.has(parentCat) || EXPLICIT_MOVIE_KINDS.has(parentKind)) && isGenuineMovieContext(parentItem)
       ? 'movie'
       : 'note'
   )
-  const cleanEntityTitle = found.title || ent.title || parentItem.title
+  const cleanEntityTitle = found.title || found.name || ent.title || parentItem.title
   const { overview_block: _parentOverviewBlock, ...restExtra } = parentExtra
 
-  const screen = NOTE_FALLBACK_KINDS.has(resolvedKind) ? 'note' : resolvedKind
-  const foundUrl = found.url && !isGoogleSearchStubUrl(found.url) ? found.url : ''
-  const resolvedUrl = foundUrl || ent.actions?.[0]?.url || parentItem.url
-  const fallbackNote = ent.synopsis || found.note || found.detail || (
-    screen === 'note' && resolvedUrl && resolvedUrl !== parentItem.url ? `Source: ${resolvedUrl}` : ''
-  )
+  const screen = DEDICATED_CHILD_SCREENS.has(resolvedKind) ? (resolvedKind === 'show' ? 'movie' : resolvedKind) : 'note'
+  const foundUrl = found.url && found.url_verified !== false && !isGoogleSearchStubUrl(found.url) ? found.url : ''
+  const resolvedUrl = foundUrl || ent.actions?.[0]?.url || ''
+  const specs = sanitizeSpecs(found.specs || ent.specs)
+  const links = Array.isArray(found.links) && found.links.length > 0
+    ? found.links
+    : normalizeFoundLinks([], foundUrl, found.url_verified !== false, found.search_url)
+  const sourceExcerpt = String(found.source_excerpt || ent.source_excerpt || '').trim()
+  const sourceRef = found.source_ref || buildEntitySourceRef(parentItem, found)
+  const richNote = screen === 'note'
+    ? buildRichEntityNoteMarkdown(parentItem, {
+        ...found,
+        title: cleanEntityTitle,
+        specs,
+        links,
+        source_excerpt: sourceExcerpt,
+      })
+    : (ent.synopsis || found.note || found.detail || '')
 
   const syntheticItem = {
     ...parentItem,
@@ -474,9 +764,16 @@ export function buildSyntheticEntityItem(parentItem, found) {
     entityTitle: cleanEntityTitle,
     title: cleanEntityTitle,
     kind: resolvedKind,
+    type: resolvedKind,
     category: resolvedKind,
-    url: resolvedUrl,
+    url: resolvedUrl || parentItem.url,
     sourceUrl: parentItem.url,
+    source_ref: sourceRef,
+    specs,
+    links,
+    source_excerpt: sourceExcerpt,
+    url_verified: found.url_verified !== undefined ? Boolean(found.url_verified) : Boolean(foundUrl),
+    search_url: found.search_url || '',
     thumbnail_url: found.poster || ent.poster || ent.cover || null,
     thumbnail: found.poster || ent.poster || ent.cover || null,
     latitude: ent.latitude ?? found.latitude ?? null,
@@ -487,7 +784,7 @@ export function buildSyntheticEntityItem(parentItem, found) {
     coordinates: ent.coordinates ?? found.coordinates ?? null,
     location: ent.location || ent.attributes?.location || ent.attributes?.address || found.location || '',
     progress: found.progress || ent.progress || 'unstarted',
-    notes: found.user_notes || (screen === 'note' ? fallbackNote : ''),
+    notes: found.user_notes || richNote,
     private_notes: found.private_notes || '',
     rating: found.rating ?? ent.rating ?? null,
     overview_block: undefined,
@@ -495,9 +792,21 @@ export function buildSyntheticEntityItem(parentItem, found) {
       ? found.resources
       : (Array.isArray(ent.resources)
           ? ent.resources
-          : (foundUrl ? [{ type: resolvedKind, name: cleanEntityTitle, url: foundUrl }] : [])),
+          : (links.length > 0
+              ? links.map((l) => ({
+                  type: resolvedKind,
+                  name: l.label || cleanEntityTitle,
+                  url: l.url,
+                  url_verified: l.url_verified,
+                  search_url: l.search_url,
+                }))
+              : (foundUrl ? [{ type: resolvedKind, name: cleanEntityTitle, url: foundUrl }] : []))),
     extra_data: {
       ...restExtra,
+      source_ref: sourceRef,
+      specs,
+      links,
+      source_excerpt: sourceExcerpt,
       trailers: ent.trailers || parentExtra.trailers,
       where_to_watch: ent.where_to_watch || parentExtra.where_to_watch,
       ratings: ent.ratings || parentExtra.ratings,
@@ -510,6 +819,9 @@ export function buildSyntheticEntityItem(parentItem, found) {
       poster: found.poster || ent.poster || ent.cover || null,
       category: resolvedKind,
       synopsis: ent.synopsis || found.note || parentItem.summary || '',
+      specs,
+      links,
+      source_excerpt: sourceExcerpt,
       actions: ent.actions || [],
       attributes: ent.attributes || {},
       trailers: ent.trailers || parentExtra.trailers,
@@ -519,6 +831,7 @@ export function buildSyntheticEntityItem(parentItem, found) {
       similar: ent.similar || parentExtra.similar,
     },
     savedFrom: parentItem,
+    foundEntry: { ...found, source_ref: sourceRef, specs, links, source_excerpt: sourceExcerpt },
   }
 
   return {
@@ -528,10 +841,15 @@ export function buildSyntheticEntityItem(parentItem, found) {
   }
 }
 
-const FOUND_IN_POST_TYPES = new Set([
-  'movie', 'show', 'film', 'series', 'book', 'game', 'place',
-  'product', 'restaurant', 'cafe', 'tool', 'app', 'software',
-  'library', 'framework', 'repo', 'website', 'hardware', 'gear', 'gadget',
+export const FOUND_IN_POST_TYPES = new Set([
+  'tool', 'library', 'repo', 'mod', 'shader', 'plugin', 'extension',
+  'model', 'dataset', 'app', 'workflow', 'book', 'article', 'paper',
+  'movie', 'show', 'game', 'music', 'podcast', 'video', 'creator',
+  'recipe', 'ingredient', 'place', 'product', 'course', 'event',
+  'technique', 'resource', 'other',
+  // Legacy aliases accepted as input types
+  'film', 'series', 'restaurant', 'cafe', 'software', 'framework',
+  'website', 'hardware', 'gear', 'gadget',
 ])
 
 const SELF_ONLY_ENTITY_KINDS = new Set(['article', 'post', 'video', 'note', 'general', 'entity'])
@@ -555,63 +873,96 @@ export function buildFoundItemsForPost(item, resources = []) {
     const entKey = normalizeEntityKey(entTitle)
     const rawEntKind = String(ent.type || ent.category || '').toLowerCase()
     const isNoiseEntity = /^(list of|linkedin sign|sign (up|in)|log in|agree\s*&\s*join|security verification)/i.test(entTitle)
-    const isSameAsPostTitle = Boolean(parentTitleKey && entKey && (entKey === parentTitleKey || parentTitleKey.includes(entKey) && entKey.length >= 6))
+    const isSameAsPostTitle = Boolean(parentTitleKey && entKey && (entKey === parentTitleKey || (parentTitleKey.includes(entKey) && entKey.length >= 6)))
     const isNonCatalogPostEntity = !rawEntKind || SELF_ONLY_ENTITY_KINDS.has(rawEntKind)
     const isCatalogable = ['movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place'].includes(rawEntKind)
 
-    // Only surface primary item.entity inside "Found in this post" when it identifies an external
-    // catalogable work distinct from the post headline (e.g. a reel titled "Best scene ever" about "The Revenant").
     if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle) && !isSameAsPostTitle) {
       const normKind = normalizeKind(rawEntKind) || rawEntKind
+      const primaryUrl = (ent.actions?.[0]?.url && !isGoogleSearchStubUrl(ent.actions[0].url)) ? safeHttpUrl(ent.actions[0].url) : ''
+      const specs = sanitizeSpecs(ent.specs)
+      const links = normalizeFoundLinks(ent.links, primaryUrl, Boolean(primaryUrl), ent.search_url)
       list.push({
         id: ent.id || `ent-${item.id}`,
         title: entTitle,
+        name: entTitle,
         subtitle: ent.subtitle || normKind.charAt(0).toUpperCase() + normKind.slice(1),
+        detail: ent.synopsis || ent.detail || '',
         kind: normKind,
-        poster: ent.poster || ent.cover || ent.backdrop || item.thumbnail_url || item.thumbnailUrl,
-        url: (ent.actions?.[0]?.url && !isGoogleSearchStubUrl(ent.actions[0].url)) ? ent.actions[0].url : item.url,
+        type: normKind,
+        poster: safeHttpUrl(ent.poster || ent.cover || ent.backdrop || item.thumbnail_url || item.thumbnailUrl) || null,
+        url: primaryUrl,
+        url_verified: Boolean(primaryUrl),
+        search_url: safeHttpUrl(ent.search_url),
+        specs,
+        links,
+        source_excerpt: ent.source_excerpt || '',
+        note_markdown: ent.note_markdown || '',
+        source_ref: buildEntitySourceRef(item, { title: entTitle }),
         entity: ent,
         rawItem: item,
       })
     }
   }
 
-  const resList = Array.isArray(resources) ? resources : []
-  resList.forEach((r, idx) => {
+  const structuredEntities = Array.isArray(item.entities)
+    ? item.entities
+    : (Array.isArray(item.extra_data?.entities) ? item.extra_data.entities : [])
+  const rawResList = Array.isArray(resources) && resources.length > 0
+    ? resources
+    : (Array.isArray(item.resources) ? item.resources : [])
+  const combinedEntries = [...structuredEntities, ...rawResList]
+
+  combinedEntries.forEach((r, idx) => {
     if (!r || typeof r !== 'object') return
-    const type = String(r.type || '').toLowerCase()
+    const type = String(r.type || r.kind || '').toLowerCase()
     const title = String(r.name || r.title || '').trim()
     if (!title || title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
-    if (type === 'person' || type === 'author' || type === 'creator') return
+    if (type === 'person' || type === 'author') return
     if (!FOUND_IN_POST_TYPES.has(type)) return
 
-    const rUrl = String(r.url || '').trim()
-    const cleanUrl = isGoogleSearchStubUrl(rUrl) ? '' : rUrl
-    // Drop pure Google-search stub entries with no real URL unless they carry a concrete description
-    if (isGoogleSearchStubUrl(rUrl) && /^search for\b/i.test(String(r.detail || '').trim())) return
+    const rUrl = safeHttpUrl(r.url)
+    const isStub = isGoogleSearchStubUrl(rUrl)
+    const urlVerified = r.url_verified !== undefined ? Boolean(r.url_verified) : (Boolean(rUrl) && !isStub)
+    const cleanUrl = (rUrl && !isStub && urlVerified) ? rUrl : ''
+    const searchUrl = safeHttpUrl(r.search_url) || (isStub ? rUrl : '')
+    if (isStub && /^search for\b/i.test(String(r.detail || '').trim())) return
 
     const normalizedType = normalizeKind(type) || type
     const labelType = normalizedType.charAt(0).toUpperCase() + normalizedType.slice(1)
-    const detailText = String(r.detail || '').trim()
+    const detailText = String(r.detail || r.description || '').trim()
     const cleanDetail = (detailText && !/^search for\b/i.test(detailText) && !/^https?:\/\//i.test(detailText))
       ? detailText
       : ''
+    const specs = sanitizeSpecs(r.specs || r.entity?.specs)
+    const links = normalizeFoundLinks(r.links, cleanUrl, urlVerified, searchUrl)
+    const sourceExcerpt = String(r.source_excerpt || r.excerpt || '').trim()
+    const noteMarkdown = String(r.note_markdown || '').trim()
 
     list.push({
-      id: `res-${idx}`,
+      id: r.id || `res-${idx}`,
       title,
+      name: title,
       subtitle: cleanDetail ? `${labelType} · ${cleanDetail}` : labelType,
       detail: cleanDetail,
       kind: normalizedType,
-      poster: r.poster || r.image || r.thumbnail || item.thumbnail_url,
+      type: normalizedType,
+      poster: safeHttpUrl(r.poster || r.image || r.thumbnail || item.thumbnail_url) || null,
       url: cleanUrl,
+      url_verified: urlVerified,
+      search_url: searchUrl,
+      specs,
+      links,
+      source_excerpt: sourceExcerpt,
+      note_markdown: noteMarkdown,
+      source_ref: buildEntitySourceRef(item, { title }),
       rawItem: item,
       resource: r,
-      entity: { title, category: normalizedType, ...(r.entity || {}), ...r, url: cleanUrl },
+      entity: { title, category: normalizedType, ...(r.entity || {}), ...r, url: cleanUrl, specs, links },
     })
   })
 
-  return foldSingleProductStoreLinks(dedupeEntityEntries(list), resList)
+  return foldSingleProductStoreLinks(dedupeEntityEntries(list), rawResList)
 }
 
 /**

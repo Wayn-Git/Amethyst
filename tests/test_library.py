@@ -255,6 +255,7 @@ def test_the_library_page_loads_on_an_empty_database(client):
     assert response.status_code == 200
     assert response.json() == {
         "items": [],
+        "filtered_total": 0,
         "counts": {},
         "category_counts": {},
         "tag_counts": {},

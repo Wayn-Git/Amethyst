@@ -11,6 +11,7 @@ if (typeof globalThis.window === 'undefined') {
       removeItem: (k) => store.delete(k),
       clear: () => store.clear(),
     },
+    dispatchEvent: () => {},
   }
   globalThis.localStorage = globalThis.window.localStorage
 }
@@ -76,4 +77,87 @@ test('Capture Pipeline: Auto-Resume Items Stuck in Processing on Relaunch', () =
 
   const ready = resumed.find((i) => i.id === 'ready1234567890a')
   assert.equal(ready.status, 'ready')
+})
+
+import {
+  summarizeWithLlm,
+  looksTruncated,
+  hasPlaceholderCopy,
+  repairTruncatedJson,
+} from '../src/mobile/llmClient.js'
+import { mapSavedPipelineItem } from '../src/mobile/views/mapSavedPipelineItem.js'
+
+test('llmClient: enforces 8192 token budget, rejects placeholder copy & headerless YAML, repairs truncated JSON, and cascades', async () => {
+  assert.equal(hasPlaceholderCopy('{"summary":"Mod 1 summary"}'), true)
+  assert.equal(hasPlaceholderCopy('category: "general"\ntitle: "Guide"\nBody text'), true)
+  assert.equal(hasPlaceholderCopy('{"summary":"Real workflow summary"}'), false)
+  assert.equal(looksTruncated('{"summary": "cut off'), true)
+  assert.equal(looksTruncated('{"summary": "complete"}'), false)
+  assert.deepEqual(repairTruncatedJson('{"summary": "partial", "tags": ["a"'), { summary: 'partial', tags: ['a'] })
+
+  const seenBudgets = []
+  const mockBundle = {
+    providers: [
+      { provider: 'google', model: 'gemini-3.5-flash-lite', api_key: 'g-key' },
+      { provider: 'openai', model: 'gpt-4o', api_key: 'o-key' },
+    ],
+  }
+  const mockHttp = async ({ url, data }) => {
+    if (url.includes('generativelanguage.googleapis.com')) {
+      seenBudgets.push(data.generationConfig?.maxOutputTokens)
+      return {
+        status: 200,
+        data: { candidates: [{ content: { parts: [{ text: '{"summary":"Mod 1 summary"}' }] } }] },
+      }
+    }
+    seenBudgets.push(data.max_tokens)
+    return {
+      status: 200,
+      data: { choices: [{ message: { content: '{"summary":"Valid OpenAI summary","tags":["ai"]}' } }] },
+    }
+  }
+
+  const out = await summarizeWithLlm({
+    llmConfig: mockBundle,
+    prompt: 'Return JSON summary',
+    text: 'Test article text',
+    http: mockHttp,
+  })
+  assert.deepEqual(seenBudgets, [8192, 8192])
+  assert.match(out, /Valid OpenAI summary/)
+})
+
+test('mapSavedPipelineItem: preserves all structured intelligence fields losslessly', () => {
+  const input = {
+    id: 'item-42',
+    url: 'https://example.com/guide',
+    title: 'Guide',
+    kind: 'article',
+    category: 'tutorial',
+    what_it_is: 'Step-by-step guide',
+    summary: 'Overview',
+    extra_data: { overview_block: { type: 'steps', steps: [{ step: 1, instruction: 'Run' }] } },
+    overview_block: { type: 'steps', steps: [{ step: 1, instruction: 'Run' }] },
+    entities: [{ name: 'ToolA', type: 'tool' }],
+    resources: [{ name: 'ToolA', url: 'https://toola.dev' }],
+    key_points: ['Point 1'],
+    takeaways: ['Takeaway 1'],
+    sections: [{ title: 'Steps', type: 'steps', items: [{ label: 'Step 1', detail: 'Run' }] }],
+    enrichment_model: 'gemini-3.5-flash',
+    enrichment_note: 'enriched cleanly',
+    text_source: 'transcript',
+  }
+  const mapped = mapSavedPipelineItem(input)
+  assert.deepEqual(mapped.extra_data, input.extra_data)
+  assert.deepEqual(mapped.overview_block, input.overview_block)
+  assert.deepEqual(mapped.entities, input.entities)
+  assert.deepEqual(mapped.resources, input.resources)
+  assert.deepEqual(mapped.key_points, input.key_points)
+  assert.deepEqual(mapped.takeaways, input.takeaways)
+  assert.equal(mapped.what_it_is, input.what_it_is)
+  assert.deepEqual(mapped.sections, input.sections)
+  assert.equal(mapped.category, input.category)
+  assert.equal(mapped.enrichment_model, input.enrichment_model)
+  assert.equal(mapped.enrichment_note, input.enrichment_note)
+  assert.equal(mapped.text_source, input.text_source)
 })

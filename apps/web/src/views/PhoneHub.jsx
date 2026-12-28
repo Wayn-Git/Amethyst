@@ -21,19 +21,22 @@ import PhoneHubGuideSection from './phonehub/PhoneHubGuideSection.jsx'
 import PhoneHubPairSection from './phonehub/PhoneHubPairSection.jsx'
 import PhoneHubConnectSection from './phonehub/PhoneHubConnectSection.jsx'
 import PhoneHubCameraModal from './phonehub/PhoneHubCameraModal.jsx'
+import { AppIconBadge, usePhoneAppIcons } from './phonehub/AppIconBadge.jsx'
 import {
   askPhonePermission,
   extractFirstUrl,
   extractOtpCode,
   formatFullDate,
   formatGreeting,
+  getPhoneNotificationPrefs,
   getPhoneSoundPrefs,
+  invalidatePhoneCache,
   loadPhoneHubBaseSnapshot,
   runNativePhoneCommand,
+  setPhoneNotificationPrefs,
   setPhoneSoundPrefs,
   subscribePhoneEvents,
   subscribeRemoteDesktopWs,
-  uploadPhoneFile,
 } from './phoneHubClient.js'
 import {
   appColor,
@@ -42,6 +45,7 @@ import {
   hashText,
 } from './phonehub/phonehubUtils.js'
 import './phone-hub.css'
+import './phonehub/phonehub-perf.css'
 
 const UI_KEY = 'amethyst.phonehub.ui.v2'
 const CLIPS_KEY = 'amethyst.phonehub.clips.v1'
@@ -53,6 +57,8 @@ const DEFAULT_UI = {
   clipPins: {},
   appRules: {},
   popups: true,
+  nativeDesktopNotifs: true,
+  phoneMediaPanel: true,
   autoCopyOtp: true,
   showIsland: false,
   defaultCamera: '',
@@ -193,9 +199,12 @@ function normalizeMediaSnapshot(raw) {
 
 function mapNotification(n, idx = 0) {
   const title = n?.title || n?.app || n?.appName || 'Notification'
-  const body = n?.text ?? n?.body ?? ''
+  const bigText = typeof n?.bigText === 'string' ? n.bigText : ''
+  const rawBody = n?.text ?? n?.body ?? ''
+  const body = bigText.length > rawBody.length ? bigText : rawBody
   const app = n?.app || n?.appName || n?.package || n?.packageName || 'Phone'
   const actions = Array.isArray(n?.actions) ? n.actions : []
+  const messages = Array.isArray(n?.messages) ? n.messages.filter((m) => m && m.text) : []
   const canReply = typeof n?.canReply === 'boolean' ? n.canReply : actions.some((a) => a && a.reply)
   const key = n?.key || ''
   return {
@@ -203,6 +212,12 @@ function mapNotification(n, idx = 0) {
     key,
     title,
     body,
+    bigText,
+    subtext: typeof n?.subtext === 'string' ? n.subtext : '',
+    summary: typeof n?.summary === 'string' ? n.summary : '',
+    conversationTitle: typeof n?.conversationTitle === 'string' ? n.conversationTitle : '',
+    category: typeof n?.category === 'string' ? n.category : '',
+    messages,
     app,
     package: n?.package || n?.packageName || '',
     postTime: Number(n?.postTime || n?.when || Date.now()),
@@ -236,7 +251,13 @@ export default function PhoneHub() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [homeSearch, setHomeSearch] = useState('')
+  const [srAnnouncement, setSrAnnouncement] = useState('')
   const [toasts, setToasts] = useState([])
+  const [toastReplyId, setToastReplyId] = useState('')
+  const [toastReplyDraft, setToastReplyDraft] = useState('')
+  const [toastReplying, setToastReplying] = useState(false)
+  const [toastHoverId, setToastHoverId] = useState('')
 
   // Host + devices
   const [pcHostname, setPcHostname] = useState('this PC')
@@ -248,6 +269,13 @@ export default function PhoneHub() {
   const [pcRadios, setPcRadios] = useState({ wifi: null, bluetooth: null })
   const [audioState, setAudioState] = useState({ speakerOn: false, micOn: false })
   const [soundPrefs, setSoundPrefs] = useState({ enabled: true, volume: 100 })
+  const [notifPrefs, setNotifPrefs] = useState({
+    desktop_notifications: true,
+    phone_media_panel: true,
+    blocked_apps: [],
+    silent_apps: [],
+    desktop_notifier_available: false,
+  })
 
   // Live phone data
   const [phoneStatus, setPhoneStatus] = useState(null)
@@ -260,9 +288,19 @@ export default function PhoneHub() {
   const [media, setMedia] = useState(() => normalizeMediaSnapshot(null))
   const [shared, setShared] = useState(null)
   const [transfers, setTransfers] = useState([])
+  const [uploadProgress, setUploadProgress] = useState(null)
+  const [phoneSyncedFiles, setPhoneSyncedFiles] = useState([])
+  const [sharedSyncState, setSharedSyncState] = useState({
+    syncing: false,
+    lastSyncedAt: 0,
+    pushed: 0,
+    pulled: 0,
+    error: '',
+  })
   const [apiSettings, setApiSettings] = useState(null)
   const [apiHealth, setApiHealth] = useState(null)
   const [appVersion, setAppVersion] = useState('')
+  const [sseConnected, setSseConnected] = useState(false)
 
   const fileInputRef = useRef(null)
   const remoteWsRef = useRef(null)
@@ -274,12 +312,16 @@ export default function PhoneHub() {
   const seenNotifsRef = useRef(new Set())
   const notifPrimedRef = useRef(false)
   const autoCopiedRef = useRef(new Set())
-  const toastTimersRef = useRef(new Set())
+  const toastTimersRef = useRef(new Map())
+  const toastIconsRef = useRef({})
   const prevOnlineRef = useRef(null)
   const skipAutoRuleRef = useRef(false)
   const batteryAlertRef = useRef(false)
   const uiPrefsRef = useRef(uiPrefs)
   uiPrefsRef.current = uiPrefs
+  const notifPrefsRef = useRef(notifPrefs)
+  notifPrefsRef.current = notifPrefs
+  const lastRulesSyncSigRef = useRef('')
   const disconnectGraceRef = useRef(new Map())
   const mediaOptimisticRef = useRef({ until: 0, playerId: '', fields: null })
   const volumeThrottleRef = useRef({ lastSent: 0, timer: null, pendingVol: null })
@@ -313,7 +355,7 @@ export default function PhoneHub() {
   }, [notice])
 
   useEffect(() => () => {
-    for (const timer of toastTimersRef.current) window.clearTimeout(timer)
+    for (const timer of toastTimersRef.current.values()) window.clearTimeout(timer)
     toastTimersRef.current.clear()
   }, [])
 
@@ -336,15 +378,42 @@ export default function PhoneHub() {
     })
   }, [])
 
+  const removeToast = useCallback((id) => {
+    const existing = toastTimersRef.current.get(id)
+    if (existing) {
+      window.clearTimeout(existing)
+      toastTimersRef.current.delete(id)
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+    setToastReplyId((cur) => (cur === id ? '' : cur))
+  }, [])
+
+  const scheduleToastRemoval = useCallback((id, delayMs = 6000) => {
+    const existing = toastTimersRef.current.get(id)
+    if (existing) window.clearTimeout(existing)
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id)
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+      setToastReplyId((cur) => (cur === id ? '' : cur))
+    }, delayMs)
+    toastTimersRef.current.set(id, timer)
+  }, [])
+
   const pushToast = useCallback((toast) => {
     const id = toast.id || `toast-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`
-    setToasts((prev) => [{ ...toast, id }, ...prev].slice(0, 3))
-    const timer = window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id))
-      toastTimersRef.current.delete(timer)
-    }, 4500)
-    toastTimersRef.current.add(timer)
-  }, [])
+    setToasts((prev) => [{ ...toast, id }, ...prev.filter((t) => t.id !== id)].slice(0, 3))
+    scheduleToastRemoval(id, toast.canReply || toast.otp ? 8000 : 5200)
+  }, [scheduleToastRemoval])
+
+  useEffect(() => {
+    if (toastReplyId) {
+      const existing = toastTimersRef.current.get(toastReplyId)
+      if (existing) {
+        window.clearTimeout(existing)
+        toastTimersRef.current.delete(toastReplyId)
+      }
+    }
+  }, [toastReplyId])
 
   // ------------------------------------------------------------------ devices
   const devices = useMemo(() => {
@@ -531,7 +600,7 @@ export default function PhoneHub() {
         runNativePhoneCommand(id, 'control.get', {}, 9000),
         runNativePhoneCommand(id, 'notifications.list', { limit: 30 }, 9000),
         runNativePhoneCommand(id, 'clipboard.get', {}, 7000),
-        runNativePhoneCommand(id, 'photos.list', { limit: 6 }, 9000),
+        runNativePhoneCommand(id, 'photos.list', { limit: 9 }, 18000),
       ])
 
       if (stRes.status === 'fulfilled' && stRes.value) {
@@ -550,23 +619,28 @@ export default function PhoneHub() {
         pushClip(String(clipRes.value.text), 'Phone', 'Synced from phone')
       }
       if (photosRes.status === 'fulfilled' && Array.isArray(photosRes.value?.items)) {
-        const items = photosRes.value.items.slice(0, 6)
-        setPhotos(items.map((row) => ({ ...row, thumbUrl: '' })))
-        Promise.allSettled(
-          items.map(async (row) => {
-            if (!row.id) return null
-            const tRes = await runNativePhoneCommand(id, 'photos.thumbnail', { id: row.id, size: 180 }, 7000)
-            return tRes?.ok && tRes?.dataUrl ? { id: row.id, dataUrl: tRes.dataUrl } : null
-          }),
-        ).then((results) => {
-          const map = {}
-          for (const r of results) {
-            if (r.status === 'fulfilled' && r.value) map[r.value.id] = r.value.dataUrl
-          }
-          if (Object.keys(map).length > 0) {
-            setPhotos((prev) => prev.map((p) => (map[p.id] ? { ...p, thumbUrl: map[p.id] } : p)))
-          }
+        const items = photosRes.value.items.slice(0, 9)
+        setPhotos((prev) => {
+          const prevThumbById = new Map((prev || []).filter((p) => p?.id && p?.thumbUrl).map((p) => [p.id, p.thumbUrl]))
+          return items.map((row) => ({ ...row, thumbUrl: row.thumbUrl || prevThumbById.get(row.id) || '' }))
         })
+        if (viewRef.current === 'photos') {
+          Promise.allSettled(
+            items.map(async (row) => {
+              if (!row.id) return null
+              const tRes = await runNativePhoneCommand(id, 'photos.thumbnail', { id: row.id, size: 180 }, 7000)
+              return tRes?.ok && tRes?.dataUrl ? { id: row.id, dataUrl: tRes.dataUrl } : null
+            }),
+          ).then((results) => {
+            const map = {}
+            for (const r of results) {
+              if (r.status === 'fulfilled' && r.value) map[r.value.id] = r.value.dataUrl
+            }
+            if (Object.keys(map).length > 0) {
+              setPhotos((prev) => prev.map((p) => (map[p.id] ? { ...p, thumbUrl: map[p.id] } : p)))
+            }
+          })
+        }
       }
     }
   }, [pushClip])
@@ -575,9 +649,10 @@ export default function PhoneHub() {
     setLoading(true)
     setError('')
     try {
-      const [snapRes, sndRes, sharedRes, transfersRes, settingsRes, healthRes] = await Promise.allSettled([
+      const [snapRes, sndRes, npRes, sharedRes, transfersRes, settingsRes, healthRes] = await Promise.allSettled([
         loadPhoneHubBaseSnapshot(),
         getPhoneSoundPrefs(),
+        getPhoneNotificationPrefs().catch(() => null),
         api.get('/remote/shared'),
         api.remoteFiles(),
         api.settings(),
@@ -588,6 +663,7 @@ export default function PhoneHub() {
       }
       const snap = snapRes.value
       if (sndRes.status === 'fulfilled' && sndRes.value && typeof sndRes.value === 'object') setSoundPrefs(sndRes.value)
+      if (npRes.status === 'fulfilled' && npRes.value && typeof npRes.value === 'object') setNotifPrefs((prev) => ({ ...prev, ...npRes.value }))
       if (sharedRes.status === 'fulfilled') setShared(sharedRes.value && typeof sharedRes.value === 'object' ? sharedRes.value : null)
       if (transfersRes.status === 'fulfilled') setTransfers(Array.isArray(transfersRes.value?.files) ? transfersRes.value.files : [])
       if (settingsRes.status === 'fulfilled' && settingsRes.value) setApiSettings(settingsRes.value)
@@ -704,20 +780,22 @@ export default function PhoneHub() {
     return () => conn.close()
   }, [pushClip, refreshShared, refreshTransfers])
 
-  // Hydrate selected device telemetry once per device
+  // Hydrate selected device telemetry once per device/permission/online state
   useEffect(() => {
     if (!activeDevice) return
-    if (lastHydratedKeyRef.current === activeDevice.key) return
+    const canPhoneNow = Boolean(activeDevice.nativeDevice?.permissions?.phone)
+    const hydrationKey = `${activeDevice.key}:${canPhoneNow ? '1' : '0'}:${activeDevice.online ? 'on' : 'off'}`
+    if (lastHydratedKeyRef.current === hydrationKey) return
     if (activeDevice.kind === 'native' && !activeDevice.online && activeDevice.nativeDevice?.live) return
-    lastHydratedKeyRef.current = activeDevice.key
+    lastHydratedKeyRef.current = hydrationKey
     Promise.resolve().then(() => hydrateDeviceLiveData(activeDevice))
   }, [activeDevice, hydrateDeviceLiveData])
 
-  // Keep phone controls (volume, brightness, ringer, DND, torch) in tight sync on Home/Screen
+  // Keep phone controls synced on focus/visibility; SSE pushes live `controls` updates, so only poll slowly if SSE is disconnected
   useEffect(() => {
     const devId = activeDevice?.nativeDevice?.id
     const canSync = Boolean(devId && activeDevice?.online && activeDevice?.nativeDevice?.permissions?.phone)
-    if (!canSync) return
+    if (!canSync) return undefined
     const syncControls = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       const now = Date.now()
@@ -736,18 +814,20 @@ export default function PhoneHub() {
     }
     window.addEventListener('focus', onFocusOrVis)
     document.addEventListener('visibilitychange', onFocusOrVis)
-    const timer = (view === 'home' || view === 'screen') ? window.setInterval(syncControls, 5000) : null
+    const fallbackTimer = !sseConnected && (view === 'home' || view === 'screen')
+      ? window.setInterval(syncControls, 30000)
+      : null
     return () => {
       window.removeEventListener('focus', onFocusOrVis)
       document.removeEventListener('visibilitychange', onFocusOrVis)
-      if (timer) window.clearInterval(timer)
+      if (fallbackTimer) window.clearInterval(fallbackTimer)
     }
-  }, [activeDevice, view])
+  }, [activeDevice, sseConnected, view])
 
-  // Periodic presence sync while on Home/active so brief blips never stick out of sync
+  // Safety presence fallback ONLY when SSE is disconnected/reconnecting
   useEffect(() => {
+    if (sseConnected) return undefined
     if (!online && view !== 'home') return undefined
-    const intervalMs = online ? 4500 : 5000
     const timer = window.setInterval(async () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       try {
@@ -766,9 +846,9 @@ export default function PhoneHub() {
           }),
         )
       } catch {}
-    }, intervalMs)
+    }, 30000)
     return () => window.clearInterval(timer)
-  }, [online, view])
+  }, [online, sseConnected, view])
 
   // Real-time phone bridge SSE (/api/phone/events/stream)
   useEffect(() => {
@@ -780,8 +860,10 @@ export default function PhoneHub() {
       }
     }
     return subscribePhoneEvents(nativeId || null, {
+      onStatus: ({ connected }) => setSseConnected(Boolean(connected)),
       onSnapshot: (snap) => {
         if (snap?.sound_prefs) setSoundPrefs(snap.sound_prefs)
+        if (snap?.notification_prefs) setNotifPrefs((prev) => ({ ...prev, ...snap.notification_prefs }))
         if (snap?.devices && typeof snap.devices === 'object') {
           setNativePhones((prev) =>
             prev.map((p) => {
@@ -827,6 +909,8 @@ export default function PhoneHub() {
           clearDisconnectTimer(targetId)
         }
         if (kind === 'device_connected' && targetId) {
+          invalidatePhoneCache(targetId, 'status.')
+          invalidatePhoneCache(targetId, 'control.')
           let known = false
           setNativePhones((prev) =>
             prev.map((p) => {
@@ -867,10 +951,29 @@ export default function PhoneHub() {
           refreshAll()
           if (viewRef.current === 'pair') setView('home')
         } else if (kind === 'device_revoked') {
+          if (targetId) invalidatePhoneCache(targetId)
           lastHydratedKeyRef.current = ''
           refreshAll()
+        } else if (kind === 'device_permissions' && targetId) {
+          const nextDevicePerms = payload?.permissions && typeof payload.permissions === 'object' ? payload.permissions : null
+          if (nextDevicePerms) {
+            invalidatePhoneCache(targetId)
+            setNativePhones((prev) =>
+              prev.map((p) => (p.id === targetId ? { ...p, permissions: { ...(p.permissions || {}), ...nextDevicePerms } } : p)),
+            )
+            if (nextDevicePerms.phone) {
+              lastHydratedKeyRef.current = ''
+            }
+          }
+          const innerPerms = payload?.phonePerms || payload?.runtime_permissions
+          if (innerPerms && typeof innerPerms === 'object') {
+            invalidatePhoneCache(targetId)
+            setPhonePerms((prev) => ({ ...(prev || {}), ...innerPerms }))
+          }
         } else if (kind === 'sound_prefs') {
           setSoundPrefs(payload)
+        } else if (kind === 'notification_prefs') {
+          setNotifPrefs((prev) => ({ ...prev, ...payload }))
         } else if (kind === 'battery') {
           setPhoneStatus((prev) => ({ ...(prev || {}), battery: payload }))
         } else if (kind === 'connectivity') {
@@ -879,27 +982,55 @@ export default function PhoneHub() {
           setPhoneStatus((prev) => ({ ...(prev || {}), ...payload }))
           if (payload.permissions) setPhonePerms(payload.permissions)
         } else if (kind === 'controls') {
+          if (targetId || nativeId) invalidatePhoneCache(targetId || nativeId, 'control.')
           setPhoneControls((prev) => ({ ...(prev || {}), ...payload }))
         } else if (kind === 'permissions') {
-          setPhonePerms(payload)
+          if (targetId || nativeId) invalidatePhoneCache(targetId || nativeId)
+          setPhonePerms((prev) => {
+            const prevObj = prev || {}
+            const nextObj = payload && typeof payload === 'object' ? payload : {}
+            const newlyGranted = Object.keys(nextObj).some((k) => Boolean(nextObj[k]) && !prevObj[k])
+            if (newlyGranted) lastHydratedKeyRef.current = ''
+            return { ...prevObj, ...nextObj }
+          })
         } else if (kind === 'notifications_snapshot' && Array.isArray(payload.items)) {
+          if (targetId || nativeId) invalidatePhoneCache(targetId || nativeId, 'notifications.')
           setNotifications(payload.items.map((n, i) => mapNotification(n, i)))
         } else if (kind === 'notification') {
+          if (targetId || nativeId) invalidatePhoneCache(targetId || nativeId, 'notifications.')
           const entry = mapNotification(payload)
           setNotifications((prev) => [entry, ...prev.filter((x) => !entry.key || x.key !== entry.key)].slice(0, 40))
         } else if (kind === 'notification_removed' && payload.key) {
+          if (targetId || nativeId) invalidatePhoneCache(targetId || nativeId, 'notifications.')
           setNotifications((prev) => prev.filter((x) => x.key !== payload.key))
         } else if (kind === 'clipboard' && payload.text) {
           const src = payload.source === 'pc' ? 'This PC' : 'Phone'
           pushClip(payload.text, src, `Synced live (${src})`)
         } else if (kind === 'file_received' && payload.name) {
           refreshTransfers()
+          if (uiPrefsRef.current.nativeDesktopNotifs !== false) {
+            const devName = activeDevice?.name || 'Phone'
+            const title = `Received from ${devName}`
+            const body = `Saved ${payload.name} to Amethyst Transfers`
+            if (window.amethystDesktop?.showNotification) {
+              window.amethystDesktop.showNotification({ title, body, tag: `tx-${payload.name}`, viewId: 'today' }).catch?.(() => {})
+            } else if (!notifPrefsRef.current.desktop_notifier_available && typeof window !== 'undefined' && typeof window.Notification === 'function' && window.Notification.permission === 'granted') {
+              try {
+                const bn = new window.Notification(title, { body, tag: `tx-${payload.name}` })
+                bn.onclick = () => { window.focus?.(); setView('share') }
+              } catch {}
+            }
+          }
+        } else if (kind === 'files_changed') {
+          refreshTransfers()
+        } else if (kind === 'shared_changed' || kind === 'shared_note') {
+          refreshShared()
         }
       },
     })
-  }, [nativeId, pushClip, refreshAll, refreshTransfers])
+  }, [nativeId, activeDevice?.name, pushClip, refreshAll, refreshTransfers, refreshShared])
 
-  // New notification pop-ups + auto copy one-time codes
+  // New notification pop-ups + native OS fallback + auto copy one-time codes
   useEffect(() => {
     if (!notifPrimedRef.current) {
       if (notifications.length === 0) return
@@ -914,7 +1045,51 @@ export default function PhoneHub() {
       const rule = String(rules[n.app] || 'show').toLowerCase()
       if (rule === 'block') continue
       if (uiPrefsRef.current.popups !== false && rule !== 'silent') {
-        pushToast({ app: n.app, title: n.title, body: n.body, color: appColor(n.app, n.package) })
+        pushToast({
+          app: n.app,
+          package: n.package,
+          title: n.title,
+          body: n.body,
+          color: appColor(n.app, n.package),
+          key: n.key,
+          notifId: n.id,
+          canReply: n.canReply,
+          otp: n.otp,
+          actions: n.actions,
+          notifObj: n,
+        })
+      }
+      if (uiPrefsRef.current.nativeDesktopNotifs !== false && rule !== 'silent' && !notifPrefsRef.current.desktop_notifier_available) {
+        const devLabel = activeDevice?.name || 'Phone'
+        const osTitle = n.title && n.title !== n.app ? `${n.app} · ${n.title}` : `${n.app} · ${devLabel}`
+        const lineText = Array.isArray(n.messages) && n.messages.length > 0
+          ? n.messages.slice(-3).map((m) => (m.sender ? `${m.sender}: ${m.text}` : m.text)).join('\n')
+          : (n.bigText || n.body || 'New notification on your phone')
+        const osBody = n.otp ? `${lineText}\nCode: ${n.otp}` : lineText
+        const iconDataUrl = n.package && toastIconsRef.current?.[n.package] ? toastIconsRef.current[n.package] : undefined
+        if (window.amethystDesktop?.showNotification) {
+          window.amethystDesktop.showNotification({
+            title: osTitle,
+            body: osBody,
+            subtitle: devLabel,
+            iconDataUrl,
+            tag: n.key || n.id,
+            viewId: 'today',
+          }).catch?.(() => {})
+        } else if (typeof window !== 'undefined' && typeof window.Notification === 'function' && window.Notification.permission === 'granted') {
+          try {
+            const bn = new window.Notification(osTitle, {
+              body: osBody,
+              icon: iconDataUrl,
+              tag: n.key || n.id,
+              renotify: true,
+            })
+            bn.onclick = () => {
+              window.focus?.()
+              setView('notifications')
+            }
+          } catch {}
+        }
       }
       if (uiPrefsRef.current.autoCopyOtp !== false && n.otp && !autoCopiedRef.current.has(n.id)) {
         autoCopiedRef.current.add(n.id)
@@ -923,7 +1098,35 @@ export default function PhoneHub() {
         }).catch(() => {})
       }
     }
-  }, [notifications, pushToast])
+  }, [notifications, activeDevice?.name, pushToast])
+
+  // Sync per-app notification rules & PC/phone panel toggles with backend mirror filter
+  useEffect(() => {
+    const appRules = uiPrefs.appRules || {}
+    const blockedApps = []
+    const silentApps = []
+    for (const [appName, rule] of Object.entries(appRules)) {
+      if (rule === 'block') blockedApps.push(appName)
+      else if (rule === 'silent') silentApps.push(appName)
+    }
+    blockedApps.sort()
+    silentApps.sort()
+    const desktopNotifs = uiPrefs.nativeDesktopNotifs !== false
+    const phoneMedia = uiPrefs.phoneMediaPanel !== false
+    const sig = JSON.stringify([desktopNotifs, phoneMedia, blockedApps, silentApps])
+    if (sig === lastRulesSyncSigRef.current) return
+    lastRulesSyncSigRef.current = sig
+    setPhoneNotificationPrefs({
+      desktop_notifications: desktopNotifs,
+      phone_media_panel: phoneMedia,
+      blocked_apps: blockedApps,
+      silent_apps: silentApps,
+    })
+      .then((saved) => {
+        if (saved && typeof saved === 'object') setNotifPrefs((prev) => ({ ...prev, ...saved }))
+      })
+      .catch(() => {})
+  }, [uiPrefs.appRules, uiPrefs.nativeDesktopNotifs, uiPrefs.phoneMediaPanel])
 
   // ------------------------------------------------------------------ local actions
   const navigate = useCallback((next, opts = {}) => {
@@ -1006,25 +1209,115 @@ export default function PhoneHub() {
     }
   }, [canPhone, nativeId, pushClip, setErrorNotice])
 
+  const postMultipartWithProgress = useCallback(async (endpointPath, formData, onProgress) => {
+    const url = `${getBase()}${endpointPath}`
+    const headers = { ...getAuthHeaders() }
+    if (typeof XMLHttpRequest !== 'undefined') {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', url, true)
+        Object.entries(headers).forEach(([k, v]) => {
+          if (v !== undefined && v !== null) {
+            try { xhr.setRequestHeader(k, String(v)) } catch {}
+          }
+        })
+        if (xhr.upload) {
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+              onProgress?.(Math.min(100, Math.round((ev.loaded / ev.total) * 100)))
+            }
+          }
+        }
+        xhr.onload = () => {
+          let data = null
+          try {
+            data = xhr.responseText ? JSON.parse(xhr.responseText) : null
+          } catch {
+            data = null
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            onProgress?.(100)
+            resolve(data)
+          } else {
+            reject(new Error(data?.detail || xhr.statusText || `Upload failed (${xhr.status})`))
+          }
+        }
+        xhr.onerror = () => reject(new Error('Network error while uploading'))
+        xhr.onabort = () => reject(new Error('Upload cancelled'))
+        xhr.send(formData)
+      })
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: formData,
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try { detail = (await res.json()).detail || detail } catch {}
+      throw new Error(detail || `Upload failed (${res.status})`)
+    }
+    onProgress?.(100)
+    return res.json()
+  }, [])
+
   const uploadFiles = useCallback(async (fileList) => {
     const picked = Array.from(fileList || [])
     if (picked.length === 0) return []
-    let uploaded = 0
-    let firstErr = null
-    for (const file of picked) {
-      try {
-        await uploadPhoneFile(file)
-        uploaded += 1
-      } catch (err) {
-        firstErr = err
-        break
+    const succeeded = []
+    const failures = []
+    setUploadProgress({
+      active: true,
+      target: 'transfers',
+      total: picked.length,
+      done: 0,
+      currentName: picked[0]?.name || '',
+      pct: 0,
+    })
+    try {
+      for (let i = 0; i < picked.length; i += 1) {
+        const file = picked[i]
+        setUploadProgress({
+          active: true,
+          target: 'transfers',
+          total: picked.length,
+          done: i,
+          currentName: file?.name || `File ${i + 1}`,
+          pct: Math.round((i / picked.length) * 100),
+        })
+        try {
+          const form = new FormData()
+          form.append('file', file)
+          const saved = await postMultipartWithProgress('/remote/files/upload', form, (filePct) => {
+            const overall = Math.min(100, Math.round(((i + filePct / 100) / picked.length) * 100))
+            setUploadProgress({
+              active: true,
+              target: 'transfers',
+              total: picked.length,
+              done: i,
+              currentName: file?.name || '',
+              pct: overall,
+            })
+          })
+          succeeded.push(saved || file)
+        } catch (err) {
+          failures.push(`${file?.name || 'File'}: ${err?.message || 'Upload failed'}`)
+        }
       }
+      await refreshTransfers()
+      if (succeeded.length > 0 && failures.length === 0) {
+        setNotice(`Uploaded ${succeeded.length} file${succeeded.length === 1 ? '' : 's'} to Transfers`)
+      } else if (succeeded.length > 0) {
+        setNotice(`Uploaded ${succeeded.length}/${picked.length} to Transfers (${failures.length} failed)`)
+      }
+      if (failures.length > 0) {
+        throw new Error(failures[0])
+      }
+      return succeeded
+    } finally {
+      setUploadProgress(null)
     }
-    await refreshTransfers()
-    if (uploaded > 0) setNotice(`Uploaded ${uploaded} file${uploaded === 1 ? '' : 's'} to Transfers`)
-    if (firstErr) throw firstErr
-    return picked.slice(0, uploaded)
-  }, [refreshTransfers])
+  }, [postMultipartWithProgress, refreshTransfers])
 
   const handleFileInput = async (e) => {
     const files = e.target.files
@@ -1039,24 +1332,229 @@ export default function PhoneHub() {
     }
   }
 
-  const uploadSharedFile = useCallback(async (file) => {
-    if (!file) return null
-    const form = new FormData()
-    form.append('file', file)
-    const res = await fetch(`${getBase()}/remote/shared/upload`, {
-      method: 'POST',
-      headers: { ...getAuthHeaders() },
-      body: form,
+  const uploadSharedFiles = useCallback(async (fileList, { replace = false } = {}) => {
+    const picked = Array.from(fileList || [])
+    if (picked.length === 0) return []
+    const succeeded = []
+    const failures = []
+    setUploadProgress({
+      active: true,
+      target: 'folders',
+      total: picked.length,
+      done: 0,
+      currentName: picked[0]?.name || '',
+      pct: 0,
     })
-    if (!res.ok) {
-      let detail = res.statusText
-      try { detail = (await res.json()).detail || detail } catch {}
-      throw new Error(detail || `Upload failed (${res.status})`)
+    try {
+      for (let i = 0; i < picked.length; i += 1) {
+        const file = picked[i]
+        setUploadProgress({
+          active: true,
+          target: 'folders',
+          total: picked.length,
+          done: i,
+          currentName: file?.name || `File ${i + 1}`,
+          pct: Math.round((i / picked.length) * 100),
+        })
+        try {
+          const form = new FormData()
+          form.append('file', file)
+          if (replace) form.append('replace', 'true')
+          const saved = await postMultipartWithProgress('/remote/shared/upload', form, (filePct) => {
+            const overall = Math.min(100, Math.round(((i + filePct / 100) / picked.length) * 100))
+            setUploadProgress({
+              active: true,
+              target: 'folders',
+              total: picked.length,
+              done: i,
+              currentName: file?.name || '',
+              pct: overall,
+            })
+          })
+          succeeded.push(saved)
+        } catch (err) {
+          failures.push(`${file?.name || 'File'}: ${err?.message || 'Upload failed'}`)
+        }
+      }
+      await refreshShared()
+      if (succeeded.length > 0 && failures.length === 0) {
+        setNotice(`Added ${succeeded.length} file${succeeded.length === 1 ? '' : 's'} to Synced folder`)
+      } else if (succeeded.length > 0) {
+        setNotice(`Added ${succeeded.length}/${picked.length} to Synced folder (${failures.length} failed)`)
+      }
+      if (failures.length > 0) {
+        throw new Error(failures[0])
+      }
+      return succeeded
+    } finally {
+      setUploadProgress(null)
     }
-    const saved = await res.json()
+  }, [postMultipartWithProgress, refreshShared])
+
+  const uploadSharedFile = useCallback(async (file, opts = {}) => {
+    if (!file) return null
+    const saved = await uploadSharedFiles([file], opts)
+    return saved[0] || null
+  }, [uploadSharedFiles])
+
+  const refreshPhoneSyncedFiles = useCallback(async () => {
+    const id = nativeIdRef.current
+    if (!id) {
+      setPhoneSyncedFiles([])
+      return []
+    }
+    try {
+      const res = await runNativePhoneCommand(id, 'files.listLocal', { limit: 200 }, 12000)
+      const items = Array.isArray(res?.items)
+        ? res.items
+        : Array.isArray(res?.result?.items)
+          ? res.result.items
+          : []
+      setPhoneSyncedFiles(items)
+      return items
+    } catch {
+      return []
+    }
+  }, [])
+
+  const sendFileToPhone = useCallback(async ({ url, name, mime = '', overwrite = true } = {}) => {
+    const id = nativeIdRef.current
+    if (!id) throw new Error('Connect a phone first')
+    if (!url) throw new Error('No file URL available')
+    await runNativePhoneCommand(id, 'files.pull', {
+      url,
+      name: name || 'amethyst-file',
+      mime: mime || 'application/octet-stream',
+      overwrite,
+    }, 45000)
+    await refreshPhoneSyncedFiles()
+    setNotice(`Sent ${name || 'file'} to phone Downloads/Amethyst`)
+  }, [refreshPhoneSyncedFiles])
+
+  const pullPhoneSharedFile = useCallback(async (entry) => {
+    const id = nativeIdRef.current
+    if (!id) throw new Error('Connect a phone first')
+    await runNativePhoneCommand(id, 'files.uploadShared', {
+      uri: entry?.uri || '',
+      path: entry?.relativePath || '',
+      name: entry?.name || '',
+      replace: true,
+    }, 45000)
     await refreshShared()
-    return saved
+    setNotice(`Pulled ${entry?.name || 'file'} to ~/Amethyst Synced`)
   }, [refreshShared])
+
+  const copyTransferToSynced = useCallback(async (filename) => {
+    const res = await api.post(`/remote/files/${encodeURIComponent(filename)}/to-shared`, {})
+    await refreshShared()
+    setNotice(`Added ${res?.name || filename} to Synced folder`)
+    return res
+  }, [refreshShared])
+
+  const openTransfersFolder = useCallback(async () => {
+    const res = await api.post('/remote/files/open', {})
+    if (!res?.ok) throw new Error('Could not open Transfers folder')
+    setNotice(`Opened ${res.path || 'Amethyst Transfers'}`)
+    return res
+  }, [])
+
+  const openSyncedFolder = useCallback(async () => {
+    const res = await api.post('/remote/shared/open', {})
+    if (!res?.ok) throw new Error('Could not open Synced folder')
+    setNotice(`Opened ${res.path || 'Amethyst Synced'}`)
+    return res
+  }, [])
+
+  const syncSharedFolder = useCallback(async () => {
+    const id = nativeIdRef.current
+    if (!id) {
+      const msg = 'Connect a phone to sync Downloads/Amethyst'
+      setSharedSyncState((prev) => ({ ...prev, syncing: false, error: msg }))
+      throw new Error(msg)
+    }
+    setSharedSyncState((prev) => ({ ...prev, syncing: true, error: '' }))
+    let pushed = 0
+    let pulled = 0
+    try {
+      const [pcRes, phoneItems] = await Promise.all([
+        refreshShared(),
+        runNativePhoneCommand(id, 'files.listLocal', { limit: 200 }, 15000).then((res) => (
+          Array.isArray(res?.items) ? res.items : Array.isArray(res?.result?.items) ? res.result.items : []
+        )),
+      ])
+      setPhoneSyncedFiles(phoneItems)
+
+      const pcFiles = Array.isArray(pcRes?.files) ? pcRes.files : []
+      const toEpochMs = (v) => {
+        const num = Number(v || 0)
+        if (!Number.isFinite(num) || num <= 0) return 0
+        return num < 1e12 ? num * 1000 : num
+      }
+
+      const pcByName = new Map()
+      for (const f of pcFiles) {
+        if (f?.name) pcByName.set(String(f.name).toLowerCase(), f)
+      }
+      const phoneByName = new Map()
+      for (const p of phoneItems) {
+        if (p?.name) phoneByName.set(String(p.name).toLowerCase(), p)
+      }
+
+      for (const [key, pcFile] of pcByName.entries()) {
+        const phoneFile = phoneByName.get(key)
+        const sameSize = phoneFile && Number(phoneFile.size || 0) === Number(pcFile.size || 0)
+        const pcMs = toEpochMs(pcFile.modified)
+        const phoneMs = toEpochMs(phoneFile?.modified)
+        const phoneNewer = Boolean(phoneFile && !sameSize && phoneMs > pcMs + 3000)
+        if (!phoneFile || (!sameSize && !phoneNewer)) {
+          await runNativePhoneCommand(id, 'files.pull', {
+            url: `/api/remote/shared/download/${encodeURIComponent(pcFile.name)}`,
+            name: pcFile.name,
+            mime: pcFile.mime || 'application/octet-stream',
+            overwrite: true,
+          }, 45000)
+          pushed += 1
+        }
+      }
+
+      for (const [key, phoneFile] of phoneByName.entries()) {
+        const pcFile = pcByName.get(key)
+        const sameSize = pcFile && Number(pcFile.size || 0) === Number(phoneFile.size || 0)
+        const pcMs = toEpochMs(pcFile?.modified)
+        const phoneMs = toEpochMs(phoneFile.modified)
+        const phoneNewer = Boolean(pcFile && !sameSize && phoneMs > pcMs + 3000)
+        if (!pcFile || phoneNewer) {
+          await runNativePhoneCommand(id, 'files.uploadShared', {
+            uri: phoneFile.uri || '',
+            path: phoneFile.relativePath || '',
+            name: phoneFile.name || '',
+            replace: true,
+          }, 45000)
+          pulled += 1
+        }
+      }
+
+      await Promise.all([refreshShared(), refreshPhoneSyncedFiles()])
+      const summary = {
+        syncing: false,
+        lastSyncedAt: Date.now(),
+        pushed,
+        pulled,
+        error: '',
+      }
+      setSharedSyncState(summary)
+      if (pushed === 0 && pulled === 0) {
+        setNotice('Synced folder matches phone Downloads/Amethyst')
+      } else {
+        setNotice(`Folder synced (${pushed} sent to phone, ${pulled} pulled to PC)`)
+      }
+      return summary
+    } catch (err) {
+      const msg = err?.message || 'Folder sync failed'
+      setSharedSyncState((prev) => ({ ...prev, syncing: false, error: msg }))
+      throw err
+    }
+  }, [refreshPhoneSyncedFiles, refreshShared])
 
   const deleteSharedFile = useCallback(async (filename) => {
     await api.delete(`/remote/shared/files/${encodeURIComponent(filename)}`)
@@ -1216,6 +1714,8 @@ export default function PhoneHub() {
       setPhoneControls((prev) => {
         const next = { ...(prev || {}), ...(res && typeof res === 'object' ? res : {}), [name]: value }
         if (name === 'volume') next.volumePercent = Number(value)
+        if (name === 'ringtone') next.ringtonePercent = Number(value)
+        if (name === 'callVolume') next.callVolumePercent = Number(value)
         if (name === 'brightness') {
           next.brightness = Number(value)
           next.brightnessMax = Number(prev?.brightnessMax) || 255
@@ -1275,6 +1775,23 @@ export default function PhoneHub() {
     }
   }, [soundPrefs, setErrorNotice])
 
+  const updateNotifPrefs = useCallback(async (patch) => {
+    const next = { ...(notifPrefs || {}), ...patch }
+    setNotifPrefs(next)
+    if (typeof patch.desktop_notifications === 'boolean') {
+      updateUiPrefs({ nativeDesktopNotifs: patch.desktop_notifications })
+    }
+    if (typeof patch.phone_media_panel === 'boolean') {
+      updateUiPrefs({ phoneMediaPanel: patch.phone_media_panel })
+    }
+    try {
+      const saved = await setPhoneNotificationPrefs(patch)
+      if (saved && typeof saved === 'object') setNotifPrefs((prev) => ({ ...prev, ...saved }))
+    } catch (err) {
+      setErrorNotice(err, 'Could not update notification preferences')
+    }
+  }, [notifPrefs, updateUiPrefs, setErrorNotice])
+
   const dismissNotification = useCallback((n) => {
     setNotifications((prev) => prev.filter((x) => x.id !== n.id))
     if (activeDevice?.nativeDevice && n.key) {
@@ -1303,6 +1820,25 @@ export default function PhoneHub() {
       return true
     } catch (err) {
       setErrorNotice(err, 'Reply failed')
+      return false
+    }
+  }, [activeDevice, setErrorNotice])
+
+  const actionNotification = useCallback(async (n, action) => {
+    if (!activeDevice?.nativeDevice || !n?.key) return false
+    const index = typeof action?.index === 'number' ? action.index : 0
+    try {
+      const res = await runNativePhoneCommand(
+        activeDevice.nativeDevice.id,
+        'notification.action',
+        { key: n.key, index },
+        9000,
+      )
+      if (res?.ok === false) throw new Error('Action could not be invoked on phone')
+      setNotice(`${action?.title || 'Action'} sent to ${n.app || 'phone'}`)
+      return true
+    } catch (err) {
+      setErrorNotice(err, 'Notification action failed')
       return false
     }
   }, [activeDevice, setErrorNotice])
@@ -1452,12 +1988,15 @@ export default function PhoneHub() {
 
   const sendPhoneKey = useCallback(async (key) => {
     try {
-      await api.post('/phone/input', { key })
+      await api.post('/phone/input', {
+        key,
+        ...(activeDevice?.nativeDevice?.id ? { device_id: activeDevice.nativeDevice.id } : {}),
+      })
       setNotice(`Sent ${String(key).replace(/_/g, ' ')}`)
     } catch (err) {
-      setErrorNotice(err, 'Hardware keys require a USB ADB connection.')
+      setErrorNotice(err, 'Hardware keys require a USB or Wireless ADB connection.')
     }
-  }, [setErrorNotice])
+  }, [activeDevice, setErrorNotice])
 
   const updateDevicePermission = useCallback(async (name, value) => {
     const dev = activeDevice?.nativeDevice
@@ -1675,7 +2214,7 @@ export default function PhoneHub() {
 
   // ------------------------------------------------------------------ sheet metadata
   const now = new Date()
-  const homeNeedsConnection = view === 'home' && (!activeDevice || !online)
+  const homeNeedsConnection = view === 'home' && !activeDevice && !loading
   let title = 'Home'
   let sub = formatFullDate(now)
   let actions = []
@@ -1702,44 +2241,12 @@ export default function PhoneHub() {
   } else if (view === 'photos') {
     title = 'Photos and files'
     sub = 'Folders, photos and the files on your phone'
-    actions = [
-      { id: 'take', label: 'Take a photo', icon: 'camera', onClick: () => openCamera({ mode: 'photo', source: 'phone' }) },
-      { id: 'scan', label: 'Scan document', icon: 'scan', onClick: () => openCamera({ mode: 'scan', source: 'phone' }) },
-    ]
-    pivot = {
-      active: photoTab,
-      onChange: (id) => { setPhotoTab(id); if (id !== 'photos') setPhotoSelectMode(false) },
-      items: [
-        { id: 'photos', label: 'Photos' },
-        { id: 'files', label: 'Files' },
-      ],
-    }
   } else if (view === 'share') {
     title = 'Share'
     sub = 'Clipboard, transfers, notes and sync'
-    actions = shareTab === 'transfers'
-      ? [{ id: 'upload', label: 'Upload', icon: 'upload', onClick: triggerUpload }]
-      : []
-    pivot = {
-      active: shareTab,
-      onChange: (id) => setShareTab(id),
-      items: [
-        { id: 'clipboard', label: 'Clipboard' },
-        { id: 'transfers', label: 'Transfers' },
-        { id: 'chat', label: 'Notes' },
-        { id: 'timeline', label: 'Timeline' },
-        { id: 'folders', label: 'Folder sync' },
-      ],
-    }
   } else if (view === 'apps') {
     title = 'Apps'
     sub = 'Each opens in its own window'
-    actions = [{
-      id: 'install',
-      label: 'Install on phone',
-      icon: 'download',
-      onClick: () => navigate('settings', { settingsCategory: 'Install on a phone' }),
-    }]
   } else if (view === 'screen') {
     title = 'Screen'
     sub = 'Mirror, camera, sound and remote control'
@@ -1785,10 +2292,10 @@ export default function PhoneHub() {
     sub = 'Phone or another PC'
   }
 
-  const isCanvasView = view === 'home' || view === 'share' || view === 'screen' || view === 'apps' || view === 'tools' || view === 'pair'
-  const hideSheetHeader = view === 'home' || view === 'pair'
+  const isCanvasView = view === 'home' || view === 'notifications' || view === 'messages' || view === 'calls' || view === 'photos' || view === 'share' || view === 'screen' || view === 'apps' || view === 'tools' || view === 'pair'
+  const hideSheetHeader = view === 'home' || view === 'notifications' || view === 'messages' || view === 'calls' || view === 'photos' || view === 'share' || view === 'apps' || view === 'pair'
   const fillSheet = view === 'messages' || view === 'calls' || (view === 'share' && shareTab === 'chat')
-  const appsFull = view === 'apps'
+  const appsFull = false
 
   let content = null
   if (view === 'home') content = homeNeedsConnection ? <PhoneHubConnectSection /> : <PhoneHubHomeSection />
@@ -1806,30 +2313,40 @@ export default function PhoneHub() {
   else if (view === 'pair') content = <PhoneHubPairSection />
 
   const textScale = (Number(uiPrefs.textSize) || 100) / 100
+  const notifToastPackages = useMemo(
+    () => [
+      ...toasts.map((t) => t.package).filter(Boolean),
+      ...notifications.slice(0, 12).map((n) => n.package).filter(Boolean),
+    ],
+    [toasts, notifications],
+  )
+  const toastIcons = usePhoneAppIcons(nativeId, online, notifToastPackages)
+  toastIconsRef.current = toastIcons
 
   const contextValue = {
     // UI
-    view, navigate, openSearch, closeSearch, photoTab, setPhotoTab, shareTab, setShareTab,
+    view, navigate, openSearch, closeSearch, homeSearch, setHomeSearch, announce: setSrAnnouncement,
+    photoTab, setPhotoTab, shareTab, setShareTab,
     screenTab, setScreenTab, toolTab, setToolTab, settingsCategory, setSettingsCategory,
     photoSelectMode, setPhotoSelectMode,
     smsPrefill, setSmsPrefill, clearSmsPrefill: () => setSmsPrefill(''),
     deckSelectedId, setDeckSelectedId, mirrorStartNonce, startMirror, addDeckTile,
     uiPrefs, updateUiPrefs, textScale, latestOtp,
     // status + data
-    loading, busy, error, setError, notice, setNotice, setErrorNotice,
+    loading, busy, error, setError, notice, setNotice, setErrorNotice, sseConnected,
     activeDevice, devices, online, phoneStatus, phoneControls, phonePerms,
-    pcHostname, pingMs, pcRadios, audioState, soundPrefs, ringing,
+    pcHostname, pingMs, pcRadios, audioState, soundPrefs, notifPrefs, ringing,
     notifications, ruleNotifications, visibleNotifications, unreadNotifications, unreadMessages, unreadThreads,
     readNotifSet, archivedNotifSet, readThreadSet, archivedThreadSet,
     setNotificationRead, markNotificationsRead, markAllNotificationsRead,
     setNotificationsArchived, setThreadsArchived, setThreadsRead,
-    clips, photos, media, shared, transfers, timeline, apiSettings, apiHealth, appVersion,
+    clips, photos, setPhotos, media, shared, transfers, timeline, apiSettings, apiHealth, appVersion,
     // modals
     cameraModal, openCamera, closeCamera, advancedOpen, openAdvanced, closeAdvanced: () => setAdvancedOpen(false),
     // binders
     refreshAll, refreshDevice, reconnectDevice, disconnectDevice, unpairDevice, hydrateDeviceLiveData,
     askPermission, toggleRing, toggleNativeControl, toggleSpeakerBridge, toggleMicBridge,
-    updateSoundPrefs, dismissNotification, dismissAllNotifications, replyNotification,
+    updateSoundPrefs, updateNotifPrefs, dismissNotification, dismissAllNotifications, replyNotification, actionNotification,
     copyText: handleCopyText,
     mediaAction, mediaSeek, pcVolumeChange, togglePcMute, togglePcMicMute, togglePcRadio,
     runPowerAction, sendTextToPhone, sendPhoneKey,
@@ -1838,8 +2355,12 @@ export default function PhoneHub() {
     togglePinClip, copyClip, clearClipHistory, sendToPhoneClipboard, sendPcClipboardToPhone,
     sendLinkToPhone, refreshClipboards,
     // transfers + shared
-    refreshTransfers, uploadFiles, triggerUpload,
-    refreshShared, uploadSharedFile, deleteSharedFile, sendSharedNote, toggleSharedNotePin, deleteSharedNote,
+    refreshTransfers, uploadFiles, triggerUpload, uploadProgress,
+    refreshShared, uploadSharedFile, uploadSharedFiles, deleteSharedFile,
+    sendSharedNote, toggleSharedNotePin, deleteSharedNote,
+    phoneSyncedFiles, sharedSyncState, refreshPhoneSyncedFiles, syncSharedFolder,
+    sendFileToPhone, pullPhoneSharedFile, copyTransferToSynced,
+    openTransfersFolder, openSyncedFolder,
     clearTimeline,
     // advanced
     nlAvailable, nlDevices,
@@ -1848,6 +2369,8 @@ export default function PhoneHub() {
   return (
     <PhoneHubContext.Provider value={contextValue}>
       <div className="phx-app" style={{ '--phx-text-scale': textScale }}>
+        <a href="#phx-main-workspace" className="phx-skip-link">Skip to workspace</a>
+        <div className="sr-only" aria-live="polite" aria-atomic="true">{srAnnouncement}</div>
         <input
           ref={fileInputRef}
           type="file"
@@ -1861,7 +2384,7 @@ export default function PhoneHub() {
         <TopBar />
 
         <div className={`phx-body is-wide${fillSheet ? ' is-fill' : ''}${appsFull ? ' is-apps-full' : ''}`}>
-          <main className={`phx-sheet ${isCanvasView ? 'is-canvas' : 'is-card-full'}${fillSheet ? ' is-fill' : ''}${appsFull ? ' is-apps-full' : ''}`}>
+          <main id="phx-main-workspace" tabIndex={-1} className={`phx-sheet ${isCanvasView ? 'is-canvas' : 'is-card-full'}${fillSheet ? ' is-fill' : ''}${appsFull ? ' is-apps-full' : ''}`}>
             {!hideSheetHeader && <SheetHeader title={title} sub={sub} actions={actions} />}
             {pivot && <Pivot items={pivot.items} active={pivot.active} onChange={pivot.onChange} label={`${title} sections`} />}
             <div key={view} className="phx-view">
@@ -1879,19 +2402,133 @@ export default function PhoneHub() {
 
         {toasts.length > 0 && (
           <div className="phx-toasts" aria-live="polite">
-            {toasts.map((t) => (
-              <div className="phx-toast" key={t.id}>
-                <span className="phx-appd" style={{ background: t.color || 'var(--phx-accent)' }} aria-hidden="true" />
-                <div style={{ minWidth: 0 }}>
-                  <div className="phx-nm" style={{ marginBottom: 2 }}>
-                    <span>{t.app}</span>
-                    <span className="phx-tm" style={{ marginLeft: 'auto' }}>Now</span>
+            {toasts.map((t) => {
+              const isReplying = toastReplyId === t.id
+              return (
+                <div
+                  className="phx-toast"
+                  key={t.id}
+                  onMouseEnter={() => {
+                    setToastHoverId(t.id)
+                    const tm = toastTimersRef.current.get(t.id)
+                    if (tm) {
+                      window.clearTimeout(tm)
+                      toastTimersRef.current.delete(t.id)
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    if (toastHoverId === t.id) setToastHoverId('')
+                    if (toastReplyId !== t.id) scheduleToastRemoval(t.id, 3500)
+                  }}
+                >
+                  <AppIconBadge app={t.app} pkg={t.package} icons={toastIcons} size={34} radius={9} />
+                  <div className="phx-toast-body">
+                    <div className="phx-toast-head">
+                      <span className="phx-toast-app">{t.app}</span>
+                      <span className="phx-tm">Now</span>
+                      <button
+                        type="button"
+                        className="phx-ib is-sm"
+                        aria-label="Close popup"
+                        onClick={() => removeToast(t.id)}
+                      >
+                        <Icon name="x" size={12} />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="phx-toast-hit"
+                      onClick={() => {
+                        setView('notifications')
+                        removeToast(t.id)
+                      }}
+                    >
+                      <b>{t.title}</b>
+                      {t.body ? <div className="phx-mut phx-toast-text">{t.body}</div> : null}
+                    </button>
+                    {(t.otp || (t.canReply && t.key) || t.notifObj?.key) && (
+                      <div className="phx-toast-actions">
+                        {t.otp && (
+                          <button
+                            type="button"
+                            className="phx-b phx-btn-sm"
+                            onClick={() => {
+                              handleCopyText(t.otp, `Copied ${t.otp}`)
+                              removeToast(t.id)
+                            }}
+                          >
+                            <Icon name="copy" size={12} /> Copy {t.otp}
+                          </button>
+                        )}
+                        {t.canReply && t.key && (
+                          <button
+                            type="button"
+                            className="phx-b phx-btn-sm"
+                            aria-expanded={isReplying}
+                            onClick={() => {
+                              setToastReplyId((cur) => (cur === t.id ? '' : t.id))
+                              setToastReplyDraft('')
+                            }}
+                          >
+                            <Icon name="reply" size={12} /> Reply
+                          </button>
+                        )}
+                        {t.notifObj?.key && (
+                          <button
+                            type="button"
+                            className="phx-b phx-btn-sm"
+                            onClick={() => {
+                              dismissNotification(t.notifObj)
+                              removeToast(t.id)
+                            }}
+                          >
+                            Dismiss
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {isReplying && t.notifObj && (
+                      <form
+                        className="phx-inline-reply"
+                        onSubmit={async (e) => {
+                          e.preventDefault()
+                          const txt = toastReplyDraft.trim()
+                          if (!txt || toastReplying) return
+                          setToastReplying(true)
+                          try {
+                            const ok = await replyNotification(t.notifObj, txt)
+                            if (ok !== false) {
+                              setNotificationRead(t.notifObj.id, true)
+                              setToastReplyDraft('')
+                              removeToast(t.id)
+                            }
+                          } finally {
+                            setToastReplying(false)
+                          }
+                        }}
+                      >
+                        <input
+                          aria-label={`Quick reply to ${t.title}`}
+                          placeholder={`Reply on ${t.app}…`}
+                          value={toastReplyDraft}
+                          onChange={(e) => setToastReplyDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setToastReplyId('')
+                              setToastReplyDraft('')
+                            }
+                          }}
+                          autoFocus
+                        />
+                        <button type="submit" className="phx-p phx-btn-sm" disabled={toastReplying || !toastReplyDraft.trim()}>
+                          <Icon name="send" size={12} />
+                        </button>
+                      </form>
+                    )}
                   </div>
-                  <b>{t.title}</b>
-                  {t.body ? <div className="phx-mut">{t.body}</div> : null}
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
 
