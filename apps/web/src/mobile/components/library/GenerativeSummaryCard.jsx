@@ -5,7 +5,7 @@ import { parseStructuredSummary, formatItemForClipboard } from './generativeSumm
 
 export { parseStructuredSummary, formatItemForClipboard }
 
-function renderInlineMarkdown(text) {
+export function renderInlineMarkdown(text) {
   if (!text) return null
   const regex = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)]+)\))/g
   const parts = []

@@ -1524,7 +1524,11 @@ export async function copyText(text) {
  */
 export async function openUrl(url) {
   if (!url) return
-  const trimmed = String(url).trim()
+  let trimmed = String(url).trim()
+  if (!trimmed) return
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && /^[a-z0-9.-]+\.[a-z]{2,}/i.test(trimmed)) {
+    trimmed = `https://${trimmed}`
+  }
   try {
     const parsed = new URL(trimmed)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
@@ -1542,5 +1546,7 @@ export async function openUrl(url) {
     window.pywebview.api.open_external(trimmed)
     return
   }
-  window.open(trimmed, '_blank', 'noopener')
+  try {
+    window.open(trimmed, '_blank', 'noopener')
+  } catch {}
 }

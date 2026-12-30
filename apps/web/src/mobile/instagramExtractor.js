@@ -364,8 +364,8 @@ export async function extractInstagramTier1(url, { http = httpGet } = {}) {
     // Initial fetch failed, proceed to OpenGraph fallback
   }
 
-  // Fallback: If unauthenticated embed returned contextJSON: null or lacks thumbnail, fetch OpenGraph
-  if (!result || result.status === 'unavailable' || !result.thumbnailUrl) {
+  // Fallback: If unauthenticated embed returned contextJSON: null, lacks thumbnail, OR lacks direct videoUrl, fetch OpenGraph
+  if (!result || result.status === 'unavailable' || !result.thumbnailUrl || !result.videoUrl) {
     try {
       const ogRes = await http({
         url: `https://www.instagram.com/reel/${shortcode}/`,
@@ -377,10 +377,13 @@ export async function extractInstagramTier1(url, { http = httpGet } = {}) {
       if (ogRes && ogRes.data) {
         const ogHtml = typeof ogRes.data === 'string' ? ogRes.data : JSON.stringify(ogRes.data)
         const ogParsed = parseInstagramOgHtml(ogHtml, shortcode)
-        if (ogParsed && (ogParsed.thumbnailUrl || ogParsed.caption)) {
+        if (ogParsed && (ogParsed.videoUrl || ogParsed.thumbnailUrl || ogParsed.caption)) {
           result = {
             ...(result || {}),
             ...ogParsed,
+            thumbnailUrl: result?.thumbnailUrl || ogParsed.thumbnailUrl || null,
+            videoUrl: ogParsed.videoUrl || result?.videoUrl || null,
+            caption: result?.caption || ogParsed.caption || '',
             status: 'ready',
           }
         }

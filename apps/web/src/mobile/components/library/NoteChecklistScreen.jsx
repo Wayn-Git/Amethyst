@@ -4,9 +4,10 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import { motion, MotionConfig } from 'framer-motion'
-import { copyText } from '../../../api.js'
+import { copyText, openUrl } from '../../../api.js'
 import { RealLinkIcon } from '../../linkIcons.jsx'
 import { safeHttpUrl } from './entityDedup.js'
+import { renderInlineMarkdown } from './GenerativeSummaryCard.jsx'
 import './note.css'
 
 const EASE = [0.16, 1, 0.3, 1]
@@ -90,6 +91,7 @@ export default function NoteChecklistScreen({
   onBackToParent,
 }) {
   const [noteText, setNoteText] = useState(item?.notes || item?.text_content || '')
+  const [editingNote, setEditingNote] = useState(false)
   const [saving, setSaving] = useState(false)
   const [addingItem, setAddingItem] = useState(false)
   const [newItemText, setNewItemText] = useState('')
@@ -97,7 +99,8 @@ export default function NoteChecklistScreen({
 
   useEffect(() => {
     setNoteText(item?.notes || item?.text_content || '')
-  }, [item?.notes, item?.text_content])
+    setEditingNote(false)
+  }, [item?.id, item?.source_ref, item?.notes, item?.text_content])
 
   // Parse checklist items with sample fallback
   const parseChecklistFromItem = (src) => {
@@ -439,12 +442,17 @@ export default function NoteChecklistScreen({
                       borderBottom: idx < structuredLinks.length - 1 ? '1px solid #ECECF0' : 'none',
                     }}
                   >
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 700, color: '#151517', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {isVerified ? (lnk.label || 'Official Link') : `Web search shortcut: ${lnk.label || 'Search'}`}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+                      <div style={{ flex: 'none', width: 32, height: 32, borderRadius: 9, background: '#F2F2F7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <RealLinkIcon url={targetUrl} size={18} />
                       </div>
-                      <div style={{ fontSize: 12, color: '#636366', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {targetUrl}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: '#151517', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {isVerified ? (lnk.label || 'Official Link') : `Web search shortcut: ${lnk.label || 'Search'}`}
+                        </div>
+                        <div style={{ fontSize: 12, color: '#636366', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {targetUrl}
+                        </div>
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
@@ -467,7 +475,7 @@ export default function NoteChecklistScreen({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onOpenLink?.(targetUrl)}
+                        onClick={() => (onOpenLink ? onOpenLink(targetUrl) : openUrl(targetUrl))}
                         style={{
                           height: 30,
                           padding: '0 12px',
@@ -490,16 +498,113 @@ export default function NoteChecklistScreen({
           </Section>
         )}
 
-        {/* Note Body Card */}
+        {/* Note Body Card (Rendered Markdown by default + Edit toggle) */}
         <Section delay={0.06}>
+          <div className="nt-section-header" style={{ marginBottom: 8 }}>
+            <h2 className="nt-label">Details</h2>
+            <button
+              type="button"
+              onClick={() => {
+                if (editingNote) handleSaveNotes()
+                setEditingNote((v) => !v)
+              }}
+              style={{
+                border: 0,
+                background: 'transparent',
+                color: '#0B5FD9',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: 'pointer',
+                padding: '2px 6px',
+              }}
+            >
+              {editingNote ? 'Done' : 'Edit'}
+            </button>
+          </div>
           <div className="nt-card nt-body-card">
-            <textarea
-              className="nt-body-textarea"
-              placeholder="Start typing your note…"
-              value={noteText}
-              onChange={(e) => setNoteText(e.target.value)}
-              onBlur={handleSaveNotes}
-            />
+            {editingNote || !noteText.trim() ? (
+              <textarea
+                className="nt-body-textarea"
+                rows={Math.max(4, Math.min(18, noteText.split('\n').length + 1))}
+                placeholder="Start typing your note…"
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                onBlur={handleSaveNotes}
+              />
+            ) : (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  fontSize: 16,
+                  lineHeight: '24px',
+                  color: '#2c2c2e',
+                  wordBreak: 'break-word',
+                }}
+              >
+                {noteText.split('\n').map((rawLine, idx) => {
+                  const line = rawLine.trim()
+                  if (!line) return <div key={idx} style={{ height: 4 }} />
+                  const hMatch = line.match(/^#{1,4}\s+(.+)$/)
+                  if (hMatch) {
+                    return (
+                      <h3
+                        key={idx}
+                        style={{
+                          margin: idx === 0 ? '0 0 2px' : '10px 0 2px',
+                          fontSize: 14,
+                          fontWeight: 800,
+                          letterSpacing: '0.03em',
+                          textTransform: 'uppercase',
+                          color: '#636366',
+                        }}
+                      >
+                        {hMatch[1]}
+                      </h3>
+                    )
+                  }
+                  const mdLinkMatch = line.match(/^[-*]\s+\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/)
+                  if (mdLinkMatch) {
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => (onOpenLink ? onOpenLink(mdLinkMatch[2]) : openUrl(mdLinkMatch[2]))}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '6px 10px',
+                          borderRadius: 10,
+                          border: '1px solid rgba(11,95,217,0.18)',
+                          background: '#F5F9FF',
+                          color: '#0B5FD9',
+                          fontSize: 14,
+                          fontWeight: 650,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          alignSelf: 'flex-start',
+                        }}
+                      >
+                        <RealLinkIcon url={mdLinkMatch[2]} size={15} />
+                        <span>{mdLinkMatch[1]} ↗</span>
+                      </button>
+                    )
+                  }
+                  const bulletMatch = line.match(/^[-*]\s+(.+)$/)
+                  if (bulletMatch) {
+                    return (
+                      <div key={idx} style={{ display: 'flex', gap: 8, paddingLeft: 2 }}>
+                        <span style={{ color: '#0B5FD9', fontWeight: 700 }}>•</span>
+                        <span style={{ flex: 1 }}>{renderInlineMarkdown(bulletMatch[1])}</span>
+                      </div>
+                    )
+                  }
+                  return <p key={idx} style={{ margin: 0 }}>{renderInlineMarkdown(line)}</p>
+                })}
+              </div>
+            )}
             {saving && <div className="nt-saving-indicator">Saving…</div>}
           </div>
         </Section>

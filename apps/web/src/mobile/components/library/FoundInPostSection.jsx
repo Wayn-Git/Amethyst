@@ -1,5 +1,7 @@
 import { INK } from './tokens.js'
 import { safeHttpUrl } from './entityDedup.js'
+import { RealLinkIcon, getLinkPlatform } from '../../linkIcons.jsx'
+import { openUrl } from '../../../api.js'
 
 function hostLabel(url) {
   try {
@@ -78,6 +80,9 @@ export default function FoundInPostSection({
             ? safeHttpUrl(fi.links?.find((l) => safeHttpUrl(l?.search_url))?.search_url || fi.search_url)
             : ''
           const safePoster = safeHttpUrl(fi.poster)
+          const primaryLinkUrl = verifiedLinks[0]?.url || searchShortcut || safeHttpUrl(fi.url) || ''
+          const plat = getLinkPlatform(primaryLinkUrl, fi.type || fi.kind)
+          const openTarget = onOpenLink || openUrl
           const isSaved = Boolean(savedSourceRefs && fi.source_ref && savedSourceRefs.has(fi.source_ref))
 
           return (
@@ -100,11 +105,13 @@ export default function FoundInPostSection({
                 if (onNavigateToEntity) {
                   onNavigateToEntity(fi)
                 } else if (verifiedLinks[0]?.url) {
-                  onOpenLink?.(verifiedLinks[0].url)
+                  openTarget(verifiedLinks[0].url)
+                } else if (searchShortcut) {
+                  openTarget(searchShortcut)
                 }
               }}
             >
-              {/* Entity Poster / Initial */}
+              {/* Entity Poster / Real Platform or Type Icon */}
               <div
                 style={{
                   flex: 'none',
@@ -112,7 +119,7 @@ export default function FoundInPostSection({
                   height: 48,
                   borderRadius: 13,
                   overflow: 'hidden',
-                  background: '#1F2937',
+                  background: plat.iconBg || '#EEF2F8',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -135,9 +142,7 @@ export default function FoundInPostSection({
                     onError={(e) => { e.currentTarget.style.display = 'none' }}
                   />
                 ) : null}
-                <span style={{ color: '#fff', fontSize: 17, fontWeight: 700 }}>
-                  {(fi.title || 'E')[0].toUpperCase()}
-                </span>
+                <RealLinkIcon url={primaryLinkUrl} explicitType={fi.type || fi.kind} size={24} />
               </div>
 
               {/* Content */}
@@ -220,7 +225,7 @@ export default function FoundInPostSection({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          onOpenLink?.(lnk.url)
+                          openTarget(lnk.url)
                         }}
                         style={{
                           height: 24,
@@ -237,6 +242,7 @@ export default function FoundInPostSection({
                           gap: 4,
                         }}
                       >
+                        <RealLinkIcon url={lnk.url} explicitType={fi.type || fi.kind} size={13} />
                         {lnk.label || hostLabel(lnk.url)} ↗
                       </button>
                     ))}
@@ -245,7 +251,7 @@ export default function FoundInPostSection({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          onOpenLink?.(searchShortcut)
+                          openTarget(searchShortcut)
                         }}
                         style={{
                           height: 24,
