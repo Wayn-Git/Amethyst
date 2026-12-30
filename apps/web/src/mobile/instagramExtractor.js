@@ -249,7 +249,32 @@ export function extractMetaTagMap(html) {
 }
 
 /**
- * Extract OpenGraph metadata from Instagram post/reel HTML.
+ * Extract direct MP4 video URL from Instagram JSON script payloads (video_versions / video_url).
+ */
+export function extractVideoUrlFromHtml(html) {
+  if (!html || typeof html !== 'string') return null
+  const patterns = [
+    /"video_versions"\s*:\s*\[\s*\{[^}]*?"url"\s*:\s*"([^"]+)"/i,
+    /"video_url"\s*:\s*"([^"]+)"/i,
+    /"playback_url"\s*:\s*"([^"]+)"/i,
+  ]
+  for (const re of patterns) {
+    const m = html.match(re)
+    if (m && m[1]) {
+      const unescaped = m[1]
+        .replace(/\\u0026/gi, '&')
+        .replace(/\\\//g, '/')
+        .replace(/\\"/g, '"')
+      if (/^https?:\/\//i.test(unescaped)) {
+        return unescaped
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Parse OpenGraph metadata from Instagram post/reel HTML.
  * Meta provides OpenGraph previews to bot crawlers (facebookexternalhit, WhatsApp, Twitterbot).
  */
 export function parseInstagramOgHtml(html, shortcode) {
@@ -359,6 +384,10 @@ export async function extractInstagramTier1(url, { http = httpGet } = {}) {
     } else {
       const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data)
       result = parseInstagramEmbedHtml(html, shortcode)
+      if (result && !result.videoUrl) {
+        const inlineVideo = extractVideoUrlFromHtml(html)
+        if (inlineVideo) result.videoUrl = inlineVideo
+      }
     }
   } catch (err) {
     // Initial fetch failed, proceed to OpenGraph fallback
@@ -377,12 +406,13 @@ export async function extractInstagramTier1(url, { http = httpGet } = {}) {
       if (ogRes && ogRes.data) {
         const ogHtml = typeof ogRes.data === 'string' ? ogRes.data : JSON.stringify(ogRes.data)
         const ogParsed = parseInstagramOgHtml(ogHtml, shortcode)
-        if (ogParsed && (ogParsed.videoUrl || ogParsed.thumbnailUrl || ogParsed.caption)) {
+        const inlineVideo = extractVideoUrlFromHtml(ogHtml)
+        if (ogParsed && (ogParsed.videoUrl || inlineVideo || ogParsed.thumbnailUrl || ogParsed.caption)) {
           result = {
             ...(result || {}),
             ...ogParsed,
             thumbnailUrl: result?.thumbnailUrl || ogParsed.thumbnailUrl || null,
-            videoUrl: ogParsed.videoUrl || result?.videoUrl || null,
+            videoUrl: ogParsed.videoUrl || inlineVideo || result?.videoUrl || null,
             caption: result?.caption || ogParsed.caption || '',
             status: 'ready',
           }

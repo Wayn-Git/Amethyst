@@ -1114,6 +1114,19 @@ export async function extractWebPost(url, { http = httpGet } = {}) {
       const parsed = extractPageText(res.data, { maxChars: 12000 })
       const title = meta.title || parsed.title || domain
       const text = [meta.description, parsed.text].filter(Boolean).join('\n\n').slice(0, 12000)
+      const externalLinks = []
+      const seen = new Set()
+      const hrefMatches = res.data.match(/href\s*=\s*(?:"(https?:\/\/[^"]+)"|'(https?:\/\/[^']+)')/gi) || []
+      for (const m of hrefMatches.slice(0, 80)) {
+        const u = m.replace(/^href\s*=\s*["']|["']$/gi, '')
+        if (/github\.com\/[^/]+\/[^/]+|npmjs\.com\/package|pypi\.org\/project|huggingface\.co\/|arxiv\.org\//i.test(u)) {
+          pushExternalLink(externalLinks, seen, u, '', '')
+        }
+      }
+      for (const extractedUrl of extractUrlsFromText(text)) {
+        pushExternalLink(externalLinks, seen, extractedUrl, '', '')
+      }
+      const resources = externalLinksToResources(externalLinks)
       return {
         status: 'ready',
         platform,
@@ -1126,6 +1139,8 @@ export async function extractWebPost(url, { http = httpGet } = {}) {
         thumbnailUrl: meta.image || null,
         videoUrl: meta.video || null,
         slideUrls: [],
+        externalLinks,
+        resources,
       }
     }
   } catch {}

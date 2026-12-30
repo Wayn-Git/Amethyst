@@ -847,6 +847,7 @@ export const FOUND_IN_POST_TYPES = new Set([
   'movie', 'show', 'game', 'music', 'podcast', 'video', 'creator',
   'recipe', 'ingredient', 'place', 'product', 'course', 'event',
   'technique', 'resource', 'other',
+  'link', 'site', 'github', 'package', 'project', 'code',
   // Legacy aliases accepted as input types
   'film', 'series', 'restaurant', 'cafe', 'software', 'framework',
   'website', 'hardware', 'gear', 'gadget',
@@ -875,9 +876,13 @@ export function buildFoundItemsForPost(item, resources = []) {
     const isNoiseEntity = /^(list of|linkedin sign|sign (up|in)|log in|agree\s*&\s*join|security verification)/i.test(entTitle)
     const isSameAsPostTitle = Boolean(parentTitleKey && entKey && (entKey === parentTitleKey || (parentTitleKey.includes(entKey) && entKey.length >= 6)))
     const isNonCatalogPostEntity = !rawEntKind || SELF_ONLY_ENTITY_KINDS.has(rawEntKind)
-    const isCatalogable = ['movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place'].includes(rawEntKind)
+    const isCatalogable = [
+      'movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place',
+      'tool', 'library', 'repo', 'mod', 'plugin', 'app', 'model', 'dataset',
+      'framework', 'package', 'project', 'github', 'software', 'website', 'site',
+    ].includes(rawEntKind)
 
-    if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle) && !isSameAsPostTitle) {
+    if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle)) {
       const normKind = normalizeKind(rawEntKind) || rawEntKind
       const primaryUrl = (ent.actions?.[0]?.url && !isGoogleSearchStubUrl(ent.actions[0].url)) ? safeHttpUrl(ent.actions[0].url) : ''
       const specs = sanitizeSpecs(ent.specs)

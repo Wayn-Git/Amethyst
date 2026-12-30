@@ -1365,20 +1365,14 @@ export default function VideoDetailScreen({
           />
 
           {/* FOUND IN THIS POST (with counter & Save All) */}
-          {!(
-            (item.overview_block || item.extra_data?.overview_block)?.type === 'entity_checklist' &&
-            Array.isArray((item.overview_block || item.extra_data?.overview_block)?.items) &&
-            (item.overview_block || item.extra_data?.overview_block).items.length >= 2
-          ) && (
-            <FoundInPostSection
-              foundItems={foundItems}
-              savedSourceRefs={savedSourceRefs}
-              savingAll={savingAllNotes}
-              onNavigateToEntity={onNavigateToEntity}
-              onOpenLink={onOpenLink}
-              onSaveAllNotes={onSaveAllNotes}
-            />
-          )}
+          <FoundInPostSection
+            foundItems={foundItems}
+            savedSourceRefs={savedSourceRefs}
+            savingAll={savingAllNotes}
+            onNavigateToEntity={onNavigateToEntity}
+            onOpenLink={onOpenLink}
+            onSaveAllNotes={onSaveAllNotes}
+          />
 
           {/* ORIGINAL CAPTION */}
           {captionText && (

@@ -526,16 +526,14 @@ export default function PostArticleScreen({
             showToast={showToast}
           />
 
-          {!hasEntityChecklist && (
-            <FoundInPostSection
-              foundItems={foundItems}
-              savedSourceRefs={savedSourceRefs}
-              savingAll={savingAllNotes}
-              onNavigateToEntity={onNavigateToEntity}
-              onOpenLink={onOpenLink}
-              onSaveAllNotes={onSaveAllNotes}
-            />
-          )}
+          <FoundInPostSection
+            foundItems={foundItems}
+            savedSourceRefs={savedSourceRefs}
+            savingAll={savingAllNotes}
+            onNavigateToEntity={onNavigateToEntity}
+            onOpenLink={onOpenLink}
+            onSaveAllNotes={onSaveAllNotes}
+          />
 
           {/* Details Table */}
           <div style={{ margin: '10px 0 2px' }}>

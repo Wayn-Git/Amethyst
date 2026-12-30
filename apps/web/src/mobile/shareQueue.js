@@ -16,7 +16,7 @@ import {
 import { summarizeWithLlm, resolveProviderConfig, getOrderedProviders } from './llmClient.js'
 import { writeSummaryToDrive, writeInboxJobToDrive } from './composioClient.js'
 import { extractInstagramTier1, extractInstagramShortcode } from './instagramExtractor.js'
-import { extractPlatformPost } from './socialExtractor.js'
+import { extractPlatformPost, extractUrlsFromText } from './socialExtractor.js'
 import { analyzeVideoReel, analyzeCarousel } from './geminiPipeline.js'
 import { generate240pxWebp, loadSavedItems, persistSavedItems } from './capturePipeline.js'
 import { syncItemsBatchToDrive, deleteItemFromDrive, computeItemHash, getTargetDriveFolder } from './driveSync.js'
@@ -725,6 +725,14 @@ Return ONLY valid JSON matching this exact structure:
     "High-impact takeaway or summary insight 2",
     "High-impact takeaway or summary insight 3"
   ],
+  "resources": [
+    {
+      "type": "repo | library | tool | link",
+      "name": "Resource or Repo Name",
+      "url": "https://...",
+      "detail": "What it is"
+    }
+  ],
   "tags": ["#tag1", "#tag2", "#tag3"],
   "entity": {
     "title": "Movie or Show or Book or Game Title",
@@ -816,6 +824,44 @@ Return ONLY valid JSON matching this exact structure:
 
       const updatedCategory = detectedEntity?.category || item.category || 'video'
       const updatedResources = Array.isArray(item.resources) ? [...item.resources] : []
+      const seenResourceKeys = new Set(
+        updatedResources
+          .map((r) => String(r?.url || r?.name || '').trim().toLowerCase().replace(/\/+$/, ''))
+          .filter(Boolean)
+      )
+      if (Array.isArray(parsed?.resources)) {
+        for (const r of parsed.resources) {
+          if (!r || typeof r !== 'object') continue
+          const rName = String(r.name || r.title || '').trim()
+          const rUrl = String(r.url || '').trim()
+          const key = (rUrl || rName).toLowerCase().replace(/\/+$/, '')
+          if (!key || seenResourceKeys.has(key)) continue
+          seenResourceKeys.add(key)
+          updatedResources.push({
+            type: r.type || 'link',
+            name: rName || rUrl,
+            url: rUrl || undefined,
+            detail: String(r.detail || r.description || '').trim(),
+          })
+        }
+      }
+      const itemBlobText = [
+        captionText,
+        transcriptText,
+        summary,
+        ...structuredItems.map((it) => `${it.label || it.name || ''} ${it.detail || it.description || ''}`),
+      ].filter(Boolean).join('\n')
+      for (const foundUrl of extractUrlsFromText(itemBlobText)) {
+        const key = foundUrl.toLowerCase().replace(/\/+$/, '')
+        if (seenResourceKeys.has(key)) continue
+        seenResourceKeys.add(key)
+        updatedResources.push({
+          type: /github\.com/i.test(foundUrl) ? 'repo' : 'link',
+          name: cleanDisplayUrl(foundUrl),
+          url: foundUrl,
+          detail: 'Link from post',
+        })
+      }
       if (
         detectedEntity &&
         ['movie', 'show', 'book', 'game', 'product', 'place'].includes(detectedEntity.category) &&
@@ -1159,7 +1205,12 @@ export async function processJob(job, optionsOrListener = {}) {
             thumbnail_url: webpData || rawThumb || tier1.thumbnailUrl,
             thumbnailUrl: webpData || rawThumb || tier1.thumbnailUrl,
             tags: ['#instagram', '#reel'],
-            resources: [],
+            resources: extractUrlsFromText(tier1.caption || '').map((u) => ({
+              type: /github\.com/i.test(u) ? 'repo' : 'link',
+              name: cleanDisplayUrl(u),
+              url: u,
+              detail: 'Link from post',
+            })),
             drive_file_id: null,
           }
         }
