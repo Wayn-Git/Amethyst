@@ -114,7 +114,10 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
       const isRetrying = retryingIds.has(jIdStr)
       const isSavingPlain = savingPlainIds.has(jIdStr)
 
-      if (j.state === 'queued' || j.state === 'processing' || isRetrying || isSavingPlain) {
+      if ((j.state === 'queued' || j.state === 'processing' || isRetrying || isSavingPlain)) {
+        const jobTs = new Date(j.updatedAt || j.createdAt || 0).getTime()
+        const isStaleJob = !isRetrying && !isSavingPlain && jobTs > 0 && (Date.now() - jobTs > 3 * 60 * 1000)
+        if (isStaleJob) continue
         if (normUrl) seenUrls.add(normUrl)
         seenIds.add(jIdStr)
         active.push({
@@ -189,6 +192,9 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
             isBackend: true,
           })
         } else if (it.status === 'received' || it.status === 'processing' || it.status === 'enriching') {
+          const itemTs = new Date(it.updated_at || it.savedAt || it.created_at || 0).getTime()
+          const isStaleItem = itemTs > 0 && (Date.now() - itemTs > 3 * 60 * 1000)
+          if (isStaleItem) continue
           seenIds.add(itId)
           if (normUrl) seenUrls.add(normUrl)
           active.push({

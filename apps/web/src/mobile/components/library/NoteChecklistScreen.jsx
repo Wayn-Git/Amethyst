@@ -543,7 +543,16 @@ export default function NoteChecklistScreen({
                   wordBreak: 'break-word',
                 }}
               >
-                {noteText.split('\n').map((rawLine, idx) => {
+                {(() => {
+                  let displayMd = noteText
+                  if (specEntries.length > 0) {
+                    displayMd = displayMd.replace(/###\s+Specs\s*&\s*Compatibility[\s\S]*?(?=\n###\s+|\nFrom:\s+|$)/i, '')
+                  }
+                  if (structuredLinks.length > 0) {
+                    displayMd = displayMd.replace(/###\s+Links[\s\S]*?(?=\n###\s+|\nFrom:\s+|$)/i, '')
+                  }
+                  return displayMd.trim()
+                })().split('\n').map((rawLine, idx) => {
                   const line = rawLine.trim()
                   if (!line) return <div key={idx} style={{ height: 4 }} />
                   const hMatch = line.match(/^#{1,4}\s+(.+)$/)

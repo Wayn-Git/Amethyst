@@ -79,8 +79,14 @@ export default function FoundInPostSection({
           const searchShortcut = verifiedLinks.length === 0
             ? safeHttpUrl(fi.links?.find((l) => safeHttpUrl(l?.search_url))?.search_url || fi.search_url)
             : ''
-          const safePoster = safeHttpUrl(fi.poster)
-          const primaryLinkUrl = verifiedLinks[0]?.url || searchShortcut || safeHttpUrl(fi.url) || ''
+          const isMediaCard = ['movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place'].includes(
+            String(fi.type || fi.kind || '').toLowerCase()
+          )
+          const rawPoster = safeHttpUrl(fi.poster)
+          const safePoster = (rawPoster && (isMediaCard || !/favicons\?|s2\/favicons/i.test(rawPoster)))
+            ? rawPoster
+            : ''
+          const primaryLinkUrl = verifiedLinks[0]?.url || safeHttpUrl(fi.url) || ''
           const plat = getLinkPlatform(primaryLinkUrl, fi.type || fi.kind)
           const openTarget = onOpenLink || openUrl
           const isSaved = Boolean(savedSourceRefs && fi.source_ref && savedSourceRefs.has(fi.source_ref))

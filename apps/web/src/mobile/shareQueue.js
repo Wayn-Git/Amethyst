@@ -1735,12 +1735,17 @@ export async function processJob(job, optionsOrListener = {}) {
       const seconds = Math.round(delayMs / 1000)
       job.progress = `Rate limited (429). Retrying in ${seconds}s…`
     } else {
-      // Transient error: exponential backoff with jitter
+      // Transient error: exponential backoff up to 4 attempts, then stop until manual retry
       job.error = sanitizeErrorMessage(err.message || 'Operation failed')
-      const backoffMs = calculateBackoffMs(job.attempts)
-      job.nextRetryAt = Date.now() + backoffMs
-      const seconds = Math.round(backoffMs / 1000)
-      job.progress = `Failed: ${job.error}. Retrying in ${seconds}s…`
+      if ((job.attempts || 0) >= 4) {
+        job.nextRetryAt = 0
+        job.progress = `Failed: ${job.error}`
+      } else {
+        const backoffMs = calculateBackoffMs(job.attempts)
+        job.nextRetryAt = Date.now() + backoffMs
+        const seconds = Math.round(backoffMs / 1000)
+        job.progress = `Failed: ${job.error}. Retrying in ${seconds}s…`
+      }
     }
 
     markJobFailed(job, job.error)
@@ -1799,7 +1804,7 @@ export async function processQueue(options = {}) {
           } catch {}
         }
         if (job.state === 'queued') return true
-        if (job.state === 'failed' && !job.authError && job.nextRetryAt <= now) {
+        if (job.state === 'failed' && !job.authError && job.nextRetryAt > 0 && job.nextRetryAt <= now && (job.attempts || 0) < 4) {
           return true
         }
         return false
