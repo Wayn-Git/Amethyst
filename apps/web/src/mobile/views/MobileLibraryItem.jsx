@@ -13,6 +13,7 @@ import { loadSavedItems, persistSavedItems } from '../capturePipeline.js'
 import { loadCachedLibraryFromDb } from '../storageDb.js'
 import { isInstagramUrl } from '../shareJob.js'
 import { extractInstagramTier1 } from '../instagramExtractor.js'
+import { extractPlatformPost } from '../socialExtractor.js'
 import { GlassIconButton } from '../components/libraryUi.jsx'
 import { getLibraryDetailScreen } from './libraryPresentation.js'
 import LibraryTypeDetails from './LibraryTypeDetails.jsx'
@@ -469,6 +470,30 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       } catch (t1Err) {
         console.warn('[ReEnrich] Tier 1 fetch notice:', t1Err)
       }
+    } else if (!isReel && working.url && (!working.thumbnail_url || !working.caption || !working.resources?.length || isGenericTitle)) {
+      try {
+        const meta = await extractPlatformPost(working.url)
+        if (meta && meta.status !== 'error') {
+          working = {
+            ...working,
+            title: (isGenericTitle && meta.title) ? meta.title : working.title,
+            caption: working.caption || meta.caption || meta.text || '',
+            thumbnail_url: working.thumbnail_url || meta.thumbnailUrl || null,
+            thumbnailUrl: working.thumbnailUrl || meta.thumbnailUrl || null,
+            video_url: working.video_url || meta.videoUrl || null,
+            videoUrl: working.videoUrl || meta.videoUrl || null,
+            resources: (Array.isArray(working.resources) && working.resources.length > 0)
+              ? working.resources
+              : (Array.isArray(meta.resources) ? meta.resources : []),
+          }
+          setItem(working)
+          window.dispatchEvent(
+            new CustomEvent('amethyst:library:item-updated', { detail: working })
+          )
+        }
+      } catch (extErr) {
+        console.warn('[ReEnrich] Platform extract notice:', extErr)
+      }
     }
 
     let finalItem = null
@@ -504,9 +529,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
 
       if (remoteId) {
-        const pcPromise = api.enrichLibraryItem?.(remoteId, { force: true })
+        const needsReExtract = Boolean(!working.caption || !working.resources?.length || isGenericTitle)
+        const pcPromise = api.enrichLibraryItem?.(remoteId, { force: true, re_extract: needsReExtract })
         const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('PC timeout')), 45000)
+          setTimeout(() => reject(new Error('PC timeout')), 105000)
         )
         const updated = await Promise.race([pcPromise, timeoutPromise])
         if (updated && updated.id) {

@@ -1808,20 +1808,51 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           onToggleFavorite={handleToggleFavorite}
           onRemind={(it) => setReminderItem(it)}
           onEditTags={() => setTagManagerOpen(true)}
-          onReEnrich={(it) => {
+          onReEnrich={async (it) => {
             showToast('Enriching item with AI…')
-            setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'enriching' } : item))
-            api.enrichLibraryItem?.(it.id).then((res) => {
-              if (res && res.id) {
-                setItems((prev) => prev.map((item) => item.id === res.id ? { ...item, ...res, status: 'ready' } : item))
-              } else {
-                api.libraryItem?.(it.id).then((latest) => {
-                  if (latest) setItems((prev) => prev.map((item) => item.id === latest.id ? { ...item, ...latest, status: 'ready' } : item))
-                }).catch(() => {})
+            setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'enriching', is_enriching: true } : item))
+            try {
+              let remoteId = /^\d+$/.test(String(it.backend_id || ''))
+                ? Number(it.backend_id)
+                : (/^\d+$/.test(String(it.id || '')) ? Number(it.id) : null)
+              if (!remoteId && it.url) {
+                const searchRes = await api.library({ q: it.url, limit: 10 }).catch(() => null)
+                const match = searchRes?.items?.find((x) => x.url === it.url)
+                if (match?.id) remoteId = match.id
               }
-            }).catch(() => {
-              setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'ready' } : item))
-            })
+              if (!remoteId && it.url) {
+                const created = await api.createLibraryItem?.({
+                  url: it.url,
+                  title: it.title,
+                  kind: it.kind,
+                  notes: it.notes || undefined,
+                }).catch(() => null)
+                if (created?.id) remoteId = created.id
+              }
+              let updated = null
+              if (remoteId) {
+                updated = await api.enrichLibraryItem?.(remoteId, { force: true, re_extract: true }).catch(() => null)
+              }
+              if (!updated || !updated.id) {
+                const [{ getBundle }, { summarizeInstagramItem }] = await Promise.all([
+                  import('../bundle.js'),
+                  import('../shareQueue.js'),
+                ])
+                const bundle = await getBundle().catch(() => null)
+                if (bundle?.llm) {
+                  updated = await summarizeInstagramItem(it, bundle)
+                }
+              }
+              if (updated) {
+                setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, ...updated, id: item.id, backend_id: updated.id || item.backend_id, status: 'ready', is_enriching: false } : item))
+                showToast('Enriched successfully')
+              } else {
+                throw new Error('Enrichment failed')
+              }
+            } catch (err) {
+              setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'ready', is_enriching: false } : item))
+              showToast(err?.message || 'Enrichment failed', 'error')
+            }
           }}
           onOpenOriginal={(it) => {
             if (it.url) window.open(it.url, '_blank')
