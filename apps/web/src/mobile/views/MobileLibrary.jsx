@@ -32,7 +32,7 @@ import {
   refreshSavedItemsFromDb,
 } from '../capturePipeline.js'
 import { resolveWebOrFallbackThumbnail, preloadThumbnails, isSmallFaviconUrl } from '../thumbnailLoader.jsx'
-import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching, getActiveEnrichments } from '../enrichmentState.js'
+import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching, isInFlightEnrich } from '../enrichmentState.js'
 import { deleteLibraryItemEverywhere, flushPendingDeletes, getPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
 import { reconcileTombstonesWithServer } from '../tombstones.js'
 import { resolveItemDate } from '../driveSync.js'
@@ -303,19 +303,15 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         const fresh = libRes.value.items
           .filter((it) => !isTombstoned(it.id, it.url))
           .map((it) => {
-            if (it.status === 'enriching' || it.is_enriching) {
+            if (it.status === 'enriching' || it.is_enriching || isInFlightEnrich(it)) {
               markItemEnriching(it)
               return { ...it, status: 'enriching', is_enriching: true }
             }
-            const activeMap = getActiveEnrichments()
-            const idTs = activeMap[`id:${String(it.id)}`] || activeMap[`id:${String(it.backend_id)}`]
-            if (idTs && Date.now() - idTs < 5000) {
+            if (isItemActivelyEnriching(it)) {
               return { ...it, status: 'enriching', is_enriching: true }
             }
-            if (idTs) {
-              clearItemEnriching(it)
-            }
-            return it
+            clearItemEnriching(it)
+            return { ...it, is_enriching: false }
           })
         if (fresh.some((it) => it.status === 'enriching' || it.is_enriching)) {
           setTimeout(() => {
@@ -679,9 +675,15 @@ function sanitizeStaleProcessingItems(list) {
     const updated = (maybePatch !== undefined && typeof idOrItem === 'number')
       ? { id: idOrItem, ...maybePatch }
       : (idOrItem?.detail || idOrItem)
-    if (!updated?.id) return
+    if (!updated || (updated.id == null && updated.backend_id == null && !updated.url)) return
     setItems((prev) => {
-      const next = prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+      const next = prev.map((item) => {
+        const matches =
+          (updated.id != null && (String(item.id) === String(updated.id) || String(item.backend_id) === String(updated.id))) ||
+          (updated.backend_id != null && (String(item.id) === String(updated.backend_id) || String(item.backend_id) === String(updated.backend_id))) ||
+          (updated.url && item.url && item.url === updated.url)
+        return matches ? { ...item, ...updated, id: item.id, backend_id: updated.backend_id || item.backend_id } : item
+      })
       queueMicrotask(() => {
         persistCachedLibraryToDb(next).catch(() => {})
         try {

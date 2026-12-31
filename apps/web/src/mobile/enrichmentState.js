@@ -1,7 +1,9 @@
 import { safeStorage } from '../lib/storage.js'
 
 const STORAGE_KEY = 'amethyst.active_enrichments'
-const ACTIVE_TTL_MS = 150 * 1000 // 2.5 minutes
+const ACTIVE_GRACE_MS = 8 * 1000
+const ACTIVE_TTL_MS = 150 * 1000
+const inFlightEnrichKeys = new Set()
 
 function readMap() {
   try {
@@ -43,12 +45,18 @@ export function buildEnrichmentKeys(itemOrId) {
   return [...new Set(keys)]
 }
 
+export function isInFlightEnrich(itemOrId) {
+  const keys = buildEnrichmentKeys(itemOrId)
+  return keys.some((k) => inFlightEnrichKeys.has(k))
+}
+
 export function markItemEnriching(itemOrId) {
   const keys = buildEnrichmentKeys(itemOrId)
   if (keys.length === 0) return
   const map = readMap()
   const now = Date.now()
   for (const k of keys) {
+    inFlightEnrichKeys.add(k)
     map[k] = now
   }
   writeMap(map)
@@ -60,6 +68,9 @@ export function clearItemEnriching(itemOrId) {
   const map = readMap()
   let changed = false
   for (const k of keys) {
+    if (inFlightEnrichKeys.has(k)) {
+      inFlightEnrichKeys.delete(k)
+    }
     if (k in map) {
       delete map[k]
       changed = true
@@ -71,9 +82,10 @@ export function clearItemEnriching(itemOrId) {
 export function isItemActivelyEnriching(itemOrId) {
   const keys = buildEnrichmentKeys(itemOrId)
   if (keys.length === 0) return false
+  if (keys.some((k) => inFlightEnrichKeys.has(k))) return true
   const map = readMap()
   const now = Date.now()
-  return keys.some((k) => typeof map[k] === 'number' && now - map[k] < ACTIVE_TTL_MS)
+  return keys.some((k) => typeof map[k] === 'number' && now - map[k] < ACTIVE_GRACE_MS)
 }
 
 export function getActiveEnrichments() {

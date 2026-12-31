@@ -1783,6 +1783,11 @@ export default function Companion({ onUnpair, onOpenPairing }) {
     let handle
     App.addListener('backButton', () => {
       const cur = navRef.current
+      if (cur.overlay?.type === 'item' && typeof window !== 'undefined' && typeof window.__amethystItemBack === 'function') {
+        try {
+          if (window.__amethystItemBack()) return
+        } catch {}
+      }
       if (cur.overlay) {
         popOverlay()
       } else if (cur.tab !== 'home') {

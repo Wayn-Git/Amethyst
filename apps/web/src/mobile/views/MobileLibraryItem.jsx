@@ -23,7 +23,7 @@ import SavingToast from '../components/library/SavingToast.jsx'
 import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 import { INK, MUTED } from '../components/library/tokens.js'
-import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching } from '../enrichmentState.js'
+import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching, isInFlightEnrich } from '../enrichmentState.js'
 import {
   buildSyntheticEntityItem,
   applyNestedEntityPatch,
@@ -63,9 +63,41 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     isEnriching ||
     item?.is_enriching ||
     item?.status === 'enriching' ||
-    item?.status === 'processing' ||
+    isInFlightEnrich(item) ||
     isItemActivelyEnriching(item)
   )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.__amethystItemBack = () => {
+      if (actionMenuOpen) {
+        setActionMenuOpen(false)
+        return true
+      }
+      if (collectionSheetOpen) {
+        setCollectionSheetOpen(false)
+        return true
+      }
+      if (deleteModalOpen) {
+        setDeleteModalOpen(false)
+        return true
+      }
+      if (reminderOpen) {
+        setReminderOpen(false)
+        return true
+      }
+      if (activeEntityScreen) {
+        setActiveEntityScreen(null)
+        return true
+      }
+      return false
+    }
+    return () => {
+      if (window.__amethystItemBack) {
+        delete window.__amethystItemBack
+      }
+    }
+  }, [activeEntityScreen, actionMenuOpen, collectionSheetOpen, deleteModalOpen, reminderOpen])
 
   useEffect(() => {
     const onItemUpdated = (e) => {
@@ -227,6 +259,13 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         clearItemEnriching(initialItem)
       }
 
+      const resolvedIsEnriching = Boolean(
+        isInFlightEnrich(fullItem) ||
+        isInFlightEnrich(initialItem) ||
+        fullItem.is_enriching ||
+        fullItem.status === 'enriching'
+      )
+
       setItem((prev) => {
         const resolvedKeyPoints = (Array.isArray(fullItem.key_points) && fullItem.key_points.length > 0)
           ? fullItem.key_points
@@ -244,6 +283,8 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         return {
           ...prev,
           ...fullItem,
+          is_enriching: resolvedIsEnriching,
+          status: resolvedIsEnriching ? 'enriching' : (fullItem.status === 'enriching' ? 'ready' : (fullItem.status || 'ready')),
           summary: resolvedSummary,
           key_points: resolvedKeyPoints,
           takeaways: resolvedTakeaways,
@@ -369,9 +410,15 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleOpenSavedNote = (savedNote) => {
     if (!savedNote) return
-    setActiveEntityScreen(null)
-    setItem(savedNote)
-    setResources(Array.isArray(savedNote.resources) ? savedNote.resources : [])
+    setActiveEntityScreen({
+      screen: 'note',
+      item: {
+        ...savedNote,
+        synthetic: true,
+        savedFrom: item,
+      },
+      parentItem: item,
+    })
   }
 
   const handleNavigateToEntity = (found) => {
