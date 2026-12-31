@@ -102,7 +102,7 @@ function formatInlineMarkdown(str) {
       tokens.push(str.substring(lastIndex, match.index))
     }
     if (match[2]) {
-      tokens.push(<strong key={key++} style={{ fontWeight: 700, color: '#151517' }}>{match[2]}</strong>)
+      tokens.push(<strong key={key++} style={{ fontWeight: 700, color: 'var(--card)' }}>{match[2]}</strong>)
     } else if (match[3]) {
       tokens.push(<em key={key++}>{match[3]}</em>)
     } else if (match[4]) {
@@ -705,7 +705,7 @@ export default function PostArticleScreen({
                       height: 42,
                       padding: '0 16px',
                       borderRadius: 21,
-                      background: '#151517',
+                      background: 'var(--card)',
                       color: '#fff',
                       fontSize: 15,
                       fontWeight: 600,
@@ -846,7 +846,7 @@ export default function PostArticleScreen({
                   fontFamily: 'inherit',
                   fontSize: 16,
                   lineHeight: '25px',
-                  color: '#151517',
+                  color: 'var(--card)',
                 }}
               />
             </div>

@@ -30,7 +30,7 @@
   padding: 14px 12px 0 14px;
   box-sizing: border-box;
   overflow: hidden;
-  color: #fff;
+  color: var(--text);
   box-shadow: 0 14px 28px rgba(0, 0, 0, 0.25);
 }
 
@@ -92,14 +92,14 @@
   line-height: 31px;
   font-weight: 800;
   letter-spacing: -0.03em;
-  color: #151517;
+  color: var(--text);
   overflow-wrap: break-word;
 }
 
 .bk-meta {
   margin: 4px 0 0;
   font-size: 15px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .bk-chips {
@@ -149,10 +149,10 @@
 }
 
 .bk-tab-btn.active {
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
   font-weight: 700;
-  color: #151517;
+  color: var(--text);
 }
 
 .bk-tab-badge {
@@ -173,14 +173,14 @@
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: #636366;
+  color: var(--muted);
 }
 
 .bk-label-counter {
   margin-left: auto;
   font-size: 14px;
   font-weight: 600;
-  color: #636366;
+  color: var(--muted);
   text-transform: none;
   letter-spacing: 0;
 }
@@ -198,8 +198,8 @@
   padding: 0;
   border: 1px solid #d8d8de;
   border-radius: 24px;
-  background: #fff;
-  color: #151517;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   font-size: 15px;
   font-weight: 500;
@@ -212,8 +212,8 @@
 
 .bk-st.on {
   border: 0;
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
   font-weight: 650;
 }
 
@@ -228,7 +228,7 @@
 
 /* White detail card */
 .bk-card {
-  background: #fff;
+  background: var(--card);
   border-radius: 22px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
 }
@@ -248,19 +248,19 @@
   font-size: 22px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: #151517;
+  color: var(--text);
 }
 
 .bk-progress-of {
   font-size: 15px;
   font-weight: 600;
-  color: #636366;
+  color: var(--muted);
 }
 
 .bk-progress-percent {
   font-size: 15px;
   font-weight: 700;
-  color: #0a55c4;
+  color: var(--accent);
 }
 
 .bk-progress-track {
@@ -274,7 +274,7 @@
 .bk-progress-fill {
   height: 100%;
   border-radius: 4px;
-  background: #0b5fd9;
+  background: var(--accent);
   transition: width 280ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -289,8 +289,8 @@
   height: 48px;
   border-radius: 14px;
   border: 0;
-  background: #0b5fd9;
-  color: #fff;
+  background: var(--accent);
+  color: var(--text);
   font-family: inherit;
   font-size: 16px;
   font-weight: 700;
@@ -308,7 +308,7 @@
   border-radius: 14px;
   border: 0;
   background: rgba(118, 118, 128, 0.16);
-  color: #151517;
+  color: var(--text);
   font-family: inherit;
   font-size: 16px;
   font-weight: 650;
@@ -339,7 +339,7 @@
   background: #f2f2f7;
   font-family: inherit;
   font-size: 16px;
-  color: #151517;
+  color: var(--text);
   outline: none;
 }
 
@@ -348,8 +348,8 @@
   padding: 0 16px;
   border-radius: 10px;
   border: 0;
-  background: #0b5fd9;
-  color: #fff;
+  background: var(--accent);
+  color: var(--text);
   font-family: inherit;
   font-size: 15px;
   font-weight: 700;
@@ -381,7 +381,7 @@
   gap: 12px;
   padding: 12px 14px;
   border-radius: 22px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 
@@ -391,7 +391,7 @@
   height: 32px;
   border-radius: 10px;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   font-size: 22px;
   font-weight: 800;
   line-height: 40px;
@@ -412,7 +412,7 @@
 .bk-highlight-page {
   margin-top: 4px;
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .bk-add-highlight-btn {
@@ -420,7 +420,7 @@
   border-radius: 14px;
   border: 1.5px dashed #aeaeb8;
   background: transparent;
-  color: #0a55c4;
+  color: var(--accent);
   font-family: inherit;
   font-size: 16px;
   font-weight: 700;
@@ -436,7 +436,7 @@
 .bk-add-highlight-form {
   padding: 14px;
   border-radius: 18px;
-  background: #fff;
+  background: var(--card);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -471,8 +471,8 @@
   padding: 0 16px;
   border-radius: 19px;
   border: 0;
-  background: #0b5fd9;
-  color: #fff;
+  background: var(--accent);
+  color: var(--text);
   font-family: inherit;
   font-size: 14px;
   font-weight: 700;
@@ -494,8 +494,8 @@
   height: 46px;
   border-radius: 23px;
   border: 1px solid #d8d8de;
-  background: #fff;
-  color: #151517;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   font-size: 15px;
   font-weight: 500;
@@ -505,8 +505,8 @@
 
 .bk-get-mode-btn.on {
   border: 0;
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
   font-weight: 650;
 }
 
@@ -514,7 +514,7 @@
   margin-top: 10px;
   font-size: 14px;
   line-height: 20px;
-  color: #636366;
+  color: var(--muted);
 }
 
 /* Key-value details */
@@ -538,11 +538,11 @@
 
 .bk-kv-k {
   flex: none;
-  color: #636366;
+  color: var(--muted);
 }
 
 .bk-kv-v {
-  color: #151517;
+  color: var(--text);
   font-weight: 600;
   text-align: right;
   overflow-wrap: anywhere;
@@ -583,7 +583,7 @@
 .bk-source-title {
   font-size: 16px;
   font-weight: 650;
-  color: #151517;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -591,7 +591,7 @@
 
 .bk-source-sub {
   font-size: 14px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .bk-row-body {
@@ -605,7 +605,7 @@
 .bk-row-arrow {
   flex: none;
   display: flex;
-  color: #636366;
+  color: var(--muted);
 }
 
 /* Tab 2: Links */
@@ -641,7 +641,7 @@
   height: 44px;
   border-radius: 12px;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -650,12 +650,12 @@
 .bk-link-name {
   font-size: 16px;
   font-weight: 650;
-  color: #151517;
+  color: var(--text);
 }
 
 .bk-link-detail {
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 2px;
 }
 
@@ -681,12 +681,12 @@
   font-family: inherit;
   font-size: 16px;
   line-height: 24px;
-  color: #151517;
+  color: var(--text);
   resize: vertical;
 }
 
 .bk-notes-input::placeholder {
-  color: #8e8e93;
+  color: var(--muted);
 }
 
 .bk-notes-save-btn {
@@ -695,8 +695,8 @@
   padding: 0 18px;
   border-radius: 20px;
   border: 0;
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   font-size: 14px;
   font-weight: 600;
@@ -717,7 +717,7 @@
 .bk-root a:focus-visible,
 .bk-root textarea:focus-visible,
 .bk-root input:focus-visible {
-  outline: 2px solid #0b5fd9;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 

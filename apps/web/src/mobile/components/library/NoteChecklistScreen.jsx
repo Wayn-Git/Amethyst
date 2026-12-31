@@ -90,6 +90,7 @@ export default function NoteChecklistScreen({
   onOpenSavedNote,
   onOpenParent,
   onBackToParent,
+  onOpenLibraryItem,
 }) {
   const [noteText, setNoteText] = useState(item?.notes || item?.text_content || '')
   const [editingNote, setEditingNote] = useState(false)
@@ -265,6 +266,12 @@ export default function NoteChecklistScreen({
 
   const parentTitle = item?.savedFrom?.title || item?.extra_data?.parent_title || ''
   const parentUrl = safeHttpUrl(item?.savedFrom?.url || item?.extra_data?.parent_url)
+  const parentItemId =
+    item?.savedFrom?.id ||
+    item?.extra_data?.parent_id ||
+    item?.extra_data?.source_item_id ||
+    item?.parent_id ||
+    null
   const isSyntheticChild = Boolean(item?.synthetic || item?.savedFrom)
 
   const handleCopyLink = async (url) => {
@@ -302,8 +309,10 @@ export default function NoteChecklistScreen({
             <button
               type="button"
               onClick={() => {
-                if (isSyntheticChild && (onOpenParent || onBackToParent)) {
-                  ;(onOpenParent || onBackToParent)()
+                if (isSyntheticChild && (onBackToParent || onOpenParent)) {
+                  ;(onBackToParent || onOpenParent)()
+                } else if (parentItemId && onOpenLibraryItem) {
+                  onOpenLibraryItem(parentItemId)
                 } else if (parentUrl) {
                   onOpenLink?.(parentUrl)
                 }
@@ -409,7 +418,7 @@ export default function NoteChecklistScreen({
                     border: '1px solid rgba(0,0,0,0.06)',
                     boxShadow: '0 1px 4px rgba(0,0,0,0.04)',
                     fontSize: 13,
-                    color: '#151517',
+                    color: 'var(--card)',
                   }}
                 >
                   <span style={{ color: '#636366', fontWeight: 600 }}>{k}: </span>
@@ -448,7 +457,7 @@ export default function NoteChecklistScreen({
                         <RealLinkIcon url={targetUrl} size={18} />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 14, fontWeight: 700, color: '#151517', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--card)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {isVerified ? (lnk.label || 'Official Link') : `Web search shortcut: ${lnk.label || 'Search'}`}
                         </div>
                         <div style={{ fontSize: 12, color: '#636366', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -466,7 +475,7 @@ export default function NoteChecklistScreen({
                           borderRadius: 15,
                           border: '1px solid rgba(0,0,0,0.1)',
                           background: '#F5F5F7',
-                          color: '#151517',
+                          color: 'var(--card)',
                           fontSize: 12,
                           fontWeight: 600,
                           cursor: 'pointer',
@@ -679,7 +688,7 @@ export default function NoteChecklistScreen({
                 </div>
               ))
             ) : (
-              <div style={{ padding: '16px 14px', fontSize: '13px', color: 'var(--text-tertiary, #8E8D92)', textAlign: 'center' }}>
+              <div style={{ padding: '16px 14px', fontSize: '13px', color: 'var(--text-tertiary)', textAlign: 'center' }}>
                 No checklist items yet.
               </div>
             )}

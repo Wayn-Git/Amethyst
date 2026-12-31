@@ -68,7 +68,7 @@ function formatInlineMarkdown(str) {
     if (match[2]) {
       // **bold**
       tokens.push(
-        <strong key={key++} style={{ fontWeight: 700, color: '#151517' }}>
+        <strong key={key++} style={{ fontWeight: 700, color: 'var(--card)' }}>
           {match[2]}
         </strong>
       )
@@ -586,7 +586,7 @@ export default function VideoDetailScreen({
         // Clean up candidate title
         candidateTitle = candidateTitle.replace(/\s*\(\d{4}\)$/, '').trim()
 
-        const posterUrl = item.thumbnail_url || item.thumbnailUrl || (item.slides && item.slides[0]?.url) || (item.slides && item.slides[0]?.remote_url) || null
+        const posterUrl = item.entity?.poster || item.entity?.cover || null
 
         list.push({
           id: `ent-heuristic-${item.id}`,
@@ -1214,7 +1214,7 @@ export default function VideoDetailScreen({
                 width: 40,
                 height: 40,
                 borderRadius: 20,
-                background: '#151517',
+                background: 'var(--card)',
                 color: '#fff',
                 display: 'flex',
                 alignItems: 'center',
@@ -1786,7 +1786,7 @@ export default function VideoDetailScreen({
                       height: 42,
                       padding: '0 16px',
                       borderRadius: 21,
-                      background: '#151517',
+                      background: 'var(--card)',
                       color: '#fff',
                       fontSize: 15,
                       fontWeight: 600,
@@ -1927,7 +1927,7 @@ export default function VideoDetailScreen({
                   fontFamily: 'inherit',
                   fontSize: 16,
                   lineHeight: '25px',
-                  color: '#151517',
+                  color: 'var(--card)',
                 }}
               />
 

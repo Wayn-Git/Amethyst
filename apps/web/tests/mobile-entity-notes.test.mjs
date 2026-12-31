@@ -224,3 +224,33 @@ test('dedupeEntityEntries merges specs, links, and source_excerpt across duplica
   assert.equal(merged[0].links.length, 2)
   assert.equal(merged[0].source_excerpt, 'Volumetric lighting shader pack.')
 })
+
+test('buildFoundItemsForPost never falls back to cropped parent post thumbnail for game/movie entities', () => {
+  const found = buildFoundItemsForPost({
+    id: 832363,
+    kind: 'video',
+    title: 'Is this the best GTA 6 PC port?',
+    thumbnail_url: 'http://127.0.0.1:8000/api/library/832363/thumbnail',
+    entity: {
+      title: 'Grand Theft Auto VI',
+      type: 'game',
+      category: 'game',
+    },
+  })
+  assert.equal(found.length, 1)
+  assert.equal(found[0].poster, null)
+
+  const withPoster = buildFoundItemsForPost({
+    id: 832363,
+    kind: 'video',
+    title: 'Is this the best GTA 6 PC port?',
+    thumbnail_url: 'http://127.0.0.1:8000/api/library/832363/thumbnail',
+    entity: {
+      title: 'Grand Theft Auto VI',
+      type: 'game',
+      category: 'game',
+      poster: 'https://upload.wikimedia.org/wikipedia/en/4/46/Grand_Theft_Auto_VI.png',
+    },
+  })
+  assert.equal(withPoster[0].poster, 'https://upload.wikimedia.org/wikipedia/en/4/46/Grand_Theft_Auto_VI.png')
+})

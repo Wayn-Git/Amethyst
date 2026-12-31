@@ -32,13 +32,14 @@ import {
 
 import './libraryItem.css'
 
-export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem }) {
+export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem, onOpenLibraryItem }) {
   const mainScrollRef = useRef(null)
   const prefersReduced = useReducedMotion()
   const drillVariants = useMemo(() => getSubTabVariants(Boolean(prefersReduced)), [prefersReduced])
   const [item, setItem] = useState(initialItem)
   const [resources, setResources] = useState(initialItem?.resources || [])
-  const [activeEntityScreen, setActiveEntityScreen] = useState(null)
+  const [entityStack, setEntityStack] = useState([])
+  const activeEntityScreen = entityStack.length > 0 ? entityStack[entityStack.length - 1] : null
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
@@ -86,8 +87,8 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         setReminderOpen(false)
         return true
       }
-      if (activeEntityScreen) {
-        setActiveEntityScreen(null)
+      if (entityStack.length > 0) {
+        setEntityStack((prev) => prev.slice(0, -1))
         return true
       }
       return false
@@ -97,7 +98,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         delete window.__amethystItemBack
       }
     }
-  }, [activeEntityScreen, actionMenuOpen, collectionSheetOpen, deleteModalOpen, reminderOpen])
+  }, [entityStack.length, actionMenuOpen, collectionSheetOpen, deleteModalOpen, reminderOpen])
 
   useEffect(() => {
     const onItemUpdated = (e) => {
@@ -276,7 +277,15 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         const resolvedItems = (Array.isArray(fullItem.items) && fullItem.items.length > 0)
           ? fullItem.items
           : (prev.items?.length ? prev.items : (prev.extra_data?.items?.length ? prev.extra_data.items : []))
-        const resolvedSummary = (fullItem.summary && fullItem.summary.length > (prev.summary?.length || 0))
+        const prevSumTrim = String(prev.summary || '').trim()
+        const prevLooksPolluted = /^category:\s*["']?/i.test(prevSumTrim)
+        const resolvedSummary = fullItem.summary && (
+          fullItem.enriched_at !== prev.enriched_at ||
+          prev.is_enriching ||
+          prevLooksPolluted ||
+          !prevSumTrim ||
+          fullItem.summary.length >= prevSumTrim.length
+        )
           ? fullItem.summary
           : (prev.summary || fullItem.summary || '')
 
@@ -326,7 +335,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [activeEntityScreen, item?.id])
+  }, [entityStack.length, activeEntityScreen, item?.id])
 
   const savedSourceRefs = useMemo(() => new Set(Object.keys(savedNotesByRef)), [savedNotesByRef])
 
@@ -410,29 +419,37 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleOpenSavedNote = (savedNote) => {
     if (!savedNote) return
-    setActiveEntityScreen({
-      screen: 'note',
-      item: {
-        ...savedNote,
-        synthetic: true,
-        savedFrom: item,
+    const currentParent = activeEntityScreen ? activeEntityScreen.item : item
+    setEntityStack((prev) => [
+      ...prev,
+      {
+        screen: 'note',
+        item: {
+          ...savedNote,
+          synthetic: true,
+          savedFrom: currentParent,
+        },
+        parentItem: currentParent,
       },
-      parentItem: item,
-    })
+    ])
   }
 
   const handleNavigateToEntity = (found) => {
     if (!found) return
-    const built = buildSyntheticEntityItem(item, found)
+    const currentParent = activeEntityScreen ? activeEntityScreen.item : item
+    const built = buildSyntheticEntityItem(currentParent, found)
     if (!built) return
-    setActiveEntityScreen({
-      ...built,
-      item: {
-        ...built.item,
-        savedFrom: item,
+    setEntityStack((prev) => [
+      ...prev,
+      {
+        ...built,
+        item: {
+          ...built.item,
+          savedFrom: currentParent,
+        },
+        parentItem: currentParent,
       },
-      parentItem: item,
-    })
+    ])
   }
 
   const isFavorite = item.is_favorite || item.favorite
@@ -446,7 +463,11 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         activeEntityScreen,
         patch,
       )
-      setActiveEntityScreen(nextActiveEntityScreen)
+      setEntityStack((prev) =>
+        prev.length > 0 && nextActiveEntityScreen
+          ? [...prev.slice(0, -1), nextActiveEntityScreen]
+          : prev,
+      )
       if (parentPatch) {
         setItem((prev) => ({ ...prev, ...parentPatch }))
         try {
@@ -705,7 +726,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       clearItemEnriching(finalItem)
       finalItem.is_enriching = false
       finalItem.status = 'ready'
-      setActiveEntityScreen(null)
+      setEntityStack([])
       setItem(finalItem)
       if (Array.isArray(finalItem.resources)) {
         setResources(finalItem.resources)
@@ -766,7 +787,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           type="button"
           aria-label="Back"
           className="libi-glass"
-          onClick={activeEntityScreen ? () => setActiveEntityScreen(null) : onBack}
+          onClick={entityStack.length > 0 ? () => setEntityStack((prev) => prev.slice(0, -1)) : onBack}
           style={{
             width: 46,
             height: 46,
@@ -775,7 +796,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: '#151517',
+            color: 'var(--card)',
             cursor: 'pointer',
           }}
         >
@@ -805,7 +826,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#151517',
+                color: 'var(--card)',
                 cursor: 'pointer',
               }}
             >
@@ -828,7 +849,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--card)',
               cursor: 'pointer',
             }}
           >
@@ -850,7 +871,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--card)',
               cursor: 'pointer',
             }}
           >
@@ -879,10 +900,14 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           width: '100%',
         }}
       >
-        <AnimatePresence mode="popLayout" custom={activeEntityScreen ? 1 : -1} initial={false}>
+        <AnimatePresence mode="popLayout" custom={entityStack.length > 0 ? 1 : -1} initial={false}>
           <motion.div
-            key={activeEntityScreen ? `entity-${activeEntityScreen.item?.id || activeEntityScreen.screen}` : `root-${item.id}`}
-            custom={activeEntityScreen ? 1 : -1}
+            key={
+              entityStack.length > 0
+                ? `entity-${entityStack.length}-${activeEntityScreen?.item?.entityKey || activeEntityScreen?.item?.title || activeEntityScreen?.screen}`
+                : `root-${item.id}`
+            }
+            custom={entityStack.length > 0 ? 1 : -1}
             variants={drillVariants}
             initial="enter"
             animate="center"
@@ -900,12 +925,13 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               onReEnrich={handleReEnrich}
               showToast={showToast}
               onNavigateToEntity={handleNavigateToEntity}
-              onBackToParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+              onBackToParent={entityStack.length > 0 ? () => setEntityStack((prev) => prev.slice(0, -1)) : undefined}
               onSaveToLibrary={handleSaveToLibrary}
               savedChildNote={savedChildNote}
               savingToLibrary={savingToLibrary}
               onOpenSavedNote={handleOpenSavedNote}
-              onOpenParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+              onOpenParent={entityStack.length > 0 ? () => setEntityStack((prev) => prev.slice(0, -1)) : undefined}
+              onOpenLibraryItem={onOpenLibraryItem}
               onSaveAllNotes={handleSaveAllNotes}
               savedSourceRefs={savedSourceRefs}
               savingAllNotes={savingAllNotes}
@@ -949,7 +975,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
             justifyContent: 'center',
             cursor: 'pointer',
             pointerEvents: 'auto',
-            color: '#151517',
+            color: 'var(--card)',
           }}
         >
           <svg width="24" height="24" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke={isFavorite ? '#F5A524' : 'currentColor'} strokeWidth="2" strokeLinejoin="round">

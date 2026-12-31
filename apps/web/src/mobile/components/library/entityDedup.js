@@ -834,10 +834,12 @@ export function buildSyntheticEntityItem(parentItem, found) {
       cast_crew: ent.cast_crew || parentExtra.cast_crew,
       similar: ent.similar || parentExtra.similar,
     },
+    ...(found.poster ? {} : { thumbnail_path: null }),
     entity: {
       ...ent,
       title: cleanEntityTitle,
       poster: found.poster || ent.poster || ent.cover || null,
+      cover: found.poster || ent.cover || ent.poster || null,
       category: resolvedKind,
       synopsis: ent.synopsis || found.note || parentItem.summary || '',
       specs,
@@ -903,6 +905,9 @@ export function buildFoundItemsForPost(item, resources = []) {
       'framework', 'package', 'project', 'github', 'software', 'website', 'site',
     ].includes(rawEntKind)
 
+    const parentIsContainer = ['video', 'reel', 'post', 'article', 'newsletter', 'note'].includes(
+      String(item.kind || '').toLowerCase(),
+    )
     const isMediaCatalogKind = ['movie', 'film', 'show', 'series', 'book', 'game'].includes(rawEntKind)
     if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle)) {
       const normKind = normalizeKind(rawEntKind) || rawEntKind
@@ -917,7 +922,9 @@ export function buildFoundItemsForPost(item, resources = []) {
         detail: ent.synopsis || ent.detail || '',
         kind: normKind,
         type: normKind,
-        poster: safeHttpUrl(ent.poster || ent.cover || ent.backdrop || (isMediaCatalogKind ? (item.thumbnail_url || item.thumbnailUrl) : '')) || null,
+        poster: safeHttpUrl(
+          ent.poster || ent.cover || ent.backdrop || (isMediaCatalogKind && !parentIsContainer ? (item.thumbnail_url || item.thumbnailUrl) : ''),
+        ) || null,
         url: primaryUrl,
         url_verified: Boolean(primaryUrl),
         search_url: safeHttpUrl(ent.search_url),
@@ -987,7 +994,7 @@ export function buildFoundItemsForPost(item, resources = []) {
       detail: cleanDetail,
       kind: normalizedType,
       type: normalizedType,
-      poster: safeHttpUrl(r.poster || r.image || r.thumbnail) || null,
+      poster: safeHttpUrl(r.poster || r.cover || r.entity?.poster || r.entity?.cover || r.image || r.thumbnail) || null,
       url: cleanUrl,
       url_verified: urlVerified,
       search_url: searchUrl,

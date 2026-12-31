@@ -1,4 +1,66 @@
 import React, { useState } from 'react'
+import {
+  BookOpen,
+  Code2,
+  Cpu,
+  Film,
+  Gamepad2,
+  Globe,
+  Headphones,
+  Link2,
+  MapPin,
+  Music,
+  Package,
+  ShoppingBag,
+  SlidersHorizontal,
+  Sparkles,
+  User,
+  Wrench,
+} from 'lucide-react'
+import {
+  siAmd,
+  siAndroid,
+  siAnthropic,
+  siApple,
+  siBlender,
+  siCurseforge,
+  siDiscord,
+  siDocker,
+  siFigma,
+  siFramer,
+  siGodotengine,
+  siGooglegemini,
+  siHuggingface,
+  siImdb,
+  siIntel,
+  siItchdotio,
+  siLinux,
+  siModrinth,
+  siNetflix,
+  siNextdotjs,
+  siNpm,
+  siNvidia,
+  siObsidian,
+  siOllama,
+  siOpengl,
+  siPlaystation,
+  siPypi,
+  siPython,
+  siReact,
+  siRockstargames,
+  siRust,
+  siSteam,
+  siSupabase,
+  siTailwindcss,
+  siTwitch,
+  siTypescript,
+  siUnity,
+  siUnrealengine,
+  siVercel,
+  siVulkan,
+  siWikipedia,
+  siNotion,
+} from 'simple-icons'
 export {
   extractYoutubeId,
   getYoutubeThumbnail,
@@ -10,11 +72,56 @@ export {
 } from './linkPlatform.js'
 import { getLinkPlatform } from './linkPlatform.js'
 
+const BRAND_SIMPLE_ICONS = {
+  nvidia: siNvidia,
+  intel: siIntel,
+  amd: siAmd,
+  rockstar: siRockstargames,
+  vulkan: siVulkan,
+  opengl: siOpengl,
+  unreal: siUnrealengine,
+  unity: siUnity,
+  godot: siGodotengine,
+  playstation: siPlaystation,
+  steam: siSteam,
+  modrinth: siModrinth,
+  curseforge: siCurseforge,
+  itchio: siItchdotio,
+  twitch: siTwitch,
+  discord: siDiscord,
+  anthropic: siAnthropic,
+  gemini: siGooglegemini,
+  huggingface: siHuggingface,
+  ollama: siOllama,
+  react: siReact,
+  nextjs: siNextdotjs,
+  tailwind: siTailwindcss,
+  typescript: siTypescript,
+  python: siPython,
+  pypi: siPypi,
+  npm: siNpm,
+  rust: siRust,
+  docker: siDocker,
+  figma: siFigma,
+  blender: siBlender,
+  framer: siFramer,
+  vercel: siVercel,
+  supabase: siSupabase,
+  obsidian: siObsidian,
+  notion: siNotion,
+  apple: siApple,
+  android: siAndroid,
+  netflix: siNetflix,
+  linux: siLinux,
+  imdb: siImdb,
+  wikipedia: siWikipedia,
+}
+
 /**
- * Real Website Link Icon component with accurate brand SVGs and live Google favicon resolution.
+ * Real Website Link Icon component with authentic brand vectors, live domain favicons, and rich type icons.
  */
-export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }) {
-  const meta = getLinkPlatform(url, explicitType)
+export function RealLinkIcon({ url, explicitType = null, name = '', subtitle = '', size = 24, style = {} }) {
+  const meta = getLinkPlatform(url, explicitType, `${name || ''} ${subtitle || ''}`.trim())
   const [favError, setFavError] = useState(false)
 
   // Instagram SVG
@@ -41,7 +148,7 @@ export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }
   // X / Twitter SVG
   if (meta.platform === 'x') {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: '#151517', ...style }}>
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: 'var(--card)', ...style }}>
         <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
       </svg>
     )
@@ -50,7 +157,7 @@ export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }
   // TikTok SVG
   if (meta.platform === 'tiktok') {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: '#000000', ...style }}>
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: 'var(--rail)', ...style }}>
         <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64c.298-.002.595.042.88.13V9.4a6.33 6.33 0 0 0-1-.08A6.34 6.34 0 0 0 3 15.66a6.34 6.34 0 0 0 10.86 4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.52 4.8 4.8 0 0 1-1.28-1.4z" />
       </svg>
     )
@@ -84,80 +191,76 @@ export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }
     )
   }
 
-  // Type-specific inline icons (offline-safe & works when no favicon/URL exists)
+  // Known brand SVG from simple-icons (NVIDIA/DLSS, Intel, AMD, Rockstar, Steam, React, Figma, GitHub, etc.)
+  const brandSi = BRAND_SIMPLE_ICONS[meta.platform]
+  if (brandSi && (meta.platform !== 'nvidia' || !url || !meta.faviconUrl || favError || /\b(?:nvidia|dlss|rtx|xess|rockstar|unreal|unity|godot|steam|modrinth|curseforge|figma|blender|react|rust|docker|vercel|supabase|obsidian|notion|anthropic|gemini|huggingface|ollama|playstation)\b/i.test(`${name || ''} ${meta.domain || ''}`))) {
+    const color = meta.iconColor || `#${brandSi.hex}`
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        aria-hidden="true"
+        style={{ color, ...style }}
+      >
+        <path d={brandSi.path} />
+      </svg>
+    )
+  }
+
+  // Type-specific crisp Lucide icons (offline-safe & works when no favicon/URL exists)
   const t = String(explicitType || meta.platform || '').toLowerCase()
   const typeColor = meta.iconColor || '#0A55C4'
 
   if (!meta.faviconUrl || favError) {
-    if (['mod', 'shader', 'plugin', 'extension', 'library', 'repo'].includes(t)) {
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-          <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-          <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
-          <line x1="12" y1="22.08" x2="12" y2="12" />
-        </svg>
-      )
+    if (meta.platform === 'hdr') {
+      return <SlidersHorizontal size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
     }
-    if (['tool', 'app', 'workflow', 'software', 'framework', 'technique'].includes(t)) {
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-        </svg>
-      )
+    if (['person', 'author', 'creator', 'director', 'actor'].includes(t)) {
+      return <User size={size} strokeWidth={2.2} style={{ color: '#4F46E5', ...style }} aria-hidden="true" />
+    }
+    if (['mod', 'shader', 'plugin', 'extension', 'package'].includes(t)) {
+      return <Package size={size} strokeWidth={2.2} style={{ color: '#7C3AED', ...style }} aria-hidden="true" />
+    }
+    if (['library', 'repo', 'code', 'framework'].includes(t)) {
+      return <Code2 size={size} strokeWidth={2.2} style={{ color: '#0A55C4', ...style }} aria-hidden="true" />
+    }
+    if (['tool', 'app', 'workflow', 'software', 'pc port', 'pc port / launcher'].includes(t)) {
+      const hintStr = `${name || ''} ${subtitle || ''}`
+      if (/\b(?:dx12|vulkan|port|launcher|engine|renderer|vram|gpu|cpu|frame\s*gen|upscaler|benchmark)\b/i.test(hintStr)) {
+        return <Cpu size={size} strokeWidth={2.2} style={{ color: '#0A55C4', ...style }} aria-hidden="true" />
+      }
+      if (/\b(?:ai|llm|agent|model)\b/i.test(hintStr)) {
+        return <Sparkles size={size} strokeWidth={2.2} style={{ color: '#7C3AED', ...style }} aria-hidden="true" />
+      }
+      return <Wrench size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
     }
     if (['book', 'paper', 'article', 'course'].includes(t)) {
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-        </svg>
-      )
+      return <BookOpen size={size} strokeWidth={2.2} style={{ color: '#9A3412', ...style }} aria-hidden="true" />
     }
     if (['movie', 'film', 'show', 'series', 'video'].includes(t)) {
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-          <rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18" />
-          <line x1="7" y1="2" x2="7" y2="22" />
-          <line x1="17" y1="2" x2="17" y2="22" />
-          <line x1="2" y1="12" x2="22" y2="12" />
-        </svg>
-      )
+      return <Film size={size} strokeWidth={2.2} style={{ color: '#B45309', ...style }} aria-hidden="true" />
     }
     if (t === 'game') {
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-          <line x1="6" y1="12" x2="10" y2="12" />
-          <line x1="8" y1="10" x2="8" y2="14" />
-          <line x1="15" y1="13" x2="15.01" y2="13" />
-          <line x1="18" y1="11" x2="18.01" y2="11" />
-          <rect x="2" y="6" width="20" height="12" rx="2" />
-        </svg>
-      )
+      return <Gamepad2 size={size} strokeWidth={2.2} style={{ color: '#0B5560', ...style }} aria-hidden="true" />
+    }
+    if (['music', 'song', 'album'].includes(t)) {
+      return <Music size={size} strokeWidth={2.2} style={{ color: '#DB2777', ...style }} aria-hidden="true" />
+    }
+    if (['podcast', 'audio'].includes(t)) {
+      return <Headphones size={size} strokeWidth={2.2} style={{ color: '#7C3AED', ...style }} aria-hidden="true" />
     }
     if (['place', 'restaurant', 'cafe'].includes(t)) {
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-          <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-          <circle cx="12" cy="10" r="3" />
-        </svg>
-      )
+      return <MapPin size={size} strokeWidth={2.2} style={{ color: '#059669', ...style }} aria-hidden="true" />
     }
     if (['product', 'hardware', 'gear', 'gadget'].includes(t)) {
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-          <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
-          <line x1="3" y1="6" x2="21" y2="6" />
-          <path d="M16 10a4 4 0 0 1-8 0" />
-        </svg>
-      )
+      return <ShoppingBag size={size} strokeWidth={2.2} style={{ color: '#B45309', ...style }} aria-hidden="true" />
     }
-    return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: typeColor, ...style }}>
-        <circle cx="12" cy="12" r="10" />
-        <line x1="2" y1="12" x2="22" y2="12" />
-        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-      </svg>
-    )
+    if (t === 'link' || t === 'website' || t === 'site') {
+      return <Link2 size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
+    }
+    return <Globe size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
   }
 
   // Live Favicon lookup via Google's high-res favicon service

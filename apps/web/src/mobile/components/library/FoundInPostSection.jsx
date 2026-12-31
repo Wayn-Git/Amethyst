@@ -114,7 +114,7 @@ export default function FoundInPostSection({
             ? rawPoster
             : ''
           const primaryLinkUrl = verifiedLinks[0]?.url || safeHttpUrl(fi.url) || ''
-          const plat = getLinkPlatform(primaryLinkUrl, fi.type || fi.kind)
+          const plat = getLinkPlatform(primaryLinkUrl, fi.type || fi.kind, `${fi.title || ''} ${fi.subtitle || ''} ${fi.detail || ''}`)
           const openTarget = onOpenLink || openUrl
           const isSaved = Boolean(savedSourceRefs && fi.source_ref && savedSourceRefs.has(fi.source_ref))
 
@@ -144,7 +144,7 @@ export default function FoundInPostSection({
                 }
               }}
             >
-              {/* Entity Poster / Real Platform or Type Icon */}
+              {/* Entity Poster / Real Brand or Platform Icon */}
               <div
                 style={{
                   flex: 'none',
@@ -153,6 +153,7 @@ export default function FoundInPostSection({
                   borderRadius: 13,
                   overflow: 'hidden',
                   background: plat.iconBg || '#EEF2F8',
+                  border: '1px solid rgba(0,0,0,0.06)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -175,7 +176,13 @@ export default function FoundInPostSection({
                     onError={(e) => { e.currentTarget.style.display = 'none' }}
                   />
                 ) : null}
-                <RealLinkIcon url={primaryLinkUrl} explicitType={fi.type || fi.kind} size={24} />
+                <RealLinkIcon
+                  url={primaryLinkUrl}
+                  explicitType={fi.type || fi.kind}
+                  name={fi.title}
+                  subtitle={fi.subtitle || fi.detail}
+                  size={24}
+                />
               </div>
 
               {/* Content */}
@@ -275,7 +282,12 @@ export default function FoundInPostSection({
                           gap: 4,
                         }}
                       >
-                        <RealLinkIcon url={lnk.url} explicitType={fi.type || fi.kind} size={13} />
+                        <RealLinkIcon
+                          url={lnk.url}
+                          explicitType={fi.type || fi.kind}
+                          name={lnk.label || fi.title}
+                          size={13}
+                        />
                         {lnk.label || hostLabel(lnk.url)} ↗
                       </button>
                     ))}

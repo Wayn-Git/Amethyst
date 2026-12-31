@@ -317,6 +317,62 @@ export async function syncCollections({
     }
 
     if (catalogJson) {
+      if (Array.isArray(catalogJson.shards) && catalogJson.shards.length > 0) {
+        const extraItems = []
+        const shardQuery = rootFolderId
+          ? `'${rootFolderId}' in parents and name contains 'library-catalog.part-' and trashed = false`
+          : `name contains 'library-catalog.part-' and trashed = false`
+        if (composioConfig?.api_key) {
+          try {
+            const sfRes = await executeComposioTool({
+              composioConfig,
+              toolSlug: 'GOOGLEDRIVE_FIND_FILE',
+              args: { q: shardQuery },
+            })
+            const shardMap = new Map((sfRes?.files || []).map((f) => [f.name, f.id]))
+            for (const sName of catalogJson.shards) {
+              const sId = shardMap.get(sName)
+              if (!sId) continue
+              const sDl = await executeComposioTool({
+                composioConfig,
+                toolSlug: 'GOOGLEDRIVE_DOWNLOAD_FILE',
+                args: { fileId: sId },
+              })
+              if (sDl) {
+                const rawS = typeof sDl === 'string' ? sDl : sDl.content || JSON.stringify(sDl)
+                const parsedS = JSON.parse(rawS)
+                if (Array.isArray(parsedS?.items)) extraItems.push(...parsedS.items)
+              }
+            }
+          } catch {}
+        } else {
+          try {
+            const token = await getGoogleDriveAccessToken()
+            if (token) {
+              const findShardsUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(shardQuery)}&fields=files(id,name)`
+              const sfRes = await fetch(findShardsUrl, { headers: { Authorization: `Bearer ${token}` } })
+              if (sfRes.ok) {
+                const sfData = await sfRes.json()
+                const shardMap = new Map((sfData.files || []).map((f) => [f.name, f.id]))
+                for (const sName of catalogJson.shards) {
+                  const sId = shardMap.get(sName)
+                  if (!sId) continue
+                  const dlS = await fetch(`https://www.googleapis.com/drive/v3/files/${sId}?alt=media`, {
+                    headers: { Authorization: `Bearer ${token}` },
+                  })
+                  if (dlS.ok) {
+                    const parsedS = await dlS.json()
+                    if (Array.isArray(parsedS?.items)) extraItems.push(...parsedS.items)
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+        if (extraItems.length > 0) {
+          catalogJson.items = [...(Array.isArray(catalogJson.items) ? catalogJson.items : []), ...extraItems]
+        }
+      }
       if (Array.isArray(catalogJson.lists)) {
         pulledLists = catalogJson.lists.map((l) => ({
           id: l.id,

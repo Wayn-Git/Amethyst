@@ -4,7 +4,7 @@ import { httpGet, httpPost } from './nativeHttp.js'
 import { validateAndNormalizeLlmOutput } from './llmClient.js'
 
 export const GEMINI_MODEL = 'gemini-3-flash-preview'
-const GEMINI_FALLBACK_MODELS = ['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']
+const GEMINI_FALLBACK_MODELS = ['gemini-3-flash-preview', 'gemini-3.5-flash-lite']
 const MIN_REQUEST_INTERVAL_MS = 4000 // 15 RPM Free Tier ceiling
 
 let lastRequestTimestamp = 0

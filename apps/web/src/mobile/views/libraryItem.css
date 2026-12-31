@@ -10,11 +10,11 @@
   border: 0;
   outline: 0;
   border-radius: 14px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 0 0 1px #e3e3e8;
   font: inherit;
   font-size: 16px;
-  color: #151517;
+  color: var(--text);
   min-width: 0;
 }
 
@@ -25,7 +25,7 @@
 }
 
 .libi-fld::placeholder {
-  color: #8e8e93;
+  color: var(--muted);
 }
 
 /* Inline "+ Tag" input chip (§8.3) — sized to match the 12/600, padding 6 12 chips. */
@@ -35,7 +35,7 @@
   border: 1.5px dashed #aeaeb8;
   border-radius: 999px;
   background: transparent;
-  color: #0a55c4;
+  color: var(--accent);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -46,12 +46,12 @@
 }
 
 .libi-taginput::placeholder {
-  color: #8e8e93;
+  color: var(--muted);
 }
 
 .libi-taginput:focus {
   border-style: solid;
-  border-color: #0b5fd9;
+  border-color: var(--accent);
 }
 
 /* Dashed add rows/buttons: press feedback without a hover state on touch. */
@@ -73,7 +73,7 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
               inset 0 0 0 1px rgba(255, 255, 255, 0.08),
               0 8px 24px rgba(0, 0, 0, 0.25);
-  color: #fff;
+  color: var(--text);
 }
 
 .libi-glass-tint {
@@ -83,7 +83,7 @@
 }
 
 .libi-card {
-  background: #fff;
+  background: var(--card);
   border-radius: 22px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
 }

@@ -20,7 +20,7 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  color: #fff;
+  color: var(--text);
   font-family: 'Inter Tight', 'Inter', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   /* A growing hole, not an app clip: only this simple gradient layer is

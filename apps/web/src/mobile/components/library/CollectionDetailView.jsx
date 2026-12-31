@@ -350,7 +350,7 @@ export default function CollectionDetailView({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: '#151517',
+            color: 'var(--card)',
             cursor: 'pointer',
           }}
         >
@@ -373,7 +373,7 @@ export default function CollectionDetailView({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--card)',
               cursor: 'pointer',
             }}
           >
@@ -395,7 +395,7 @@ export default function CollectionDetailView({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--card)',
               cursor: 'pointer',
             }}
           >
@@ -417,7 +417,7 @@ export default function CollectionDetailView({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--card)',
               cursor: 'pointer',
             }}
           >

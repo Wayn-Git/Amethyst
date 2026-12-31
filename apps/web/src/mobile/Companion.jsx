@@ -2748,7 +2748,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                   pushOverlay({ type: 'confirm', action })
                 }}
                 onNavigateTab={switchTab}
-                onOpenLibraryItem={(itemId) => setOverlay({ type: 'item', itemId })}
+                onOpenLibraryItem={(itemId) => pushOverlay({ type: 'item', itemId: String(itemId) })}
                 onOpenNewCollection={() => setOverlay({ type: 'new-collection' })}
                 onOpenAddTask={() => setOverlay({ type: 'add-task' })}
                 onOpenPairing={handleOpenPairing}
@@ -2803,7 +2803,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                 onSelectModel={(modelId) => commitState((prev) => ({ ...prev, selectedModelId: modelId }))}
                 onUpsertChat={handleUpsertChat}
                 onDeleteChat={handleDeleteChat}
-                onOpenLibraryItem={(itemId) => setOverlay({ type: 'item', itemId })}
+                onOpenLibraryItem={(itemId) => pushOverlay({ type: 'item', itemId: String(itemId) })}
                 onNavigateTab={switchTab}
                 onOpenGeminiSetup={() => setOverlay({ type: 'gemini' })}
                 onOpenAccountSettings={() => pushOverlay({ type: 'settings-account' })}
@@ -2935,6 +2935,7 @@ export default function Companion({ onUnpair, onOpenPairing }) {
                     key={`mobile-lib-item-${selectedLibraryItem.id || overlay.itemId}`}
                     item={selectedLibraryItem}
                     onBack={popOverlay}
+                    onOpenLibraryItem={(itemId) => pushOverlay({ type: 'item', itemId: String(itemId) })}
                     onAskAgent={(it) => {
                       const title = it?.title || 'Saved item'
                       const summaryText = it?.summary || it?.description || it?.snippet || `Ready to discuss "${title}".`

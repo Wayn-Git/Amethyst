@@ -686,7 +686,7 @@ export default function BookScreen({
         {activeTab === 'notes' && (
           <Section delay={0.06}>
             <div className="bk-card bk-notes-card">
-              <label htmlFor="bk-notes-input" style={{ fontSize: 15, fontWeight: 650, color: '#151517' }}>
+              <label htmlFor="bk-notes-input" style={{ fontSize: 15, fontWeight: 650, color: 'var(--card)' }}>
                 Your Reading Notes
               </label>
               <textarea

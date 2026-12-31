@@ -449,9 +449,9 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
       data: geminiData,
     })
 
-    if ((res.status === 404 || res.status >= 500) && cleanModel !== 'gemini-2.5-flash') {
+    if ((res.status === 404 || res.status >= 500) && cleanModel !== 'gemini-3.5-flash-lite') {
       res = await http({
-        url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+        url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
         headers: {
           'x-goog-api-key': apiKey,
         },
