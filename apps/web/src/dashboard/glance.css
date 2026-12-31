@@ -228,8 +228,8 @@
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: #1d1d1f;
-  color: #ffffff;
+  background: var(--card);
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;

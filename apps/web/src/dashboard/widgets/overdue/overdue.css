@@ -103,7 +103,7 @@
   padding: 0 !important;
   border-radius: 50% !important;
   background: transparent !important;
-  border: 1.5px solid var(--w-border, #d1d1d6) !important;
+  border: 1.5px solid var(--w-border) !important;
   box-shadow: none !important;
   cursor: pointer;
   display: inline-flex !important;
@@ -113,7 +113,7 @@
 
 .need-overdue-root button:not(.overdue-direction-btn):hover,
 .need-overdue-root .ui-button:not(.overdue-direction-btn):hover {
-  border-color: var(--w-text, #111113) !important;
+  border-color: var(--w-text) !important;
   background: rgba(0, 0, 0, 0.05) !important;
 }
 
@@ -132,7 +132,7 @@
   font-weight: 500;
   border: 1px solid var(--w-border, rgba(255, 255, 255, 0.1));
   background: var(--w-card, rgba(255, 255, 255, 0.04));
-  color: var(--w-text, #fff);
+  color: var(--w-text);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -142,7 +142,7 @@
 }
 
 .overdue-direction-btn.is-active {
-  background: var(--w-accent, #3b82f6);
-  color: #fff;
-  border-color: var(--w-accent, #3b82f6);
+  background: var(--w-accent);
+  color: var(--text);
+  border-color: var(--w-accent);
 }

@@ -359,7 +359,7 @@ export default function StepMicrosoftTodo({ onNext, onBack, onSkip }) {
             <div
               style={{
                 fontSize: 12,
-                color: '#f87171',
+                color: 'var(--bad)',
                 padding: '0 14px 10px',
                 display: 'flex',
                 alignItems: 'center',

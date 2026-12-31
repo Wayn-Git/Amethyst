@@ -8,8 +8,48 @@
   <link rel="mask-icon" href="/logo.svg" color="#873FFF" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' blob: data:; script-src * 'unsafe-inline' 'unsafe-eval' blob:; worker-src * blob: data:; child-src * blob: data:; img-src * 'self' data: blob: https: http:; media-src * blob: data:; font-src * data:; connect-src * blob: data: https: http:; style-src * 'unsafe-inline';" />
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#080808" />
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('amethyst.ui.v1');
+        var prefs = raw ? JSON.parse(raw) : {};
+        var hex = prefs && typeof prefs.accentColor === 'string' && prefs.accentColor.trim()
+          ? prefs.accentColor.trim()
+          : '';
+        if (hex) {
+          if (hex[0] !== '#') hex = '#' + hex;
+          var clean = hex.slice(1);
+          var full = clean.length === 3 ? clean[0]+clean[0]+clean[1]+clean[1]+clean[2]+clean[2] : clean.slice(0, 6);
+          if (/^[0-9a-fA-F]{6}$/.test(full)) {
+            var lin = function (v) { var s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+            var r = parseInt(full.slice(0, 2), 16), g = parseInt(full.slice(2, 4), 16), b = parseInt(full.slice(4, 6), 16);
+            var lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+            var dLum = 0.2126 * lin(8) + 0.7152 * lin(8) + 0.0722 * lin(8);
+            var lLum = 0.2126 * lin(252) + 0.7152 * lin(252) + 0.0722 * lin(252);
+            var cD = (Math.max(lum, dLum) + 0.05) / (Math.min(lum, dLum) + 0.05);
+            var cL = (Math.max(lum, lLum) + 0.05) / (Math.min(lum, lLum) + 0.05);
+            var on = cD >= cL ? '#080808' : '#fcfcfc';
+            var root = document.documentElement.style;
+            root.setProperty('--accent', hex);
+            root.setProperty('--on-accent', on);
+            root.setProperty('--accent-foreground', on);
+            root.setProperty('--primary', hex);
+            root.setProperty('--primary-foreground', on);
+            root.setProperty('--accent-hover', 'color-mix(in srgb, ' + hex + ' 85%, #fcfcfc)');
+            root.setProperty('--accent-pressed', 'color-mix(in srgb, ' + hex + ' 82%, #080808)');
+            root.setProperty('--accent-soft', 'color-mix(in srgb, ' + hex + ' 16%, transparent)');
+            root.setProperty('--accent-wash', 'color-mix(in srgb, ' + hex + ' 10%, transparent)');
+            root.setProperty('--accent-line', hex);
+            root.setProperty('--accent-ink', hex);
+            root.setProperty('--ring', hex);
+            root.setProperty('--sidebar-primary', hex);
+            root.setProperty('--sidebar-primary-foreground', on);
+          }
+        }
+      } catch (e) {}
+    })();
+  </script>
   <meta name="description"
     content="AMETHYST — your personal operating system. One agent over your files, shell, tasks, calendar and connected services." />
   <meta property="og:title" content="AMETHYST · Personal Operating System" />
@@ -34,23 +74,20 @@
 
   <style>
     :root {
-      --startup-bg: #F4F6FB;
-      --startup-text: #1D1D1F;
-      --startup-sub: #3A3A3C;
-      --startup-accent: #0071E3;
+      --startup-bg: #111111;
+      --startup-text: #fcfcfc;
+      --startup-sub: #9c9c9c;
+      --startup-accent: var(--accent, #0169cc);
     }
     body {
       margin: 0;
-      background: var(--startup-bg);
-      color: var(--startup-text);
+      background: var(--bg, #111111);
+      color: var(--text, #fcfcfc);
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       overflow-x: hidden;
     }
-    /* The native launch theme is the SkySplash blue. Match it on phone-shaped
-       viewports so the first HTML paint cannot flash the light desktop canvas
-       between the native splash and the in-app splash. */
     @media (max-width: 599.98px), (max-height: 429.98px) and (orientation: landscape) {
-      body { background: #1766CF; }
+      body { background: #111111; }
     }
     @media (max-width: 768px), (pointer: coarse) {
       * {
@@ -72,11 +109,8 @@
       box-sizing: border-box;
       padding: 24px;
       position: relative;
-      background: radial-gradient(90% 55% at 10% 100%, #FFDAC1 0%, rgba(255,218,193,0) 70%),
-                  radial-gradient(90% 60% at 100% 85%, #C2DCFF 0%, rgba(194,220,255,0) 70%),
-                  radial-gradient(80% 50% at 50% 0%, #E8E5FF 0%, rgba(232,229,255,0) 75%),
-                  #F7F8FC;
-      color: #0F0F12;
+      background: var(--bg, #111111);
+      color: var(--text, #fcfcfc);
       user-select: none;
       -webkit-user-select: none;
       overflow: hidden;
@@ -94,8 +128,8 @@
       width: 104px;
       height: 104px;
       border-radius: 30px;
-      background: #FFFFFF;
-      box-shadow: 0 20px 48px rgba(70, 50, 160, 0.12), 0 4px 16px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 1);
+      background: var(--card, #1a1a1a);
+      border: 1px solid var(--line, #232323);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -114,7 +148,7 @@
       font-weight: 750;
       letter-spacing: -0.045em;
       line-height: 1.1;
-      color: #0F0F12;
+      color: var(--text, #fcfcfc);
     }
     .startup-sub {
       position: absolute;
@@ -126,7 +160,7 @@
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       font-size: 15px;
       font-weight: 500;
-      color: #555761;
+      color: var(--muted, #9c9c9c);
       letter-spacing: -0.015em;
     }
     [data-startup="error"] {
@@ -139,6 +173,8 @@
       justify-content: center;
       align-items: center;
       text-align: center;
+      background: var(--bg, #111111);
+      color: var(--text, #fcfcfc);
     }
     [data-startup="error"] h1 {
       font-family: 'Inter', sans-serif;
@@ -147,7 +183,7 @@
       margin: 0 0 8px;
     }
     [data-startup="error"] p {
-      color: #6E6E73;
+      color: var(--muted, #9c9c9c);
       font-size: 14px;
       margin: 0 0 20px;
       max-width: 340px;
@@ -157,8 +193,8 @@
       padding: 12px 24px;
       border-radius: 9999px;
       border: none;
-      background: #111113;
-      color: #fff;
+      background: var(--accent, #0169cc);
+      color: var(--on-accent, #fcfcfc);
       cursor: pointer;
       font-weight: 600;
     }

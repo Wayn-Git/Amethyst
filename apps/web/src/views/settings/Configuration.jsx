@@ -332,8 +332,8 @@ export default function Configuration() {
               onClick={handleReinstall}
               disabled={reinstalling}
               style={{
-                color: 'var(--bad, #ef4444)',
-                borderColor: 'color-mix(in srgb, var(--bad, #ef4444) 30%, transparent)',
+                color: 'var(--bad)',
+                borderColor: 'color-mix(in srgb, var(--bad) 30%, transparent)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
@@ -493,7 +493,7 @@ function DiagnoseModal({ data, onClose }) {
               }}
             >
               <span style={{ fontSize: '13px', color: 'var(--text-dim)' }}>{item.label}</span>
-              <span style={{ fontSize: '13px', fontWeight: 500, color: item.ok ? 'var(--ok, #22c55e)' : 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
+              <span style={{ fontSize: '13px', fontWeight: 500, color: item.ok ? 'var(--ok)' : 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
                 {item.val}
               </span>
             </div>

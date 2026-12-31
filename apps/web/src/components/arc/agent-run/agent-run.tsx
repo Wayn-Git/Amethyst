@@ -123,7 +123,7 @@ function getToolCategoryMeta(name: string): ToolCategoryMeta {
   const n = (name || "").toLowerCase();
   if (n.includes("calendar") || n.includes("schedule") || n.includes("event") || n.includes("upcoming") || n.includes("slot")) {
     return {
-      color: "var(--confirm, #f59e0b)",
+      color: "var(--confirm)",
       bg: "color-mix(in srgb, var(--confirm) 12%, transparent)",
       border: "color-mix(in srgb, var(--confirm) 28%, transparent)",
     };
@@ -137,9 +137,9 @@ function getToolCategoryMeta(name: string): ToolCategoryMeta {
   }
   if (n.includes("shell") || n.includes("bash") || n.includes("term") || n.includes("exec") || n.includes("command")) {
     return {
-      color: "var(--live, #10b981)",
-      bg: "var(--live-soft, rgba(16, 185, 129, 0.12))",
-      border: "var(--live-line, rgba(16, 185, 129, 0.28))",
+      color: "var(--live)",
+      bg: "var(--live-soft)",
+      border: "var(--live-line)",
     };
   }
   if (n.includes("search") || n.includes("grep") || n.includes("find")) {
@@ -165,15 +165,15 @@ function getToolCategoryMeta(name: string): ToolCategoryMeta {
   }
   if (n.includes("task") || n.includes("subagent") || n.includes("spark")) {
     return {
-      color: "var(--accent, #7132f5)",
-      bg: "var(--accent-soft, rgba(113, 50, 245, 0.12))",
-      border: "var(--accent-line, rgba(113, 50, 245, 0.28))",
+      color: "var(--accent)",
+      bg: "var(--accent-soft)",
+      border: "var(--accent-line)",
     };
   }
   return {
-    color: "var(--text-dim, #94a3b8)",
+    color: "var(--text-dim)",
     bg: "rgba(var(--tint) / 0.05)",
-    border: "var(--hairline, rgba(255, 255, 255, 0.08))",
+    border: "var(--hairline)",
   };
 }
 
@@ -488,7 +488,7 @@ export const AgentRun: FC<AgentRunProps> = ({
         aria-expanded={isOpen}
       >
         <span className={styles.status} data-phase={running ? "running" : "done"}>
-          {running && <Loader2 size={13} className={styles.spin} style={{ color: "var(--accent, #7132f5)" }} />}
+          {running && <Loader2 size={13} className={styles.spin} style={{ color: "var(--accent)" }} />}
           <span className={styles.summaryTitle}>{running ? "Working" : "Worked"}</span>
         </span>
         {stats && (
@@ -551,7 +551,7 @@ export const AgentRun: FC<AgentRunProps> = ({
                         {isLive ? (
                           <Loader2 size={13} className={styles.spin} />
                         ) : step.status === "error" ? (
-                          <AlertCircle size={13} style={{ color: "var(--danger, #ef4444)" }} />
+                          <AlertCircle size={13} style={{ color: "var(--danger)" }} />
                         ) : (
                           <IconComponent size={13} strokeWidth={2} />
                         )}

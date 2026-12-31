@@ -56,7 +56,7 @@ export default function RemoteTerminal() {
           fontSize: 12,
           fontFamily: "monospace, 'Geist Mono'",
           theme: {
-            background: '#09090b',
+            background: 'var(--rail)',
             foreground: '#e4e4e7',
             cursor: '#ffffff',
           },
@@ -185,7 +185,7 @@ export default function RemoteTerminal() {
             borderRadius: 8,
             background: 'rgba(239, 68, 68, 0.1)',
             border: '1px solid #ef4444',
-            color: '#ef4444',
+            color: 'var(--bad)',
             fontSize: 13,
             textAlign: 'center',
           }}
@@ -198,7 +198,7 @@ export default function RemoteTerminal() {
           style={{
             flex: 1,
             minHeight: 320,
-            background: '#09090b',
+            background: 'var(--rail)',
             borderRadius: 8,
             padding: 8,
             overflow: 'hidden',
@@ -223,7 +223,7 @@ export default function RemoteTerminal() {
         <HouseButton type="button" className="set-btn-sm" onClick={() => sendKey('\t')} style={{ minWidth: 42, padding: '6px 0', textAlign: 'center' }}>
           Tab
         </HouseButton>
-        <HouseButton type="button" className="set-btn-sm" onClick={() => sendKey('\x03')} style={{ minWidth: 54, padding: '6px 0', textAlign: 'center', color: '#ef4444' }}>
+        <HouseButton type="button" className="set-btn-sm" onClick={() => sendKey('\x03')} style={{ minWidth: 54, padding: '6px 0', textAlign: 'center', color: 'var(--bad)' }}>
           Ctrl+C
         </HouseButton>
         <HouseButton type="button" className="set-btn-sm" onClick={() => sendKey('\x1a')} style={{ minWidth: 54, padding: '6px 0', textAlign: 'center' }}>

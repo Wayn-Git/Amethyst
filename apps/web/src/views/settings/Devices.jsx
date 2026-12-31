@@ -517,12 +517,12 @@ export default function Devices() {
             animate={{ opacity: 1, height: 'auto', scale: 1 }}
             exit={{ opacity: 0, height: 0, scale: 0.96 }}
             className="conn-card"
-            style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.08)', marginBottom: 20 }}
+            style={{ borderColor: 'var(--warn)', background: 'rgba(245, 158, 11, 0.08)', marginBottom: 20 }}
           >
             <div className="conn-card-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 15 }}>⚠️</span>
-                <strong style={{ fontSize: 13, color: '#f59e0b' }}>Device waiting for approval ({pending.length})</strong>
+                <strong style={{ fontSize: 13, color: 'var(--warn)' }}>Device waiting for approval ({pending.length})</strong>
               </div>
               {pending.map((p) => (
                 <div key={p.request_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--bg-inset)', borderRadius: 10, border: '1px solid var(--hairline)' }}>
@@ -545,7 +545,7 @@ export default function Devices() {
                       type="button"
                       className="conn-btn-sm"
                       onClick={() => approvePending(p.request_id)}
-                      style={{ background: '#f59e0b', color: '#000', border: 'none', fontWeight: 600 }}
+                      style={{ background: 'var(--warn)', color: '#000', border: 'none', fontWeight: 600 }}
                       whileHover={{ scale: 1.04 }}
                       whileTap={{ scale: 0.96 }}
                     >
@@ -780,7 +780,7 @@ export default function Devices() {
                                     >
                                       <div className="conn-scopes-head">
                                         <span>Configure Access Scopes</span>
-                                        <span style={{ fontSize: 12.5, color: 'var(--text-dim, #a1a1aa)' }}>Toggle permissions granted to this device</span>
+                                        <span style={{ fontSize: 12.5, color: 'var(--text-dim)' }}>Toggle permissions granted to this device</span>
                                       </div>
 
                                       <div className="conn-scopes-grid">
@@ -953,7 +953,7 @@ export default function Devices() {
                                 style={{
                                   fontSize: 13,
                                   fontWeight: 500,
-                                  color: phoneLlm?.has_key ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
+                                  color: phoneLlm?.has_key ? 'var(--ok)' : 'var(--text-dim)',
                                 }}
                               >
                                 {phoneLlm?.has_key ? 'Configured' : 'Required for pairing'}
@@ -1046,7 +1046,7 @@ export default function Devices() {
                                 style={{
                                   fontSize: 13,
                                   fontWeight: 500,
-                                  color: phoneComposio?.has_key && phoneComposio?.has_user_id ? 'var(--ok, #22c55e)' : 'var(--text-dim)',
+                                  color: phoneComposio?.has_key && phoneComposio?.has_user_id ? 'var(--ok)' : 'var(--text-dim)',
                                 }}
                               >
                                 {phoneComposio?.has_key && phoneComposio?.has_user_id ? 'Configured' : 'Required for pairing'}
@@ -1406,7 +1406,7 @@ export default function Devices() {
                     >
                       <div className="conn-mockup-island" />
                       <div className="conn-mockup-screen-card">
-                        <Icon name="desktop" size={26} style={{ color: '#09090b', marginTop: 6 }} />
+                        <Icon name="desktop" size={26} style={{ color: 'var(--rail)', marginTop: 6 }} />
                         <div className="conn-mockup-screen-title">
                           Allow this phone to access Amethyst on your computer?
                         </div>
@@ -1429,8 +1429,8 @@ export default function Devices() {
                       </div>
                       <div className="conn-mockup-window-body">
                         <Icon name="desktop" size={22} style={{ color: '#007aff', marginBottom: 4 }} />
-                        <strong style={{ fontSize: 11, color: '#09090b' }}>Connections</strong>
-                        <span style={{ fontSize: 9, color: '#71717a' }}>Control other devices</span>
+                        <strong style={{ fontSize: 11, color: 'var(--rail)' }}>Connections</strong>
+                        <span style={{ fontSize: 9, color: 'var(--muted)' }}>Control other devices</span>
                       </div>
                     </motion.div>
                   )}
@@ -1534,7 +1534,7 @@ export default function Devices() {
                               </div>
                             </div>
 
-                            <div style={{ fontSize: 11, color: '#f59e0b', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.25)', borderRadius: 6, padding: '8px 10px', maxWidth: 330, lineHeight: 1.35, textAlign: 'left' }}>
+                            <div style={{ fontSize: 11, color: 'var(--warn)', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.25)', borderRadius: 6, padding: '8px 10px', maxWidth: 330, lineHeight: 1.35, textAlign: 'left' }}>
                               ⚠️ {v2Status.warning || 'This phone will be able to use these keys. If it is lost, rotate them.'}
                             </div>
 
@@ -1563,7 +1563,7 @@ export default function Devices() {
                           </div>
                         ) : v2Status?.status === 'expired' ? (
                           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', padding: '24px 20px', gap: 12 }}>
-                            <Icon name="clock" size={28} style={{ color: '#ef4444' }} />
+                            <Icon name="clock" size={28} style={{ color: 'var(--bad)' }} />
                             <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>Pairing Window Expired</div>
                             <div style={{ fontSize: 12, color: 'var(--text-sub)', maxWidth: 280 }}>
                               The 2-minute pairing window has closed for security.
@@ -1638,7 +1638,7 @@ export default function Devices() {
                         ) : (
                           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
                             <Icon name="circle-notch" size={26} className="conn-icon-btn is-spinning" />
-                            <span style={{ fontSize: 12, color: '#a1a1aa' }}>Generating secure QR code…</span>
+                            <span style={{ fontSize: 12, color: 'var(--muted)' }}>Generating secure QR code…</span>
                           </div>
                         )}
                       </motion.div>
@@ -1710,7 +1710,7 @@ export default function Devices() {
                         ) : (
                           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
                             <Icon name="circle-notch" size={26} className="conn-icon-btn is-spinning" />
-                            <span style={{ fontSize: 12, color: '#a1a1aa' }}>Generating pairing code…</span>
+                            <span style={{ fontSize: 12, color: 'var(--muted)' }}>Generating pairing code…</span>
                           </div>
                         )}
                       </motion.div>
@@ -1737,7 +1737,7 @@ export default function Devices() {
                         {showPortHelp ? 'Hide troubleshooting' : 'Trouble connecting?'}
                       </button>
                       {showPortHelp && v2Pairing?.port && (
-                        <span style={{ display: 'block', marginTop: 6, fontSize: 11, color: '#71717a', maxWidth: 320, lineHeight: 1.35 }}>
+                        <span style={{ display: 'block', marginTop: 6, fontSize: 11, color: 'var(--muted)', maxWidth: 320, lineHeight: 1.35 }}>
                           Local Wi-Fi port {v2Pairing.port}. If your PC firewall blocks incoming LAN traffic, allow port {v2Pairing.port}/tcp.
                         </span>
                       )}

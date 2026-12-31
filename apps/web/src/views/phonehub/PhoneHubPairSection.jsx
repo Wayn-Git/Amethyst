@@ -87,11 +87,11 @@ export default function PhoneHubPairSection() {
                 gap: 14,
                 padding: '22px 18px',
                 borderRadius: 'var(--phx-r-md, 14px)',
-                background: 'color-mix(in srgb, var(--phx-accent, #3b82f6) 12%, var(--phx-card-low))',
-                border: '1.5px solid var(--phx-accent, #3b82f6)',
+                background: 'color-mix(in srgb, var(--phx-accent) 12%, var(--phx-card-low))',
+                border: '1.5px solid var(--phx-accent)',
               }}
             >
-              <div style={{ width: 52, height: 52, borderRadius: '50%', background: 'var(--phx-accent, #3b82f6)', color: '#fff', display: 'grid', placeItems: 'center' }}>
+              <div style={{ width: 52, height: 52, borderRadius: '50%', background: 'var(--phx-accent)', color: '#fff', display: 'grid', placeItems: 'center' }}>
                 <Icon name="phone" size={24} />
               </div>
               <div>

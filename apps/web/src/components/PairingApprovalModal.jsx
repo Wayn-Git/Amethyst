@@ -205,7 +205,7 @@ export default function PairingApprovalModal({ request, onResolved, onDismiss })
                 fontWeight: 700,
                 letterSpacing: '0.12em',
                 textTransform: 'uppercase',
-                color: '#f59e0b',
+                color: 'var(--warn)',
                 background: 'rgba(245, 158, 11, 0.12)',
                 border: '1px solid rgba(245, 158, 11, 0.25)',
                 padding: '3px 8px',
@@ -218,7 +218,7 @@ export default function PairingApprovalModal({ request, onResolved, onDismiss })
                   width: 6,
                   height: 6,
                   borderRadius: '50%',
-                  background: '#f59e0b',
+                  background: 'var(--warn)',
                   boxShadow: '0 0 8px #f59e0b',
                 }}
               />
@@ -311,7 +311,7 @@ export default function PairingApprovalModal({ request, onResolved, onDismiss })
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                color: '#f59e0b',
+                color: 'var(--warn)',
                 fontWeight: 600,
                 fontSize: 12,
               }}
@@ -364,7 +364,7 @@ export default function PairingApprovalModal({ request, onResolved, onDismiss })
                     cursor: 'pointer',
                     width: 16,
                     height: 16,
-                    accentColor: '#f59e0b',
+                    accentColor: 'var(--warn)',
                   }}
                 />
                 <div style={{ flex: 1 }}>
@@ -395,7 +395,7 @@ export default function PairingApprovalModal({ request, onResolved, onDismiss })
                           padding: '2px 7px',
                           borderRadius: '9999px',
                           background: 'rgba(239, 68, 68, 0.15)',
-                          color: '#f87171',
+                          color: 'var(--bad)',
                           border: '1px solid rgba(239, 68, 68, 0.3)',
                           fontWeight: 600,
                           letterSpacing: '0.02em',
@@ -523,7 +523,7 @@ export default function PairingApprovalModal({ request, onResolved, onDismiss })
                   ? 'rgba(245, 158, 11, 0.5)'
                   : 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
                 border: 'none',
-                color: '#000000',
+                color: 'var(--rail)',
                 fontSize: 13,
                 fontWeight: 700,
                 cursor: busy ? 'default' : 'pointer',

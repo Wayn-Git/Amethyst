@@ -73,7 +73,7 @@
   width: 100% !important;
   height: 100% !important;
   min-height: 100% !important;
-  background: var(--w-card, var(--tile-bg, #1c1c1e)) !important;
+  background: var(--w-card, var(--tile-bg)) !important;
   border: 1px solid var(--w-border, var(--hairline, rgba(255, 255, 255, 0.08))) !important;
   border-radius: var(--w-radius, 24px) !important;
   padding: var(--w-pad, 16px) !important;

@@ -1,0 +1,294 @@
+/* ==========================================================================
+   AMETHYST — Global Colour System (Single Source of Truth)
+   Reference: /converter (File Studio)
+   ========================================================================== */
+
+:root,
+:root[data-theme='dark'],
+:root[data-theme-mode='dark'],
+:root[data-theme='light'],
+:root[data-theme-mode='light'],
+.dark,
+.light {
+  color-scheme: dark;
+
+  /* Core Palette */
+  --rail: #080808;   /* title bar, menu bar, primary sidebar */
+  --bg: #111111;     /* main content panel */
+  --sub: #1a1a1a;    /* secondary sidebars (e.g. File Studio) */
+  --card: #1a1a1a;   /* cards, modals, menus, popovers, toasts */
+  --raise: #222222;  /* inputs, neutral buttons, tiles and chips inside cards */
+  --hover: #1f1f1f;  /* hover on rail and bg */
+  --active: #262626; /* selected item on primary sidebar */
+  --subon: #2b2b2b;  /* selected item and hover on sub, card and raise */
+  --line: #232323;   /* borders and dividers */
+  --edge: #2b2b2b;   /* borders inside cards */
+  --text: #fcfcfc;
+  --muted: #9c9c9c;
+  --ok: #2fc888;
+  --warn: #fbbf24;
+  --bad: #fb7185;
+
+  /* Accent (overridden live from user's accentColor setting) */
+  --accent: #0169cc;
+  --on-accent: #fcfcfc;
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, #fcfcfc);
+  --accent-pressed: color-mix(in srgb, var(--accent) 82%, #080808);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-wash: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-tint: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-line: var(--accent);
+  --accent-ink: var(--accent);
+  --ember: var(--accent);
+
+  /* Semantic Surface Aliases */
+  --page: var(--bg);
+  --background: var(--bg);
+  --canvas-deep: var(--bg);
+  --canvas: var(--card);
+  --surface: var(--card);
+  --surface-1: var(--card);
+  --surface-overlay: var(--card);
+  --popover: var(--card);
+  --surface-2: var(--raise);
+  --raised: var(--raise);
+  --surface-raised: var(--raise);
+  --secondary: var(--raise);
+  --soft: var(--raise);
+  --surface-3: var(--subon);
+  --hover-2: var(--subon);
+  --surface-hover: var(--hover);
+  --inset: var(--rail);
+  --sb-bg: var(--rail);
+  --sidebar: var(--rail);
+
+  /* Semantic Border Aliases */
+  --border: var(--line);
+  --border-subtle: var(--line);
+  --k-border: var(--line);
+  --hairline: var(--line);
+  --sidebar-border: var(--line);
+  --line-strong: var(--edge);
+  --hairline-strong: var(--edge);
+  --input: var(--edge);
+
+  /* Semantic Text Aliases */
+  --foreground: var(--text);
+  --card-foreground: var(--text);
+  --popover-foreground: var(--text);
+  --sidebar-foreground: var(--text);
+  --text-primary: var(--text);
+  --ink: var(--text);
+  --text-secondary: var(--muted);
+  --text-tertiary: var(--muted);
+  --text-dim: var(--muted);
+  --text-faint: var(--muted);
+  --text-muted: var(--muted);
+  --muted-foreground: var(--muted);
+  --ink-2: var(--muted);
+  --ink-3: var(--muted);
+
+  /* Accent & Focus Aliases */
+  --primary: var(--accent);
+  --primary-foreground: var(--on-accent);
+  --accent-foreground: var(--on-accent);
+  --color-brand: var(--accent);
+  --ring: var(--accent);
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+  --sidebar-primary: var(--accent);
+  --sidebar-primary-foreground: var(--on-accent);
+  --sidebar-accent: var(--active);
+  --sidebar-accent-foreground: var(--text);
+  --sidebar-ring: var(--accent);
+  --k-purple: var(--accent);
+  --k-purple-dark: var(--accent-pressed);
+  --k-purple-deep: var(--accent-pressed);
+  --k-purple-lift: var(--accent-hover);
+
+  /* Status Aliases */
+  --live: var(--ok);
+  --live-ink: var(--ok);
+  --confirm: var(--warn);
+  --stop: var(--bad);
+  --destructive: var(--bad);
+  --destructive-foreground: var(--rail);
+  --on-stop: var(--rail);
+  --coral: var(--bad);
+  --k-green: var(--ok);
+  --k-green-deep: var(--ok);
+  --code-literal: var(--ok);
+  --live-soft: color-mix(in srgb, var(--ok) 14%, transparent);
+  --confirm-soft: color-mix(in srgb, var(--warn) 14%, transparent);
+  --stop-soft: color-mix(in srgb, var(--bad) 14%, transparent);
+  --live-line: color-mix(in srgb, var(--ok) 30%, transparent);
+  --confirm-line: color-mix(in srgb, var(--warn) 30%, transparent);
+  --stop-line: color-mix(in srgb, var(--bad) 30%, transparent);
+
+  /* Overlay & Scrollbars */
+  --glass: color-mix(in srgb, var(--card) 92%, transparent);
+  --scrim: color-mix(in srgb, var(--rail) 72%, transparent);
+  --shadow-color: var(--rail);
+  --tint: 252 252 252;
+  --shade: 8 8 8;
+
+  /* Sidebar System Aliases */
+  --sb-surface: var(--card);
+  --sb-surface-hover: var(--hover);
+  --sb-surface-active: var(--active);
+  --sb-border: var(--line);
+  --sb-border-subtle: var(--line);
+  --sb-border-strong: var(--edge);
+  --sb-text: var(--text);
+  --sb-text-secondary: var(--text);
+  --sb-text-muted: var(--muted);
+  --sb-icon: var(--muted);
+  --sb-icon-hover: var(--text);
+  --sb-accent-orange: var(--warn);
+
+  /* UI System Aliases */
+  --ui-bg: var(--bg);
+  --ui-panel: var(--card);
+  --ui-raised: var(--raise);
+  --ui-surface-2: var(--raise);
+  --ui-surface-3: var(--subon);
+  --ui-text: var(--text);
+  --ui-muted: var(--muted);
+  --ui-faint: var(--muted);
+  --ui-border: var(--line);
+  --ui-border-strong: var(--edge);
+  --ui-accent: var(--accent);
+  --ui-on-accent: var(--on-accent);
+
+  /* Converter Studio Aliases */
+  --fc-bg: var(--bg);
+  --fc-sidebar-bg: var(--sub);
+  --fc-surface: var(--card);
+  --fc-surface-2: var(--raise);
+  --fc-surface-3: var(--subon);
+  --fc-surface-hover: var(--subon);
+  --fc-border: var(--line);
+  --fc-border-strong: var(--edge);
+  --fc-text: var(--text);
+  --fc-text-dim: var(--muted);
+  --fc-text-faint: var(--muted);
+  --fc-accent: var(--accent);
+  --fc-accent-hover: var(--accent-hover);
+  --fc-accent-soft: var(--accent-soft);
+  --fc-accent-wash: var(--accent-wash);
+  --fc-accent-line: var(--accent-line);
+  --fc-live: var(--ok);
+  --fc-live-soft: var(--live-soft);
+  --fc-live-line: var(--live-line);
+  --fc-warn: var(--warn);
+  --fc-warn-soft: var(--confirm-soft);
+  --fc-warn-line: var(--confirm-line);
+  --fc-stop: var(--bad);
+  --fc-stop-soft: var(--stop-soft);
+  --fc-stop-line: var(--stop-line);
+
+  /* Chart aliases */
+  --chart-1: var(--accent);
+  --chart-2: var(--ok);
+  --chart-3: var(--muted);
+  --chart-4: var(--warn);
+  --chart-5: var(--bad);
+}
+
+/* Global scrollbars matching the palette */
+* {
+  scrollbar-color: var(--edge) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--edge);
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
+/* Global focus ring on accent */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Adjacent surface separation: 1px --line border between primary & secondary sidebars and main panel */
+.wb-sidebar {
+  background: var(--rail) !important;
+  border-right: 1px solid var(--line) !important;
+}
+
+.fc-sidebar,
+.tasks-sidebar,
+.lib-sidebar,
+.lib-subnav,
+.cap-sidebar,
+.mem-sidebar,
+.settings-sidebar,
+.set-sidebar {
+  background: var(--sub) !important;
+  border-right: 1px solid var(--line) !important;
+}
+
+/* Neutral sidebar selection */
+.wb-sidebar .sb-nav-item.is-active,
+.wb-sidebar .sb-conv-item.is-active,
+.wb-sidebar .sb-mini-btn.is-active,
+.wb-sidebar .sb-item.is-active {
+  background: var(--active) !important;
+  color: var(--text) !important;
+}
+
+.wb-sidebar .sb-nav-item:hover,
+.wb-sidebar .sb-conv-item:hover,
+.wb-sidebar .sb-mini-btn:hover,
+.wb-sidebar .sb-item:hover {
+  background: var(--hover) !important;
+}
+
+/* Secondary sidebar selection & hover */
+.fc-sidebar-item.is-active {
+  background: var(--subon) !important;
+  color: var(--text) !important;
+  border-color: var(--edge) !important;
+}
+.fc-sidebar-item:hover:not(.is-active) {
+  background: var(--subon) !important;
+  color: var(--text) !important;
+}
+
+/* Accent controls: primary buttons, ON toggles, sliders, progress fills */
+.btn--primary,
+.ui-button[data-variant='primary'],
+.fc-btn-primary {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--on-accent) !important;
+}
+.btn--primary:hover:not(:disabled),
+.ui-button[data-variant='primary']:hover:not(:disabled),
+.fc-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover) !important;
+  border-color: var(--accent-hover) !important;
+  color: var(--on-accent) !important;
+}
+.btn--primary:active:not(:disabled),
+.ui-button[data-variant='primary']:active:not(:disabled),
+.fc-btn-primary:active:not(:disabled) {
+  background: var(--accent-pressed) !important;
+  border-color: var(--accent-pressed) !important;
+  color: var(--on-accent) !important;
+}
+
+input[type='range'],
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+}

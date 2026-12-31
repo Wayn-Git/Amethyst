@@ -170,12 +170,12 @@
 
 .pair-status-glyph.is-ok {
   background: rgba(34, 197, 94, 0.15);
-  color: #16a34a;
+  color: var(--ok);
 }
 
 .pair-status-glyph.is-bad {
   background: rgba(239, 68, 68, 0.15);
-  color: #dc2626;
+  color: var(--bad);
 }
 
 /* Cards & Modals */
@@ -366,7 +366,7 @@
   aspect-ratio: 1 / 1;
   border-radius: 20px;
   overflow: hidden;
-  background: #000;
+  background: var(--rail);
 }
 
 .qr-scan-video {

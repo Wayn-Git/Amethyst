@@ -8,7 +8,7 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--sb-bg, #171717);
+  background: var(--sb-bg);
   border-radius: 0;
 }
 
@@ -24,7 +24,7 @@
   justify-content: space-between;
   height: 34px;
   min-height: 34px;
-  background: var(--sb-bg, #171717);
+  background: var(--sb-bg);
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   user-select: none;
   -webkit-user-select: none;
@@ -110,14 +110,14 @@
 
 .app-tb-nav-btn:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  color: var(--text);
 }
 
 [data-theme="paper"] .app-tb-nav-btn:hover,
 [data-theme="light"] .app-tb-nav-btn:hover,
 [data-theme="apple"] .app-tb-nav-btn:hover {
   background: rgba(0, 0, 0, 0.06);
-  color: #000000;
+  color: var(--text);
 }
 
 .app-tb-nav-btn:active {
@@ -159,7 +159,7 @@
 .app-tb-menu-btn:hover,
 .app-tb-menu-btn.is-active {
   background: rgba(255, 255, 255, 0.09);
-  color: #ffffff;
+  color: var(--text);
 }
 
 [data-theme="paper"] .app-tb-menu-btn:hover,
@@ -169,7 +169,7 @@
 [data-theme="apple"] .app-tb-menu-btn:hover,
 [data-theme="apple"] .app-tb-menu-btn.is-active {
   background: rgba(0, 0, 0, 0.07);
-  color: #000000;
+  color: var(--text);
 }
 
 /* Dropdown Menu */
@@ -194,7 +194,7 @@
 [data-theme="paper"] .app-tb-dropdown,
 [data-theme="light"] .app-tb-dropdown,
 [data-theme="apple"] .app-tb-dropdown {
-  background: #ffffff;
+  background: var(--card);
   border: 1px solid rgba(0, 0, 0, 0.1);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
 }
@@ -229,14 +229,14 @@
 
 .app-tb-dropdown-item:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  color: var(--text);
 }
 
 [data-theme="paper"] .app-tb-dropdown-item:hover,
 [data-theme="light"] .app-tb-dropdown-item:hover,
 [data-theme="apple"] .app-tb-dropdown-item:hover {
   background: rgba(0, 0, 0, 0.05);
-  color: #000000;
+  color: var(--text);
 }
 
 .app-tb-item-label {
@@ -307,23 +307,23 @@
 
 .app-tb-win-btn:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  color: var(--text);
 }
 
 [data-theme="paper"] .app-tb-win-btn:hover,
 [data-theme="light"] .app-tb-win-btn:hover,
 [data-theme="apple"] .app-tb-win-btn:hover {
   background: rgba(0, 0, 0, 0.06);
-  color: #000000;
+  color: var(--text);
 }
 
 .app-tb-win-btn.app-tb-close:hover {
   background: #e81123 !important;
-  color: #ffffff !important;
+  color: var(--text) !important;
 }
 
 .app-tb-win-btn.app-tb-close:active {
   background: #bf0f1d !important;
-  color: #ffffff !important;
+  color: var(--text) !important;
 }
 

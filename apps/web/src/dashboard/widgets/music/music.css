@@ -9,14 +9,14 @@
   overflow: hidden;
   border-radius: 28px;
   padding: 22px;
-  background: var(--ms, #e3dfff);
-  color: var(--mst, #1d1650);
+  background: var(--ms);
+  color: var(--mst);
   box-shadow: inset 0 0 0 1px var(--ln, rgba(0, 0, 0, 0.08));
 }
 
 .glance-music.style-waveform {
   background: #141414;
-  color: #ffffff;
+  color: var(--text);
 }
 
 .glance-music.style-cassette {
@@ -25,8 +25,8 @@
 }
 
 .glance-music.style-album {
-  background: #1d1d1f;
-  color: #ffffff;
+  background: var(--card);
+  color: var(--text);
 }
 
 .glance-music .gm-label {

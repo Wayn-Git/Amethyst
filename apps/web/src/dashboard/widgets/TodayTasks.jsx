@@ -303,7 +303,7 @@ export default function TodayTasks({
         </div>
 
         {error && (
-          <p className="tasks-detail-subtitle" style={{ color: 'var(--w-danger, #ff453a)' }}>
+          <p className="tasks-detail-subtitle" style={{ color: 'var(--w-danger)' }}>
             {error}
           </p>
         )}

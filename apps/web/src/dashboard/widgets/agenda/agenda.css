@@ -152,7 +152,7 @@
   flex-direction: column;
   gap: 16px;
   padding: 16px 20px 24px;
-  color: var(--w-text, #ffffff);
+  color: var(--w-text);
   height: 100%;
   box-sizing: border-box;
   overflow-y: auto;
@@ -167,14 +167,14 @@
 .agenda-detail-title {
   font-size: 18px;
   font-weight: 600;
-  color: var(--w-text, #ffffff);
+  color: var(--w-text);
   margin: 0;
 }
 
 .agenda-detail-subtitle {
   font-size: 13px;
   font-weight: 400;
-  color: var(--w-text-2, #8e8e93);
+  color: var(--w-text-2);
   margin: 0;
 }
 
@@ -193,14 +193,14 @@
   border-radius: var(--w-radius-inner, 8px);
   padding: 6px 12px;
   cursor: pointer;
-  background: var(--w-inset, #111113);
-  color: var(--w-text, #ffffff);
+  background: var(--w-inset);
+  color: var(--w-text);
   border: 1px solid var(--w-border, rgba(255, 255, 255, 0.07));
   transition: background-color 150ms ease;
 }
 
 .agenda-access-btn:hover:not(:disabled) {
-  background: var(--w-card-hover, #202022);
+  background: var(--w-card-hover);
 }
 
 .agenda-access-btn:disabled {
@@ -222,7 +222,7 @@
   align-items: flex-start;
   gap: 14px;
   padding: 12px;
-  background: var(--w-inset, #111113);
+  background: var(--w-inset);
   border: 1px solid var(--w-hairline, rgba(255, 255, 255, 0.08));
   border-radius: var(--w-radius-inner, 8px);
 }
@@ -237,20 +237,20 @@
 .agenda-detail-item-title {
   font-size: 15px;
   font-weight: 600;
-  color: var(--w-text, #ffffff);
+  color: var(--w-text);
 }
 
 .agenda-detail-item-meta {
   font-size: 12px;
   font-weight: 400;
-  color: var(--w-text-2, #8e8e93);
+  color: var(--w-text-2);
 }
 
 .agenda-date-badge {
   width: 30px;
   height: 38px;
   border-radius: var(--w-radius-inner, 8px);
-  background: var(--w-inset, #111113);
+  background: var(--w-inset);
   border: 1px solid var(--w-hairline, rgba(255, 255, 255, 0.08));
   display: flex;
   flex-direction: column;
@@ -264,7 +264,7 @@
 .agenda-badge-day {
   font-size: 9px;
   font-weight: 600;
-  color: var(--w-text-2, #8e8e93);
+  color: var(--w-text-2);
   line-height: 1;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -273,7 +273,7 @@
 .agenda-badge-num {
   font-size: 14px;
   font-weight: 600;
-  color: var(--w-text, #ffffff);
+  color: var(--w-text);
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
   margin-top: 1px;

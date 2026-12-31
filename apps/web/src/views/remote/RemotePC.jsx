@@ -358,7 +358,7 @@ export default function RemotePC() {
                   padding: '2px 6px',
                   borderRadius: 4,
                   background: 'rgba(239, 68, 68, 0.2)',
-                  color: '#ef4444',
+                  color: 'var(--bad)',
                   fontWeight: 700,
                   animation: 'pulse 2s infinite',
                 }}
@@ -611,7 +611,7 @@ export default function RemotePC() {
                     type="button"
                     className="set-btn-sm"
                     onClick={() => killProc(proc.pid)}
-                    style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)' }}
+                    style={{ color: 'var(--bad)', borderColor: 'rgba(239, 68, 68, 0.4)' }}
                   >
                     Kill
                   </HouseButton>
@@ -663,7 +663,7 @@ export default function RemotePC() {
             type="button"
             className="set-btn-sm"
             onClick={() => setConfirmAction('shutdown')}
-            style={{ padding: '8px 0', textAlign: 'center', fontSize: 11, color: '#ef4444' }}
+            style={{ padding: '8px 0', textAlign: 'center', fontSize: 11, color: 'var(--bad)' }}
           >
             Shut Down
           </HouseButton>

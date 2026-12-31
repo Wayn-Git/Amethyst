@@ -98,7 +98,7 @@ export default function AirQuality({ data, size = 'm', design = 'air-sm-01' }) {
                 height: '18px',
                 borderRadius: '2px',
                 background: 'currentColor',
-                boxShadow: '0 0 0 2px var(--ar, #d4f1ff)',
+                boxShadow: '0 0 0 2px var(--ar)',
               }}
             />
           </div>
@@ -270,8 +270,8 @@ export default function AirQuality({ data, size = 'm', design = 'air-sm-01' }) {
             width: '4px',
             height: '18px',
             borderRadius: '2px',
-            background: 'var(--art, #0b2433)',
-            boxShadow: '0 0 0 2px var(--ar, #d4f1ff)',
+            background: 'var(--art)',
+            boxShadow: '0 0 0 2px var(--ar)',
           }}
         />
       </div>

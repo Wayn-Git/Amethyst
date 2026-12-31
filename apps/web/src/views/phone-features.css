@@ -26,7 +26,7 @@
   padding: .85rem; border: 1px solid var(--border-subtle, var(--border, rgba(128,128,128,.28))); border-radius: var(--radius-md, 9px);
 }
 .phone-features__risk { width: fit-content; margin: 0; font-size: .85rem; }
-.phone-features__alert { color: var(--danger, #b42318); }
+.phone-features__alert { color: var(--danger); }
 .phone-features__limitations { background: var(--surface-primary, transparent); }
 .phone-features__limitations ul, .phone-features__events ol { margin-bottom: 0; padding-left: 1.4rem; }
 .phone-features__review { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }

@@ -261,7 +261,7 @@ function EditProfileDrawer({ open, onClose, userProfile, updateUserProfile, toas
         transition={{ type: 'spring', damping: 28, stiffness: 300 }}
       >
         {/* Drawer Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 24px', borderBottom: '1px solid var(--border-subtle, rgba(255, 255, 255, 0.08))' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 24px', borderBottom: '1px solid var(--border-subtle)' }}>
           <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text)' }}>Edit profile</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             <HouseButton
@@ -306,7 +306,7 @@ function EditProfileDrawer({ open, onClose, userProfile, updateUserProfile, toas
                   justifyContent: 'space-between',
                   padding: '14px 18px',
                   cursor: 'pointer',
-                  borderBottom: '1px solid var(--border-subtle, rgba(255, 255, 255, 0.06))',
+                  borderBottom: '1px solid var(--border-subtle)',
                 }}
               >
                 <span style={{ fontSize: 13, color: 'var(--text)', fontWeight: 500 }}>Upload photo</span>
@@ -322,7 +322,7 @@ function EditProfileDrawer({ open, onClose, userProfile, updateUserProfile, toas
               </div>
 
               {avatarUrl && (
-                <div style={{ padding: '8px 18px', borderBottom: '1px solid var(--border-subtle, rgba(255, 255, 255, 0.06))' }}>
+                <div style={{ padding: '8px 18px', borderBottom: '1px solid var(--border-subtle)' }}>
                   <HouseButton
                     type="button"
                     onClick={() => setAvatarUrl(null)}
@@ -3314,7 +3314,7 @@ function Models() {
                                       {m.id}
                                     </span>
                                     {isDefault && (
-                                      <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ok, #22c55e)', flexShrink: 0 }}>
+                                      <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ok)', flexShrink: 0 }}>
                                         Default
                                       </span>
                                     )}
@@ -4137,7 +4137,7 @@ function ComposioConfigCard() {
                 Composio Cloud Toolkits
               </span>
               {isConfigured && (
-                <span style={{ fontSize: '13px', fontWeight: 500, color: isConnected ? 'var(--ok, #22c55e)' : 'var(--text-dim)' }}>
+                <span style={{ fontSize: '13px', fontWeight: 500, color: isConnected ? 'var(--ok)' : 'var(--text-dim)' }}>
                   {isConnected ? 'Connected' : 'Key saved'}
                 </span>
               )}

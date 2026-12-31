@@ -208,10 +208,10 @@ export default function ShortcutRecorder({ currentShortcut: externalShortcut, on
             fontFamily: 'var(--font-mono, monospace)',
             fontSize: 12,
             padding: '5px 12px',
-            background: 'var(--surface-1, rgba(0, 0, 0, 0.25))',
+            background: 'var(--surface-1)',
             borderRadius: 7,
             border: '1px solid var(--hairline-strong)',
-            color: 'var(--accent, #a78bfa)',
+            color: 'var(--accent)',
             fontWeight: 600,
             letterSpacing: '0.02em',
           }}>
@@ -266,7 +266,7 @@ export default function ShortcutRecorder({ currentShortcut: externalShortcut, on
 
       {conflictWarning && (
         <div className="set-box-row" style={{ padding: '10px 18px', background: 'rgba(239, 68, 68, 0.08)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#ef4444', fontSize: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--bad)', fontSize: 12 }}>
             <Icon name="alert-triangle" size={14} />
             <span>{conflictWarning}</span>
           </div>

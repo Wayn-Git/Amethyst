@@ -39,7 +39,7 @@ const inputStyle = {
   padding: '0 14px',
   fontSize: '14px',
   borderRadius: '10px',
-  background: 'var(--surface-2, rgba(255,255,255,0.04))',
+  background: 'var(--surface-2)',
   color: 'var(--text)',
   transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
 }
@@ -491,7 +491,7 @@ export default function LibraryCloudStorage() {
                   href="https://dashboard.composio.dev"
                   target="_blank"
                   rel="noreferrer"
-                  style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
+                  style={{ color: 'var(--accent)', textDecoration: 'none' }}
                 >
                   Get key →
                 </a>
@@ -503,7 +503,7 @@ export default function LibraryCloudStorage() {
                 className="set-btn-sm"
                 onClick={handleDeleteComposioKey}
                 disabled={deletingKey === 'composio'}
-                style={{ ...btnStyle, height: '38px', padding: '0 14px', fontSize: '13px', color: 'var(--bad, #ef4444)' }}
+                style={{ ...btnStyle, height: '38px', padding: '0 14px', fontSize: '13px', color: 'var(--bad)' }}
               >
                 {deletingKey === 'composio' ? 'Removing…' : 'Remove'}
               </HouseButton>
@@ -530,9 +530,9 @@ export default function LibraryCloudStorage() {
                   ...inputStyle,
                   paddingRight: '44px',
                   WebkitTextSecurity: showComposioKey ? 'none' : 'disc',
-                  borderColor: justSavedComposio ? 'var(--ok, #22c55e)' : undefined,
+                  borderColor: justSavedComposio ? 'var(--ok)' : undefined,
                   boxShadow: justSavedComposio
-                    ? '0 0 0 2px color-mix(in srgb, var(--ok, #22c55e) 22%, transparent)'
+                    ? '0 0 0 2px color-mix(in srgb, var(--ok) 22%, transparent)'
                     : undefined,
                 }}
               />
@@ -555,8 +555,8 @@ export default function LibraryCloudStorage() {
                 minWidth: 112,
                 ...(justSavedComposio
                   ? {
-                      borderColor: 'color-mix(in srgb, var(--ok, #22c55e) 45%, transparent)',
-                      color: 'var(--ok, #22c55e)',
+                      borderColor: 'color-mix(in srgb, var(--ok) 45%, transparent)',
+                      color: 'var(--ok)',
                     }
                   : {}),
               }}
@@ -585,7 +585,7 @@ export default function LibraryCloudStorage() {
                   href="https://aistudio.google.com/app/apikey"
                   target="_blank"
                   rel="noreferrer"
-                  style={{ color: 'var(--accent, #6366f1)', textDecoration: 'none' }}
+                  style={{ color: 'var(--accent)', textDecoration: 'none' }}
                 >
                   Get key →
                 </a>
@@ -597,7 +597,7 @@ export default function LibraryCloudStorage() {
                 className="set-btn-sm"
                 onClick={handleDeleteGeminiKey}
                 disabled={deletingKey === 'gemini'}
-                style={{ ...btnStyle, height: '38px', padding: '0 14px', fontSize: '13px', color: 'var(--bad, #ef4444)' }}
+                style={{ ...btnStyle, height: '38px', padding: '0 14px', fontSize: '13px', color: 'var(--bad)' }}
               >
                 {deletingKey === 'gemini' ? 'Removing…' : 'Remove'}
               </HouseButton>
@@ -624,9 +624,9 @@ export default function LibraryCloudStorage() {
                   ...inputStyle,
                   paddingRight: '44px',
                   WebkitTextSecurity: showGeminiKey ? 'none' : 'disc',
-                  borderColor: justSavedGemini ? 'var(--ok, #22c55e)' : undefined,
+                  borderColor: justSavedGemini ? 'var(--ok)' : undefined,
                   boxShadow: justSavedGemini
-                    ? '0 0 0 2px color-mix(in srgb, var(--ok, #22c55e) 22%, transparent)'
+                    ? '0 0 0 2px color-mix(in srgb, var(--ok) 22%, transparent)'
                     : undefined,
                 }}
               />
@@ -649,8 +649,8 @@ export default function LibraryCloudStorage() {
                 minWidth: 112,
                 ...(justSavedGemini
                   ? {
-                      borderColor: 'color-mix(in srgb, var(--ok, #22c55e) 45%, transparent)',
-                      color: 'var(--ok, #22c55e)',
+                      borderColor: 'color-mix(in srgb, var(--ok) 45%, transparent)',
+                      color: 'var(--ok)',
                     }
                   : {}),
               }}
@@ -724,7 +724,7 @@ export default function LibraryCloudStorage() {
                 gap: 12,
                 padding: '10px 14px',
                 borderRadius: 10,
-                background: 'color-mix(in srgb, var(--accent, #6366f1) 10%, transparent)',
+                background: 'color-mix(in srgb, var(--accent) 10%, transparent)',
                 fontSize: '13px',
                 color: 'var(--text-dim)',
               }}
@@ -735,7 +735,7 @@ export default function LibraryCloudStorage() {
                   href={pendingAuthUrl}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ color: 'var(--accent, #6366f1)', fontWeight: 550, textDecoration: 'none' }}
+                  style={{ color: 'var(--accent)', fontWeight: 550, textDecoration: 'none' }}
                 >
                   Open sign-in link →
                 </a>
@@ -786,12 +786,12 @@ export default function LibraryCloudStorage() {
             </div>
           </div>
           {folderInfo?.verified && (
-            <div style={{ fontSize: '13px', color: 'var(--ok, #22c55e)' }}>
+            <div style={{ fontSize: '13px', color: 'var(--ok)' }}>
               Verified folder ({folderInfo.file_count || 0} files)
             </div>
           )}
           {folderInfo?.warning && (
-            <div style={{ fontSize: '13px', color: 'var(--amber, #f59e0b)' }}>
+            <div style={{ fontSize: '13px', color: 'var(--amber)' }}>
               {folderInfo.warning}
             </div>
           )}
@@ -824,7 +824,7 @@ export default function LibraryCloudStorage() {
                   className="set-btn-sm"
                   onClick={handleRetryFailed}
                   disabled={retrying || isActivelyMigrating || !driveConnected}
-                  style={{ ...btnStyle, color: 'var(--bad, #ef4444)' }}
+                  style={{ ...btnStyle, color: 'var(--bad)' }}
                 >
                   {retrying ? 'Retrying…' : `Retry (${failed})`}
                 </HouseButton>
@@ -880,7 +880,7 @@ export default function LibraryCloudStorage() {
                     name={failed > 0 && completed === 0 ? 'alert-triangle' : 'cloud'}
                     size={15}
                     style={{
-                      color: failed > 0 && completed === 0 ? 'var(--bad, #ef4444)' : 'var(--accent, #6366f1)',
+                      color: failed > 0 && completed === 0 ? 'var(--bad)' : 'var(--accent)',
                     }}
                   />
                   <span style={{ fontWeight: 550 }}>
@@ -897,7 +897,7 @@ export default function LibraryCloudStorage() {
                     </span>
                   )}
                   {failed > 0 && (
-                    <span style={{ color: 'var(--bad, #ef4444)' }}>
+                    <span style={{ color: 'var(--bad)' }}>
                       · {failed.toLocaleString()} failed
                     </span>
                   )}
@@ -908,9 +908,9 @@ export default function LibraryCloudStorage() {
                     fontWeight: 550,
                     color:
                       syncStatus?.stage === 'failed'
-                        ? 'var(--bad, #ef4444)'
+                        ? 'var(--bad)'
                         : syncing || isActivelyMigrating
-                        ? 'var(--accent, #6366f1)'
+                        ? 'var(--accent)'
                         : 'var(--text-dim)',
                   }}
                 >
@@ -926,7 +926,7 @@ export default function LibraryCloudStorage() {
                 style={{
                   width: '100%',
                   height: 8,
-                  background: 'var(--surface-3, rgba(255,255,255,0.08))',
+                  background: 'var(--surface-3)',
                   borderRadius: 999,
                   overflow: 'hidden',
                 }}
@@ -937,8 +937,8 @@ export default function LibraryCloudStorage() {
                     height: '100%',
                     background:
                       failed > 0 && completed === 0
-                        ? 'var(--bad, #ef4444)'
-                        : 'var(--accent, #6366f1)',
+                        ? 'var(--bad)'
+                        : 'var(--accent)',
                     borderRadius: 999,
                     transition: 'width 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
@@ -956,7 +956,7 @@ export default function LibraryCloudStorage() {
                 gap: 12,
                 padding: '12px 14px',
                 borderRadius: 10,
-                background: 'color-mix(in srgb, var(--bad, #ef4444) 10%, transparent)',
+                background: 'color-mix(in srgb, var(--bad) 10%, transparent)',
                 fontSize: '13px',
                 color: 'var(--text)',
               }}

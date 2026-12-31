@@ -122,7 +122,7 @@ export default function ContextPopover({
           <span>{fmtTokens(usedTokens)}</span>
         </div>
         {compactError ? (
-          <div className="context-popover-detail-hint" style={{ color: 'var(--stop, #ef4444)' }}>
+          <div className="context-popover-detail-hint" style={{ color: 'var(--stop)' }}>
             {compactError}
           </div>
         ) : (

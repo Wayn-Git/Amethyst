@@ -5,7 +5,7 @@
   overflow: hidden;
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
   border-radius: 12px;
-  background: var(--surface, #0f1015);
+  background: var(--surface);
   margin: 12px 0;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
 }
@@ -26,21 +26,21 @@
   min-width: 0;
   align-items: center;
   gap: 8px;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;
 }
 
 .file > svg {
   flex: none;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 .filename {
   position: relative;
   min-width: 0;
   overflow: hidden;
-  color: var(--foreground, #f1f5f9);
+  color: var(--foreground);
 }
 
 .swap {
@@ -90,7 +90,7 @@
 
 .language {
   flex: none;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   font-family: var(--font-mono, ui-monospace, Menlo, monospace);
   font-size: 11px;
   font-weight: 500;
@@ -111,7 +111,7 @@
   overflow: auto;
   margin: 0;
   padding: 14px 16px;
-  color: var(--foreground, #f8fafc);
+  color: var(--foreground);
   font-family: var(--font-mono, ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace);
   font-size: 13px;
   font-variant-ligatures: none;
@@ -136,7 +136,7 @@
   border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
   padding: 0 16px;
   background: var(--surface-raised, rgba(255, 255, 255, 0.02));
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -145,28 +145,28 @@
 
 .expand:hover {
   background: var(--surface-muted, rgba(255, 255, 255, 0.06));
-  color: var(--foreground, #f1f5f9);
+  color: var(--foreground);
 }
 
 .chevron {
   display: grid;
   flex: none;
   place-items: center;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 /* Syntax highlight tokens */
 .comment {
-  color: #64748b;
+  color: var(--muted);
   font-style: italic;
 }
 
 .string {
-  color: #34d399;
+  color: var(--ok);
 }
 
 .number {
-  color: #fb923c;
+  color: var(--warn);
 }
 
 .keyword {
@@ -175,7 +175,7 @@
 }
 
 .type {
-  color: #60a5fa;
+  color: var(--accent);
 }
 
 .function {
@@ -183,13 +183,13 @@
 }
 
 .property {
-  color: #a78bfa;
+  color: var(--accent);
 }
 
 .tag {
-  color: #38bdf8;
+  color: var(--accent);
 }
 
 .punctuation {
-  color: #94a3b8;
+  color: var(--muted);
 }

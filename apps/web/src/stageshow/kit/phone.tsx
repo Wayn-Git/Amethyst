@@ -175,7 +175,7 @@ export function Phone({ width, frame: asked = 'pro', time = '9:41', island, stat
             {frame === 'outline' ? (
               <>
                 <rect x={-pt(9)} y={-pt(9)} width={pt(SCREEN.w + 18)} height={pt(SCREEN.h + 18)} mask={`url(#${id}-ring)`} style={{ fill: 'var(--ss-phone-line)' }} />
-                <path d={outline} fill="none" strokeWidth="2" style={{ stroke: 'var(--ss-line, rgba(0, 0, 0, 0.06))' }} />
+                <path d={outline} fill="none" strokeWidth="2" style={{ stroke: 'var(--ss-line)' }} />
               </>
             ) : (
               bands!.map(([d, paint]) => (
