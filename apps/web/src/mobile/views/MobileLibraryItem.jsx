@@ -23,6 +23,7 @@ import SavingToast from '../components/library/SavingToast.jsx'
 import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 import { INK, MUTED } from '../components/library/tokens.js'
+import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching } from '../enrichmentState.js'
 import {
   buildSyntheticEntityItem,
   applyNestedEntityPatch,
@@ -57,6 +58,71 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     return map
   })
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '' })
+
+  const effectiveEnriching = Boolean(
+    isEnriching ||
+    item?.is_enriching ||
+    item?.status === 'enriching' ||
+    item?.status === 'processing' ||
+    isItemActivelyEnriching(item)
+  )
+
+  useEffect(() => {
+    const onItemUpdated = (e) => {
+      const updated = e?.detail
+      if (!updated || typeof updated !== 'object') return
+      const sameId =
+        (updated.id != null && (String(updated.id) === String(item?.id) || String(updated.id) === String(item?.backend_id))) ||
+        (updated.backend_id != null && String(updated.backend_id) === String(item?.backend_id || item?.id)) ||
+        (updated.url && item?.url && updated.url === item.url)
+      if (!sameId) return
+      setItem((prev) => ({ ...prev, ...updated }))
+      if (Array.isArray(updated.resources)) {
+        setResources(updated.resources)
+      }
+      if (!updated.is_enriching && updated.status === 'ready') {
+        clearItemEnriching(updated)
+      }
+    }
+    window.addEventListener('amethyst:library:item-updated', onItemUpdated)
+    return () => window.removeEventListener('amethyst:library:item-updated', onItemUpdated)
+  }, [item?.id, item?.backend_id, item?.url])
+
+  useEffect(() => {
+    if (!effectiveEnriching || isEnriching) return
+    const targetId = /^\d+$/.test(String(item?.backend_id || ''))
+      ? Number(item.backend_id)
+      : (/^\d+$/.test(String(item?.id || '')) ? Number(item.id) : null)
+    if (!targetId) return
+
+    let cancelled = false
+    let ticks = 0
+    const poll = setInterval(async () => {
+      if (cancelled || ticks >= 45) {
+        clearInterval(poll)
+        return
+      }
+      ticks += 1
+      try {
+        const latest = await api.libraryItem?.(targetId)
+        if (cancelled || !latest) return
+        if (!latest.is_enriching && latest.status !== 'enriching') {
+          clearItemEnriching(latest)
+          clearItemEnriching(item)
+          const done = { ...item, ...latest, is_enriching: false, status: 'ready' }
+          setItem(done)
+          if (Array.isArray(latest.resources)) setResources(latest.resources)
+          window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: done }))
+          clearInterval(poll)
+        }
+      } catch {}
+    }, 2500)
+
+    return () => {
+      cancelled = true
+      clearInterval(poll)
+    }
+  }, [effectiveEnriching, isEnriching, item?.id, item?.backend_id])
 
   const showToast = (message, status = 'success') => {
     setToast({ visible: true, status, message })
@@ -153,6 +219,13 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
 
       if (cancelled || !fullItem) return
+
+      if (fullItem.status === 'enriching' || fullItem.is_enriching) {
+        markItemEnriching(fullItem)
+      } else {
+        clearItemEnriching(fullItem)
+        clearItemEnriching(initialItem)
+      }
 
       setItem((prev) => {
         const resolvedKeyPoints = (Array.isArray(fullItem.key_points) && fullItem.key_points.length > 0)
@@ -423,9 +496,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   }
 
   const handleReEnrich = async () => {
-    if (isEnriching || !item?.id) return
+    if (effectiveEnriching || !item?.id) return
     setIsEnriching(true)
-    const enrichingState = { ...item, is_enriching: true, status: 'ready' }
+    markItemEnriching(item)
+    const enrichingState = { ...item, is_enriching: true, status: 'enriching' }
     setItem(enrichingState)
     window.dispatchEvent(
       new CustomEvent('amethyst:library:item-updated', { detail: enrichingState })
@@ -567,6 +641,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           throw new Error('Configure mobile AI engine in Settings to summarize offline.')
         }
       } catch (err) {
+        clearItemEnriching(working)
         showToast(err.message || 'Enrichment failed', 'error')
         const reverted = { ...working, is_enriching: false, status: 'ready' }
         setItem(reverted)
@@ -578,7 +653,9 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
     }
 
+    clearItemEnriching(working)
     if (finalItem) {
+      clearItemEnriching(finalItem)
       finalItem.is_enriching = false
       finalItem.status = 'ready'
       setActiveEntityScreen(null)
@@ -770,7 +847,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               screen={activeEntityScreen ? activeEntityScreen.screen : screen}
               resources={activeEntityScreen ? (activeEntityScreen.item?.resources || []) : resources}
               sourceText={item.text_content || item.notes || ''}
-              isEnriching={isEnriching}
+              isEnriching={effectiveEnriching}
               onUpdate={handleUpdate}
               onOpenLink={handleOpenLink}
               onReEnrich={handleReEnrich}

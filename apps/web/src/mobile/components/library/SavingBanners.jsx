@@ -115,6 +115,10 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
       const isSavingPlain = savingPlainIds.has(jIdStr)
 
       if ((j.state === 'queued' || j.state === 'processing' || isRetrying || isSavingPlain)) {
+        const hasAnyInfo = Boolean(
+          String(j.url || '').trim() || String(j.rawText || '').trim() || String(j.title || '').trim()
+        )
+        if (!hasAnyInfo) continue
         const jobTs = new Date(j.updatedAt || j.createdAt || 0).getTime()
         const isStaleJob = !isRetrying && !isSavingPlain && jobTs > 0 && (Date.now() - jobTs > 3 * 60 * 1000)
         if (isStaleJob) continue
@@ -191,22 +195,23 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
             isQueued: false,
             isBackend: true,
           })
-        } else if (it.status === 'received' || it.status === 'processing' || it.status === 'enriching') {
+        } else if (it.status === 'received' || it.status === 'processing') {
           const itemTs = new Date(it.updated_at || it.savedAt || it.created_at || 0).getTime()
           const isStaleItem = itemTs > 0 && (Date.now() - itemTs > 3 * 60 * 1000)
           if (isStaleItem) continue
+          const hasAnyInfo = Boolean(
+            String(it.url || '').trim() || (String(it.title || '').trim() && it.title !== 'Plain link')
+          )
+          if (!hasAnyInfo) continue
           seenIds.add(itId)
           if (normUrl) seenUrls.add(normUrl)
           active.push({
             id: itId,
             backendId: it.id,
             url: it.url,
-            title: it.title && it.title !== it.url ? it.title : 'Reading link…',
-            progressPercent: it.status === 'enriching' ? 75 : 55,
-            progressText:
-              it.status === 'enriching'
-                ? 'Step 3 of 4 · Writing summary and tags'
-                : 'Step 2 of 4 · Finding title and creator',
+            title: it.title && it.title !== it.url ? it.title : (cleanDisplayUrl(it.url) || 'Reading link…'),
+            progressPercent: 55,
+            progressText: 'Step 2 of 4 · Finding title and creator',
             isQueued: it.status === 'received',
             isBackend: true,
           })
@@ -443,72 +448,11 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
           </div>
 
           {activeJobs.map((job) => {
-            if (job.isQueued) {
-              return (
-                <div
-                  key={job.id}
-                  style={{
-                    display: 'flex',
-                    gap: 12,
-                    padding: 14,
-                    borderRadius: 22,
-                    background: '#fff',
-                    boxShadow: '0 1px 2px rgba(0,0,0,.05), 0 4px 14px rgba(0,0,0,.05)',
-                    marginBottom: 8,
-                  }}
-                >
-                  <div
-                    style={{
-                      flex: 'none',
-                      width: 84,
-                      height: 84,
-                      borderRadius: 16,
-                      background: '#E5E5EA',
-                      animation: 'pulse 1.8s ease-in-out infinite',
-                    }}
-                  />
-                  <div
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'center',
-                      gap: 8,
-                    }}
-                  >
-                    <div
-                      style={{
-                        height: 14,
-                        width: '92%',
-                        borderRadius: 6,
-                        background: '#E5E5EA',
-                        animation: 'pulse 1.8s ease-in-out infinite',
-                      }}
-                    />
-                    <div
-                      style={{
-                        height: 14,
-                        width: '64%',
-                        borderRadius: 6,
-                        background: '#E5E5EA',
-                        animation: 'pulse 1.8s ease-in-out infinite',
-                      }}
-                    />
-                    <div
-                      style={{
-                        height: 10,
-                        width: '38%',
-                        marginTop: 4,
-                        borderRadius: 6,
-                        background: '#E5E5EA',
-                        animation: 'pulse 1.8s ease-in-out infinite',
-                      }}
-                    />
-                  </div>
-                </div>
-              )
-            }
+            const displayTitle = job.title && job.title !== job.url
+              ? job.title
+              : (cleanDisplayUrl(job.url) || 'Reading link…')
+            const pct = job.isCompleted ? 100 : (job.progressPercent || (job.isQueued ? 20 : 55))
+            const stepText = job.progressText || (job.isQueued ? 'Queued · Saving in background…' : 'Step 2 of 4 · Finding title and creator')
 
             return (
               <div
@@ -592,7 +536,7 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {job.title || 'Reading link…'}
+                    {displayTitle}
                   </div>
                   <div
                     style={{
@@ -615,7 +559,7 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
                   >
                     <div
                       style={{
-                        width: `${job.progressPercent || 55}%`,
+                        width: `${pct}%`,
                         height: '100%',
                         borderRadius: 3,
                         background: job.isCompleted ? '#34C759' : BLUE,
@@ -624,7 +568,7 @@ export default function SavingBanners({ items = [], onRefresh, showToast, onSync
                     />
                   </div>
                   <div style={{ fontSize: 12, color: MUTED }}>
-                    {job.progressText || 'Step 2 of 4 · Finding title and creator'}
+                    {stepText}
                   </div>
                 </div>
               </div>

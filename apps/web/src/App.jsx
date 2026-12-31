@@ -550,7 +550,7 @@ function PhoneApp({ paired, onPaired, onDesktop }) {
   /* The boot animation is a fixed, short reveal, not a spinner: the flows mount
      underneath it immediately so their data is already moving when it opens. */
   useEffect(() => {
-    const timer = setTimeout(() => setBooting(false), reduceMotion ? 500 : 1500)
+    const timer = setTimeout(() => setBooting(false), reduceMotion ? 450 : 1200)
     return () => clearTimeout(timer)
   }, [reduceMotion])
 

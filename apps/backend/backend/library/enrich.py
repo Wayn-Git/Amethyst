@@ -59,7 +59,7 @@ BACKGROUND_FALLBACK_LINKS = 4
 
 MAX_TAGS = 3
 MAX_RESOURCES = 50
-_GOOGLE_ENRICH_FALLBACKS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+_GOOGLE_ENRICH_FALLBACKS = ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite")
 _GOOGLE_QUOTA_COOLDOWN: dict[str, float] = {}
 
 CATEGORIES = ("movie", "game", "travel", "food", "tool", "book", "music", "general")
@@ -345,28 +345,10 @@ Reply with JSON and nothing else:
  "resources": [{"type": "...", "name": "...", "detail": "...", "url": "..."}]}
 
 Rules:
-- Language: ALWAYS write all fields in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
-- Domain-agnostic coverage: Classify `content_domain` accurately as one of roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general and handle every entity type uniformly.
-- No placeholders or truncation: NEVER emit placeholder text ("Mod 1 summary", "Item 1 summary", "Step 1 placeholder"), trailing ellipsis ("..." or "…") shortcuts, or YAML frontmatter prefixes (e.g. "category:"). Cover every item, section, and step completely.
-- Core Subject vs Secondary References: Distinguish the core subject from passing jokes, quotes, or examples.
-- category: one of movie|game|travel|food|tool|book|music|general. Pick the closest domain match; use "general" when none apply.
-- what_it_is: 1-2 crisp factual sentences stating what the saved item is and why it matters.
-- key_points: concrete, specific takeaways preserving exact names, versions, numbers, prices, and trade-offs.
-- sections: break long or multi-part content into complete, readable sections without dropping trailing parts.
-- entities: extract EVERY concrete named entity the source names uniformly across domains (up to 50), including structured `specs` key/values when stated and a short verbatim `source_excerpt`.
-- entity: optional primary-subject metadata card (attributes tailored to the subject's domain: Creator/Author/Director, Released, Pricing/License, Platforms, Cuisine/Servings/Prep Time, Location, etc.).
-- summary: Thorough, high-signal, easy-to-process synthesis scaled to the actual substance of the source content so the user gets full understanding without leaving the app (never pad ultra-short quotes, never truncate rich material).
-  * Use `<today>` and `<web_research>` (when provided) to ground current status without hallucinating unverified claims.
-  * Retain exact names, numbers, versions, prices, dates, platforms, URLs, and creator handles.
-  * State facts directly; avoid meta-commentary ("This video describes...", "In this reel...", "The speaker shares...").
-- tags: two to five lowercase canonical topic words.
-- resources: extract EVERY concrete named thing the user could look up, use, read, visit, or watch (up to 50).
-  `type` must be one of movie|show|game|travel|destination|food|restaurant|cafe|\
-recipe|tool|repo|code|product|book|place|person|link|other.
-  `detail` is concrete context (up to 25 words).
-  `url`: Use an exact URL from `<known_links>` or `<web_research>` when verified. NEVER invent fake domains or `google.com/search` URLs; leave `url` null when unverified.
-- An empty list is right when the text names nothing. Do not invent entities.
-- If the text is too thin to say anything true about, reply \
+- Write all fields in English unless the source text is clearly written in another language.
+- Ground every claim, entity, and resource strictly in the provided source text and `<web_research>` (when provided). Do not invent entities, specs, or URLs. Leave `url` null unless verified in `<known_links>` or `<web_research>`.
+- Extract complete, untruncated sections, steps, takeaways, entities, and resources naturally matching whatever the content actually covers.
+- If the text is too thin to summarize meaningfully, reply \
 {"title": null, "content_domain": "general", "category": "general", "what_it_is": null, "summary": null, "tags": [], "key_points": [], "sections": [], "entities": [], "overview_block": null, "entity": null, "resources": []}."""
 
 

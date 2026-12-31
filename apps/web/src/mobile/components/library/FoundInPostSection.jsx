@@ -15,11 +15,12 @@ export default function FoundInPostSection({
   foundItems = [],
   savedSourceRefs = null,
   savingAll = false,
+  isEnriching = false,
   onNavigateToEntity,
   onOpenLink,
   onSaveAllNotes,
 }) {
-  if (!Array.isArray(foundItems) || foundItems.length === 0) return null
+  if ((!Array.isArray(foundItems) || foundItems.length === 0) && !isEnriching) return null
 
   const allSaved = Boolean(
     savedSourceRefs &&
@@ -62,6 +63,32 @@ export default function FoundInPostSection({
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {isEnriching && (
+          <>
+            {[0, 1].map((skIdx) => (
+              <div
+                key={`sk-${skIdx}`}
+                className="libi-card"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '12px 14px',
+                  borderRadius: 18,
+                  background: '#FFFFFF',
+                  border: '1px solid rgba(0,0,0,0.06)',
+                }}
+              >
+                <div className="libi-shimmer" style={{ flex: 'none', width: 48, height: 48, borderRadius: 13 }} />
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div className="libi-shimmer" style={{ height: 11, width: 58, borderRadius: 6 }} />
+                  <div className="libi-shimmer" style={{ height: 15, width: skIdx === 0 ? '68%' : '52%', borderRadius: 7 }} />
+                  <div className="libi-shimmer" style={{ height: 12, width: '88%', borderRadius: 6 }} />
+                </div>
+              </div>
+            ))}
+          </>
+        )}
         {foundItems.map((fi, idx) => {
           const typeLabel = String(fi.type || fi.kind || 'item').toUpperCase()
           const summaryText = fi.detail || fi.subtitle || ''

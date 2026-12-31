@@ -55,6 +55,7 @@ from backend.web.reader import (
 )
 
 log = logging.getLogger(__name__)
+_ACTIVE_ENRICHMENTS: set[int] = set()
 
 #: Background enrichment tasks, held so the event loop's weak reference to an
 #: unreferenced task cannot be the reason enrichment silently vanishes.
@@ -348,15 +349,17 @@ def as_dict(
 
     # Explicit lifecycle status: 'received' | 'processing' | 'enriching' | 'ready' | 'failed'
     status = data.get("status")
+    item_id = data.get("id")
+    if item_id is not None and int(item_id) in _ACTIVE_ENRICHMENTS:
+        status = "enriching"
     if not status or status not in ("received", "processing", "enriching", "ready", "failed"):
         status = "ready"
     data["status"] = status
+    data["is_enriching"] = (status == "enriching")
     data["save_state"] = status
 
     from backend.library.query import map_to_canonical_state
     data["state"] = map_to_canonical_state(data.get("progress"))
-
-    item_id = data.get("id")
 
     # 1. Fallback & resolution for text content
     text_p = None
@@ -2356,17 +2359,46 @@ class LibraryService:
         phrase. The source text is read back out of the file first, so
         re-enriching summarises the transcript again and never the last summary.
         """
+        raw_row = self.store.get(item_id)
+        if raw_row is None:
+            raise LibraryError(f"no library item {item_id}")
+        row = dict(raw_row)
+        _ACTIVE_ENRICHMENTS.add(int(item_id))
+        with contextlib.suppress(Exception):
+            self.store.update(item_id, status="enriching")
+        try:
+            return await self._enrich_inner(
+                item_id,
+                row,
+                client=client,
+                provider=provider,
+                model=model,
+                force=force,
+                re_extract=re_extract,
+            )
+        finally:
+            _ACTIVE_ENRICHMENTS.discard(int(item_id))
+            curr = self.store.get(item_id)
+            if curr and curr["status"] == "enriching":
+                self.store.update(item_id, status="ready")
+
+    async def _enrich_inner(
+        self,
+        item_id: int,
+        row: dict,
+        *,
+        client=None,
+        provider: str | None = None,
+        model: str | None = None,
+        force: bool = False,
+        re_extract: bool = False,
+    ) -> dict:
         from backend.library import enrich as enrichment
         from backend.library.markdown_utils import (
             merge_frontmatter_preserving_body,
             split_frontmatter,
             strip_frontmatter,
         )
-
-        raw_row = self.store.get(item_id)
-        if raw_row is None:
-            raise LibraryError(f"no library item {item_id}")
-        row = dict(raw_row)
 
         def _looks_like_yaml_pollution(text: str) -> bool:
             trimmed = (text or "").lstrip()
@@ -3549,6 +3581,11 @@ class LibraryService:
             curr = self.store.get(item_id)
             if curr and curr["status"] == "enriching":
                 self.store.update(item_id, status="ready", enriched_at=enrichment.stamp())
+
+        _ACTIVE_ENRICHMENTS.discard(int(item_id))
+        curr = self.store.get(item_id)
+        if curr and curr["status"] == "enriching":
+            self.store.update(item_id, status="ready", enriched_at=enrichment.stamp())
 
         try:
             from backend.library.storage.sync import trigger_auto_sync

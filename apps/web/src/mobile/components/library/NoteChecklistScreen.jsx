@@ -80,6 +80,7 @@ function formatEditedTime(dateVal) {
 export default function NoteChecklistScreen({
   item,
   resources = [],
+  isEnriching = false,
   onUpdate,
   onOpenLink,
   showToast,
@@ -522,7 +523,13 @@ export default function NoteChecklistScreen({
             </button>
           </div>
           <div className="nt-card nt-body-card">
-            {editingNote || !noteText.trim() ? (
+            {isEnriching ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 0' }}>
+                <div className="libi-shimmer" style={{ height: 15, width: '92%', borderRadius: 7 }} />
+                <div className="libi-shimmer" style={{ height: 15, width: '100%', borderRadius: 7 }} />
+                <div className="libi-shimmer" style={{ height: 15, width: '76%', borderRadius: 7 }} />
+              </div>
+            ) : (editingNote || !noteText.trim()) ? (
               <textarea
                 className="nt-body-textarea"
                 rows={Math.max(4, Math.min(18, noteText.split('\n').length + 1))}

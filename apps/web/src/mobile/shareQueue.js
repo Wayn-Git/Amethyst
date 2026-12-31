@@ -673,74 +673,32 @@ export async function summarizeInstagramItem(item, bundle, updateProgress, httpC
     transcriptText ? `Video Audio / Visual Transcript:\n${transcriptText}` : '',
   ].filter(Boolean).join('\n')
 
-  const systemInstruction = `You are an expert AI content curator and knowledge analyst for Amethyst Library.
-Analyze this saved post or video thoroughly from its title, creator, audio, transcript, and caption.
-Extract accurate, structured knowledge into valid JSON.
+  const systemInstruction = `Analyze this saved post or video from its title, creator, audio, transcript, and caption.
+Return ONLY valid JSON grounded strictly in the provided source content, written in English unless the source itself is clearly in another language. If the source is thin or silent, keep descriptions honest and concise rather than guessing.
 
-CRITICAL LANGUAGE & GROUNDING RULES:
-- ALWAYS write "title", "summary", "items", "key_points", and "tags" in ENGLISH, unless the source caption/transcript is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse posts.
-- Ground every claim strictly in the provided title, caption, creator, music, or transcript.
-- If the caption and transcript are minimal or missing, give a concise, honest description based only on the creator/URL/audio—NEVER invent fake plotlines, unrelated tutorials, or hallucinated facts!
-
-CRITICAL INSTRUCTIONS FOR LISTS, PRINCIPLES, RULES, STEPS, OR LIBRARIES:
-If this video describes rules, laws, principles, ways, steps, tools, libraries, tips, recipes, or mental models (e.g. "20 Ways to Make AI Animations Beautiful", "Laws of UX", "5 UI Libraries"):
-1. Set "layout_type":
-   - "principles" for design laws, UX laws, numbered ways/tips, cognitive biases, mental models, guidelines, dos/don'ts.
-   - "steps" for tutorials, workflows, recipes, procedures.
-   - "resources" for apps, websites, UI/animation libraries, tools, books, gear recommendations.
-   - "takeaways" for general advice, observations, or reflections.
-2. Exhaustively extract ALL enumerated items into the "items" array. DO NOT cap or truncate at 2, 3, or 5 items! If there are 20 ways or 10 laws or 5 animation libraries mentioned, extract ALL 20 ways, ALL 10 laws, or ALL 5 libraries!
-3. For each item provide:
-   - "label": The concise name of the law, rule, step, library, or tool (e.g. "Jakob's Law", "0.97 Press Scale", "Motion Primitives").
-   - "detail": A clear, informative 1-2 sentence explanation of what it is, how it works, URL/domain if shown, and why it matters.
-   - "badge": Optional category or tag (e.g. "Micro-interactions", "Library", "01").
-
-CRITICAL INSTRUCTIONS FOR MEDIA, MOVIES, SHOWS, GAMES, BOOKS:
-ONLY include an "entity" object when the post is specifically recommending or reviewing a discrete external work or product (a movie, TV show, anime, book, game, or physical product).
-- NEVER set "entity" for general tip/list/principle guides like "20 Ways to Make AI Animations Beautiful" or "10 UX Laws".
-- NEVER set "category": "movie" unless it is genuinely a film, TV show, series, or anime.
-If applicable, "entity" has:
-- "title": Exact title of the work (e.g. "Runner", "Reacher", "Batman Begins", "Hades II").
-- "category": "movie" | "show" | "book" | "game" | "tool" | "product".
-- "year": Release year if mentioned or known (e.g. "2026").
-- "creator": Director / Studio / Author.
-- "genre": Genre (e.g. "Action / Thriller").
-- "synopsis": Concise 1-2 sentence synopsis of that movie/work.
-If no specific work or entity is featured, omit "entity" or set null.
-
-Return ONLY valid JSON matching this exact structure:
+Schema:
 {
-  "title": "Precise informative title (e.g. '7 Essential Laws of UX for Designers')",
-  "layout_type": "principles" | "steps" | "resources" | "takeaways",
-  "summary": "Comprehensive, multi-paragraph executive overview (2-4 rich, substantive paragraphs) capturing the background, full context, main ideas, examples, and significance of the post. Provide deep detail and clear explanations; never write a short 1-line summary or superficial blurb.",
+  "title": "Informative title describing what this item is about",
+  "layout_type": "principles | steps | resources | takeaways",
+  "summary": "Thorough, accurate overview capturing context, key details, and practical substance",
   "items": [
     {
-      "label": "Law / Step / Tool Name",
-      "detail": "Actionable explanation or guideline",
-      "badge": "Category or Number"
+      "label": "Item / Step / Concept name",
+      "detail": "Explanation from the source",
+      "badge": "Optional label"
     }
   ],
-  "key_points": [
-    "High-impact takeaway or summary insight 1",
-    "High-impact takeaway or summary insight 2",
-    "High-impact takeaway or summary insight 3"
-  ],
+  "key_points": ["Key takeaway"],
   "resources": [
     {
-      "type": "repo | library | tool | link",
-      "name": "Resource or Repo Name",
-      "url": "https://...",
+      "type": "repo | library | tool | link | movie | show | book | game | product | place | other",
+      "name": "Name",
+      "url": "Exact URL from source if present",
       "detail": "What it is"
     }
   ],
   "tags": ["#tag1", "#tag2", "#tag3"],
-  "entity": {
-    "title": "Movie or Show or Book or Game Title",
-    "category": "movie",
-    "year": "2026",
-    "genre": "Action / Thriller",
-    "synopsis": "Overview of the movie"
-  }
+  "entity": null
 }`
 
   try {

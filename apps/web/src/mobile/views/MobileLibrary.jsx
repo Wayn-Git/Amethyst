@@ -32,6 +32,7 @@ import {
   refreshSavedItemsFromDb,
 } from '../capturePipeline.js'
 import { resolveWebOrFallbackThumbnail, preloadThumbnails, isSmallFaviconUrl } from '../thumbnailLoader.jsx'
+import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching, getActiveEnrichments } from '../enrichmentState.js'
 import { deleteLibraryItemEverywhere, flushPendingDeletes, getPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
 import { reconcileTombstonesWithServer } from '../tombstones.js'
 import { resolveItemDate } from '../driveSync.js'
@@ -299,7 +300,28 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         serverSyncedRef.current = true
         setSyncNotice(null)
         reconcileTombstonesWithServer(libRes.value.items, getPendingDeletes())
-        const fresh = libRes.value.items.filter((it) => !isTombstoned(it.id, it.url))
+        const fresh = libRes.value.items
+          .filter((it) => !isTombstoned(it.id, it.url))
+          .map((it) => {
+            if (it.status === 'enriching' || it.is_enriching) {
+              markItemEnriching(it)
+              return { ...it, status: 'enriching', is_enriching: true }
+            }
+            const activeMap = getActiveEnrichments()
+            const idTs = activeMap[`id:${String(it.id)}`] || activeMap[`id:${String(it.backend_id)}`]
+            if (idTs && Date.now() - idTs < 5000) {
+              return { ...it, status: 'enriching', is_enriching: true }
+            }
+            if (idTs) {
+              clearItemEnriching(it)
+            }
+            return it
+          })
+        if (fresh.some((it) => it.status === 'enriching' || it.is_enriching)) {
+          setTimeout(() => {
+            if (mountedRef.current) loadData()
+          }, 3000)
+        }
         const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
         const { nextSaved, toPush, changed } = reconcileSavedItemsWithServer(currentSaved, fresh, isTombstoned)
         if (changed) {
@@ -496,17 +518,26 @@ function sanitizeStaleProcessingItems(list) {
     const tsRaw = copy.updated_at || copy.savedAt || copy.created_at
     const ageMs = tsRaw ? (now - new Date(tsRaw).getTime()) : STALE_MS + 1
     const isStale = Number.isNaN(ageMs) || ageMs > STALE_MS
-    if (copy.is_enriching) {
-      copy.is_enriching = false
-      itemChanged = true
-    }
-    if (copy.is_deleting) {
-      copy.is_deleting = false
-      itemChanged = true
-    }
-    if (copy.status === 'enriching' || (isStale && (copy.status === 'processing' || copy.status === 'received'))) {
-      copy.status = (copy.summary || copy.caption || copy.title) ? 'ready' : 'ready_partial'
-      itemChanged = true
+    const activelyEnriching = isItemActivelyEnriching(copy)
+    if (activelyEnriching || ((copy.status === 'enriching' || copy.is_enriching) && !isStale)) {
+      if (!copy.is_enriching || copy.status !== 'enriching') {
+        copy.is_enriching = true
+        copy.status = 'enriching'
+        itemChanged = true
+      }
+    } else {
+      if (copy.is_enriching) {
+        copy.is_enriching = false
+        itemChanged = true
+      }
+      if (copy.is_deleting) {
+        copy.is_deleting = false
+        itemChanged = true
+      }
+      if (copy.status === 'enriching' || (isStale && (copy.status === 'processing' || copy.status === 'received'))) {
+        copy.status = (copy.summary || copy.caption || copy.title) ? 'ready' : 'ready_partial'
+        itemChanged = true
+      }
     }
     if (itemChanged) changed = true
     return copy
@@ -723,7 +754,7 @@ function sanitizeStaleProcessingItems(list) {
   // Processed Items (filtered & sorted) - exclude in-flight/failed saves handled by SavingBanners
   const processedItems = useMemo(() => {
     let list = items.filter(
-      (it) => it.status !== 'received' && it.status !== 'processing' && it.status !== 'enriching' && it.status !== 'failed'
+      (it) => it.status !== 'received' && it.status !== 'processing' && it.status !== 'failed'
     )
 
     // Type filter
@@ -1820,7 +1851,10 @@ function sanitizeStaleProcessingItems(list) {
           onEditTags={() => setTagManagerOpen(true)}
           onReEnrich={async (it) => {
             showToast('Enriching item with AI…')
-            setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'enriching', is_enriching: true } : item))
+            markItemEnriching(it)
+            const enrichingItem = { ...it, status: 'enriching', is_enriching: true }
+            setItems((prev) => prev.map((item) => item.id === it.id ? enrichingItem : item))
+            window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: enrichingItem }))
             try {
               let remoteId = /^\d+$/.test(String(it.backend_id || ''))
                 ? Number(it.backend_id)
@@ -1854,13 +1888,20 @@ function sanitizeStaleProcessingItems(list) {
                 }
               }
               if (updated) {
-                setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, ...updated, id: item.id, backend_id: updated.id || item.backend_id, status: 'ready', is_enriching: false } : item))
+                clearItemEnriching(it)
+                clearItemEnriching(updated)
+                const doneItem = { ...it, ...updated, id: it.id, backend_id: updated.id || it.backend_id, status: 'ready', is_enriching: false }
+                setItems((prev) => prev.map((item) => item.id === it.id ? doneItem : item))
+                window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: doneItem }))
                 showToast('Enriched successfully')
               } else {
                 throw new Error('Enrichment failed')
               }
             } catch (err) {
-              setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'ready', is_enriching: false } : item))
+              clearItemEnriching(it)
+              const revertedItem = { ...it, status: 'ready', is_enriching: false }
+              setItems((prev) => prev.map((item) => item.id === it.id ? revertedItem : item))
+              window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: revertedItem }))
               showToast(err?.message || 'Enrichment failed', 'error')
             }
           }}

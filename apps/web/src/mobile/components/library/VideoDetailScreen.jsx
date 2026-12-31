@@ -1369,10 +1369,19 @@ export default function VideoDetailScreen({
             foundItems={foundItems}
             savedSourceRefs={savedSourceRefs}
             savingAll={savingAllNotes}
+            isEnriching={isEnriching}
             onNavigateToEntity={onNavigateToEntity}
             onOpenLink={onOpenLink}
             onSaveAllNotes={onSaveAllNotes}
           />
+
+          {isEnriching && !captionText && (
+            <div className="libi-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="libi-shimmer" style={{ height: 12, width: 120, borderRadius: 6 }} />
+              <div className="libi-shimmer" style={{ height: 14, width: '94%', borderRadius: 6 }} />
+              <div className="libi-shimmer" style={{ height: 14, width: '78%', borderRadius: 6 }} />
+            </div>
+          )}
 
           {/* ORIGINAL CAPTION */}
           {captionText && (
@@ -1603,7 +1612,19 @@ export default function VideoDetailScreen({
               </span>
             </div>
 
-            {realResources.length > 0 ? (
+            {isEnriching && realResources.length === 0 ? (
+              <div className="libi-card" style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {[0, 1].map((idx) => (
+                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div className="libi-shimmer" style={{ width: 48, height: 48, borderRadius: 15, flex: 'none' }} />
+                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                      <div className="libi-shimmer" style={{ height: 15, width: idx === 0 ? '62%' : '48%', borderRadius: 7 }} />
+                      <div className="libi-shimmer" style={{ height: 12, width: '80%', borderRadius: 6 }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : realResources.length > 0 ? (
               <div
                 className="libi-card"
                 style={{
@@ -1750,6 +1771,12 @@ export default function VideoDetailScreen({
               Tags
             </h2>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+              {isEnriching && (
+                <>
+                  <div className="libi-shimmer" style={{ height: 42, width: 88, borderRadius: 21 }} />
+                  <div className="libi-shimmer" style={{ height: 42, width: 108, borderRadius: 21 }} />
+                </>
+              )}
               {tagList.map((tag, i) => {
                 const displayTag = tag.startsWith('#') ? tag : `#${tag}`
                 return (
