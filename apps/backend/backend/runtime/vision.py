@@ -20,10 +20,10 @@ KNOWN_VISION_MODELS: dict[str, list[str]] = {
         "microsoft/phi-3-vision-128k-instruct",
     ],
     "google": [
-        "gemini-3.5-flash",
         "gemini-3-flash-preview",
-        "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
         "gemini-flash-latest",
     ],
     "mistral": [
@@ -110,7 +110,7 @@ async def _extract_single_image(resolved: Any, img_bytes: bytes, prompt: str) ->
         },
     ]
     messages = [{"role": "user", "content": content}]
-    res = await resolved.client.complete(messages)
+    res = await asyncio.wait_for(resolved.client.complete(messages), timeout=25.0)
     return res.text.strip() if res.text and res.text.strip() else None
 
 
@@ -134,7 +134,10 @@ async def _extract_batch(resolved: Any, indexed_images: list[tuple[int, bytes]],
                 "data": base64.b64encode(img_bytes).decode("utf-8"),
             }
         )
-    res = await resolved.client.complete([{"role": "user", "content": content}])
+    res = await asyncio.wait_for(
+        resolved.client.complete([{"role": "user", "content": content}]),
+        timeout=25.0,
+    )
     return res.text.strip() if res.text and res.text.strip() else None
 
 

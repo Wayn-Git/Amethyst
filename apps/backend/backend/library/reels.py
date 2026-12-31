@@ -138,13 +138,13 @@ def _resolve_default_multimodal_client():
         if cfg is None:
             return None
         model_candidates = [
-            "gemini-3.5-flash",
             "gemini-3-flash-preview",
-            "gemini-3.8-flash",
             "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash",
             "gemini-flash-latest",
         ]
-        if cfg.default_model and cfg.default_model not in model_candidates:
+        if cfg.default_model and cfg.default_model != "gemini-3.5-flash" and cfg.default_model not in model_candidates:
             model_candidates.insert(0, cfg.default_model)
         for model in model_candidates:
             try:

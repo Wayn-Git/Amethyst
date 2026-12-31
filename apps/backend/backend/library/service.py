@@ -29,7 +29,7 @@ import shutil
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 from backend.db.connection import get_connection
 from backend.library.store import KINDS, LibraryStore, app_tag_for_url, media_path, opt_thumbnail_path, slide_path, text_path, thumbnail_path
@@ -337,14 +337,21 @@ def as_dict(
     data["app"] = app_tag
 
     cat = data.get("category")
+    _kind_low = str(data.get("kind") or "").strip().lower()
     if not cat or cat == "general":
-        cat = infer_category(
+        inferred = infer_category(
             resources,
             tags,
-            kind=data.get("kind", ""),
+            kind=_kind_low,
             title=data.get("title") or "",
             text=f"{data.get('summary') or ''}\n{data.get('notes') or ''}",
         )
+        # Video/reel/post hosts whose DB category was clamped to "general" should
+        # keep "general" unless they are culinary recipes or an allowed non-catalog domain.
+        if _kind_low in ("video", "reel", "post") and inferred in ("movie", "game", "book", "podcast", "product"):
+            cat = "general"
+        else:
+            cat = inferred
     data["category"] = cat or "general"
 
     # Explicit lifecycle status: 'received' | 'processing' | 'enriching' | 'ready' | 'failed'
@@ -2432,6 +2439,30 @@ class LibraryService:
         if was_yaml_polluted:
             body = strip_frontmatter(body).strip()
 
+        _SOURCE_SECTION_RE = re.compile(
+            r"^##\s+(?:Caption|Visual Content|Transcript|Slide Analysis|Pinned Comment|Content)\b",
+            re.MULTILINE,
+        )
+        if row.get("text_path") and not _SOURCE_SECTION_RE.search(raw_markdown or ""):
+            try:
+                cur_md_path = Path(row["text_path"])
+                for sib in sorted(cur_md_path.parent.glob(f"{item_id}-*.md")):
+                    if sib == cur_md_path:
+                        continue
+                    sib_raw = sib.read_text(encoding="utf-8")
+                    if _SOURCE_SECTION_RE.search(sib_raw):
+                        sib_body, sib_heading = enrichment.body_of(sib_raw)
+                        if sib_body.strip():
+                            raw_markdown = sib_raw
+                            stripped_raw = strip_frontmatter(sib_raw)
+                            raw_body = stripped_raw.strip()
+                            body = sib_body
+                            heading = sib_heading
+                            was_yaml_polluted = False
+                            break
+            except Exception as exc:
+                log.debug("sibling capture recovery check failed for %s: %s", item_id, exc)
+
         has_media_file = bool(row.get("media_path") and Path(row["media_path"]).is_file())
         has_media_or_url = has_media_file or bool(row.get("url"))
         effective_re_extract = bool(re_extract) or (
@@ -2839,7 +2870,6 @@ class LibraryService:
             except Exception as wr_exc:
                 log.debug("web_research gather skipped for item %s: %s", item_id, wr_exc)
 
-            combined_known_urls = list(dict.fromkeys([*known_urls, *research_urls]))
             import inspect as _inspect
             enrich_kwargs: dict[str, Any] = {
                 "title": row["title"],
@@ -2848,7 +2878,7 @@ class LibraryService:
                 "client": client,
                 "provider": provider,
                 "model": model,
-                "known_urls": combined_known_urls,
+                "known_urls": known_urls,
             }
             with contextlib.suppress(Exception):
                 if web_context and "web_research" in _inspect.signature(enrichment.enrich_text).parameters:
@@ -2943,7 +2973,7 @@ class LibraryService:
                         existing_same_name["url"] = r_url
                     elif mr_is_stub and not r_url and r.get("search_url"):
                         existing_same_name["url"] = None
-                    for prov_key in ("favicon", "provider", "url_verified", "source_urls", "specs", "search_url", "detail"):
+                    for prov_key in ("favicon", "provider", "url_verified", "source_urls", "specs", "search_url", "detail", "poster", "entity"):
                         if prov_key in r and r[prov_key] is not None:
                             if prov_key == "detail" and existing_same_name.get("detail"):
                                 continue
@@ -2954,6 +2984,99 @@ class LibraryService:
                     merged_resources.append(r)
                 elif r_name:
                     merged_resources.append(r)
+
+            # Ensure underlying referenced game/movie work (e.g. "GTA 6" in a PC port or mod post)
+            # also surfaces under Found in this post with real cover art and store/platform specs.
+            if (row.get("kind") or "").strip().lower() in ("video", "reel", "post"):
+                _existing_catalog_types = {
+                    str(e.get("type") or "").strip().lower()
+                    for e in [*grounded_entities, *merged_resources]
+                    if isinstance(e, dict)
+                }
+                if not (_existing_catalog_types & {"game", "movie", "film", "show", "book"}):
+                    _ref_corpus = "\n".join(
+                        p
+                        for p in (
+                            sum_res.get("suggested_title") or "",
+                            row.get("title") or "",
+                            body[:1600],
+                            " ".join(str(t) for t in combined_tags),
+                        )
+                        if p
+                    )
+                    _has_game_cues = bool(
+                        re.search(
+                            r"\b(?:pc\s+port|recomp(?:ilation)?|mod\s+manager|modpack|mods?\b|shaders?\b|ps5|xbox|nintendo|switch|steam|video\s+game|gameplay)\b",
+                            _ref_corpus,
+                            re.I,
+                        )
+                    )
+                    _cand_refs: list[str] = []
+                    for _pat in (
+                        r"\b(?:for|of|in)\s+([A-Z0-9][A-Za-z0-9\s:.'-]{2,36}?)(?=\s+(?:pc\s+port|modpack|mods?\b|shaders?\b|remake|launcher|plugin|dlc|edition|guide)|[,.;!?#\n]|$)",
+                        r"\b(?:best|new|this|the)\s+([A-Za-z0-9][A-Za-z0-9\s:.'-]{2,32}?)\s+(?:pc\s+port|modpack|mods?\b|shaders?\b|remake)\b",
+                    ):
+                        for _m in re.finditer(_pat, _ref_corpus, re.I):
+                            _c = re.sub(r"\s+", " ", _m.group(1)).strip(" -|:,.'\"")
+                            if _c and len(_c) >= 3 and _c.lower() not in {"this", "that", "your", "every", "best", "native"}:
+                                _cand_refs.append(_c)
+                    for _hm in re.finditer(r"#([A-Za-z0-9_]{3,40})", _ref_corpus):
+                        _ht = _hm.group(1)
+                        _hs = re.sub(r"(?i)(grandtheftauto)(\d+|vi|v|iv)?", r"Grand Theft Auto \2", _ht)
+                        _hs = re.sub(r"(?i)(eldenring|cyberpunk|reddead|minecraft|gta)(\d+|vi|v)?", r"\1 \2", _hs)
+                        _hs = re.sub(r"[_-]+", " ", _hs).strip()
+                        if _hs and len(_hs) >= 4:
+                            _cand_refs.append(_hs)
+                    _cand_refs = list(dict.fromkeys(_cand_refs))
+                    if _has_game_cues and _cand_refs:
+                        try:
+                            from backend.library.providers.registry import ProviderRegistry
+                            _reg = ProviderRegistry.get_instance()
+                            for _cand in _cand_refs[:3]:
+                                _p = await asyncio.wait_for(_reg.lookup("game", _cand, include_extras=False), timeout=5.0)
+                                _fields = (_p or {}).get("fields") or {}
+                                _fvals = {k: (v.get("value") if isinstance(v, dict) else v) for k, v in _fields.items()}
+                                _gtitle = str(_fvals.get("title") or "").strip()
+                                _gcover = _fvals.get("cover") or _fvals.get("poster")
+                                _gsyn = str(_fvals.get("synopsis") or "").strip()
+                                _gattrs = _fvals.get("attributes") if isinstance(_fvals.get("attributes"), dict) else {}
+                                if _gtitle and (_gcover or _gsyn):
+                                    _existing_names = {
+                                        str(mr.get("name") or mr.get("title") or "").strip().lower()
+                                        for mr in [*grounded_entities, *merged_resources]
+                                        if isinstance(mr, dict)
+                                    }
+                                    if _gtitle.lower() not in _existing_names:
+                                        _acts = _fvals.get("actions") if isinstance(_fvals.get("actions"), list) else []
+                                        _gurl = next((a.get("url") for a in _acts if isinstance(a, dict) and a.get("url")), None)
+                                        merged_resources.append({
+                                            "name": _gtitle,
+                                            "type": "game",
+                                            "detail": _gsyn[:180] if _gsyn else f"{_gtitle} video game",
+                                            "url": _gurl,
+                                            "url_verified": bool(_gurl),
+                                            "search_url": f"https://store.steampowered.com/search/?term={quote_plus(_gtitle)}",
+                                            "poster": _gcover,
+                                            "provider": "game",
+                                            "grounded": True,
+                                            "specs": {
+                                                **({"Developer": _gattrs["developer"]} if _gattrs.get("developer") else {}),
+                                                **({"Release": _gattrs["released"]} if _gattrs.get("released") else {}),
+                                            },
+                                            "entity": {
+                                                "title": _gtitle,
+                                                "type": "game",
+                                                "category": "game",
+                                                **({"poster": _gcover} if _gcover else {}),
+                                                **({"synopsis": _gsyn} if _gsyn else {}),
+                                                **({"attributes": _gattrs} if _gattrs else {}),
+                                                **({"actions": _acts} if _acts else {}),
+                                                **({"rating": _fvals.get("rating")} if _fvals.get("rating") else {}),
+                                            },
+                                        })
+                                    break
+                        except Exception as _ref_exc:
+                            log.debug("referenced game discovery skipped: %s", _ref_exc)
 
             # Drop null / search-stub duplicates when a real direct URL exists for that same name
             _real_names = {
@@ -3187,9 +3310,13 @@ class LibraryService:
             is_hijacked_roundup_title = bool(
                 is_roundup and prev_entity_title and existing_lower == prev_entity_title
             )
+            is_hijacked_video_title = bool(
+                _is_video_host and prev_entity_title and existing_lower == prev_entity_title
+            )
             is_generic_title = (
                 is_generic_social_or_url_title(existing_title, row.get("url") or "")
                 or is_hijacked_roundup_title
+                or is_hijacked_video_title
                 or (not _source_has_cjk and len(_cjk_re.findall(existing_title)) >= 3)
             )
             used_chosen_title = False
@@ -3401,7 +3528,8 @@ class LibraryService:
                                     base_entity[k] = v
 
                         # Cover/poster download: NEVER overwrite an existing captured thumbnail
-                        # on social reels/posts/tools with third-party provider search art.
+                        # on social reels/posts/tools with third-party provider search art,
+                        # while still recording the entity's official cover art onto entity.poster.
                         cover_url = f_map.get("cover") or f_map.get("poster")
                         _has_existing_thumb = bool(
                             row.get("thumbnail_path") and Path(str(row["thumbnail_path"])).is_file()
@@ -3415,8 +3543,8 @@ class LibraryService:
                             or (not _is_social_src and not _has_slides and target_kind in ("movie", "book", "game"))
                         )
                         if cover_url and isinstance(cover_url, str) and cover_url.startswith("http"):
+                            base_entity["poster"] = cover_url
                             if _allow_cover_replace:
-                                base_entity["poster"] = cover_url
                                 try:
                                     await self._save_thumb(item_id, cover_url)
                                     saved_t = self.store.get(item_id)
@@ -3475,7 +3603,8 @@ class LibraryService:
                         and update_fields["title"] != row.get("title")
                     )
                     if (
-                        not extra_dict.get("title_edited")
+                        not _is_video_host
+                        and not extra_dict.get("title_edited")
                         and (
                             (provider_matched and target_kind in ("movie", "book", "game", "recipe"))
                             or (not already_improved_title and (is_social_or_generic or target_kind in ("movie", "book", "game", "recipe")))
@@ -3541,7 +3670,11 @@ class LibraryService:
                     sections: list[str] = [f"# {meta['title']}"]
                     if clean_summary:
                         sections.append(f"## Summary\n\n{clean_summary}")
-                    if not existing_meta_body and body.strip():
+                    _has_captured_section = any(
+                        hdr in existing_meta_body
+                        for hdr in ("## Caption", "## Visual Content", "## Transcript", "## Slide Analysis")
+                    )
+                    if (not existing_meta_body or not _has_captured_section) and body.strip():
                         if body.lstrip().startswith("## "):
                             sections.append(body.strip())
                         else:

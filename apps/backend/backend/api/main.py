@@ -9235,6 +9235,28 @@ def get_library_resume() -> list[dict[str, Any]]:
     return [as_dict(r, store=service.store) for r in rows]
 
 
+@app.get("/api/library/lookup/search")
+async def search_library_lookup(
+    type: str = Query(..., min_length=1),
+    q: str = Query(..., min_length=1),
+    limit: int = Query(5, ge=1, le=10),
+) -> dict[str, Any]:
+    from backend.library.providers.registry import registry
+
+    items = await registry.search(type, q, limit=limit)
+    return {"items": items}
+
+
+@app.get("/api/library/lookup")
+async def lookup_library_metadata(
+    type: str = Query(..., min_length=1),
+    id: str = Query(..., min_length=1),
+) -> dict[str, Any]:
+    from backend.library.providers.registry import registry
+
+    return await registry.lookup(type, id)
+
+
 @app.post("/api/library/detect")
 async def detect_library_url(body: DetectBody) -> dict[str, Any]:
     from backend.library.service import LibraryService

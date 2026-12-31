@@ -653,7 +653,48 @@ async def resolve_modrinth(
     return copy.deepcopy(result) if result is not None else None
 
 
-async def _resolve_pypi_impl(name: str, *, client=None) -> tuple[dict[str, Any] | None, bool]:
+_PKG_CTX_STOPWORDS = frozenset({
+    "tool", "tools", "library", "framework", "package", "module", "plugin",
+    "extension", "manager", "native", "version", "release", "built", "based",
+    "system", "engine", "modern", "open", "source", "using", "support",
+})
+
+
+def _package_matches_context(
+    pkg_summary: str,
+    entity_name: str,
+    context_text: str,
+    ecosystem_re: str,
+) -> bool:
+    """Reject unrelated PyPI/npm collisions when package summary contradicts context."""
+    ctx = (context_text or "").strip().lower()
+    if not ctx:
+        return True
+    if re.search(ecosystem_re, ctx):
+        return True
+    sum_low = (pkg_summary or "").strip().lower()
+    if not sum_low:
+        return False
+    name_tokens = set(_significant_tokens(entity_name))
+    sum_tokens = {
+        tok
+        for tok in _significant_tokens(sum_low)
+        if len(tok) >= 4 and tok not in _PKG_CTX_STOPWORDS and tok not in name_tokens
+    }
+    ctx_tokens = {
+        tok
+        for tok in _significant_tokens(ctx)
+        if len(tok) >= 4 and tok not in _PKG_CTX_STOPWORDS and tok not in name_tokens
+    }
+    return bool(sum_tokens & ctx_tokens)
+
+
+async def _resolve_pypi_impl(
+    name: str,
+    *,
+    context_text: str = "",
+    client=None,
+) -> tuple[dict[str, Any] | None, bool]:
     if not name or not client:
         return None, False
     base = name.strip().lower()
@@ -682,6 +723,14 @@ async def _resolve_pypi_impl(name: str, *, client=None) -> tuple[dict[str, Any] 
             info = (resp.json() or {}).get("info") or {}
             pkg_name = str(info.get("name") or "")
             if not pkg_name or not _titles_match(name, pkg_name):
+                continue
+            pkg_desc = f"{info.get('summary') or ''} {info.get('keywords') or ''}"
+            if not _package_matches_context(
+                pkg_desc,
+                name,
+                context_text,
+                r"\b(?:python|pypi|pip|pipx|uv|conda|poetry|pytest|fastapi|django)\b",
+            ):
                 continue
             canonical_url = str(info.get("project_url") or f"https://pypi.org/project/{pkg_name}/")
             extra_urls: list[str] = []
@@ -726,7 +775,12 @@ async def resolve_pypi(
     return copy.deepcopy(result) if result is not None else None
 
 
-async def _resolve_npm_impl(name: str, *, client=None) -> tuple[dict[str, Any] | None, bool]:
+async def _resolve_npm_impl(
+    name: str,
+    *,
+    context_text: str = "",
+    client=None,
+) -> tuple[dict[str, Any] | None, bool]:
     if not name or not client:
         return None, False
     pkg = name.strip().lower()
@@ -750,6 +804,14 @@ async def _resolve_npm_impl(name: str, *, client=None) -> tuple[dict[str, Any] |
         data = resp.json() or {}
         pkg_name = str(data.get("name") or "")
         if not pkg_name or not _titles_match(name, pkg_name):
+            return None, True
+        pkg_desc = f"{data.get('description') or ''} {' '.join(str(x) for x in (data.get('keywords') or []))}"
+        if not _package_matches_context(
+            pkg_desc,
+            name,
+            context_text,
+            r"\b(?:javascript|typescript|node|nodejs|npm|npx|pnpm|yarn|bun|react|vite|next\.js)\b",
+        ):
             return None, True
         canonical_url = f"https://www.npmjs.com/package/{pkg_name}"
         extra_urls: list[str] = []
@@ -1154,7 +1216,10 @@ async def resolve_via_registries(
     caching = _should_use_cache(http_client, use_cache)
     try:
         for reg_name in ordered_plan:
-            cache_key = (reg_name, etype if reg_name in ("modrinth", "huggingface") else "", name.strip().lower())
+            ctx_scope = etype if reg_name in ("modrinth", "huggingface") else (
+                ("py" if is_py_ctx else ("js" if is_js_ctx else "ambig")) if reg_name in ("pypi", "npm") else ""
+            )
+            cache_key = (reg_name, ctx_scope, name.strip().lower())
             if caching:
                 hit, cached = _cache_get(cache_key)
                 if hit:
@@ -1166,9 +1231,9 @@ async def resolve_via_registries(
             if reg_name == "modrinth":
                 res, cacheable = await _resolve_modrinth_impl(name, etype, ctx, client=http_client)
             elif reg_name == "pypi":
-                res, cacheable = await _resolve_pypi_impl(name, client=http_client)
+                res, cacheable = await _resolve_pypi_impl(name, context_text=ctx, client=http_client)
             elif reg_name == "npm":
-                res, cacheable = await _resolve_npm_impl(name, client=http_client)
+                res, cacheable = await _resolve_npm_impl(name, context_text=ctx, client=http_client)
             elif reg_name == "github":
                 res, cacheable = await _resolve_github_impl(name, client=http_client)
             elif reg_name == "huggingface":
@@ -1462,9 +1527,11 @@ async def resolve_named_entity(
         source_urls: list[str] | None = None,
         specs: dict[str, Any] | None = None,
         out_detail: str | None = None,
+        poster: str | None = None,
+        entity_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         srcs = list(dict.fromkeys([s for s in (source_urls or ([url] if url and url_verified else [])) if s]))
-        return {
+        payload = {
             "name": clean_name,
             "type": out_type,
             "url": url,
@@ -1477,6 +1544,11 @@ async def resolve_named_entity(
             "provider": provider,
             "grounded": True,
         }
+        if poster and isinstance(poster, str) and poster.startswith("http"):
+            payload["poster"] = poster
+        if entity_meta and isinstance(entity_meta, dict):
+            payload["entity"] = entity_meta
+        return payload
 
     # 1. Explicit URL extracted from the source post
     matched_known = _match_known_url(clean_name, known_urls)
@@ -1599,9 +1671,16 @@ async def resolve_named_entity(
         try:
             results = await reg.search(ptype, clean_name, limit=1)
             items = results.get("items") if isinstance(results, dict) else results
+            matched_id = None
+            poster_url = None
+            resolved_url = None
+            provider_name = ptype
+            year = None
             if items and len(items) > 0:
                 top = items[0]
                 if isinstance(top, dict):
+                    matched_id = top.get("id")
+                    poster_url = top.get("image") or top.get("poster") or top.get("cover")
                     resolved_url = (
                         top.get("url")
                         or top.get("extra", {}).get("url")
@@ -1610,19 +1689,73 @@ async def resolve_named_entity(
                     provider_name = top.get("provider") or ptype
                     year = top.get("year")
                 else:
+                    matched_id = getattr(top, "id", None)
+                    poster_url = getattr(top, "image", None)
                     resolved_url = getattr(top, "url", None) or getattr(top, "extra", {}).get("url")
                     provider_name = getattr(top, "provider", ptype)
                     year = getattr(top, "year", None)
-                if resolved_url and resolved_url.startswith(("http://", "https://")):
-                    out_det = f"({year})" if year and not detail else detail
+            entity_meta: dict[str, Any] | None = None
+            if ptype in ("game", "movie", "book") and (matched_id or (not poster_url)):
+                lookup_key = str(matched_id or clean_name)
+                try:
+                    p_res = await reg.lookup(ptype, lookup_key, include_extras=False)
+                except TypeError:
+                    p_res = await reg.lookup(ptype, lookup_key)
+                if p_res and isinstance(p_res, dict) and p_res.get("fields"):
+                    f_map = {
+                        k: (v.get("value") if isinstance(v, dict) else v)
+                        for k, v in p_res["fields"].items()
+                    }
+                    if not poster_url:
+                        poster_url = f_map.get("cover") or f_map.get("poster")
+                    acts = f_map.get("actions") if isinstance(f_map.get("actions"), list) else []
+                    if not resolved_url and acts and isinstance(acts[0], dict):
+                        resolved_url = acts[0].get("url")
+                    entity_meta = {
+                        "title": f_map.get("title") or clean_name,
+                        "type": ptype,
+                        "category": ptype,
+                        **({"poster": poster_url} if poster_url else {}),
+                        **({"synopsis": f_map.get("synopsis")} if f_map.get("synopsis") else {}),
+                        **({"attributes": f_map.get("attributes")} if isinstance(f_map.get("attributes"), dict) else {}),
+                        **({"actions": acts} if acts else {}),
+                        **({"rating": f_map.get("rating")} if f_map.get("rating") else {}),
+                    }
+            if resolved_url and resolved_url.startswith(("http://", "https://")):
+                out_det = f"({year})" if year and not detail else detail
+                return _finish(
+                    out_type=ptype,
+                    url=resolved_url,
+                    url_verified=True,
+                    provider=provider_name,
+                    source_urls=[resolved_url],
+                    out_detail=out_det,
+                    poster=poster_url,
+                    entity_meta=entity_meta,
+                )
+            if do_web_search:
+                query = _build_contextual_query(clean_name, detail_hint=combined_ctx, ent_type=ent_type)
+                hits = await search_verified_web_links(query, clean_name, client=http_client)
+                if hits:
+                    top_hit = hits[0]
                     return _finish(
                         out_type=ptype,
-                        url=resolved_url,
+                        url=top_hit["url"],
                         url_verified=True,
                         provider=provider_name,
-                        source_urls=[resolved_url],
-                        out_detail=out_det,
+                        source_urls=top_hit.get("source_urls"),
+                        poster=poster_url,
+                        entity_meta=entity_meta,
                     )
+            if poster_url or entity_meta:
+                return _finish(
+                    out_type=ptype,
+                    url=None,
+                    url_verified=False,
+                    provider=provider_name,
+                    poster=poster_url,
+                    entity_meta=entity_meta,
+                )
         except Exception as exc:
             log.debug("entity lookup error for %s (%s): %s", clean_name, ptype, exc)
 

@@ -391,5 +391,120 @@ async def test_ingest_json_payload_and_yaml_frontmatter_markdown():
         assert repaired["summary"].startswith("Battle beyond the Underworld")
 
 
+@pytest.mark.asyncio
+async def test_export_and_import_sharded_catalog_preserves_enrichment_fields():
+    conn = get_connection()
+    store = LibraryStore(conn)
+    engine = LibrarySyncEngine()
+
+    entity_payload = {
+        "category": "game",
+        "title": "Grand Theft Auto VI",
+        "synopsis": "Open-world action adventure set in Leonida.",
+        "actions": [{"label": "Rockstar Games", "url": "https://www.rockstargames.com/VI"}],
+    }
+    extra_payload = {
+        "entities": [
+            {
+                "name": "GTA 6 PC Port",
+                "type": "tool",
+                "detail": "DLSS & frame generation analysis.",
+                "specs": ["PC Port", "DX12", "Ray Tracing"],
+                "url": "https://www.rockstargames.com/VI",
+                "url_verified": True,
+                "evidence": {"blob": "X" * 30000},
+            }
+        ],
+        "overview_block": {"type": "steps", "items": ["Step 1", "Step 2"]},
+    }
+    large_summary = "Detailed summary " + ("word " * 80000)
+    created_ids = []
+    for i in range(3):
+        it_id = store.create(
+            kind="video",
+            title=f"Large Enriched Item {i}",
+            url=f"https://example.com/item-{i}",
+        )
+        store.update(
+            it_id,
+            summary=large_summary,
+            entity=json.dumps(entity_payload),
+            extra_data=json.dumps(extra_payload),
+            enrichment_model="gemini-2.5-flash",
+            enriched_at="2026-12-31T12:00:00Z",
+            text_source="vision+transcript",
+            thumbnail_url="data:image/webp;base64," + ("A" * 5000),
+        )
+        created_ids.append(it_id)
+    conn.commit()
+
+    uploaded_files: dict[str, bytes] = {}
+
+    async def fake_execute(action, params):
+        if action == "GOOGLEDRIVE_FIND_FILE":
+            return {"files": []}
+        return {"id": f"file_{params.get('file_name', 'cat')}"}
+
+    async def fake_upload(name, content, mime_type="application/octet-stream", parent_id=None):
+        uploaded_files[name] = content
+        return {"id": f"id_{name}"}
+
+    with patch.object(engine.bridge, "_execute", side_effect=fake_execute), \
+         patch.object(engine.bridge, "upload_file", side_effect=fake_upload):
+        await engine.export_catalog_to_drive("root_123")
+
+    assert "library-catalog.json" in uploaded_files
+    manifest = json.loads(uploaded_files["library-catalog.json"].decode("utf-8"))
+    assert manifest["version"] == 2
+    assert len(manifest.get("shards") or []) >= 1
+    assert len(manifest.get("items") or []) < 3
+
+    for shard_name, raw_bytes in uploaded_files.items():
+        assert len(raw_bytes) < 550 * 1024
+        text_payload = raw_bytes.decode("utf-8")
+        assert "data:image/webp;base64" not in text_payload
+
+    for it_id in created_ids:
+        conn.execute("DELETE FROM library_items WHERE id = ?", (it_id,))
+    conn.commit()
+
+    async def fake_download(file_id):
+        name = file_id.replace("id_", "")
+        return uploaded_files[name]
+
+    async def fake_execute_inbound(action, params):
+        if action == "GOOGLEDRIVE_FIND_FILE":
+            return {
+                "files": [
+                    {"id": f"id_{fname}", "name": fname}
+                    for fname in uploaded_files.keys()
+                    if fname.startswith("library-catalog.part-")
+                ]
+            }
+        return {"files": []}
+
+    with patch.object(engine.bridge, "_execute", side_effect=fake_execute_inbound), \
+         patch.object(engine.bridge, "download_file", side_effect=fake_download):
+        res = await engine.ingest_inbound_item({
+            "id": "id_library-catalog.json",
+            "name": "library-catalog.json",
+            "parents": ["root_123"],
+        })
+
+    assert res["status"] == "imported"
+
+    for it_id in created_ids:
+        restored = store.get(it_id)
+        assert restored is not None
+        assert restored["enrichment_model"] == "gemini-2.5-flash"
+        assert restored["text_source"] == "vision+transcript"
+        restored_ent = json.loads(restored["entity"])
+        assert restored_ent["title"] == "Grand Theft Auto VI"
+        restored_extra = json.loads(restored["extra_data"])
+        assert restored_extra["entities"][0]["name"] == "GTA 6 PC Port"
+        assert "evidence" not in restored_extra["entities"][0]
+
+
+
 
 
