@@ -1,5 +1,6 @@
 import { Button as HouseButton, Input as HouseInput } from '../components/ui/bento/index.jsx'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Blocks } from 'lucide-react'
 import Icon from '../components/Icon.jsx'
 import BrandMark from '../components/BrandMark.jsx'
 import ServiceIcon from '../components/ServiceIcon.jsx'
@@ -3562,7 +3563,7 @@ export default function Chat() {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            <Icon name="info" size={13} style={{ color: 'var(--warn, #eab308)', flexShrink: 0 }} />
+            <Icon name="info" size={13} style={{ color: 'var(--warn)', flexShrink: 0 }} />
             <span>
               <strong style={{ color: 'var(--text)' }}>Google Gemini</strong> is reserved for Library synthesis. Chat turns work best on Kilo Code or OpenRouter.
             </span>
@@ -3839,6 +3840,16 @@ export default function Chat() {
                 )}
               </AnimatePresence>
             </div>
+
+            <HouseButton
+              type="button"
+              className={`composer-perm-pill composer-skills-pill${plusOpen ? ' is-open' : ''}`}
+              onClick={() => setView('capabilities')}
+              title={`Skills & connectors — ${MOD_LABEL}+4`}
+            >
+              <Blocks size={14} strokeWidth={1.8} />
+              <span>Skills &amp; connectors</span>
+            </HouseButton>
 
             {!isEmpty && (
               <HouseButton

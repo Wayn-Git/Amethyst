@@ -1,6 +1,7 @@
 import { Button as HouseButton, Input as HouseInput } from './components/ui/bento/index.jsx'
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, Routes, Route } from 'react-router-dom'
+import { Blocks } from 'lucide-react'
 import Icon from './components/Icon.jsx'
 import BrandMark from './components/BrandMark.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
@@ -276,7 +277,7 @@ function useUnhandledRejections() {
    conversations keep their title and Pin/Rename/Archive/Delete menu. */
 function ChatTopBar() {
   const {
-    view, conversations, activeId, newChat, refreshConvs,
+    view, setView, conversations, activeId, newChat, refreshConvs,
     renameConversation, deleteConversation, toast,
   } = useApp()
 
@@ -463,6 +464,18 @@ function ChatTopBar() {
             </div>
           )}
         </div>
+      </div>
+
+      <div className="wb-bar-actions">
+        <HouseButton
+          type="button"
+          className={`wb-bar-skills-btn${view === 'capabilities' ? ' is-active' : ''}`}
+          onClick={() => setView('capabilities')}
+          title={`Skills & connectors — ${MOD_LABEL}+4`}
+        >
+          <Blocks size={15} strokeWidth={1.8} />
+          <span>Skills &amp; connectors</span>
+        </HouseButton>
       </div>
     </header>
   )

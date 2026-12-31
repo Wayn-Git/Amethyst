@@ -1,5 +1,6 @@
 import { Button as HouseButton, Textarea as HouseTextarea, Input as HouseInput } from '../components/ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import Icon from '../components/Icon.jsx'
 import { useApp } from '../store.jsx'
@@ -1022,6 +1023,7 @@ function TasksEmptyState({ bucket, activeLabel, searchQuery, onAction }) {
 export default function Tasks() {
   const rootRef = useRef(null)
   const quickInputRef = useRef(null)
+  const [searchParams, setSearchParams] = useSearchParams()
   const { toast } = useApp()
   const [view, setViewKey] = useState({ bucket: 'my_day', listId: null })
   const [viewMode, setViewMode] = useState('list') // 'list' | 'board'
@@ -1053,6 +1055,15 @@ export default function Tasks() {
 
   useViewEntrance(rootRef)
   const loadToken = useRef(0)
+
+  const newTaskParam = searchParams.get('new')
+  useEffect(() => {
+    if (!newTaskParam) return
+    const next = new URLSearchParams(searchParams)
+    next.delete('new')
+    setSearchParams(next, { replace: true })
+    requestAnimationFrame(() => quickInputRef.current?.focus())
+  }, [newTaskParam, searchParams, setSearchParams])
 
   /* Main Data Fetcher */
   const load = useCallback(async () => {

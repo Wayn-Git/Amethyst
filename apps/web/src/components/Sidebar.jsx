@@ -1,6 +1,25 @@
 import { Button as HouseButton } from './ui/bento/index.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import Icon from './Icon.jsx'
+import {
+  Activity,
+  ArrowLeftRight,
+  Bell,
+  Blocks,
+  Bookmark,
+  BrainCircuit,
+  CheckSquare,
+  Edit3,
+  MessageSquarePlus,
+  MoreHorizontal,
+  MessagesSquare,
+  PanelLeft,
+  Plus,
+  Search,
+  Smartphone,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react'
 import BrandMark from './BrandMark.jsx'
 import { useApp } from '../store.jsx'
 import { MOD_LABEL } from '../keys.js'
@@ -12,6 +31,18 @@ import { SmoothInput } from './ui/skiper/index.js'
 import { AnimatePresence, motion } from 'framer-motion'
 import UserMenu from './UserMenu.jsx'
 import ModeSwitcher from './ModeSwitcher.jsx'
+
+const APP_PRIMARY_PLACES = [
+  { id: 'today', label: 'Phone', icon: Smartphone, digit: 8 },
+  { id: 'tasks', label: 'Tasks', icon: CheckSquare, digit: 2 },
+  { id: 'library', label: 'Library', icon: Bookmark, digit: 9 },
+  { id: 'converter', label: 'File Converter', icon: ArrowLeftRight },
+]
+
+const APP_WORKSPACE_PLACES = [
+  { id: 'memory', label: 'Memory', icon: BrainCircuit, digit: 6 },
+  { id: 'logs', label: 'Activity', icon: Activity, digit: 7 },
+]
 
 function parseSessionTime(val) {
   if (!val) return null
@@ -67,7 +98,7 @@ function ConvItem({ conv, active, running, onOpen, onRename, onDelete, onToggleP
         )}
         {Boolean(conv.pinned) && (
           <span className="sb-conv-icon--pinned">
-            <Icon name="star" size={12} filled={true} />
+            <Star size={12} fill="currentColor" strokeWidth={1.8} />
           </span>
         )}
         <span className="sb-conv-title">{conv.title || 'untitled'}</span>
@@ -85,7 +116,7 @@ function ConvItem({ conv, active, running, onOpen, onRename, onDelete, onToggleP
           aria-label="Conversation options"
           aria-expanded={menu}
         >
-          <Icon name="dots" size={14} />
+          <MoreHorizontal size={15} strokeWidth={1.8} />
         </HouseButton>
       </div>
 
@@ -107,7 +138,7 @@ function ConvItem({ conv, active, running, onOpen, onRename, onDelete, onToggleP
                   onTogglePin(conv)
                 }}
               >
-                <Icon name="star" size={12} filled={Boolean(conv.pinned)} /> {conv.pinned ? 'Unpin' : 'Pin to Starred'}
+                <Star size={13} fill={conv.pinned ? 'currentColor' : 'none'} strokeWidth={1.8} /> {conv.pinned ? 'Unpin' : 'Pin to Starred'}
               </HouseButton>
             )}
             <HouseButton
@@ -117,7 +148,7 @@ function ConvItem({ conv, active, running, onOpen, onRename, onDelete, onToggleP
                 onRename()
               }}
             >
-              <Icon name="edit" size={12} /> Rename
+              <Edit3 size={13} strokeWidth={1.8} /> Rename
             </HouseButton>
             <HouseButton
               type="button"
@@ -134,7 +165,7 @@ function ConvItem({ conv, active, running, onOpen, onRename, onDelete, onToggleP
                 if (ok) onDelete()
               }}
             >
-              <Icon name="trash" size={12} /> Delete
+              <Trash2 size={13} strokeWidth={1.8} /> Delete
             </HouseButton>
           </motion.div>
         )}
@@ -193,8 +224,12 @@ export default function Sidebar() {
 
   const [filter, setFilter] = useState('')
   const [showSearchInput, setShowSearchInput] = useState(false)
+  const [newMenuOpen, setNewMenuOpen] = useState(false)
   const [taskCount, setTaskCount] = useState(0)
   const [recentFiles, setRecentFiles] = useState([])
+  const newMenuRef = useRef(null)
+
+  useDismiss(newMenuRef, newMenuOpen, { onAway: () => setNewMenuOpen(false) })
 
   useEffect(() => {
     api.tasks({ bucket: 'pending', limit: 20 })
@@ -301,20 +336,19 @@ export default function Sidebar() {
     >
       {!showExpandedView ? (
         /* ===================================================================
-           1. COLLAPSED MINI RAIL (54px) — Icon Rail
+           1. COLLAPSED MINI RAIL (64px) — Exact 1:1 Parity with Expanded Rail
            =================================================================== */
         <div
           className="sb-mini-rail"
           onClick={(e) => {
-            // Expand sidebar if clicking anywhere on the mini-rail outside of interactive buttons
-            if (!e.target.closest('button, a, input, [role="button"]')) {
+            if (!e.target.closest('button, a, input, [role="button"], .sb-new-menu')) {
               handleToggle()
             }
           }}
           title="Click to expand sidebar"
         >
-          {/* Top Actions: App Icon (reveals Sidebar Expand on hover) + Mode Switch + New Chat/Session + Search */}
-          <div className="sb-mini-top">
+          {/* Top Actions: Brand/Expand + New + Search */}
+          <div className="sb-mini-top" ref={newMenuRef}>
             <HouseButton
               type="button"
               className="sb-mini-brand-toggle-btn"
@@ -326,72 +360,191 @@ export default function Sidebar() {
               aria-label="Expand sidebar"
             >
               <span className="sb-mini-brand-icon">
-                <BrandMark size={22} glow />
+                <BrandMark size={20} glow={false} />
               </span>
               <span className="sb-mini-toggle-icon">
-                <Icon name="sidebar" size={18} />
+                <PanelLeft size={18} strokeWidth={1.8} />
               </span>
             </HouseButton>
 
-            <HouseButton
-              type="button"
-              className="sb-mini-plus-btn"
-              onClick={leave(() => {
-                setView('chat')
-                chat.startFresh?.()
-              })}
-              title={`New chat — ${MOD_LABEL}+Shift+O`}
-              aria-label="New chat"
-            >
-              <Icon name="plus" size={18} />
-            </HouseButton>
+            <div className="sb-new-wrap sb-new-wrap--mini">
+              <HouseButton
+                type="button"
+                className={`sb-mini-plus-btn${newMenuOpen ? ' is-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (appMode === 'agent') {
+                    leave(() => {
+                      setView('chat')
+                      chat.startFresh?.()
+                    })()
+                  } else {
+                    setNewMenuOpen((o) => !o)
+                  }
+                }}
+                aria-haspopup={appMode === 'app' ? 'menu' : undefined}
+                aria-expanded={appMode === 'app' ? newMenuOpen : undefined}
+                title={appMode === 'agent' ? `New chat — ${MOD_LABEL}+Shift+O` : 'Create new'}
+                aria-label={appMode === 'agent' ? 'New chat' : 'Create new'}
+              >
+                <Plus size={18} strokeWidth={1.9} />
+              </HouseButton>
+
+              {newMenuOpen && appMode === 'app' && (
+                <div className="sb-new-menu sb-new-menu--flyout" role="menu">
+                  <HouseButton
+                    type="button"
+                    role="menuitem"
+                    className="sb-new-menu-item"
+                    onClick={() => {
+                      setNewMenuOpen(false)
+                      setAppMode('agent')
+                      leave(() => {
+                        setView('chat')
+                        chat.startFresh?.()
+                      })()
+                    }}
+                  >
+                    <MessageSquarePlus size={15} strokeWidth={1.8} />
+                    <span>New chat</span>
+                  </HouseButton>
+                  <HouseButton
+                    type="button"
+                    role="menuitem"
+                    className="sb-new-menu-item"
+                    onClick={() => {
+                      setNewMenuOpen(false)
+                      leave(() => navigate('/tasks?new=1'))()
+                    }}
+                  >
+                    <CheckSquare size={15} strokeWidth={1.8} />
+                    <span>New task</span>
+                  </HouseButton>
+                  <HouseButton
+                    type="button"
+                    role="menuitem"
+                    className="sb-new-menu-item"
+                    onClick={() => {
+                      setNewMenuOpen(false)
+                      leave(() => navigate('/library?new=1'))()
+                    }}
+                  >
+                    <Bookmark size={15} strokeWidth={1.8} />
+                    <span>Add to library</span>
+                  </HouseButton>
+                  <HouseButton
+                    type="button"
+                    role="menuitem"
+                    className="sb-new-menu-item"
+                    onClick={() => {
+                      setNewMenuOpen(false)
+                      leave(() => setView('converter'))()
+                    }}
+                  >
+                    <ArrowLeftRight size={15} strokeWidth={1.8} />
+                    <span>Convert file</span>
+                  </HouseButton>
+                </div>
+              )}
+            </div>
 
             <HouseButton
               type="button"
               className="sb-mini-btn"
               onClick={(e) => {
                 e.stopPropagation()
-                setSidebar(true)
-                setShowSearchInput(true)
+                if (appMode === 'agent') {
+                  setSidebar(true)
+                  setShowSearchInput(true)
+                } else {
+                  setOverlay('palette')
+                }
               }}
-              title={`Search conversations — ${MOD_LABEL}+K`}
+              title={appMode === 'agent' ? `Search chats — ${MOD_LABEL}+K` : `Search everything — ${MOD_LABEL}+K`}
               aria-label="Search"
             >
-              <Icon name="search" size={18} />
+              <Search size={18} strokeWidth={1.8} />
             </HouseButton>
           </div>
 
-          {/* Middle Nav Items: Exact parity with expanded sidebar */}
-          <div className="sb-mini-nav" aria-label="Main Navigation">
-            {[
-              { id: 'today', label: 'Home', icon: 'home', digit: 8 },
-              { id: 'tasks', label: 'Tasks', icon: 'check-square', digit: 2 },
-              { id: 'library', label: 'Library', icon: 'books', digit: 9 },
-              { id: 'automations', label: 'Automations', icon: 'automations', digit: 5 },
-              { id: 'converter', label: 'File Converter', icon: 'convert' },
-              { id: 'capabilities', label: 'Skills & connectors', icon: 'connectors', digit: 4 },
-              { id: 'memory', label: 'Memory', icon: 'brain', digit: 6 },
-              { id: 'logs', label: 'Activity', icon: 'logs', digit: 7 },
-            ].map((item) => {
-              const isActive = view === item.id
-              return (
-                <HouseButton
-                  key={item.id}
-                  type="button"
-                  className={`sb-mini-btn${isActive ? ' is-active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    leave(() => setView(item.id))()
-                  }}
-                  onPointerEnter={() => prefetchView(item.id)}
-                  title={item.digit ? `${item.label} — ${MOD_LABEL}+${item.digit}` : item.label}
-                  aria-label={item.label}
-                >
-                  <Icon name={item.icon} size={18} filled={isActive} />
-                </HouseButton>
-              )
-            })}
-          </div>
+          <div className="sb-mini-divider" aria-hidden="true" />
+
+          {/* Middle Nav Items: Mirrors Expanded Sidebar 1:1 */}
+          {appMode === 'app' ? (
+            <div className="sb-mini-nav" aria-label="Main Navigation">
+              {APP_PRIMARY_PLACES.map((item) => {
+                const IconComp = item.icon
+                const isActive = view === item.id
+                return (
+                  <HouseButton
+                    key={item.id}
+                    type="button"
+                    className={`sb-mini-btn${isActive ? ' is-active' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      leave(() => setView(item.id))()
+                    }}
+                    onPointerEnter={() => prefetchView(item.id)}
+                    title={item.digit ? `${item.label} — ${MOD_LABEL}+${item.digit}` : item.label}
+                    aria-label={item.label}
+                  >
+                    <IconComp size={18} strokeWidth={isActive ? 2.1 : 1.75} />
+                  </HouseButton>
+                )
+              })}
+
+              <div className="sb-mini-divider sb-mini-divider--inner" aria-hidden="true" />
+
+              {APP_WORKSPACE_PLACES.map((item) => {
+                const IconComp = item.icon
+                const isActive = view === item.id
+                return (
+                  <HouseButton
+                    key={item.id}
+                    type="button"
+                    className={`sb-mini-btn${isActive ? ' is-active' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      leave(() => setView(item.id))()
+                    }}
+                    onPointerEnter={() => prefetchView(item.id)}
+                    title={item.digit ? `${item.label} — ${MOD_LABEL}+${item.digit}` : item.label}
+                    aria-label={item.label}
+                  >
+                    <IconComp size={18} strokeWidth={isActive ? 2.1 : 1.75} />
+                  </HouseButton>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="sb-mini-nav" aria-label="Agent Navigation">
+              <HouseButton
+                type="button"
+                className={`sb-mini-btn${view === 'chat' ? ' is-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  leave(() => setView('chat'))()
+                }}
+                title="Chats"
+                aria-label="Chats"
+              >
+                <MessagesSquare size={18} strokeWidth={view === 'chat' ? 2.1 : 1.75} />
+              </HouseButton>
+              <HouseButton
+                type="button"
+                className={`sb-mini-btn${view === 'capabilities' ? ' is-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  leave(() => setView('capabilities'))()
+                }}
+                onPointerEnter={() => prefetchView('capabilities')}
+                title="Skills & connectors"
+                aria-label="Skills & connectors"
+              >
+                <Blocks size={18} strokeWidth={view === 'capabilities' ? 2.1 : 1.75} />
+              </HouseButton>
+            </div>
+          )}
 
           {/* Spacious middle rail area — hover shows expand hint, click anywhere opens sidebar */}
           <div
@@ -450,34 +603,103 @@ export default function Sidebar() {
                       title={`Collapse sidebar — ${MOD_LABEL}+B`}
                       aria-label="Collapse sidebar"
                     >
-                      <Icon name="sidebar" size={17} />
+                      <PanelLeft size={17} strokeWidth={1.8} />
                     </HouseButton>
                   </div>
                 </div>
 
-                {/* Action row: + New button and Search */}
-                <div className="sb-fennel-action-row">
-                  <motion.button
-                    type="button"
-                    className="sb-fennel-new-btn"
-                    onClick={() => setOverlay('palette')}
-                    whileHover={{ y: -1 }}
-                    whileTap={{ scale: 0.97 }}
-                    title="Create new task, note, or prompt"
-                  >
-                    <Icon name="plus" size={14} />
-                    <span>New</span>
-                  </motion.button>
+                {/* Action row: + New create menu and Search */}
+                <div className="sb-fennel-action-row" ref={newMenuRef}>
+                  <div className="sb-new-wrap">
+                    <motion.button
+                      type="button"
+                      className={`sb-fennel-new-btn${newMenuOpen ? ' is-open' : ''}`}
+                      onClick={() => setNewMenuOpen((o) => !o)}
+                      whileTap={{ scale: 0.98 }}
+                      aria-haspopup="menu"
+                      aria-expanded={newMenuOpen}
+                      title="Create new chat, task, or library save"
+                    >
+                      <Plus size={16} strokeWidth={2} />
+                      <span>New</span>
+                    </motion.button>
+
+                    <AnimatePresence>
+                      {newMenuOpen && (
+                        <motion.div
+                          className="sb-new-menu"
+                          role="menu"
+                          initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                          animate={{ opacity: 1, scale: 1, y: 0 }}
+                          exit={{ opacity: 0, scale: 0.96, y: -4 }}
+                          transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                        >
+                          <HouseButton
+                            type="button"
+                            role="menuitem"
+                            className="sb-new-menu-item"
+                            onClick={() => {
+                              setNewMenuOpen(false)
+                              setAppMode('agent')
+                              leave(() => {
+                                setView('chat')
+                                chat.startFresh?.()
+                              })()
+                            }}
+                          >
+                            <MessageSquarePlus size={15} strokeWidth={1.8} />
+                            <span>New chat</span>
+                          </HouseButton>
+                          <HouseButton
+                            type="button"
+                            role="menuitem"
+                            className="sb-new-menu-item"
+                            onClick={() => {
+                              setNewMenuOpen(false)
+                              leave(() => navigate('/tasks?new=1'))()
+                            }}
+                          >
+                            <CheckSquare size={15} strokeWidth={1.8} />
+                            <span>New task</span>
+                          </HouseButton>
+                          <HouseButton
+                            type="button"
+                            role="menuitem"
+                            className="sb-new-menu-item"
+                            onClick={() => {
+                              setNewMenuOpen(false)
+                              leave(() => navigate('/library?new=1'))()
+                            }}
+                          >
+                            <Bookmark size={15} strokeWidth={1.8} />
+                            <span>Add to library</span>
+                          </HouseButton>
+                          <HouseButton
+                            type="button"
+                            role="menuitem"
+                            className="sb-new-menu-item"
+                            onClick={() => {
+                              setNewMenuOpen(false)
+                              leave(() => setView('converter'))()
+                            }}
+                          >
+                            <ArrowLeftRight size={15} strokeWidth={1.8} />
+                            <span>Convert file</span>
+                          </HouseButton>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+
                   <motion.button
                     type="button"
                     className="sb-fennel-search-icon-btn"
                     onClick={() => setOverlay('palette')}
-                    whileHover={{ y: -1 }}
-                    whileTap={{ scale: 0.95 }}
-                    title={`Search in project — ${MOD_LABEL}+K`}
+                    whileTap={{ scale: 0.96 }}
+                    title={`Search everything — ${MOD_LABEL}+K`}
                     aria-label="Search"
                   >
-                    <Icon name="search" size={14} />
+                    <Search size={15} strokeWidth={1.9} />
                   </motion.button>
                 </div>
 
@@ -485,89 +707,51 @@ export default function Sidebar() {
                 <div className="sb-fennel-scroll-content">
                   {/* Main Nav Section */}
                   <nav className="sb-fennel-nav wb-list" aria-label="App Navigation">
-                    <HouseButton
-                      type="button"
-                      className={`sb-fennel-nav-item${view === 'today' ? ' is-active' : ''}`}
-                      onClick={leave(() => setView('today'))}
-                    >
-                      <div className="sb-fennel-nav-item-left">
-                        <Icon name="mobile" size={16} filled={view === 'today'} />
-                        <span>Phone</span>
-                      </div>
-                    </HouseButton>
-
-                    <HouseButton
-                      type="button"
-                      className={`sb-fennel-nav-item${view === 'tasks' ? ' is-active' : ''}`}
-                      onClick={leave(() => setView('tasks'))}
-                    >
-                      <div className="sb-fennel-nav-item-left">
-                        <Icon name="check-square" size={16} filled={view === 'tasks'} />
-                        <span>Tasks</span>
-                      </div>
-                      {taskCount > 0 && <span className="sb-fennel-count-badge">{taskCount}</span>}
-                    </HouseButton>
-
-                    <HouseButton
-                      type="button"
-                      className={`sb-fennel-nav-item${view === 'library' ? ' is-active' : ''}`}
-                      onClick={leave(() => setView('library'))}
-                    >
-                      <div className="sb-fennel-nav-item-left">
-                        <Icon name="books" size={16} filled={view === 'library'} />
-                        <span>Library</span>
-                      </div>
-                    </HouseButton>
-
-                    <HouseButton
-                      type="button"
-                      className={`sb-fennel-nav-item${view === 'converter' ? ' is-active' : ''}`}
-                      onClick={leave(() => setView('converter'))}
-                    >
-                      <div className="sb-fennel-nav-item-left">
-                        <Icon name="convert" size={16} filled={view === 'converter'} />
-                        <span>File Converter</span>
-                      </div>
-                    </HouseButton>
-
-                    <HouseButton
-                      type="button"
-                      className={`sb-fennel-nav-item${view === 'capabilities' ? ' is-active' : ''}`}
-                      onClick={leave(() => setView('capabilities'))}
-                    >
-                      <div className="sb-fennel-nav-item-left">
-                        <Icon name="connectors" size={16} filled={view === 'capabilities'} />
-                        <span>Skills & connectors</span>
-                      </div>
-                    </HouseButton>
+                    {APP_PRIMARY_PLACES.map((item) => {
+                      const IconComp = item.icon
+                      const isActive = view === item.id
+                      return (
+                        <HouseButton
+                          key={item.id}
+                          type="button"
+                          className={`sb-fennel-nav-item${isActive ? ' is-active' : ''}`}
+                          onClick={leave(() => setView(item.id))}
+                          onPointerEnter={() => prefetchView(item.id)}
+                        >
+                          <div className="sb-fennel-nav-item-left">
+                            <IconComp size={16} strokeWidth={isActive ? 2.1 : 1.75} className="sb-nav-item-icon" />
+                            <span>{item.label}</span>
+                          </div>
+                          {item.id === 'tasks' && taskCount > 0 && (
+                            <span className="sb-fennel-count-badge">{taskCount}</span>
+                          )}
+                        </HouseButton>
+                      )
+                    })}
                   </nav>
 
                   {/* Workspace & System Section */}
                   <div className="sb-fennel-section">
                     <div className="sb-fennel-section-label">Workspace</div>
                     <nav className="sb-fennel-nav wb-list" style={{ padding: 0 }} aria-label="Workspace Navigation">
-                      <HouseButton
-                        type="button"
-                        className={`sb-fennel-nav-item${view === 'memory' ? ' is-active' : ''}`}
-                        onClick={leave(() => setView('memory'))}
-                      >
-                        <div className="sb-fennel-nav-item-left">
-                          <Icon name="brain" size={16} filled={view === 'memory'} />
-                          <span>Memory</span>
-                        </div>
-                      </HouseButton>
-
-                      <HouseButton
-                        type="button"
-                        className={`sb-fennel-nav-item${view === 'logs' ? ' is-active' : ''}`}
-                        onClick={leave(() => setView('logs'))}
-                      >
-                        <div className="sb-fennel-nav-item-left">
-                          <Icon name="logs" size={16} filled={view === 'logs'} />
-                          <span>Activity</span>
-                        </div>
-                      </HouseButton>
-
+                      {APP_WORKSPACE_PLACES.map((item) => {
+                        const IconComp = item.icon
+                        const isActive = view === item.id
+                        return (
+                          <HouseButton
+                            key={item.id}
+                            type="button"
+                            className={`sb-fennel-nav-item${isActive ? ' is-active' : ''}`}
+                            onClick={leave(() => setView(item.id))}
+                            onPointerEnter={() => prefetchView(item.id)}
+                          >
+                            <div className="sb-fennel-nav-item-left">
+                              <IconComp size={16} strokeWidth={isActive ? 2.1 : 1.75} className="sb-nav-item-icon" />
+                              <span>{item.label}</span>
+                            </div>
+                          </HouseButton>
+                        )
+                      })}
                     </nav>
                   </div>
 
@@ -631,7 +815,7 @@ export default function Sidebar() {
                                       }}
                                     />
                                   ) : (
-                                    <Icon name={recentItemIcon(file)} size={14} className="sb-fennel-recent-icon" />
+                                    <Bookmark size={14} strokeWidth={1.75} className="sb-fennel-recent-icon" />
                                   )}
                                 </span>
                                 <span className="sb-fennel-recent-body">
@@ -698,7 +882,7 @@ export default function Sidebar() {
                       title="Notifications"
                       aria-label="Notifications"
                     >
-                      <Icon name="bell" size={16} />
+                      <Bell size={16} strokeWidth={1.8} />
                     </HouseButton>
 
                     <HouseButton
@@ -708,7 +892,7 @@ export default function Sidebar() {
                       title={`Search conversations — ${MOD_LABEL}+K`}
                       aria-label="Search conversations"
                     >
-                      <Icon name="search" size={16} />
+                      <Search size={16} strokeWidth={1.8} />
                     </HouseButton>
 
                     <HouseButton
@@ -718,7 +902,7 @@ export default function Sidebar() {
                       title={`Collapse sidebar — ${MOD_LABEL}+B`}
                       aria-label="Collapse sidebar"
                     >
-                      <Icon name="sidebar" size={16} />
+                      <PanelLeft size={16} strokeWidth={1.8} />
                     </HouseButton>
                   </div>
                 </div>
@@ -734,7 +918,7 @@ export default function Sidebar() {
                       className="sb-search-wrapper"
                     >
                       <div className="sb-search-bar">
-                        <Icon name="search" size={15} className="sb-search-icon" />
+                        <Search size={15} strokeWidth={1.8} className="sb-search-icon" />
                         <SmoothInput
                           autoFocus
                           value={filter}
@@ -756,7 +940,7 @@ export default function Sidebar() {
                             onClick={() => setFilter('')}
                             aria-label="Clear search"
                           >
-                            <Icon name="x" size={12} />
+                            <X size={13} strokeWidth={2} />
                           </HouseButton>
                         )}
                       </div>
@@ -777,7 +961,7 @@ export default function Sidebar() {
                 aria-label="New chat"
               >
                 <div className="sb-new-chat-left">
-                  <Icon name="plus" size={16} weight="bold" />
+                  <Plus size={16} strokeWidth={2} />
                   <span>New Chat</span>
                 </div>
                 <span className="sb-new-chat-shortcut">
