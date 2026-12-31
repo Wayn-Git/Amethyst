@@ -18,6 +18,7 @@ import {
   PcCopyButton,
   PcFormattedProse,
   PcStructuredStepsList,
+  PcFoundInPostSection,
   usePcDetailItem,
   normalizeArray,
   normalizeEntity,
@@ -66,10 +67,14 @@ function extractPlatformLabel(item) {
 export default function PcVideoDetail({
   item: initialItem,
   backLabel = null,
+  savedSourceRefs = null,
+  savedNotesByRef = null,
   onClose,
   onUpdate,
   onDelete,
   onOpenEntityItem,
+  onOpenSavedNote,
+  onSavedNote,
   toast,
 }) {
   const {
@@ -91,7 +96,6 @@ export default function PcVideoDetail({
   const [playing, setPlaying] = useState(false)
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [currentTimeSec, setCurrentTimeSec] = useState(0)
-  const [savedEntityMap, setSavedEntityMap] = useState({})
   const [heroPortrait, setHeroPortrait] = useState(false)
   const shouldReduceMotion = useReducedMotion()
 
@@ -225,9 +229,22 @@ export default function PcVideoDetail({
     }
   }
 
-  const overviewShort = overview.length > 420 && !overviewExpanded
-    ? `${overview.slice(0, 420).replace(/\s+\S*$/, '').trim()}…`
-    : overview
+  const shouldCollapseOverview = useMemo(() => {
+    if (!overview) return false
+    return overview.length > 520 || /\n#{1,4}\s*Pros and Cons\b/i.test(overview)
+  }, [overview])
+
+  const overviewShort = useMemo(() => {
+    if (!overview || overviewExpanded || !shouldCollapseOverview) return overview
+    const prosIdx = overview.search(/\n#{1,4}\s*Pros and Cons\b/i)
+    if (prosIdx >= 180) {
+      return overview.slice(0, prosIdx).trim()
+    }
+    const slice = overview.slice(0, 480)
+    const sentEnd = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '))
+    const cutAt = sentEnd >= 240 ? sentEnd + 1 : slice.replace(/\s+\S*$/, '').length
+    return overview.slice(0, cutAt).trim()
+  }, [overview, overviewExpanded, shouldCollapseOverview])
 
   const checklistTitleSet = useMemo(() => {
     if (!hasEntityChecklist) return new Set()
@@ -389,8 +406,10 @@ export default function PcVideoDetail({
           <div style={{ fontSize: 13.5, fontWeight: 600 }}>
             {creatorName || platformLabel}
           </div>
-          <div style={{ fontSize: 12, color: 'var(--pc-mute)' }}>
-            {[platformLabel, publishedDate, 'Video'].filter(Boolean).join(' · ')}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: 'var(--pc-mute)', marginTop: 2 }}>
+            {[platformLabel, publishedDate, 'Video'].filter(Boolean).map((metaPart, mIdx) => (
+              <span key={mIdx}>{metaPart}</span>
+            ))}
           </div>
         </div>
         {item?.url && (
@@ -417,30 +436,8 @@ export default function PcVideoDetail({
         {activeTab === 'overview' && (
           <div>
             <div className="pc-card">
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                }}
-              >
-                <div
-                  className="pc-mono"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: 'var(--pc-blue-ink)',
-                    letterSpacing: '0.08em',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  <PcIcon name="spark" size={13} />
-                  Executive overview
-                </div>
+              <div className="pc-card-head">
+                <h2 className="pc-card-title" style={{ margin: 0 }}>Overview</h2>
                 <PcCopyButton text={overview} label="Copy" toast={toast} />
               </div>
               {overview ? (
@@ -452,12 +449,12 @@ export default function PcVideoDetail({
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0.7 }}
                       transition={{ duration: shouldReduceMotion ? 0.05 : 0.18, ease: [0.16, 1, 0.3, 1] }}
-                      style={{ marginTop: 12, overflow: 'hidden' }}
+                      style={{ overflow: 'hidden' }}
                     >
                       <PcFormattedProse text={overviewShort} />
                     </motion.div>
                   </AnimatePresence>
-                  {overview.length > 420 && (
+                  {shouldCollapseOverview && (
                     <div style={{ marginTop: 12 }}>
                       <button
                         type="button"
@@ -538,85 +535,17 @@ export default function PcVideoDetail({
               </div>
             )}
 
-            {!hasEntityChecklist && mentionedEntities.length > 0 && (
-              <div className="pc-section">
-                <div className="pc-section-head">
-                  <h2 className="pc-section-title">Found in this post</h2>
-                  <span className="pc-mono" style={{ fontSize: 11, color: 'var(--pc-mute)' }}>
-                    {mentionedEntities.length} {mentionedEntities.length === 1 ? 'item' : 'items'}
-                  </span>
-                </div>
-                <div style={{ display: 'grid', gap: 8 }}>
-                  {mentionedEntities.map((ent, idx) => {
-                    const st = savedEntityMap[idx] || (ent.saved ? 'saved' : null)
-                    const clickable = Boolean(onOpenEntityItem)
-                    return (
-                      <div
-                        key={`${ent.title}-${idx}`}
-                        className={`pc-mention-row ${clickable ? 'is-clickable' : ''}`}
-                        role={clickable ? 'button' : undefined}
-                        tabIndex={clickable ? 0 : undefined}
-                        onClick={clickable ? () => onOpenEntityItem(ent) : undefined}
-                        onKeyDown={clickable ? (e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            onOpenEntityItem(ent)
-                          }
-                        } : undefined}
-                      >
-                        <div className="pc-mention-thumb">
-                          {ent.poster ? (
-                            <img
-                              src={ent.poster}
-                              alt={ent.title}
-                              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                            />
-                          ) : (
-                            <PcIcon
-                              name={String(ent.kind).toLowerCase() === 'game' ? 'game' : String(ent.kind).toLowerCase() === 'book' ? 'book' : String(ent.kind).toLowerCase() === 'movie' ? 'film' : 'file'}
-                              size={22}
-                            />
-                          )}
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div className="pc-clamp1" style={{ fontSize: 14, fontWeight: 700 }}>
-                            {ent.title}
-                          </div>
-                          {ent.subtitle && (
-                            <div className="pc-clamp1" style={{ fontSize: 12, color: 'var(--pc-mute)' }}>
-                              {ent.subtitle}
-                            </div>
-                          )}
-                        </div>
-                        {st === 'saved' ? (
-                          <span className="pc-btn g" style={{ color: 'var(--pc-ok)', cursor: 'default' }}>
-                            <PcIcon name="check" size={15} />
-                            Saved
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="pc-btn t"
-                            disabled={st === 'saving'}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleSaveMention(ent, idx)
-                            }}
-                          >
-                            <PcIcon name="plus" size={15} />
-                            {st === 'saving' ? 'Saving…' : 'Save'}
-                          </button>
-                        )}
-                        {clickable && (
-                          <span style={{ color: 'var(--pc-mute2)', display: 'inline-flex', marginLeft: 2 }}>
-                            <PcIcon name="forward" size={14} />
-                          </span>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
+            {!hasEntityChecklist && (
+              <PcFoundInPostSection
+                item={item}
+                foundItems={mentionedEntities}
+                savedSourceRefs={savedSourceRefs}
+                savedNotesByRef={savedNotesByRef}
+                onOpenEntityItem={onOpenEntityItem}
+                onOpenSavedNote={onOpenSavedNote}
+                onSavedNote={onSavedNote}
+                toast={toast}
+              />
             )}
           </div>
         )}

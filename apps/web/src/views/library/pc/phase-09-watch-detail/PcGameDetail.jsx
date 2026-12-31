@@ -334,9 +334,17 @@ export default function PcGameDetail({
                   <PcIcon name="bell" size={17} />
                 </span>
                 <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>Tell me at release</div>
+                  <div style={{ fontSize: 14, fontWeight: 600 }}>
+                    {gameStatus === 'Released'
+                      ? (/pc/i.test(`${item?.title || ''} ${subtitle || ''}`) && !/\bpc\b/i.test(platforms || '')
+                        ? 'Tell me on PC release'
+                        : 'Remind me to play')
+                      : 'Tell me at release'}
+                  </div>
                   <div style={{ fontSize: 12, color: 'var(--pc-mute)' }}>
-                    {release ? `Expected ${release}` : 'No date yet'}
+                    {release
+                      ? `${gameStatus === 'Released' ? 'Released' : 'Expected'} ${release}`
+                      : (gameStatus === 'Released' ? 'Schedule a play session' : 'No date yet')}
                   </div>
                 </div>
                 <button

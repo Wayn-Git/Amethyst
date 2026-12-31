@@ -45,7 +45,7 @@ export default function ConfirmDeleteDialog({
           <h1 style={{ margin: '16px 0 0', fontSize: 20, fontWeight: 800, letterSpacing: '-0.02em' }}>
             {title}
           </h1>
-          <p style={{ margin: '8px 0 0', fontSize: 13.5, lineHeight: '20px', color: 'var(--ink-2, #9a9aa0)' }}>
+          <p style={{ margin: '8px 0 0', fontSize: 13.5, lineHeight: '20px', color: 'var(--ink-2)' }}>
             {body}
           </p>
         </div>
@@ -61,7 +61,7 @@ export default function ConfirmDeleteDialog({
             <button
               type="button"
               className="lb-pc-p6-btn is-ghost"
-              style={{ height: 36, fontSize: 13, color: 'var(--accent-ink, #7aa9fa)' }}
+              style={{ height: 36, fontSize: 13, color: 'var(--accent-ink)' }}
               onClick={onArchive}
             >
               Archive instead

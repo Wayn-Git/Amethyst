@@ -325,7 +325,7 @@ export default function ShareSaveSheet({
                 <div className="clamp2" style={{ fontSize: 13, lineHeight: '17px', fontWeight: 700 }}>
                   {title || url}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>
                   {[domain, author].filter(Boolean).join(' · ') || 'Web link'}
                 </div>
               </div>
@@ -352,7 +352,7 @@ export default function ShareSaveSheet({
                   </select>
                 </span>
                 {detectedKind === kind && (
-                  <span style={{ color: 'var(--ink-2, #9a9aa0)', fontWeight: 500, fontSize: 11.5 }}>Detected</span>
+                  <span style={{ color: 'var(--ink-2)', fontWeight: 500, fontSize: 11.5 }}>Detected</span>
                 )}
               </span>
             </div>
@@ -395,7 +395,7 @@ export default function ShareSaveSheet({
                     title="Remove tag"
                     onClick={() => setTags((prev) => prev.filter((x) => x !== t))}
                   >
-                    <span style={{ color: 'var(--accent-ink, #7aa9fa)' }}>#</span>
+                    <span style={{ color: 'var(--accent-ink)' }}>#</span>
                     {clean}
                   </button>
                 )
@@ -417,9 +417,9 @@ export default function ShareSaveSheet({
                     width: 84,
                     padding: '0 8px',
                     borderRadius: 5,
-                    border: '1px solid var(--accent, #3b82f6)',
-                    background: 'var(--surface-2, #1d1d1f)',
-                    color: 'var(--ink, #f2f2f3)',
+                    border: '1px solid var(--accent)',
+                    background: 'var(--surface-2)',
+                    color: 'var(--ink)',
                     fontSize: 11,
                   }}
                 />
@@ -481,7 +481,7 @@ export default function ShareSaveSheet({
                 <div className="clamp2" style={{ fontSize: 13, lineHeight: '17px', fontWeight: 700 }}>
                   {savedItem?.title || title || url}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>
                   {[KIND_LABELS[savedItem?.kind || kind] || kind, collection].filter(Boolean).join(' · ')}
                 </div>
               </div>
@@ -504,7 +504,7 @@ export default function ShareSaveSheet({
                   <span>{st.title}</span>
                 </div>
                 {st.desc && (
-                  <div style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', margin: '0 0 4px 28px' }}>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-2)', margin: '0 0 4px 28px' }}>
                     {st.desc}
                   </div>
                 )}
@@ -576,7 +576,7 @@ export default function ShareSaveSheet({
                 <div className="clamp2" style={{ fontSize: 13, lineHeight: '17px', fontWeight: 700 }}>
                   {dupTarget?.title || title || url}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>
                   {[KIND_LABELS[dupTarget?.kind || kind] || kind, dupTarget?.collection || domain].filter(Boolean).join(' · ')}
                 </div>
               </div>
@@ -638,7 +638,7 @@ export default function ShareSaveSheet({
                 <div className="clamp2" style={{ fontSize: 13, lineHeight: '17px', fontWeight: 700 }}>
                   {title || url}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>
                   Link · {domain || url}
                 </div>
               </div>

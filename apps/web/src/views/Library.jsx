@@ -16,6 +16,7 @@ import LibraryGrid from './library/LibraryGrid.jsx'
 import LibraryListView from './library/LibraryListView.jsx'
 import LibraryDetailModal from './library/LibraryDetailModal.jsx'
 import { getLibraryDetailScreen } from '../mobile/views/libraryPresentation.js'
+import { buildLibraryNotePayload } from '../mobile/components/library/entityDedup.js'
 import { getDesktopDetailScreen, buildSyntheticEntityItem } from './library/pc/phase-07-video-detail/desktopDetailScreen.js'
 import PcVideoDetail from './library/pc/phase-07-video-detail/PcVideoDetail.jsx'
 import PcArticleDetail from './library/pc/phase-08-reading-detail/PcArticleDetail.jsx'
@@ -328,6 +329,17 @@ export default function Library() {
       isMountedRef.current = false
     }
   }, [])
+
+  // Deep-link: /library?new=1 opens AddContentModal and strips param.
+  const deepLinkNewParam = params.get('new')
+  useEffect(() => {
+    if (!deepLinkNewParam) return
+    const next = new URLSearchParams(params)
+    next.delete('new')
+    setParams(next, { replace: true })
+    setAddModalMode('anything')
+    setShowAddModal(true)
+  }, [deepLinkNewParam, params, setParams])
 
   // Deep-link: /library?item=<id> opens that item's detail modal and strips the param.
   const deepLinkItemParam = params.get('item')
@@ -1158,7 +1170,11 @@ export default function Library() {
           const handleSaveSynthetic = async (synItem) => {
             if (!synItem || synItem.saved_item_id) return
             try {
-              const created = await api.addLibraryItem({
+              const foundInput = synItem.foundEntry
+                ? { ...synItem.foundEntry, url: synItem.url || synItem.foundEntry.url }
+                : synItem
+              const payload = buildLibraryNotePayload(parentModalItem || synItem.savedFrom || synItem, foundInput)
+              const created = await api.addLibraryItem(payload || {
                 title: synItem.title,
                 kind: synItem.kind || 'article',
                 url: synItem.url || undefined,
@@ -1191,13 +1207,45 @@ export default function Library() {
             return { ...synItem, ...patch }
           }
 
+          const savedNotesByRef = new Map()
+          const savedSourceRefs = new Set()
+          for (const it of items) {
+            const extraObj = typeof it?.extra_data === 'string'
+              ? (() => { try { return JSON.parse(it.extra_data) } catch { return {} } })()
+              : (it?.extra_data || {})
+            const ref = it?.source_ref || extraObj?.source_ref
+            if (ref) {
+              savedSourceRefs.add(ref)
+              savedNotesByRef.set(ref, it)
+            }
+          }
+
+          const handleOpenSavedNote = (savedItem) => {
+            if (!savedItem) return
+            setDetailStack((prev) => [...prev, savedItem])
+          }
+
+          const handleOpenParentItem = (pId, pUrl) => {
+            const foundParent = items.find((it) => (pId && it.id === pId) || (pUrl && it.url === pUrl))
+            if (foundParent) {
+              setDetailStack((prev) => [...prev, foundParent])
+            } else if (pId) {
+              setDetailStack((prev) => [...prev, { id: pId, kind: 'article', url: pUrl || '' }])
+            }
+          }
+
           const commonProps = {
             item: activeModalItem,
             backLabel,
+            savedSourceRefs,
+            savedNotesByRef,
             onClose: () => setDetailStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : [])),
             onUpdate: handleItemUpdate,
             onDelete: handleDelete,
             onOpenEntityItem: handleOpenEntityItem,
+            onOpenSavedNote: handleOpenSavedNote,
+            onOpenParentItem: handleOpenParentItem,
+            onSavedNote: () => load(),
             onSyntheticPatch: handleSyntheticPatch,
             onSaveSynthetic: activeModalItem?.synthetic ? () => handleSaveSynthetic(activeModalItem) : null,
             onToggleSyntheticChecked: activeModalItem?.synthetic ? () => handleToggleSyntheticChecked(activeModalItem) : null,

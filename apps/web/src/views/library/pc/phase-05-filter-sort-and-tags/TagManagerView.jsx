@@ -160,7 +160,7 @@ export default function TagManagerView({
             }}
             placeholder="Tag name"
             className="lb-pc-p5-search-input"
-            style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--border, #262628)', background: 'var(--surface-2, #1d1d1f)' }}
+            style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface-2)' }}
           />
           <button type="button" className="lb-pc-p5-btn is-primary" onClick={handleCreateLocalTag}>Add</button>
           <button type="button" className="lb-pc-p5-btn is-ghost" onClick={() => setShowNewTag(false)}>Cancel</button>
@@ -178,9 +178,9 @@ export default function TagManagerView({
               height: 32,
               padding: '0 8px',
               borderRadius: 6,
-              border: '1px solid var(--border, #262628)',
-              background: 'var(--surface-2, #1d1d1f)',
-              color: 'var(--ink, #f2f2f3)',
+              border: '1px solid var(--border)',
+              background: 'var(--surface-2)',
+              color: 'var(--ink)',
             }}
           >
             {tags.filter((t) => t.name !== mergeSource).map((t) => (
@@ -213,14 +213,14 @@ export default function TagManagerView({
             />
           </div>
 
-          <div className="mono" style={{ fontSize: 11, fontWeight: 500, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--ink-3, #6c6c72)', padding: '6px 0' }}>
+          <div className="mono" style={{ fontSize: 11, fontWeight: 500, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--ink-3)', padding: '6px 0' }}>
             All tags
           </div>
 
           {loading && tags.length === 0 ? (
-            <div style={{ padding: '20px 0', fontSize: 13, color: 'var(--ink-2, #9a9aa0)' }}>Loading tags…</div>
+            <div style={{ padding: '20px 0', fontSize: 13, color: 'var(--ink-2)' }}>Loading tags…</div>
           ) : filteredTags.length === 0 ? (
-            <div style={{ padding: '20px 0', fontSize: 13, color: 'var(--ink-2, #9a9aa0)' }}>No tags found.</div>
+            <div style={{ padding: '20px 0', fontSize: 13, color: 'var(--ink-2)' }}>No tags found.</div>
           ) : (
             filteredTags.map((tag) => {
               const isEditing = editingTag === tag.name
@@ -247,9 +247,9 @@ export default function TagManagerView({
                         height: 30,
                         padding: '0 8px',
                         borderRadius: 6,
-                        border: '1px solid var(--accent, #3b82f6)',
-                        background: 'var(--surface-2, #1d1d1f)',
-                        color: 'var(--ink, #f2f2f3)',
+                        border: '1px solid var(--accent)',
+                        background: 'var(--surface-2)',
+                        color: 'var(--ink)',
                         fontSize: 13,
                       }}
                     />
@@ -257,7 +257,7 @@ export default function TagManagerView({
                     <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>{tag.name}</span>
                   )}
 
-                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', width: 90, textAlign: 'right' }}>
+                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)', width: 90, textAlign: 'right' }}>
                     {tag.count} {tag.count === 1 ? 'item' : 'items'}
                   </span>
 
@@ -323,12 +323,12 @@ export default function TagManagerView({
               <div style={{ marginTop: 12, fontSize: 13, lineHeight: '22px' }}>
                 Merge{' '}
                 <span className="lb-pc-p5-tag-chip mono" style={{ cursor: 'default' }}>
-                  <span style={{ color: 'var(--accent-ink, #7aa9fa)' }}>#</span>
+                  <span style={{ color: 'var(--accent-ink)' }}>#</span>
                   {suggestedPair.primary.name}
                 </span>{' '}
                 and{' '}
                 <span className="lb-pc-p5-tag-chip mono" style={{ cursor: 'default' }}>
-                  <span style={{ color: 'var(--accent-ink, #7aa9fa)' }}>#</span>
+                  <span style={{ color: 'var(--accent-ink)' }}>#</span>
                   {suggestedPair.secondary.name}
                 </span>
                 ?

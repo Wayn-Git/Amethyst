@@ -240,7 +240,7 @@ export default function FilterSortDrawer({
                       className={`lb-pc-p5-tag-chip mono ${on ? 'is-active' : ''}`}
                       onClick={() => toggleTag(tg.name)}
                     >
-                      <span style={{ color: on ? '#ffffff' : 'var(--accent-ink, #7aa9fa)' }}>#</span>
+                      <span style={{ color: on ? '#ffffff' : 'var(--accent-ink)' }}>#</span>
                       {tg.name}
                     </button>
                   )

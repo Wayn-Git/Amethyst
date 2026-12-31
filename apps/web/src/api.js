@@ -1244,6 +1244,10 @@ export const api = {
   },
   libraryCounts: () => j('/library/counts'),
   libraryResume: () => j('/library/resume'),
+  searchLibraryLookup: (type, q, limit = 5) =>
+    j(`/library/lookup/search?type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}&limit=${encodeURIComponent(limit)}`),
+  lookupLibraryItem: (type, identifier) =>
+    j(`/library/lookup?type=${encodeURIComponent(type)}&id=${encodeURIComponent(identifier)}`),
   libraryDetect: (url) => j('/library/detect', json('POST', { url })),
   libraryBulkDelete: (itemIds) => j('/library/bulk/delete', json('POST', { item_ids: itemIds })),
   libraryBulkRestore: (itemIds) => j('/library/bulk/restore', json('POST', { item_ids: itemIds })),

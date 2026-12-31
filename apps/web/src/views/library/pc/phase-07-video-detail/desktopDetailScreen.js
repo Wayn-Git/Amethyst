@@ -1,4 +1,5 @@
 import { getLibraryDetailScreen } from '../../../../mobile/views/libraryPresentation.js'
+import { buildSyntheticEntityItem as buildSharedSyntheticEntityItem } from '../../../../mobile/components/library/entityDedup.js'
 
 const SYNTHETIC_KINDS = new Set([
   'movie',
@@ -179,90 +180,44 @@ export function getDesktopDetailScreen(item, resources) {
 }
 
 export function buildSyntheticEntityItem(parentItem, entry) {
+  const result = buildSharedSyntheticEntityItem(parentItem, entry)
+  const syn = result?.item || {}
   const ed = entry?.entity_data && typeof entry.entity_data === 'object' ? entry.entity_data : {}
-  const kind = String(entry?.kind || entry?.type || ed?.category || 'note').toLowerCase()
-  const poster = entry?.poster || ed?.poster || ed?.cover || ''
-  const rating = entry?.rating || ed?.rating || null
-  const synopsis = ed?.synopsis || entry?.detail || entry?.note || ''
-  const title = entry?.title || entry?.name || ed?.title || 'Untitled item'
-  const rawUrl = entry?.url || ed?.url || (Array.isArray(ed?.actions) && ed.actions[0]?.url) || ''
-  const url = /^https?:\/\/(?:www\.)?google\.com\/search\?/i.test(String(rawUrl || '')) ? '' : rawUrl
-
-  const isMovieLike = ['movie', 'film', 'show', 'series', 'tv', 'anime'].includes(kind)
-  const isCatalogLike = isMovieLike || ['book', 'novel', 'game', 'product', 'place', 'recipe', 'podcast', 'tool', 'app', 'software', 'website'].includes(kind)
-  const noteFallback = synopsis || (url ? `Source: ${url}` : '')
-
-  const defaultResources = Array.isArray(ed?.trailers)
-    ? ed.trailers.filter((t) => t?.url).map((t) => ({ type: 'video', name: t.title || 'Trailer', url: t.url }))
-    : Array.isArray(ed?.resources)
-      ? ed.resources
-      : (() => {
-          const out = []
-          const seenU = new Set()
-          const pushRes = (r) => {
-            if (!r || !r.url || seenU.has(r.url)) return
-            seenU.add(r.url)
-            out.push(r)
-          }
-          if (url) pushRes({ type: kind, name: title, detail: synopsis || undefined, url })
-          if (Array.isArray(ed?.actions)) {
-            for (const a of ed.actions) {
-              if (a?.url) pushRes({ type: kind, name: a.label || title, url: a.url })
-            }
-          }
-          if (['tool', 'app', 'software', 'website', 'repo'].includes(kind) && Array.isArray(parentItem?.resources)) {
-            for (const r of parentItem.resources) {
-              if (r && !['slide', 'image', 'photo', 'avatar', 'video'].includes(String(r.type || '').toLowerCase()) && r.url) {
-                pushRes(r)
-              }
-            }
-          }
-          return out
-        })()
+  const kind = String(syn.kind || entry?.kind || entry?.type || ed?.category || 'note').toLowerCase()
+  const title = syn.title || entry?.title || entry?.name || ed?.title || 'Untitled item'
+  const poster = syn.thumbnail_url || entry?.poster || ed?.poster || ed?.cover || ''
+  const rating = entry?.rating || ed?.rating || syn?.entity?.rating || null
+  const synopsis = syn?.entity?.synopsis || ed?.synopsis || entry?.detail || entry?.note || ''
+  const url = syn.url || entry?.url || ed?.url || ''
 
   return {
+    ...syn,
     id: parentItem?.id ?? entry?.id,
     parentId: parentItem?.id ?? null,
-    checklistItemId: entry?.id || title,
+    checklistItemId: entry?.id || syn.entityKey || title,
     synthetic: true,
     title,
     kind,
     category: kind,
     url,
     thumbnail_url: poster,
-    summary: synopsis,
-    notes: entry?.note || (!isCatalogLike ? noteFallback : ''),
+    summary: syn.summary || synopsis,
     checked: Boolean(entry?.checked),
     progress: entry?.checked ? 'completed' : 'unstarted',
     saved_item_id: entry?.saved_item_id || null,
-    resources: defaultResources,
+    savedFrom: parentItem
+      ? { id: parentItem.id, title: parentItem.title || 'Saved post', url: parentItem.url || '' }
+      : syn.savedFrom || null,
     entity: {
       ...ed,
+      ...(syn.entity || {}),
       title,
       kind,
       category: kind,
-      subtitle: ed?.subtitle || entry?.subtitle || '',
       poster,
       rating,
       synopsis,
-      attributes: ed?.attributes || {},
-      actions: ed?.actions || (url ? [{ label: title, url }] : []),
     },
-    extra_data: isMovieLike
-      ? {
-          ...ed,
-          poster,
-          rating,
-          trailers: ed?.trailers,
-          where_to_watch: ed?.where_to_watch,
-          ratings: ed?.ratings,
-          cast_crew: ed?.cast_crew,
-          similar: ed?.similar,
-        }
-      : { ...ed, poster, rating },
-    savedFrom: parentItem
-      ? { id: parentItem.id, title: parentItem.title || 'Saved post', url: parentItem.url || '' }
-      : null,
   }
 }
 

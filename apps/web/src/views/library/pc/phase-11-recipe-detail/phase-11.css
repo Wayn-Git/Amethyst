@@ -49,7 +49,7 @@
   height: 54px;
   border-radius: 27px;
   border: 0;
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -91,7 +91,7 @@
 
 .pc11-ing-check.is-checked {
   background: var(--pc-blue, var(--blue));
-  color: #fff;
+  color: var(--text);
   box-shadow: none;
 }
 
@@ -100,8 +100,8 @@
   gap: 14px;
   align-items: center;
   padding: 12px 0;
-  border-bottom: 1px solid var(--pc-line2, #1F1F21);
-  color: var(--pc-ink, #F2F2F3);
+  border-bottom: 1px solid var(--pc-line2);
+  color: var(--pc-ink);
 }
 
 .pc11-step-row:last-child {
@@ -246,7 +246,7 @@ html.light .pc11-cook-overlay {
   width: 18px;
   height: 18px;
   border-radius: 9px;
-  background: #fff;
+  background: var(--card);
   transition: transform 140ms ease;
 }
 
@@ -267,7 +267,7 @@ html.light .pc11-cook-overlay {
   height: 64px;
   border-radius: 16px;
   background: var(--pc-blue);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -370,7 +370,7 @@ html.light .pc11-cook-overlay {
 
 .pc11-cook-all-item.is-current .pc11-cook-all-dot {
   background: var(--pc-blue);
-  color: #fff;
+  color: var(--text);
 }
 
 .pc11-cook-progress-track {

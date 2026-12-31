@@ -168,7 +168,7 @@ export function CaptureIntegrationsModal({ open, onClose, toast }) {
                       <HouseButton
                         type="button"
                         className="lib-btn"
-                        style={{ color: '#ef4444' }}
+                        style={{ color: 'var(--bad)' }}
                         onClick={revokeToken}
                       >
                         Revoke

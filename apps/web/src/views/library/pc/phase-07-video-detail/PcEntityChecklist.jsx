@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { api } from '../../../../api.js'
-import { PcIcon, normalizeExtraData } from './PcDetailPrimitives.jsx'
+import { PcIcon, PcLinkFavicon, normalizeExtraData } from './PcDetailPrimitives.jsx'
+import { getLinkPlatform } from '../../../../mobile/linkIcons.jsx'
 
 const KIND_ICON_MAP = {
   movie: 'film',
@@ -198,7 +199,13 @@ export default function PcEntityChecklist({
                 {isChecked && <PcIcon name="check" size={13} />}
               </button>
 
-              <div className={`pc-checklist-thumb ${kind === 'movie' || kind === 'book' ? 'portrait' : ''}`}>
+              <div
+                className={`pc-checklist-thumb ${kind === 'movie' || kind === 'book' ? 'portrait' : ''}`}
+                style={!thumb || failedThumbs.has(thumb) ? {
+                  background: getLinkPlatform(entry?.url || entry?.entity_data?.actions?.[0]?.url || '', kind, entry.title).iconBg || 'var(--pc-surf2)',
+                  borderRadius: 11,
+                } : undefined}
+              >
                 {thumb && !failedThumbs.has(thumb) ? (
                   <img
                     src={thumb}
@@ -213,7 +220,13 @@ export default function PcEntityChecklist({
                     }}
                   />
                 ) : (
-                  <PcIcon name={KIND_ICON_MAP[kind] || 'file'} size={20} />
+                  <PcLinkFavicon
+                    url={entry?.url || entry?.entity_data?.actions?.[0]?.url || ''}
+                    title={entry.title}
+                    explicitType={kind}
+                    subtitle={entry.subtitle || ''}
+                    size={22}
+                  />
                 )}
               </div>
 
