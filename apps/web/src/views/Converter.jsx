@@ -737,7 +737,7 @@ export default function Converter() {
 
       {/* 2. Scrollable Main Workspace */}
       <main className="fc-main">
-        <div className="fc-main-inner">
+        <div className={`fc-main-inner${activeTool?.view === 'image-resizer' ? ' fc-main-inner--full' : ''}`}>
           {/* Mobile menu trigger */}
           <div className="fc-mobile-bar">
             <button
