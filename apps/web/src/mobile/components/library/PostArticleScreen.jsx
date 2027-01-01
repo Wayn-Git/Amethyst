@@ -102,7 +102,7 @@ function formatInlineMarkdown(str) {
       tokens.push(str.substring(lastIndex, match.index))
     }
     if (match[2]) {
-      tokens.push(<strong key={key++} style={{ fontWeight: 700, color: '#151517' }}>{match[2]}</strong>)
+      tokens.push(<strong key={key++} style={{ fontWeight: 700, color: 'var(--card)' }}>{match[2]}</strong>)
     } else if (match[3]) {
       tokens.push(<em key={key++}>{match[3]}</em>)
     } else if (match[4]) {
@@ -526,16 +526,15 @@ export default function PostArticleScreen({
             showToast={showToast}
           />
 
-          {!hasEntityChecklist && (
-            <FoundInPostSection
-              foundItems={foundItems}
-              savedSourceRefs={savedSourceRefs}
-              savingAll={savingAllNotes}
-              onNavigateToEntity={onNavigateToEntity}
-              onOpenLink={onOpenLink}
-              onSaveAllNotes={onSaveAllNotes}
-            />
-          )}
+          <FoundInPostSection
+            foundItems={foundItems}
+            savedSourceRefs={savedSourceRefs}
+            savingAll={savingAllNotes}
+            isEnriching={isEnriching}
+            onNavigateToEntity={onNavigateToEntity}
+            onOpenLink={onOpenLink}
+            onSaveAllNotes={onSaveAllNotes}
+          />
 
           {/* Details Table */}
           <div style={{ margin: '10px 0 2px' }}>
@@ -610,6 +609,20 @@ export default function PostArticleScreen({
             </div>
           )}
 
+          {isEnriching && (
+            <div className="libi-card" style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {[0, 1].map((idx) => (
+                <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div className="libi-shimmer" style={{ width: 48, height: 48, borderRadius: 15, flex: 'none' }} />
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                    <div className="libi-shimmer" style={{ height: 15, width: idx === 0 ? '64%' : '52%', borderRadius: 7 }} />
+                    <div className="libi-shimmer" style={{ height: 12, width: '82%', borderRadius: 6 }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {dedupedResources.length > 0 && (
             <div>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', margin: '8px 0 12px' }}>
@@ -677,6 +690,12 @@ export default function PostArticleScreen({
               Tags
             </h2>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+              {isEnriching && (
+                <>
+                  <div className="libi-shimmer" style={{ height: 42, width: 88, borderRadius: 21 }} />
+                  <div className="libi-shimmer" style={{ height: 42, width: 104, borderRadius: 21 }} />
+                </>
+              )}
               {tagList.map((tag, i) => {
                 const displayTag = tag.startsWith('#') ? tag : `#${tag}`
                 return (
@@ -686,7 +705,7 @@ export default function PostArticleScreen({
                       height: 42,
                       padding: '0 16px',
                       borderRadius: 21,
-                      background: '#151517',
+                      background: 'var(--card)',
                       color: '#fff',
                       fontSize: 15,
                       fontWeight: 600,
@@ -827,7 +846,7 @@ export default function PostArticleScreen({
                   fontFamily: 'inherit',
                   fontSize: 16,
                   lineHeight: '25px',
-                  color: '#151517',
+                  color: 'var(--card)',
                 }}
               />
             </div>

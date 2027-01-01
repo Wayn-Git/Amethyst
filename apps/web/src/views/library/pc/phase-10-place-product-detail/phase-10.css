@@ -31,7 +31,7 @@
   border-radius: 7px;
   font-size: 12px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -235,7 +235,7 @@
   background: var(--pc-surf, var(--surf));
   overflow: hidden;
   border: 1px solid var(--pc-line2, var(--line2));
-  color: var(--pc-ink, #F2F2F3);
+  color: var(--pc-ink);
 }
 
 .pc10-map-canvas {
@@ -276,7 +276,7 @@
   background: transparent;
   border: 0;
   outline: 0;
-  color: var(--pc-ink, #F2F2F3);
+  color: var(--pc-ink);
   font-size: 13px;
   font-family: inherit;
 }
@@ -302,7 +302,7 @@
   padding: 0 12px;
   border-radius: 8px;
   background: var(--pc-surf2, var(--surf2));
-  color: var(--pc-ink, #F2F2F3);
+  color: var(--pc-ink);
   border: 1px solid var(--pc-line, var(--line));
   font-size: 13px;
   font-weight: 600;
@@ -312,8 +312,8 @@
 }
 
 .pc10-map-filter-chip.is-active {
-  background: var(--pc-ink, #F2F2F3);
-  color: var(--pc-panel, #111112);
+  background: var(--pc-ink);
+  color: var(--pc-panel);
   border-color: transparent;
 }
 
@@ -338,7 +338,7 @@
   text-align: left;
   cursor: pointer;
   font-family: inherit;
-  color: var(--pc-ink, #F2F2F3);
+  color: var(--pc-ink);
 }
 
 .pc10-map-row.is-active {
@@ -350,8 +350,8 @@
   width: 44px;
   height: 44px;
   border-radius: 7px;
-  background: var(--pc-t-place, #16251C);
-  color: var(--pc-mute2, #6C6C72);
+  background: var(--pc-t-place);
+  color: var(--pc-mute2);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -370,5 +370,5 @@
   border-radius: 10px;
   background: var(--pc-surf2, var(--surf2));
   border: 1px solid var(--pc-line, var(--line));
-  color: var(--pc-ink, #F2F2F3);
+  color: var(--pc-ink);
 }

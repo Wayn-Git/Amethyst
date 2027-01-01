@@ -157,7 +157,7 @@
   flex-direction: column;
   gap: 16px;
   padding: 16px 20px 24px;
-  color: var(--w-text, #ffffff);
+  color: var(--w-text);
   height: 100%;
   box-sizing: border-box;
   overflow-y: auto;
@@ -172,14 +172,14 @@
 .tasks-detail-title {
   font-size: 18px;
   font-weight: 600;
-  color: var(--w-text, #ffffff);
+  color: var(--w-text);
   margin: 0;
 }
 
 .tasks-detail-subtitle {
   font-size: 13px;
   font-weight: 400;
-  color: var(--w-text-2, #8e8e93);
+  color: var(--w-text-2);
   margin: 0;
 }
 
@@ -203,7 +203,7 @@
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
-  background: var(--w-inset, #111113);
+  background: var(--w-inset);
   border: 1px solid var(--w-hairline, rgba(255, 255, 255, 0.08));
   border-radius: var(--w-radius-inner, 8px);
 }
@@ -211,14 +211,14 @@
 .tasks-detail-item-title {
   font-size: 14px;
   font-weight: 500;
-  color: var(--w-text, #ffffff);
+  color: var(--w-text);
   flex: 1;
 }
 
 .tasks-detail-item-due {
   font-size: 12px;
   font-weight: 400;
-  color: var(--w-text-2, #8e8e93);
+  color: var(--w-text-2);
 }
 
 /* Reduced motion overrides */

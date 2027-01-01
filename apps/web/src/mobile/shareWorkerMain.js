@@ -1,6 +1,6 @@
 import { initCapturePipeline, flushSavedItemsPersistence } from './capturePipeline.js'
 import { buildSharedPayload } from './shareTarget.js'
-import { enqueueShare, processQueue } from './shareQueue.js'
+import { enqueueShare, processQueue, getShareJobs } from './shareQueue.js'
 
 let draining = false
 let pendingRescan = false
@@ -105,7 +105,14 @@ export async function drainPendingShares({ bridge, initPipeline = initCapturePip
           enqueuedCount += 1
         }
 
-        if (enqueuedCount > 0) {
+        const hasPendingPersisted = getShareJobs().some(
+          (j) =>
+            j &&
+            (j.state === 'queued' ||
+              j.state === 'processing' ||
+              (j.state === 'failed' && !j.authError && j.nextRetryAt > 0 && j.nextRetryAt <= Date.now()))
+        )
+        if (enqueuedCount > 0 || hasPendingPersisted) {
           await processQueue({ onProgress })
         }
         await flushSavedItemsPersistence().catch(() => {})

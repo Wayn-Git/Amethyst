@@ -9,14 +9,14 @@
   overflow: hidden;
   border-radius: 28px;
   padding: 22px;
-  background: var(--su, #ffe2bd);
-  color: var(--sut, #3b2200);
+  background: var(--su);
+  color: var(--sut);
   box-shadow: inset 0 0 0 1px var(--ln, rgba(0, 0, 0, 0.08));
 }
 
 .glance-sun.style-dial {
-  background: #1d1d1f;
-  color: #ffffff;
+  background: var(--card);
+  color: var(--text);
 }
 
 .glance-sun.style-path {

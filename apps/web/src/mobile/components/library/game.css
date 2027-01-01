@@ -6,7 +6,7 @@
   display: flex;
   flex-direction: column;
   padding-bottom: 24px;
-  color: #151517;
+  color: var(--text);
 }
 
 /* Hero band — 190 tall, radius 32, game teal */
@@ -46,7 +46,7 @@
   border-radius: 19px;
   display: inline-flex;
   align-items: center;
-  color: #fff;
+  color: var(--text);
   font-size: 15px;
   font-weight: 700;
   background: rgba(255, 255, 255, 0.22);
@@ -67,13 +67,13 @@
   line-height: 34px;
   font-weight: 800;
   letter-spacing: -0.03em;
-  color: #151517;
+  color: var(--text);
 }
 
 .gm-meta {
   margin: 6px 0 0;
   font-size: 15px;
-  color: #636366;
+  color: var(--muted);
 }
 
 /* Source card — avatar 48 r24 + Open pill */
@@ -86,8 +86,8 @@
   padding: 12px 14px;
   border: 0;
   border-radius: 22px;
-  background: #fff;
-  color: #151517;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   text-align: left;
   text-decoration: none;
@@ -103,8 +103,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
   font-size: 18px;
   font-weight: 700;
   overflow: hidden;
@@ -128,7 +128,7 @@
   white-space: nowrap;
   font-size: 16px;
   font-weight: 700;
-  color: #151517;
+  color: var(--text);
 }
 
 .gm-source-sub {
@@ -138,7 +138,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .gm-open {
@@ -151,7 +151,7 @@
   align-items: center;
   gap: 5px;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   font-size: 15px;
   font-weight: 700;
   text-decoration: none;
@@ -187,10 +187,10 @@
 }
 
 .gm-tab.active {
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
   font-weight: 700;
-  color: #151517;
+  color: var(--text);
 }
 
 .gm-tab-badge {
@@ -209,7 +209,7 @@
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: #636366;
+  color: var(--muted);
 }
 
 /* Status trio — h52 r26 */
@@ -225,8 +225,8 @@
   padding: 0;
   border: 1px solid #d8d8de;
   border-radius: 26px;
-  background: #fff;
-  color: #151517;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   font-size: 15px;
   font-weight: 500;
@@ -238,9 +238,9 @@
 }
 
 .gm-st.on {
-  border-color: #151517;
-  background: #151517;
-  color: #fff;
+  border-color: var(--line);
+  background: var(--card);
+  color: var(--text);
   font-size: 16px;
   font-weight: 650;
 }
@@ -260,7 +260,7 @@
 .gm-glance-card {
   padding: 16px 18px;
   border-radius: 24px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
 }
 
@@ -269,18 +269,18 @@
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: #636366;
+  color: var(--muted);
 }
 
 .gm-glance-val {
   margin-top: 4px;
-  font-size: 20px;
+  font-size: 16px;
+  line-height: 21px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: #151517;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text);
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
 /* Release alert banner */
@@ -299,8 +299,8 @@
   width: 44px;
   height: 44px;
   border-radius: 14px;
-  background: #fff;
-  color: #0a55c4;
+  background: var(--card);
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -338,7 +338,7 @@
 }
 
 .gm-switch.on {
-  background: #0b5fd9;
+  background: var(--accent);
 }
 
 .gm-switch-knob {
@@ -348,7 +348,7 @@
   width: 26px;
   height: 26px;
   border-radius: 13px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25);
   transition: transform 0.2s ease;
 }
@@ -359,7 +359,7 @@
 
 /* White detail card */
 .gm-card {
-  background: #fff;
+  background: var(--card);
   border-radius: 22px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
 }
@@ -368,7 +368,7 @@
 .gm-video-card {
   padding: 14px 16px;
   border-radius: 22px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
 }
 
@@ -393,7 +393,7 @@
 
 .gm-notes-count {
   font-size: 14px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .gm-notes-teaser {
@@ -402,7 +402,7 @@
   gap: 12px;
   padding: 14px 16px;
   border-radius: 22px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
   cursor: pointer;
   border: 0;
@@ -417,7 +417,7 @@
   height: 48px;
   border-radius: 15px;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -427,7 +427,7 @@
   flex: 1;
   font-size: 16px;
   font-weight: 650;
-  color: #151517;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -440,7 +440,7 @@
   gap: 12px;
   padding: 12px;
   border-radius: 22px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
 }
 
@@ -454,7 +454,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--text);
   font-size: 20px;
   font-weight: 700;
 }
@@ -474,7 +474,7 @@
   font-size: 17px;
   font-weight: 650;
   letter-spacing: -0.01em;
-  color: #151517;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -482,7 +482,7 @@
 
 .gm-similar-sub {
   font-size: 14px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -496,7 +496,7 @@
   border-radius: 22px;
   border: 0;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   font-family: inherit;
   font-size: 15px;
   font-weight: 700;
@@ -505,8 +505,8 @@
 }
 
 .gm-similar-save.saved {
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
 }
 
 /* Link rows */
@@ -553,7 +553,7 @@
   height: 44px;
   border-radius: 14px;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -571,7 +571,7 @@
   white-space: nowrap;
   font-size: 16px;
   font-weight: 650;
-  color: #151517;
+  color: var(--text);
 }
 
 .gm-row-sub {
@@ -581,14 +581,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .gm-row-arrow {
   flex: none;
   display: flex;
   align-items: center;
-  color: #636366;
+  color: var(--muted);
 }
 
 /* Notes + private notes in tab */
@@ -604,7 +604,7 @@
   font-size: 22px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: #151517;
+  color: var(--text);
 }
 
 .gm-save {
@@ -612,7 +612,7 @@
   border-radius: 16px;
   padding: 8px 14px;
   background: rgba(118, 118, 128, 0.16);
-  color: #151517;
+  color: var(--text);
   font-size: 14px;
   font-weight: 650;
   cursor: pointer;
@@ -633,7 +633,7 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: #151517;
+  color: var(--text);
   font-family: inherit;
   font-size: 16px;
   line-height: 24px;
@@ -642,7 +642,7 @@
 }
 
 .gm-notes-input::placeholder {
-  color: #8e8e93;
+  color: var(--muted);
 }
 
 .gm-lock-hint {
@@ -651,5 +651,5 @@
   gap: 6px;
   margin-top: 8px;
   font-size: 13px;
-  color: #8e8e93;
+  color: var(--muted);
 }

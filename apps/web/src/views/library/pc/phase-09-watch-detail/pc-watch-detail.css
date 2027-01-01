@@ -28,7 +28,7 @@
   height: 26px;
   padding: 0 11px;
   border-radius: 6px;
-  color: #fff;
+  color: var(--text);
   font-size: 12px;
   font-weight: 600;
   display: flex;
@@ -131,7 +131,7 @@
   width: 18px;
   height: 18px;
   border-radius: 9px;
-  background: #fff;
+  background: var(--card);
   transition: transform 0.15s ease;
 }
 

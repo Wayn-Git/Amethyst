@@ -20,13 +20,13 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  color: #fff;
+  color: var(--text);
   font-family: 'Inter Tight', 'Inter', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   /* A growing hole, not an app clip: only this simple gradient layer is
      masked, so the app underneath keeps its own composited paint. */
-  -webkit-mask-image: radial-gradient(circle at 50% 46%, transparent 0 var(--m-splash-hole), #000 calc(var(--m-splash-hole) + 1px));
-  mask-image: radial-gradient(circle at 50% 46%, transparent 0 var(--m-splash-hole), #000 calc(var(--m-splash-hole) + 1px));
+  -webkit-mask-image: radial-gradient(circle at 50% 48%, transparent 0 var(--m-splash-hole), #000 calc(var(--m-splash-hole) + 1px));
+  mask-image: radial-gradient(circle at 50% 48%, transparent 0 var(--m-splash-hole), #000 calc(var(--m-splash-hole) + 1px));
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
   -webkit-mask-size: 100% 100%;
@@ -34,7 +34,7 @@
 }
 
 .m-splash.is-blooming {
-  animation: m-splash-bloom 660ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  animation: m-splash-bloom 580ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: mask-image;
   pointer-events: none;
 }
@@ -62,22 +62,36 @@
 
 .m-splash-crystal-wrap {
   position: relative;
-  width: 84px;
-  height: 96px;
+  width: 96px;
+  height: 110px;
   display: grid;
   place-items: center;
+  transform: translateY(-2%);
+}
+
+.m-splash-glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150px;
+  height: 150px;
+  margin: -75px 0 0 -75px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.05) 48%, rgba(255, 255, 255, 0) 72%);
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
 .m-splash-halo {
   position: absolute;
   left: 50%;
-  top: 47%;
-  width: 128px;
-  height: 128px;
-  margin: -64px 0 0 -64px;
+  top: 48%;
+  width: 132px;
+  height: 132px;
+  margin: -66px 0 0 -66px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.42);
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 68%);
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 68%);
   pointer-events: none;
   will-change: transform, opacity;
 }
@@ -86,39 +100,16 @@
   position: relative;
   display: block;
   flex: none;
-}
-
-.m-splash-word {
-  margin: 0;
-  display: flex;
-  justify-content: center;
-  font-family: inherit;
-  font-size: 36px;
-  line-height: 1.05;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  color: #fff;
-}
-
-.m-splash-char-mask {
-  display: inline-block;
-  overflow: hidden;
-  padding-bottom: 0.12em;
-  margin-bottom: -0.12em;
-}
-
-.m-splash-char {
-  display: inline-block;
+  filter: drop-shadow(0 8px 24px rgba(10, 40, 110, 0.22));
   will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* No staggered spring: show the finished lockup for the short hold. */
-  .m-splash-halo {
+  .m-splash-halo,
+  .m-splash-glow {
     display: none;
   }
-  .m-splash-word,
-  .m-splash-char {
+  .m-splash-crystal {
     opacity: 1 !important;
     transform: none !important;
   }
@@ -141,11 +132,11 @@
   }
 }
 
-[data-mobile-reduced-motion='on'] .m-splash-halo {
+[data-mobile-reduced-motion='on'] .m-splash-halo,
+[data-mobile-reduced-motion='on'] .m-splash-glow {
   display: none;
 }
-[data-mobile-reduced-motion='on'] .m-splash-word,
-[data-mobile-reduced-motion='on'] .m-splash-char {
+[data-mobile-reduced-motion='on'] .m-splash-crystal {
   opacity: 1 !important;
   transform: none !important;
 }

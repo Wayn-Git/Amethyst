@@ -16,7 +16,7 @@ function getWsOrigin() {
 }
 
 const XTERM_THEME = {
-  background: '#09090b',
+  background: 'var(--rail)',
   foreground: '#e4e4e7',
   cursor: '#ffffff',
   cursorAccent: '#09090b',

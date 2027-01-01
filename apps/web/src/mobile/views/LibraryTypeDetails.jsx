@@ -50,6 +50,7 @@ export default function LibraryTypeDetails({
   savingToLibrary = false,
   onOpenSavedNote,
   onOpenParent,
+  onOpenLibraryItem,
   onSaveAllNotes,
   savedSourceRefs = null,
   savingAllNotes = false,
@@ -84,6 +85,7 @@ export default function LibraryTypeDetails({
         savingToLibrary={savingToLibrary}
         onOpenSavedNote={onOpenSavedNote}
         onOpenParent={onOpenParent}
+        onOpenLibraryItem={onOpenLibraryItem}
         onSaveAllNotes={onSaveAllNotes}
         savedSourceRefs={savedSourceRefs}
         savingAllNotes={savingAllNotes}

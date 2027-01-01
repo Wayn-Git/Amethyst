@@ -9,29 +9,29 @@
   overflow: hidden;
   border-radius: 28px;
   padding: 22px;
-  background: var(--tr, #d1f5dc);
-  color: var(--trt, #0b2a14);
+  background: var(--tr);
+  color: var(--trt);
   box-shadow: inset 0 0 0 1px var(--ln, rgba(0, 0, 0, 0.08));
 }
 
 .glance-travel.style-lightmap {
   background: #f1eee7;
-  color: #1d1d1f;
+  color: var(--text);
 }
 
 .glance-travel.style-darkmap {
   background: #1f2321;
-  color: #ffffff;
+  color: var(--text);
 }
 
 .glance-travel.style-transit {
-  background: var(--cd, #ffffff);
-  color: var(--tx, #1d1d1f);
+  background: var(--cd);
+  color: var(--tx);
 }
 
 .glance-travel.style-ticket {
   background: #e7e3d8;
-  color: #1d1d1f;
+  color: var(--text);
 }
 
 .glance-travel .gtr-label {

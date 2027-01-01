@@ -44,7 +44,7 @@ export default function GeminiHealthBanner({ onOpenSettings, onRescanQr }) {
               width: 28,
               height: 28,
               borderRadius: 14,
-              background: '#F59E0B',
+              background: 'var(--warn)',
               color: '#FFFFFF',
               display: 'flex',
               alignItems: 'center',

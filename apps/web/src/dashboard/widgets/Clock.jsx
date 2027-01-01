@@ -162,15 +162,15 @@ export default function Clock({ size = 'm', design = 'clock-sm-01' }) {
           <AnalogClockSVG date={now} size={150} light={false} />
         </div>
         <div style={{ display: 'flex', gap: '10px', marginTop: 'auto' }}>
-          <div style={{ flex: 1, borderRadius: '18px', padding: '12px 14px', background: 'var(--ws, rgba(0,0,0,0.06))' }}>
+          <div style={{ flex: 1, borderRadius: '18px', padding: '12px 14px', background: 'var(--ws)' }}>
             <p className="t" style={{ fontSize: '12px', opacity: 0.75 }}>London</p>
             <p className="t" style={{ fontSize: '18px', fontWeight: 600, marginTop: '3px' }}>{london.full}</p>
           </div>
-          <div style={{ flex: 1, borderRadius: '18px', padding: '12px 14px', background: 'var(--ws, rgba(0,0,0,0.06))' }}>
+          <div style={{ flex: 1, borderRadius: '18px', padding: '12px 14px', background: 'var(--ws)' }}>
             <p className="t" style={{ fontSize: '12px', opacity: 0.75 }}>New York</p>
             <p className="t" style={{ fontSize: '18px', fontWeight: 600, marginTop: '3px' }}>{newyork.full}</p>
           </div>
-          <div style={{ flex: 1, borderRadius: '18px', padding: '12px 14px', background: 'var(--ws, rgba(0,0,0,0.06))' }}>
+          <div style={{ flex: 1, borderRadius: '18px', padding: '12px 14px', background: 'var(--ws)' }}>
             <p className="t" style={{ fontSize: '12px', opacity: 0.75 }}>Tokyo</p>
             <p className="t" style={{ fontSize: '18px', fontWeight: 600, marginTop: '3px' }}>{tokyo.full}</p>
           </div>
@@ -273,7 +273,7 @@ export default function Clock({ size = 'm', design = 'clock-sm-01' }) {
         <div style={{ flex: 1.2 }}>
           <div className="n" style={{ fontSize: '80px', letterSpacing: '-0.06em', lineHeight: 0.95 }}>
             {local.hour}:{local.minute}
-            <span style={{ fontSize: '20px', letterSpacing: 0, marginLeft: '6px', color: 'var(--mu, #6e6e73)' }}>{local.dayPeriod}</span>
+            <span style={{ fontSize: '20px', letterSpacing: 0, marginLeft: '6px', color: 'var(--mu)' }}>{local.dayPeriod}</span>
           </div>
           <p className="t mu" style={{ fontSize: '14px', marginTop: '8px', fontWeight: 500 }}>
             {dateStr}

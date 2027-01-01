@@ -546,7 +546,7 @@ export default function PodcastScreen({ item, resources = [], sourceText = '', i
               </div>
             ))
           ) : (
-            <div style={{ padding: '12px 14px', fontSize: '13px', color: 'var(--text-tertiary, #8E8D92)', textAlign: 'center', background: 'rgba(255,255,255,0.03)', borderRadius: 12, marginBottom: 12 }}>
+            <div style={{ padding: '12px 14px', fontSize: '13px', color: 'var(--text-tertiary)', textAlign: 'center', background: 'rgba(255,255,255,0.03)', borderRadius: 12, marginBottom: 12 }}>
               No timestamped notes yet.
             </div>
           )}

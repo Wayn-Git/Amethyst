@@ -1,6 +1,7 @@
 appId: ai.amethyst.desktop
 productName: Amethyst
 copyright: Copyright © 2026 Amethyst Authors
+compression: maximum
 
 directories:
   output: dist-desktop

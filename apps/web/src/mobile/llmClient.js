@@ -96,19 +96,17 @@ export function resolveProviderConfig(llmConfig, targetProvider = null) {
 export function getDefaultModelForProvider(provider) {
   const p = (provider || '').toLowerCase()
   if (p === 'anthropic') return 'claude-3-5-sonnet-20241022'
-  if (p === 'google' || p === 'gemini') return 'gemini-3.5-flash-lite'
+  if (p === 'google' || p === 'gemini') return 'gemini-3-flash-preview'
   if (p === 'openai') return 'gpt-4o'
   if (p === 'openrouter') return 'anthropic/claude-3.5-sonnet'
   if (p === 'groq') return 'llama-3.3-70b-versatile'
   return 'default'
 }
 
-function normalizeGeminiModel(model, fallback = 'gemini-3.5-flash-lite') {
+function normalizeGeminiModel(model, fallback = 'gemini-3-flash-preview') {
   let clean = String(model || fallback).trim()
   if (clean.startsWith('models/')) clean = clean.slice(7)
-  if (clean === 'gemini-2.0-flash' || clean === 'gemini-2.5-flash' || clean === 'gemini-2.5-flash-lite') {
-    return 'gemini-3.5-flash-lite'
-  }
+  if (clean === 'gemini-3.5-flash') return 'gemini-3-flash-preview'
   return clean || fallback
 }
 
@@ -430,7 +428,7 @@ async function executeProviderSummarize(active, { prompt, text, title, url, http
   // 2. Google Gemini
   // IMPORTANT: Key is passed via header 'x-goog-api-key', NEVER in query parameter.
   if (provider === 'google' || provider === 'gemini') {
-    const cleanModel = normalizeGeminiModel(model, 'gemini-3.5-flash')
+    const cleanModel = normalizeGeminiModel(model, 'gemini-3-flash-preview')
 
     const geminiData = {
       system_instruction: { parts: [{ text: systemPrompt }] },

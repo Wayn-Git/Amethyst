@@ -1,5 +1,7 @@
 import { INK } from './tokens.js'
 import { safeHttpUrl } from './entityDedup.js'
+import { RealLinkIcon, getLinkPlatform } from '../../linkIcons.jsx'
+import { openUrl } from '../../../api.js'
 
 function hostLabel(url) {
   try {
@@ -13,11 +15,12 @@ export default function FoundInPostSection({
   foundItems = [],
   savedSourceRefs = null,
   savingAll = false,
+  isEnriching = false,
   onNavigateToEntity,
   onOpenLink,
   onSaveAllNotes,
 }) {
-  if (!Array.isArray(foundItems) || foundItems.length === 0) return null
+  if ((!Array.isArray(foundItems) || foundItems.length === 0) && !isEnriching) return null
 
   const allSaved = Boolean(
     savedSourceRefs &&
@@ -60,6 +63,32 @@ export default function FoundInPostSection({
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {isEnriching && (
+          <>
+            {[0, 1].map((skIdx) => (
+              <div
+                key={`sk-${skIdx}`}
+                className="libi-card"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '12px 14px',
+                  borderRadius: 18,
+                  background: '#FFFFFF',
+                  border: '1px solid rgba(0,0,0,0.06)',
+                }}
+              >
+                <div className="libi-shimmer" style={{ flex: 'none', width: 48, height: 48, borderRadius: 13 }} />
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div className="libi-shimmer" style={{ height: 11, width: 58, borderRadius: 6 }} />
+                  <div className="libi-shimmer" style={{ height: 15, width: skIdx === 0 ? '68%' : '52%', borderRadius: 7 }} />
+                  <div className="libi-shimmer" style={{ height: 12, width: '88%', borderRadius: 6 }} />
+                </div>
+              </div>
+            ))}
+          </>
+        )}
         {foundItems.map((fi, idx) => {
           const typeLabel = String(fi.type || fi.kind || 'item').toUpperCase()
           const summaryText = fi.detail || fi.subtitle || ''
@@ -77,7 +106,16 @@ export default function FoundInPostSection({
           const searchShortcut = verifiedLinks.length === 0
             ? safeHttpUrl(fi.links?.find((l) => safeHttpUrl(l?.search_url))?.search_url || fi.search_url)
             : ''
-          const safePoster = safeHttpUrl(fi.poster)
+          const isMediaCard = ['movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place'].includes(
+            String(fi.type || fi.kind || '').toLowerCase()
+          )
+          const rawPoster = safeHttpUrl(fi.poster)
+          const safePoster = (rawPoster && (isMediaCard || !/favicons\?|s2\/favicons/i.test(rawPoster)))
+            ? rawPoster
+            : ''
+          const primaryLinkUrl = verifiedLinks[0]?.url || safeHttpUrl(fi.url) || ''
+          const plat = getLinkPlatform(primaryLinkUrl, fi.type || fi.kind, `${fi.title || ''} ${fi.subtitle || ''} ${fi.detail || ''}`)
+          const openTarget = onOpenLink || openUrl
           const isSaved = Boolean(savedSourceRefs && fi.source_ref && savedSourceRefs.has(fi.source_ref))
 
           return (
@@ -100,11 +138,13 @@ export default function FoundInPostSection({
                 if (onNavigateToEntity) {
                   onNavigateToEntity(fi)
                 } else if (verifiedLinks[0]?.url) {
-                  onOpenLink?.(verifiedLinks[0].url)
+                  openTarget(verifiedLinks[0].url)
+                } else if (searchShortcut) {
+                  openTarget(searchShortcut)
                 }
               }}
             >
-              {/* Entity Poster / Initial */}
+              {/* Entity Poster / Real Brand or Platform Icon */}
               <div
                 style={{
                   flex: 'none',
@@ -112,7 +152,8 @@ export default function FoundInPostSection({
                   height: 48,
                   borderRadius: 13,
                   overflow: 'hidden',
-                  background: '#1F2937',
+                  background: plat.iconBg || '#EEF2F8',
+                  border: '1px solid rgba(0,0,0,0.06)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -135,9 +176,13 @@ export default function FoundInPostSection({
                     onError={(e) => { e.currentTarget.style.display = 'none' }}
                   />
                 ) : null}
-                <span style={{ color: '#fff', fontSize: 17, fontWeight: 700 }}>
-                  {(fi.title || 'E')[0].toUpperCase()}
-                </span>
+                <RealLinkIcon
+                  url={primaryLinkUrl}
+                  explicitType={fi.type || fi.kind}
+                  name={fi.title}
+                  subtitle={fi.subtitle || fi.detail}
+                  size={24}
+                />
               </div>
 
               {/* Content */}
@@ -220,7 +265,7 @@ export default function FoundInPostSection({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          onOpenLink?.(lnk.url)
+                          openTarget(lnk.url)
                         }}
                         style={{
                           height: 24,
@@ -237,6 +282,12 @@ export default function FoundInPostSection({
                           gap: 4,
                         }}
                       >
+                        <RealLinkIcon
+                          url={lnk.url}
+                          explicitType={fi.type || fi.kind}
+                          name={lnk.label || fi.title}
+                          size={13}
+                        />
                         {lnk.label || hostLabel(lnk.url)} ↗
                       </button>
                     ))}
@@ -245,7 +296,7 @@ export default function FoundInPostSection({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          onOpenLink?.(searchShortcut)
+                          openTarget(searchShortcut)
                         }}
                         style={{
                           height: 24,

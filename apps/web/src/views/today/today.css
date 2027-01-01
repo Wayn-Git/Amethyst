@@ -406,7 +406,7 @@
 .today-contrib-tooltip {
   position: absolute;
   transform: translate(-50%, -100%);
-  background: var(--raised, #18181b);
+  background: var(--raised);
   border: 1px solid var(--hairline);
   box-shadow: 0 6px 16px -2px rgba(0, 0, 0, 0.35);
   border-radius: 8px;
@@ -772,7 +772,7 @@
 
 .task-popup-step-btn.is-100 {
   background: var(--accent);
-  color: var(--on-accent, #ffffff);
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -887,8 +887,8 @@
 }
 
 .today-mail-dismiss-btn:hover {
-  background: color-mix(in srgb, var(--stop, #ef4444) 15%, transparent);
-  color: var(--stop, #ef4444);
+  background: color-mix(in srgb, var(--stop) 15%, transparent);
+  color: var(--stop);
 }
 
 /* In-Card Mail Reader */

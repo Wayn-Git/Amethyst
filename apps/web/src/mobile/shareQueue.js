@@ -16,7 +16,7 @@ import {
 import { summarizeWithLlm, resolveProviderConfig, getOrderedProviders } from './llmClient.js'
 import { writeSummaryToDrive, writeInboxJobToDrive } from './composioClient.js'
 import { extractInstagramTier1, extractInstagramShortcode } from './instagramExtractor.js'
-import { extractPlatformPost } from './socialExtractor.js'
+import { extractPlatformPost, extractUrlsFromText } from './socialExtractor.js'
 import { analyzeVideoReel, analyzeCarousel } from './geminiPipeline.js'
 import { generate240pxWebp, loadSavedItems, persistSavedItems } from './capturePipeline.js'
 import { syncItemsBatchToDrive, deleteItemFromDrive, computeItemHash, getTargetDriveFolder } from './driveSync.js'
@@ -673,66 +673,32 @@ export async function summarizeInstagramItem(item, bundle, updateProgress, httpC
     transcriptText ? `Video Audio / Visual Transcript:\n${transcriptText}` : '',
   ].filter(Boolean).join('\n')
 
-  const systemInstruction = `You are an expert AI content curator and knowledge analyst for Amethyst Library.
-Analyze this saved post or video thoroughly from its title, creator, audio, transcript, and caption.
-Extract accurate, structured knowledge into valid JSON.
+  const systemInstruction = `Analyze this saved post or video from its title, creator, audio, transcript, and caption.
+Return ONLY valid JSON grounded strictly in the provided source content, written in English unless the source itself is clearly in another language. If the source is thin or silent, keep descriptions honest and concise rather than guessing.
 
-CRITICAL LANGUAGE & GROUNDING RULES:
-- ALWAYS write "title", "summary", "items", "key_points", and "tags" in ENGLISH, unless the source caption/transcript is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse posts.
-- Ground every claim strictly in the provided title, caption, creator, music, or transcript.
-- If the caption and transcript are minimal or missing, give a concise, honest description based only on the creator/URL/audio—NEVER invent fake plotlines, unrelated tutorials, or hallucinated facts!
-
-CRITICAL INSTRUCTIONS FOR LISTS, PRINCIPLES, RULES, STEPS, OR LIBRARIES:
-If this video describes rules, laws, principles, ways, steps, tools, libraries, tips, recipes, or mental models (e.g. "20 Ways to Make AI Animations Beautiful", "Laws of UX", "5 UI Libraries"):
-1. Set "layout_type":
-   - "principles" for design laws, UX laws, numbered ways/tips, cognitive biases, mental models, guidelines, dos/don'ts.
-   - "steps" for tutorials, workflows, recipes, procedures.
-   - "resources" for apps, websites, UI/animation libraries, tools, books, gear recommendations.
-   - "takeaways" for general advice, observations, or reflections.
-2. Exhaustively extract ALL enumerated items into the "items" array. DO NOT cap or truncate at 2, 3, or 5 items! If there are 20 ways or 10 laws or 5 animation libraries mentioned, extract ALL 20 ways, ALL 10 laws, or ALL 5 libraries!
-3. For each item provide:
-   - "label": The concise name of the law, rule, step, library, or tool (e.g. "Jakob's Law", "0.97 Press Scale", "Motion Primitives").
-   - "detail": A clear, informative 1-2 sentence explanation of what it is, how it works, URL/domain if shown, and why it matters.
-   - "badge": Optional category or tag (e.g. "Micro-interactions", "Library", "01").
-
-CRITICAL INSTRUCTIONS FOR MEDIA, MOVIES, SHOWS, GAMES, BOOKS:
-ONLY include an "entity" object when the post is specifically recommending or reviewing a discrete external work or product (a movie, TV show, anime, book, game, or physical product).
-- NEVER set "entity" for general tip/list/principle guides like "20 Ways to Make AI Animations Beautiful" or "10 UX Laws".
-- NEVER set "category": "movie" unless it is genuinely a film, TV show, series, or anime.
-If applicable, "entity" has:
-- "title": Exact title of the work (e.g. "Runner", "Reacher", "Batman Begins", "Hades II").
-- "category": "movie" | "show" | "book" | "game" | "tool" | "product".
-- "year": Release year if mentioned or known (e.g. "2026").
-- "creator": Director / Studio / Author.
-- "genre": Genre (e.g. "Action / Thriller").
-- "synopsis": Concise 1-2 sentence synopsis of that movie/work.
-If no specific work or entity is featured, omit "entity" or set null.
-
-Return ONLY valid JSON matching this exact structure:
+Schema:
 {
-  "title": "Precise informative title (e.g. '7 Essential Laws of UX for Designers')",
-  "layout_type": "principles" | "steps" | "resources" | "takeaways",
-  "summary": "Comprehensive, multi-paragraph executive overview (2-4 rich, substantive paragraphs) capturing the background, full context, main ideas, examples, and significance of the post. Provide deep detail and clear explanations; never write a short 1-line summary or superficial blurb.",
+  "title": "Informative title describing what this item is about",
+  "layout_type": "principles | steps | resources | takeaways",
+  "summary": "Thorough, accurate overview capturing context, key details, and practical substance",
   "items": [
     {
-      "label": "Law / Step / Tool Name",
-      "detail": "Actionable explanation or guideline",
-      "badge": "Category or Number"
+      "label": "Item / Step / Concept name",
+      "detail": "Explanation from the source",
+      "badge": "Optional label"
     }
   ],
-  "key_points": [
-    "High-impact takeaway or summary insight 1",
-    "High-impact takeaway or summary insight 2",
-    "High-impact takeaway or summary insight 3"
+  "key_points": ["Key takeaway"],
+  "resources": [
+    {
+      "type": "repo | library | tool | link | movie | show | book | game | product | place | other",
+      "name": "Name",
+      "url": "Exact URL from source if present",
+      "detail": "What it is"
+    }
   ],
   "tags": ["#tag1", "#tag2", "#tag3"],
-  "entity": {
-    "title": "Movie or Show or Book or Game Title",
-    "category": "movie",
-    "year": "2026",
-    "genre": "Action / Thriller",
-    "synopsis": "Overview of the movie"
-  }
+  "entity": null
 }`
 
   try {
@@ -816,6 +782,44 @@ Return ONLY valid JSON matching this exact structure:
 
       const updatedCategory = detectedEntity?.category || item.category || 'video'
       const updatedResources = Array.isArray(item.resources) ? [...item.resources] : []
+      const seenResourceKeys = new Set(
+        updatedResources
+          .map((r) => String(r?.url || r?.name || '').trim().toLowerCase().replace(/\/+$/, ''))
+          .filter(Boolean)
+      )
+      if (Array.isArray(parsed?.resources)) {
+        for (const r of parsed.resources) {
+          if (!r || typeof r !== 'object') continue
+          const rName = String(r.name || r.title || '').trim()
+          const rUrl = String(r.url || '').trim()
+          const key = (rUrl || rName).toLowerCase().replace(/\/+$/, '')
+          if (!key || seenResourceKeys.has(key)) continue
+          seenResourceKeys.add(key)
+          updatedResources.push({
+            type: r.type || 'link',
+            name: rName || rUrl,
+            url: rUrl || undefined,
+            detail: String(r.detail || r.description || '').trim(),
+          })
+        }
+      }
+      const itemBlobText = [
+        captionText,
+        transcriptText,
+        summary,
+        ...structuredItems.map((it) => `${it.label || it.name || ''} ${it.detail || it.description || ''}`),
+      ].filter(Boolean).join('\n')
+      for (const foundUrl of extractUrlsFromText(itemBlobText)) {
+        const key = foundUrl.toLowerCase().replace(/\/+$/, '')
+        if (seenResourceKeys.has(key)) continue
+        seenResourceKeys.add(key)
+        updatedResources.push({
+          type: /github\.com/i.test(foundUrl) ? 'repo' : 'link',
+          name: cleanDisplayUrl(foundUrl),
+          url: foundUrl,
+          detail: 'Link from post',
+        })
+      }
       if (
         detectedEntity &&
         ['movie', 'show', 'book', 'game', 'product', 'place'].includes(detectedEntity.category) &&
@@ -1159,7 +1163,12 @@ export async function processJob(job, optionsOrListener = {}) {
             thumbnail_url: webpData || rawThumb || tier1.thumbnailUrl,
             thumbnailUrl: webpData || rawThumb || tier1.thumbnailUrl,
             tags: ['#instagram', '#reel'],
-            resources: [],
+            resources: extractUrlsFromText(tier1.caption || '').map((u) => ({
+              type: /github\.com/i.test(u) ? 'repo' : 'link',
+              name: cleanDisplayUrl(u),
+              url: u,
+              detail: 'Link from post',
+            })),
             drive_file_id: null,
           }
         }
@@ -1684,12 +1693,17 @@ export async function processJob(job, optionsOrListener = {}) {
       const seconds = Math.round(delayMs / 1000)
       job.progress = `Rate limited (429). Retrying in ${seconds}s…`
     } else {
-      // Transient error: exponential backoff with jitter
+      // Transient error: exponential backoff up to 4 attempts, then stop until manual retry
       job.error = sanitizeErrorMessage(err.message || 'Operation failed')
-      const backoffMs = calculateBackoffMs(job.attempts)
-      job.nextRetryAt = Date.now() + backoffMs
-      const seconds = Math.round(backoffMs / 1000)
-      job.progress = `Failed: ${job.error}. Retrying in ${seconds}s…`
+      if ((job.attempts || 0) >= 4) {
+        job.nextRetryAt = 0
+        job.progress = `Failed: ${job.error}`
+      } else {
+        const backoffMs = calculateBackoffMs(job.attempts)
+        job.nextRetryAt = Date.now() + backoffMs
+        const seconds = Math.round(backoffMs / 1000)
+        job.progress = `Failed: ${job.error}. Retrying in ${seconds}s…`
+      }
     }
 
     markJobFailed(job, job.error)
@@ -1748,7 +1762,7 @@ export async function processQueue(options = {}) {
           } catch {}
         }
         if (job.state === 'queued') return true
-        if (job.state === 'failed' && !job.authError && job.nextRetryAt <= now) {
+        if (job.state === 'failed' && !job.authError && job.nextRetryAt > 0 && job.nextRetryAt <= now && (job.attempts || 0) < 4) {
           return true
         }
         return false

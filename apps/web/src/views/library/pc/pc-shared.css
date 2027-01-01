@@ -1,33 +1,33 @@
 /* Shared tokens & primitives for PC Library redesign (Phases 00–03) */
 
 .pc-lib-root {
-  --win: #0A0A0F;
-  --panel: #111112;
-  --surf: #171718;
-  --surf2: #1D1D1F;
-  --surf3: #262628;
-  --line: #262628;
-  --line2: #1F1F21;
-  --ink: #F2F2F3;
-  --mute: #9A9AA0;
-  --mute2: #6C6C72;
-  --blue: #3B82F6;
-  --blue-ink: #7AA9FA;
-  --soft: rgba(59, 130, 246, 0.16);
-  --ok: #3DD16F;
-  --okbg: rgba(61, 209, 111, 0.14);
-  --err: #FF6B61;
-  --errbg: rgba(255, 69, 58, 0.14);
-  --warn: #F5A623;
-  --warnbg: rgba(245, 166, 35, 0.14);
-  --track: #2E2E31;
-  --thumb: #202023;
-  --t-video: #18202E;
-  --t-recipe: #2A2118;
-  --t-game: #16251C;
-  --t-place: #16251C;
-  --t-note: #29261A;
-  --t-other: #202023;
+  --win: var(--rail, #080808);
+  --panel: var(--bg, #111111);
+  --surf: var(--card, #1a1a1a);
+  --surf2: var(--raise, #222222);
+  --surf3: var(--subon, #2b2b2b);
+  --line: var(--line, #232323);
+  --line2: var(--edge, #2b2b2b);
+  --ink: var(--text, #fcfcfc);
+  --mute: var(--muted, #9c9c9c);
+  --mute2: color-mix(in srgb, var(--muted, #9c9c9c) 72%, transparent);
+  --blue: var(--accent, #0169cc);
+  --blue-ink: var(--accent-hover, #2880d4);
+  --soft: var(--accent-soft, rgba(1, 105, 204, 0.16));
+  --ok: var(--ok, #2fc888);
+  --okbg: var(--live-soft, rgba(47, 200, 136, 0.14));
+  --err: var(--bad, #fb7185);
+  --errbg: var(--stop-soft, rgba(251, 113, 133, 0.14));
+  --warn: var(--warn, #fbbf24);
+  --warnbg: var(--confirm-soft, rgba(251, 191, 36, 0.14));
+  --track: var(--edge, #2b2b2b);
+  --thumb: var(--raise, #222222);
+  --t-video: var(--card, #1a1a1a);
+  --t-recipe: var(--card, #1a1a1a);
+  --t-game: var(--card, #1a1a1a);
+  --t-place: var(--card, #1a1a1a);
+  --t-note: var(--card, #1a1a1a);
+  --t-other: var(--card, #1a1a1a);
   --pc-glass-bg: rgba(32, 32, 35, 0.86);
   --pc-glass-border: rgba(255, 255, 255, 0.07);
   --pc-glass-top: rgba(255, 255, 255, 0.06);
@@ -180,12 +180,12 @@
 .pc-lib-btn--primary {
   background: var(--blue);
   border-color: var(--blue);
-  color: #ffffff;
+  color: var(--text);
 }
 
 .pc-lib-btn--primary:hover:not(:disabled) {
-  background: #2563EB;
-  border-color: #2563EB;
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .pc-lib-btn--soft {
@@ -636,7 +636,7 @@
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
-  color: #ffffff;
+  color: var(--text);
   font-size: 11px;
   font-weight: 500;
   display: flex;
@@ -708,19 +708,21 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
   background: var(--surf2);
   border: 1px solid var(--line);
   font-size: 11.5px;
   color: var(--ink);
   white-space: nowrap;
   text-decoration: none;
+  transition: transform 140ms ease, filter 140ms ease;
 }
 
 .pc-lib-link-chip:hover {
-  border-color: var(--mute2);
+  filter: brightness(0.96);
+  transform: translateY(-0.5px);
 }
 
 .pc-lib-card-foot {
@@ -757,7 +759,7 @@
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(10, 10, 12, 0.72);
-  color: #ffffff;
+  color: var(--text);
   display: inline-flex;
   align-items: center;
   justify-content: center;

@@ -6,6 +6,13 @@ import AppButton from '../../../../components/ui/AppButton.jsx'
 import { isTyping } from '../../../../keys.js'
 import { getDomain, formatDuration } from '../../LibraryCard.jsx'
 import { formatDisplayDate, formatRelativeDate } from '../../dateUtils.js'
+import { RealLinkIcon, getLinkPlatform } from '../../../../mobile/linkIcons.jsx'
+import {
+  buildFoundItemsForPost,
+  buildLibraryNotePayload,
+  buildSyntheticEntityItem as buildSharedSyntheticEntityItem,
+  safeHttpUrl,
+} from '../../../../mobile/components/library/entityDedup.js'
 import './pc-detail.css'
 
 export function PcIcon({ name, size = 15, filled = false }) {
@@ -223,27 +230,37 @@ export function parseSummaryParts(item) {
   const paras = []
   let inTakeaways = false
   let inSteps = false
+  let inProsCons = false
   for (const line of lines) {
     if (/^(?:#{1,4}\s*)?Key Takeaways\s*:?$/i.test(line)) {
       inTakeaways = true
       inSteps = false
+      inProsCons = false
       continue
     }
     if (/^(?:#{1,4}\s*)?(?:Steps|Step-by-step|Build Ideas|Checklist|Breakdown)\s*:?$/i.test(line)) {
       inSteps = true
+      inProsCons = false
+      continue
+    }
+    if (/^(?:#{1,4}\s*)?Pros and Cons\s*:?$/i.test(line) || /^(?:\*\*)?(?:Pros|Cons):(?:\*\*)?$/i.test(line)) {
+      inProsCons = true
+      inTakeaways = false
+      inSteps = false
+      paras.push(line)
       continue
     }
     if (inTakeaways || inSteps) {
-      if (/^(?:[-*•]|\d+\.)\s+/.test(line)) {
-        bullets.push(line.replace(/^(?:[-*•]|\d+\.)\s+(?:\[[ xX]\]\s+)?/, '').trim())
+      if (/^(?:[-+*•]|\d+\.)\s+/.test(line)) {
+        bullets.push(line.replace(/^(?:[-+*•]|\d+\.)\s+(?:\[[ xX]\]\s+)?/, '').trim())
       } else {
         bullets.push(line)
       }
       continue
     }
-    if (/^[-*•]\s+/.test(line)) {
+    if (!inProsCons && /^[-*•]\s+/.test(line)) {
       bullets.push(line.replace(/^[-*•]\s+(?:\[[ xX]\]\s+)?/, '').trim())
-    } else if (/^\d+\.\s+/.test(line)) {
+    } else if (!inProsCons && /^\d+\.\s+/.test(line)) {
       bullets.push(line.replace(/^\d+\.\s+(?:\[[ xX]\]\s+)?/, '').trim())
     } else {
       paras.push(line)
@@ -304,6 +321,22 @@ export function PcFormattedProse({ text, className = '', style = {} }) {
     }
   }
 
+  const pushReadableParagraph = (pText) => {
+    const t = String(pText || '').trim()
+    if (!t) return
+    if (t.length > 260) {
+      const sentences = t.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g)
+      if (sentences && sentences.length >= 3) {
+        for (let i = 0; i < sentences.length; i += 2) {
+          const chunk = sentences.slice(i, i + 2).join(' ').trim()
+          if (chunk) blocks.push({ type: 'p', text: chunk })
+        }
+        return
+      }
+    }
+    blocks.push({ type: 'p', text: t })
+  }
+
   for (const rawLine of lines) {
     const line = rawLine.trim()
     if (!line) {
@@ -326,7 +359,7 @@ export function PcFormattedProse({ text, className = '', style = {} }) {
       listBuf.push(olMatch[1].trim())
       continue
     }
-    const ulMatch = line.match(/^[-*•]\s+(?:\[[ xX]\]\s+)?(.+)$/)
+    const ulMatch = line.match(/^[-+*•]\s+(?:\[[ xX]\]\s+)?(.+)$/)
     if (ulMatch) {
       if (!listBuf || listOrdered) {
         flushList()
@@ -337,7 +370,7 @@ export function PcFormattedProse({ text, className = '', style = {} }) {
       continue
     }
     flushList()
-    blocks.push({ type: 'p', text: line })
+    pushReadableParagraph(line)
   }
   flushList()
 
@@ -407,11 +440,13 @@ export function PcStructuredStepsList({ items = [], dense = false }) {
   const hasStructuredTitles = parsed.filter((p) => Boolean(p.title)).length >= Math.min(2, parsed.length)
   if (!hasStructuredTitles) {
     return (
-      <div className="pc-card" style={{ padding: '12px 20px' }}>
+      <div className="pc-card pc-takeaways-card">
         {parsed.map((pt, idx) => (
           <div key={idx} className="pc-bullet-row">
-            <span className="pc-bullet-dot" />
-            <PcFormattedProse text={pt.body} style={{ flex: 1 }} />
+            <span className="pc-takeaway-index pc-mono">
+              {String(idx + 1).padStart(2, '0')}
+            </span>
+            <PcFormattedProse text={pt.body} style={{ flex: 1, fontSize: 14.5, lineHeight: '1.68' }} />
           </div>
         ))}
       </div>
@@ -545,131 +580,42 @@ export function extractMediaSlides(item) {
 }
 
 export function buildMentionedEntities(item) {
+  const shared = buildFoundItemsForPost(item)
+  if (shared.length > 0) {
+    return shared.map((f) => ({
+      ...f,
+      kind: f.type || f.kind || 'entity',
+      note: f.detail || f.entity?.synopsis || '',
+      poster: isGenericFaviconUrl(f.poster) ? '' : f.poster,
+      entity_data: f.entity || f.entity_data || {},
+    }))
+  }
+
   const extra = normalizeExtraData(item)
-  const resources = normalizeArray(item?.resources)
   const checklistItems = normalizeArray(extra?.overview_block?.items)
-  const explicit = normalizeArray(item?.mentioned).length
-    ? normalizeArray(item?.mentioned)
-    : normalizeArray(item?.entities).length
-      ? normalizeArray(item?.entities)
-      : normalizeArray(extra?.mentioned)
-
-  const normKey = (s) => String(s || '').trim().toLowerCase().replace(/^www\./, '').replace(/[^a-z0-9]+/g, ' ').trim()
-  const stemOf = (title, url) => {
-    const t = String(title || '').trim()
-    if (t && !/\s/.test(t) && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(t)) {
-      return t.toLowerCase().replace(/^www\./, '').split('.')[0]
-    }
-    try {
-      const h = new URL(url).hostname.toLowerCase().replace(/^www\./, '')
-      if (h && !h.includes('google.com')) return h.split('.')[0]
-    } catch {}
-    return normKey(t)
-  }
-  const parentTitleKey = normKey(item?.title || '')
-  const primaryEntity = normalizeEntity(item)
-
-  const list = []
-  const seen = new Set()
-  const actionableCatalogKinds = new Set(['tool', 'app', 'software', 'product', 'game', 'movie', 'show', 'book', 'place', 'recipe', 'podcast', 'website', 'repo'])
-  const addEnt = (raw) => {
-    const title = String(raw?.title || raw?.name || '').trim()
-    if (!title) return
-    const rawKind = String(raw?.kind || raw?.type || 'item').trim()
-    const lowKind = rawKind.toLowerCase()
-    if (['person', 'author', 'creator', 'slide', 'image', 'photo', 'avatar', 'video', 'mp4'].includes(lowKind)) return
-    const rawUrl = String(raw?.url || '').trim()
-    const isSearchStub = /^https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|bing\.com\/search|duckduckgo\.com\/\?q=|imdb\.com\/find)\b/i.test(rawUrl)
-    const rawSub = String(raw?.subtitle || raw?.meta || raw?.detail || raw?.description || raw?.note || '').trim()
-    if (isSearchStub && (!rawSub || /^search for\b/i.test(rawSub))) return
-
-    const cleanUrl = isSearchStub ? '' : rawUrl
-    const key = normKey(title)
-    // Skip generic self-referential entries, EXCEPT keep distinct actionable catalog entities
-    // (e.g. "Weather Glass" CurseForge mod card with external link/actions inside a reel)
-    if (parentTitleKey && key === parentTitleKey && !(actionableCatalogKinds.has(lowKind) && (cleanUrl || (Array.isArray(primaryEntity?.actions) && primaryEntity.actions.length > 0)))) {
-      return
-    }
-    const stem = stemOf(title, cleanUrl)
-    if (seen.has(key) || (!actionableCatalogKinds.has(lowKind) && stem && seen.has(`stem:${stem}`))) return
-    seen.add(key)
-    if (stem) seen.add(`stem:${stem}`)
-
-    const matchesPrimaryEntity = Boolean(
-      key && primaryEntity?.title && normKey(primaryEntity.title) === key
-    )
-    const mergedEntityData = {
-      ...(matchesPrimaryEntity ? primaryEntity : {}),
-      ...(raw?.entity_data || {}),
-    }
-    if (cleanUrl && (!mergedEntityData.actions || mergedEntityData.actions.length === 0)) {
-      mergedEntityData.actions = [{ label: getDomain(cleanUrl) || 'Open link', url: cleanUrl }]
-    }
-
-    const poster =
-      raw?.poster ||
-      raw?.cover ||
-      raw?.thumbnail_url ||
-      mergedEntityData?.poster ||
-      mergedEntityData?.cover ||
-      ''
-    const kind = rawKind
-    const cleanSub = (/^search for\b/i.test(rawSub) || /^https?:\/\//i.test(rawSub) || /^link from content$/i.test(rawSub)) ? '' : rawSub
-    list.push({
-      id: raw?.id || key,
-      title,
-      kind,
-      subtitle: [
-        matchesPrimaryEntity && primaryEntity?.subtitle ? primaryEntity.subtitle : kind,
-        !matchesPrimaryEntity ? (raw?.studio || raw?.author || cleanSub) : '',
-      ].filter(Boolean).join(' · '),
-      note: raw?.note || (matchesPrimaryEntity && primaryEntity?.synopsis) || cleanSub || '',
-      url: cleanUrl,
-      poster: isGenericFaviconUrl(poster) ? '' : poster,
-      entity_data: mergedEntityData,
-      saved_item_id: raw?.saved_item_id || null,
-      saved: Boolean(raw?.saved || raw?.saved_item_id),
-      checked: Boolean(raw?.checked),
-    })
-  }
-
-  explicit.forEach(addEnt)
-  if (list.length === 0 && checklistItems.length > 0) checklistItems.forEach(addEnt)
-
-  const entityKinds = new Set(['game', 'movie', 'show', 'book', 'product', 'place', 'recipe', 'podcast', 'tool', 'app', 'software', 'library', 'framework', 'website', 'repo'])
-  resources
-    .filter((r) => r && entityKinds.has(String(r.type || '').toLowerCase()))
-    .forEach(addEnt)
-
-  return list
+  if (checklistItems.length === 0) return []
+  return buildFoundItemsForPost(
+    { ...item, extra_data: { ...extra, entities: checklistItems } },
+    item?.resources || []
+  ).map((f) => ({
+    ...f,
+    kind: f.type || f.kind || 'entity',
+    note: f.detail || f.entity?.synopsis || '',
+    poster: isGenericFaviconUrl(f.poster) ? '' : f.poster,
+    entity_data: f.entity || f.entity_data || {},
+  }))
 }
 
-export function PcLinkFavicon({ url, title = '', type = 'link', size = 20 }) {
-  const [failed, setFailed] = useState(false)
-  const host = useMemo(() => getDomain(url), [url])
-  const faviconUrl = useMemo(
-    () => (host && !host.includes('localhost') && !host.includes('127.0.0.1')
-      ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`
-      : null),
-    [host]
+export function PcLinkFavicon({ url, title = '', type = 'link', explicitType = '', subtitle = '', size = 20 }) {
+  return (
+    <RealLinkIcon
+      url={url}
+      explicitType={explicitType || type}
+      name={title}
+      subtitle={subtitle}
+      size={size}
+    />
   )
-  useEffect(() => { setFailed(false) }, [faviconUrl])
-
-  if (faviconUrl && !failed) {
-    return (
-      <img
-        src={faviconUrl}
-        alt={host || title || 'Site icon'}
-        width={size}
-        height={size}
-        loading="lazy"
-        onError={() => setFailed(true)}
-      />
-    )
-  }
-  const lowType = String(type || '').toLowerCase()
-  const fallbackIcon = lowType === 'video' ? 'play' : lowType === 'book' ? 'book' : lowType === 'game' ? 'game' : 'link'
-  return <PcIcon name={fallbackIcon} size={Math.max(13, size - 6)} />
 }
 
 export function PcMediaCarousel({ slides = [], title = '', fallbackThumb = null }) {
@@ -1607,9 +1553,37 @@ export function buildCuratedLinks(item, harvestedLinks = []) {
   }))
   const rawRes = normalizeArray(item?.resources)
   const rawExtraLinks = normalizeArray(extra?.links)
+  const rawEntityLinks = normalizeArray(extra?.entities).flatMap((ent) => {
+    if (!ent || typeof ent !== 'object') return []
+    const entType = ent.type || ent.kind || 'reference'
+    const out = []
+    if (ent.url && ent.url_verified !== false) {
+      out.push({
+        title: ent.name || ent.title,
+        url: ent.url,
+        type: entType,
+        detail: ent.detail || ent.subtitle || '',
+        _priorityBoost: 45,
+      })
+    }
+    if (Array.isArray(ent.links)) {
+      for (const lnk of ent.links) {
+        if (lnk && lnk.url && lnk.url_verified !== false) {
+          out.push({
+            title: lnk.label || ent.name || ent.title,
+            url: lnk.url,
+            type: entType,
+            detail: ent.detail || '',
+            _priorityBoost: 42,
+          })
+        }
+      }
+    }
+    return out
+  })
   const rawHarvested = Array.isArray(harvestedLinks) ? harvestedLinks : []
 
-  const allCandidates = [...rawActions, ...rawRes, ...rawExtraLinks, ...rawHarvested]
+  const allCandidates = [...rawActions, ...rawEntityLinks, ...rawRes, ...rawExtraLinks, ...rawHarvested]
   const byUrl = new Map()
 
   for (const r of allCandidates) {
@@ -1788,33 +1762,55 @@ export function PcLinksTab({ item, harvestedLinks = [], onPatchItem, toast }) {
 
   return (
     <div>
-      {item?.url && (
-        <div className="pc-card-compact">
-          <div className="pc-mono" style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--pc-mute2)' }}>
-            Source link
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
-            <span className="pc-link-icon">
-              <PcLinkFavicon url={item.url} title={item.title} type="link" size={20} />
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="pc-clamp1" style={{ fontSize: 14, fontWeight: 600 }}>
-                {item.title || item.url}
-              </div>
-              <div className="pc-clamp1" style={{ fontSize: 12, color: 'var(--pc-mute)' }}>{getDomain(item.url)}</div>
+      {item?.url && (() => {
+        const srcPlat = getLinkPlatform(item.url, item.kind, item.title || '')
+        return (
+          <div
+            className="pc-card-compact"
+            role="button"
+            tabIndex={0}
+            style={{ cursor: 'pointer' }}
+            onClick={() => window.open(item.url, '_blank', 'noopener,noreferrer')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                window.open(item.url, '_blank', 'noopener,noreferrer')
+              }
+            }}
+          >
+            <div className="pc-card-head" style={{ marginBottom: 10 }}>
+              <div className="pc-card-title">Source link</div>
+              <span className="pc-badge pc-kind-pill">
+                {srcPlat.badgeText || 'Original'}
+              </span>
             </div>
-            <span className="pc-badge blue">Original</span>
-            <button
-              type="button"
-              className="pc-btn s"
-              onClick={() => window.open(item.url, '_blank', 'noopener,noreferrer')}
-            >
-              <PcIcon name="external" size={15} />
-              Open
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <span className="pc-link-icon" style={{ background: srcPlat.iconBg || 'var(--pc-surf3)' }}>
+                <PcLinkFavicon url={item.url} title={item.title} explicitType={item.kind || 'link'} size={22} />
+              </span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="pc-clamp1" style={{ fontSize: 14.5, fontWeight: 650 }}>
+                  {item.title || item.url}
+                </div>
+                <div className="pc-clamp1" style={{ fontSize: 12.5, color: 'var(--pc-mute)', marginTop: 2 }}>
+                  {item.site || srcPlat.domain || getDomain(item.url)}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="pc-btn s"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  window.open(item.url, '_blank', 'noopener,noreferrer')
+                }}
+              >
+                <PcIcon name="external" size={14} />
+                Open
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       <div className="pc-section">
         <div className="pc-section-head">
@@ -1824,42 +1820,64 @@ export function PcLinksTab({ item, harvestedLinks = [], onPatchItem, toast }) {
           </span>
         </div>
 
-        <div className="pc-card" style={{ padding: '0 20px' }}>
+        <div className="pc-card pc-links-card">
           {resources.length === 0 ? (
-            <div style={{ padding: '20px 0', fontSize: 13, color: 'var(--pc-mute)' }}>
+            <div style={{ padding: '18px 8px', fontSize: 13, color: 'var(--pc-mute)' }}>
               No referenced links extracted for this item.
             </div>
-          ) : (
-            resources.map((res, idx) => {
+          ) : (() => {
+            const primaryList = resources.filter((r) => (r._priorityBoost || 0) >= 20 || ['tool', 'app', 'software', 'product', 'game', 'movie', 'book', 'recipe', 'place', 'website', 'repo', 'library', 'mod'].includes(String(r.type || '').toLowerCase()))
+            const secondaryList = resources.filter((r) => !primaryList.includes(r))
+            const showGroupSplit = primaryList.length > 0 && secondaryList.length > 0
+            const renderLinkRow = (res, idx) => {
               const saveState = savingMap[idx] || (res.saved ? 'saved' : null)
+              const plat = getLinkPlatform(res.url, res.type, `${res.title || ''} ${res.description || ''}`)
+              const badgeLabel = (res.type && !['other', 'link', 'reference'].includes(String(res.type).toLowerCase()))
+                ? res.type
+                : (plat.badgeText || 'Link')
               return (
-                <div key={`${res.url || res.title}-${idx}`} className="pc-link-row">
-                  <span className="pc-link-icon">
-                    <PcLinkFavicon url={res.url} title={res.title} type={res.type} size={20} />
+                <div
+                  key={`${res.url || res.title}-${idx}`}
+                  role={res.url ? 'button' : undefined}
+                  tabIndex={res.url ? 0 : undefined}
+                  className={`pc-link-row ${res.url ? 'is-clickable' : ''}`}
+                  onClick={() => res.url && window.open(res.url, '_blank', 'noopener,noreferrer')}
+                  onKeyDown={(e) => {
+                    if (res.url && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault()
+                      window.open(res.url, '_blank', 'noopener,noreferrer')
+                    }
+                  }}
+                >
+                  <span className="pc-link-icon" style={{ background: plat.iconBg || 'var(--pc-surf3)' }}>
+                    <PcLinkFavicon url={res.url} title={res.title} explicitType={res.type} subtitle={res.description} size={22} />
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="pc-clamp1" style={{ fontSize: 13.5, fontWeight: 600 }}>
+                    <div className="pc-clamp1" style={{ fontSize: 14, fontWeight: 650 }}>
                       {res.title}
                     </div>
                     {res.description && (
-                      <div className="pc-clamp1" style={{ fontSize: 12, color: 'var(--pc-mute)' }}>
+                      <div className="pc-clamp1" style={{ fontSize: 12.5, color: 'var(--pc-mute)', marginTop: 2 }}>
                         {res.description}
                       </div>
                     )}
                   </div>
-                  <span className="pc-badge" style={{ textTransform: 'capitalize' }}>
-                    {res.type || 'Other'}
+                  <span className="pc-badge pc-kind-pill">
+                    {badgeLabel}
                   </span>
                   {saveState === 'saved' ? (
-                    <span className="pc-badge ok">Saved in your Library</span>
+                    <span className="pc-badge ok" onClick={(e) => e.stopPropagation()}>Saved</span>
                   ) : (
                     res.url && (
                       <button
                         type="button"
                         className="pc-btn t"
-                        style={{ height: 28, padding: '0 10px' }}
+                        style={{ height: 32, padding: '0 10px' }}
                         disabled={saveState === 'saving'}
-                        onClick={() => handleSaveResourceToLibrary(res, idx)}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleSaveResourceToLibrary(res, idx)
+                        }}
                       >
                         <PcIcon name="plus" size={14} />
                         {saveState === 'saving' ? 'Saving…' : 'Save'}
@@ -1869,20 +1887,40 @@ export function PcLinksTab({ item, harvestedLinks = [], onPatchItem, toast }) {
                   {res.url && (
                     <button
                       type="button"
-                      aria-label="Open link"
+                      aria-label={`Open ${res.title}`}
                       className="pc-btn s pc-btn-icon"
-                      style={{ height: 28, width: 28 }}
-                      onClick={() => window.open(res.url, '_blank', 'noopener,noreferrer')}
+                      style={{ height: 32, width: 32 }}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        window.open(res.url, '_blank', 'noopener,noreferrer')
+                      }}
                     >
-                      <PcIcon name="external" size={13} />
+                      <PcIcon name="external" size={14} />
                     </button>
                   )}
                 </div>
               )
-            })
-          )}
+            }
+            if (!showGroupSplit) {
+              return resources.map((res, idx) => renderLinkRow(res, idx))
+            }
+            return (
+              <>
+                <div className="pc-link-group-divider">
+                  <span>Primary links</span>
+                  <span className="pc-mono">{primaryList.length}</span>
+                </div>
+                {primaryList.map((res) => renderLinkRow(res, resources.indexOf(res)))}
+                <div className="pc-link-group-divider" style={{ marginTop: 12 }}>
+                  <span>More references</span>
+                  <span className="pc-mono">{secondaryList.length}</span>
+                </div>
+                {secondaryList.map((res) => renderLinkRow(res, resources.indexOf(res)))}
+              </>
+            )
+          })()}
 
-          <div style={{ padding: '12px 0 14px' }}>
+          <div style={{ padding: '14px 20px' }}>
             {!addingLink ? (
               <button type="button" className="pc-btn t" onClick={() => setAddingLink(true)}>
                 <PcIcon name="plus" size={15} />
@@ -2031,6 +2069,265 @@ export function PcNotesTab({ item, onPatchItem, showTimestamp = false, currentTi
             </div>
           )}
         </div>
+      </div>
+    </div>
+  )
+}
+
+export function PcFoundInPostSection({
+  item,
+  foundItems = [],
+  savedSourceRefs,
+  savedNotesByRef,
+  onOpenEntityItem,
+  onOpenSavedNote,
+  onSavedNote,
+  toast,
+}) {
+  const [savingKeys, setSavingKeys] = useState(() => new Set())
+  const [savedKeys, setSavedKeys] = useState(() => new Set())
+  const [savingAll, setSavingAll] = useState(false)
+  const [failedPosters, setFailedPosters] = useState(() => new Set())
+
+  const isSaved = useCallback(
+    (ent, key) =>
+      Boolean(
+        ent?.saved_item_id ||
+          ent?.saved ||
+          savedKeys.has(key) ||
+          (ent?.source_ref && savedSourceRefs?.has?.(ent.source_ref))
+      ),
+    [savedKeys, savedSourceRefs]
+  )
+
+  const handleSaveOne = async (ent, key, e) => {
+    e?.stopPropagation?.()
+    if (!ent || savingKeys.has(key)) return
+    const existing = ent?.source_ref ? savedNotesByRef?.get?.(ent.source_ref) : null
+    if (existing && onOpenSavedNote) {
+      onOpenSavedNote(existing)
+      return
+    }
+    if (isSaved(ent, key)) return
+
+    setSavingKeys((prev) => new Set(prev).add(key))
+    try {
+      const payload = buildLibraryNotePayload(item, ent)
+      const created = await api.addLibraryItem(payload)
+      setSavedKeys((prev) => new Set(prev).add(key))
+      onSavedNote?.(created, ent)
+      toast?.(`Saved "${ent.title}" as Note`, 'ok')
+    } catch (err) {
+      toast?.(err?.message || 'Failed to save note', 'err')
+    } finally {
+      setSavingKeys((prev) => {
+        const next = new Set(prev)
+        next.delete(key)
+        return next
+      })
+    }
+  }
+
+  const unsavedList = useMemo(
+    () =>
+      foundItems.filter((ent, idx) => {
+        const key = ent.id || `${ent.title}-${idx}`
+        return !isSaved(ent, key)
+      }),
+    [foundItems, isSaved]
+  )
+
+  const handleSaveAll = async () => {
+    if (savingAll || unsavedList.length === 0) return
+    setSavingAll(true)
+    let okCount = 0
+    try {
+      for (let idx = 0; idx < foundItems.length; idx += 1) {
+        const ent = foundItems[idx]
+        const key = ent.id || `${ent.title}-${idx}`
+        if (isSaved(ent, key)) continue
+        const payload = buildLibraryNotePayload(item, ent)
+        const created = await api.addLibraryItem(payload)
+        setSavedKeys((prev) => new Set(prev).add(key))
+        onSavedNote?.(created, ent)
+        okCount += 1
+      }
+      if (okCount > 0) toast?.(`Saved ${okCount} note${okCount > 1 ? 's' : ''}`, 'ok')
+    } catch (err) {
+      toast?.(err?.message || 'Failed to save all notes', 'err')
+    } finally {
+      setSavingAll(false)
+    }
+  }
+
+  if (!Array.isArray(foundItems) || foundItems.length === 0) return null
+
+  return (
+    <div className="pc-section">
+      <div className="pc-section-head">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <h2 className="pc-section-title">Found in this post</h2>
+          <span className="pc-badge pc-mono" style={{ fontSize: 11 }}>{foundItems.length}</span>
+        </div>
+        {unsavedList.length > 0 && (
+          <button
+            type="button"
+            className="pc-btn t"
+            style={{ height: 32, fontSize: 12.5, padding: '0 12px' }}
+            onClick={handleSaveAll}
+            disabled={savingAll}
+          >
+            <PcIcon name="plus" size={13} />
+            {savingAll ? 'Saving…' : `Save all (${unsavedList.length})`}
+          </button>
+        )}
+      </div>
+
+      <div className="pc-card pc-found-card">
+        {foundItems.map((ent, idx) => {
+          const key = ent.id || `${ent.title}-${idx}`
+          const kindRaw = String(ent.type || ent.kind || 'item').trim()
+          const kindLabel = kindRaw.charAt(0).toUpperCase() + kindRaw.slice(1).toLowerCase()
+          const rawPoster = ent.poster && !failedPosters.has(ent.poster) ? safeHttpUrl(ent.poster) : null
+          const primaryLink = Array.isArray(ent.links) && ent.links.length > 0
+            ? ent.links.find((l) => l.url && l.url_verified !== false) || ent.links[0]
+            : null
+          const plat = getLinkPlatform(primaryLink?.url || ent.url || '', kindRaw, `${ent.title || ''} ${ent.subtitle || ''} ${ent.detail || ''}`)
+          const specsList = Array.isArray(ent.specs) ? ent.specs.filter(Boolean).slice(0, 6) : []
+          const saved = isSaved(ent, key)
+          const saving = savingKeys.has(key)
+          const verifiedUrl = safeHttpUrl(primaryLink?.url || (ent.url_verified !== false ? ent.url : ''))
+          const searchUrl = safeHttpUrl(ent.search_url)
+
+          return (
+            <div
+              key={key}
+              role="button"
+              tabIndex={0}
+              className="pc-found-row"
+              onClick={() => onOpenEntityItem?.(ent)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  onOpenEntityItem?.(ent)
+                }
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+                <div
+                  className="pc-found-icon-box"
+                  style={{ background: plat.iconBg || 'var(--pc-surf2)' }}
+                >
+                  {rawPoster ? (
+                    <img
+                      src={rawPoster}
+                      alt=""
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      onError={() => setFailedPosters((prev) => new Set(prev).add(rawPoster))}
+                    />
+                  ) : (
+                    <RealLinkIcon
+                      url={primaryLink?.url || ent.url || ''}
+                      explicitType={kindRaw}
+                      name={ent.title}
+                      subtitle={ent.subtitle || ent.detail || ''}
+                      size={22}
+                    />
+                  )}
+                </div>
+
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--pc-ink)', letterSpacing: '-0.01em' }}>
+                      {ent.title}
+                    </span>
+                    <span className="pc-badge pc-kind-pill">
+                      {kindLabel}
+                    </span>
+                  </div>
+                  {(ent.detail || ent.note) && (
+                    <div
+                      style={{
+                        fontSize: 13.5,
+                        lineHeight: '20px',
+                        color: 'var(--pc-mute)',
+                        marginTop: 4,
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {ent.detail || ent.note}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                  <button
+                    type="button"
+                    className={saved ? 'pc-btn s' : 'pc-btn g'}
+                    style={{
+                      height: 32,
+                      fontSize: 12.5,
+                      padding: '0 10px',
+                      ...(saved ? { background: 'var(--pc-okbg)', color: 'var(--pc-ok)', borderColor: 'transparent' } : {}),
+                    }}
+                    onClick={(e) => handleSaveOne(ent, key, e)}
+                    disabled={saving}
+                  >
+                    {saving ? 'Saving…' : saved ? 'Saved' : 'Save note'}
+                  </button>
+                  <span style={{ color: 'var(--pc-mute2)', display: 'inline-flex' }}>
+                    <PcIcon name="chevronRight" size={16} />
+                  </span>
+                </div>
+              </div>
+
+              {(specsList.length > 0 || verifiedUrl || searchUrl) && (
+                <div
+                  className="pc-found-meta-row"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {specsList.map((sp, spIdx) => (
+                    <span
+                      key={spIdx}
+                      className="pc-badge pc-spec-pill"
+                    >
+                      {sp}
+                    </span>
+                  ))}
+                  {specsList.length > 0 && (verifiedUrl || searchUrl) && (
+                    <span className="pc-inline-divider" aria-hidden="true" />
+                  )}
+                  {verifiedUrl && (
+                    <a
+                      href={verifiedUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="pc-badge pc-link-action-pill"
+                    >
+                      <RealLinkIcon url={verifiedUrl} explicitType={kindRaw} name={primaryLink?.label || ent.title} size={13} />
+                      <span>{primaryLink?.label || getDomain(verifiedUrl) || 'Open link'}</span>
+                      <PcIcon name="external" size={11} />
+                    </a>
+                  )}
+                  {!verifiedUrl && searchUrl && (
+                    <a
+                      href={searchUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="pc-badge pc-link-search-pill"
+                    >
+                      <span>Search web</span>
+                      <PcIcon name="external" size={11} />
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
     </div>
   )

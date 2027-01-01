@@ -737,17 +737,10 @@
 }
 
 .fc-featured-card:hover .fc-featured-art-icon {
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--fc-accent) 72%, #000000) 0%,
-    var(--fc-accent) 55%,
-    color-mix(in oklch, var(--fc-accent) 68%, #ffffff) 100%
-  );
-  border-color: color-mix(in oklch, var(--fc-accent) 55%, #ffffff);
-  color: #ffffff;
-  box-shadow:
-    0 0 18px color-mix(in oklch, var(--fc-accent) 48%, transparent),
-    0 0 6px color-mix(in oklch, var(--fc-accent) 65%, #ffffff);
+  background: var(--fc-accent);
+  border-color: var(--fc-accent);
+  color: var(--on-accent);
+  box-shadow: none;
   transform: translateY(-1px) scale(1.04);
 }
 
@@ -982,17 +975,10 @@
 .fc-tool-card:hover .fc-card-icon,
 .fc-popular-card:hover .fc-card-icon-sm,
 .fc-featured-card:hover .fc-card-icon-sm {
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--fc-accent) 70%, #000000) 0%,
-    var(--fc-accent) 55%,
-    color-mix(in oklch, var(--fc-accent) 68%, #ffffff) 100%
-  );
-  border-color: color-mix(in oklch, var(--fc-accent) 55%, #ffffff);
-  color: #ffffff;
-  box-shadow:
-    0 0 14px color-mix(in oklch, var(--fc-accent) 45%, transparent),
-    0 0 5px color-mix(in oklch, var(--fc-accent) 60%, #ffffff);
+  background: var(--fc-accent);
+  border-color: var(--fc-accent);
+  color: var(--on-accent);
+  box-shadow: none;
 }
 
 .fc-tool-card-tag {
@@ -1090,7 +1076,7 @@
 
 .fc-btn-primary {
   background: var(--fc-accent);
-  color: #ffffff;
+  color: var(--text);
 }
 
 .fc-btn-primary:hover:not(:disabled) {
@@ -1110,7 +1096,7 @@
 
 .fc-btn-success {
   background: var(--fc-live);
-  color: #ffffff;
+  color: var(--text);
 }
 
 .fc-btn-danger-ghost {
@@ -1206,7 +1192,7 @@
 .fc-dropzone.is-dragging .fc-dropzone-icon {
   background: var(--fc-accent);
   border-color: var(--fc-accent);
-  color: #ffffff;
+  color: var(--text);
 }
 
 .fc-dropzone-text {
@@ -1385,7 +1371,7 @@
 
 .fc-sdrop-pill.is-liquid,
 .fc-sdrop-pill.is-done {
-  color: #ffffff;
+  color: var(--text);
 }
 
 .fc-sdrop-pill.is-done {
@@ -1413,12 +1399,7 @@
   position: absolute;
   inset: 0;
   border-radius: 9999px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in oklch, var(--fc-live) 88%, #000000) 0%,
-    var(--fc-live) 60%,
-    color-mix(in oklch, var(--fc-live) 82%, #ffffff) 100%
-  );
+  background: var(--fc-live);
   pointer-events: none;
 }
 
@@ -1459,7 +1440,7 @@
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--fc-accent);
-  color: #ffffff;
+  color: var(--text);
   font-size: 6.5px;
   font-weight: 800;
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -1507,14 +1488,14 @@
 .fc-sdrop-pill:hover .fc-sdrop-icon-bubble {
   background: var(--fc-accent);
   border-color: var(--fc-accent);
-  color: #ffffff;
+  color: var(--text);
   transform: scale(1.04);
 }
 
 .fc-sdrop-pill.is-dragover .fc-sdrop-icon-bubble {
   background: var(--fc-live);
   border-color: var(--fc-live);
-  color: #ffffff;
+  color: var(--text);
   transform: translateY(-2px);
 }
 
@@ -1548,7 +1529,7 @@
   gap: 6px;
   font-size: 13.5px;
   font-weight: 650;
-  color: #ffffff;
+  color: var(--text);
 }
 
 .fc-sdrop-check {
@@ -1711,7 +1692,7 @@
 .fc-target-chip.is-active {
   background: var(--fc-accent);
   border-color: var(--fc-accent);
-  color: #ffffff;
+  color: var(--text);
 }
 
 .fc-queue-list {
@@ -2054,7 +2035,7 @@
 .fc-cat-tab.is-active,
 .fc-mode-tab.is-active {
   background: var(--fc-accent);
-  color: #ffffff;
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -2355,7 +2336,7 @@
 .custom-color-picker-wrap .react-colorful__pointer {
   width: 16px;
   height: 16px;
-  border: 2px solid #ffffff;
+  border: 2px solid var(--edge);
 }
 
 /* ==========================================================================

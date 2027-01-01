@@ -110,7 +110,7 @@ export default function SavingStatesPopover({
     <div className="lb-pc-p4-popover" role="region" aria-label="Save status">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ color: 'var(--accent-ink, #7aa9fa)', display: 'flex' }} aria-hidden="true">
+          <span style={{ color: 'var(--accent-ink)', display: 'flex' }} aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5" />
             </svg>
@@ -136,14 +136,14 @@ export default function SavingStatesPopover({
                     {it.title && it.title !== it.url ? it.title : 'Reading link…'}
                   </div>
                   {it.url && (
-                    <div className="mono clamp1" style={{ fontSize: 11, color: 'var(--ink-2, #9a9aa0)', marginTop: 3 }}>
+                    <div className="mono clamp1" style={{ fontSize: 11, color: 'var(--ink-2)', marginTop: 3 }}>
                       {cleanDisplayUrl(it.url)}
                     </div>
                   )}
                   <div className="lb-pc-p4-track">
                     <div className="lb-pc-p4-track-fill" style={{ width: `${pct}%` }} />
                   </div>
-                  <div style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', marginTop: 8 }}>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 8 }}>
                     {getStatusText(it.status)}
                   </div>
                 </div>
@@ -161,14 +161,14 @@ export default function SavingStatesPopover({
               const isBusy = busyIds.has(it.id)
               return (
                 <div key={it.id} className="lb-pc-p4-card-err">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--err, #ff6b61)', fontSize: 13, fontWeight: 700 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--err)', fontSize: 13, fontWeight: 700 }}>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M12 4l9 16H3z" />
                       <path d="M12 10v4M12 17v.01" />
                     </svg>
                     <span>Couldn’t read this link</span>
                   </div>
-                  <div className="clamp2" style={{ fontSize: 12, color: 'var(--ink-2, #9a9aa0)', marginTop: 4 }}>
+                  <div className="clamp2" style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 4 }}>
                     {[it.capture_note || 'Capture failed', cleanDisplayUrl(it.url)].filter(Boolean).join(' · ')}
                   </div>
                   <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
@@ -223,7 +223,7 @@ export default function SavingStatesPopover({
                     <div className="clamp2" style={{ fontSize: 12.5, lineHeight: '16px', fontWeight: 600 }}>
                       {it.title || cleanDisplayUrl(it.url)}
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--ink-2, #9a9aa0)', marginTop: 2 }}>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>
                       {[it.kind, cleanDisplayUrl(it.url), 'Saved to Library'].filter(Boolean).join(' · ')}
                     </div>
                   </div>
@@ -244,7 +244,7 @@ export default function SavingStatesPopover({
       )}
 
       {savingItems.length === 0 && failedItems.length === 0 && savedItems.length === 0 && (
-        <div style={{ fontSize: 13, color: 'var(--ink-2, #9a9aa0)', marginTop: 12 }}>
+        <div style={{ fontSize: 13, color: 'var(--ink-2)', marginTop: 12 }}>
           No active saves in progress.
         </div>
       )}

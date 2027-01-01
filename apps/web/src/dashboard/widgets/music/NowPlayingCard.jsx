@@ -107,7 +107,7 @@ export function ArtworkImage({
   )
 }
 
-export function EqualizerStrip({ phase = 0, playing = false, count = 3, color = 'var(--w-positive, #30d158)', height = 20 }) {
+export function EqualizerStrip({ phase = 0, playing = false, count = 3, color = 'var(--w-positive)', height = 20 }) {
   const frame = EQUALIZER_FRAMES[phase % EQUALIZER_FRAMES.length]
   return (
     <div
@@ -174,7 +174,7 @@ export default function NowPlayingCard({
   const layout = player?.layout || 'linear'
   const isDesktopSession = Boolean(session?.active_player)
   const isLight = player?.theme === 'light' || player?.background === '#e8e5db' || player?.background === '#fff8f7' || player?.background === '#f4efe5' || player?.background === '#e8ece9'
-  const defaultFillColor = isLight ? '#1c1815' : 'var(--w-accent, #ff9f0a)'
+  const defaultFillColor = isLight ? '#1c1815' : 'var(--w-accent)'
   const defaultTrackColor = isLight ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.12)'
 
   const title = track?.title || 'No title'
@@ -249,7 +249,7 @@ export default function NowPlayingCard({
           justifyContent: 'space-between',
           alignItems: 'center',
           fontSize: '11px',
-          color: isLight ? '#6b6a65' : 'var(--w-text-2, #8e8e93)',
+          color: isLight ? '#6b6a65' : 'var(--w-text-2)',
           fontVariantNumeric: 'tabular-nums',
         }}
       >
@@ -289,8 +289,8 @@ export default function NowPlayingCard({
                 bottom: '100%',
                 left: '50%',
                 transform: 'translateX(-50%)',
-                background: 'var(--w-card, #1c1c1e)',
-                border: '1px solid var(--w-border, rgba(255,255,255,0.1))',
+                background: 'var(--w-card)',
+                border: '1px solid var(--w-border)',
                 borderRadius: '8px',
                 padding: '8px 10px',
                 zIndex: 40,
@@ -312,9 +312,9 @@ export default function NowPlayingCard({
                 onChange={e => setSeekInput(e.target.value)}
                 style={{
                   width: '100%',
-                  background: 'var(--w-inset, #111113)',
+                  background: 'var(--w-inset)',
                   border: '1px solid var(--w-border)',
-                  color: 'var(--w-text, #fff)',
+                  color: 'var(--w-text)',
                   padding: '4px',
                   borderRadius: '4px',
                   fontSize: '12px',
@@ -325,8 +325,8 @@ export default function NowPlayingCard({
                 className="music-pill-btn"
                 onClick={handleSeekSubmit}
                 style={{
-                  background: 'var(--w-text, #fff)',
-                  color: 'var(--w-card, #000)',
+                  background: 'var(--w-text)',
+                  color: 'var(--w-card)',
                   border: 0,
                   borderRadius: '9999px',
                   padding: '4px',
@@ -346,7 +346,7 @@ export default function NowPlayingCard({
   )
 
   // Common Transport Row
-  const transportRow = (accentColor = isLight ? '#1c1815' : 'var(--w-text, #ffffff)', isClassic = false) => (
+  const transportRow = (accentColor = isLight ? '#1c1815' : 'var(--w-text)', isClassic = false) => (
     <div
       className="music-transport-row music-controls--medium"
       onClick={e => e.stopPropagation()}
@@ -486,10 +486,10 @@ export default function NowPlayingCard({
       >
         <ArtworkImage src={imageSrc} alt={imageAlt} size={48} radius="sm" />
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
-          <span style={{ fontSize: '15px', fontWeight: 600, color: 'var(--w-text, #111113)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span style={{ fontSize: '15px', fontWeight: 600, color: 'var(--w-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {title}
           </span>
-          <span style={{ fontSize: '12px', color: 'var(--w-text-2, #8e8e93)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span style={{ fontSize: '12px', color: 'var(--w-text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {artist}
           </span>
         </div>
@@ -617,7 +617,7 @@ export default function NowPlayingCard({
       >
         <div
           style={{
-            background: 'var(--w-card, #ffffff)',
+            background: 'var(--w-card)',
             borderRadius: '16px',
             padding: '12px',
             display: 'flex',
@@ -631,10 +631,10 @@ export default function NowPlayingCard({
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', width: '100%' }}>
             <ArtworkImage src={imageSrc} alt={imageAlt} size={48} radius="lg" />
             <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--w-text, #111113)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--w-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {title}
               </span>
-              <span style={{ fontSize: '11px', color: 'var(--w-text-2, #8e8e93)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: '11px', color: 'var(--w-text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {artist}
               </span>
             </div>
@@ -670,7 +670,7 @@ export default function NowPlayingCard({
             </button>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-            <span style={{ fontSize: '12px', color: 'var(--w-text-2, #8e8e93)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: '12px', color: 'var(--w-text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {album || 'Single'}
             </span>
             <button
@@ -685,7 +685,7 @@ export default function NowPlayingCard({
               style={{
                 background: 'transparent',
                 border: 0,
-                color: 'var(--w-text, #111113)',
+                color: 'var(--w-text)',
                 cursor: canNext ? 'pointer' : 'not-allowed',
                 padding: '4px',
                 display: 'flex',
@@ -724,10 +724,10 @@ export default function NowPlayingCard({
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', width: '100%' }}>
           <ArtworkImage src={imageSrc} alt={imageAlt} size={44} radius="sm" />
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
-            <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--w-text, #111113)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--w-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {title}
             </span>
-            <span style={{ fontSize: '12px', color: 'var(--w-text-2, #8e8e93)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: '12px', color: 'var(--w-text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {artist}
             </span>
           </div>
@@ -743,7 +743,7 @@ export default function NowPlayingCard({
             style={{
               background: 'transparent',
               border: 0,
-              color: favorite ? '#ff453a' : 'var(--w-text-2, #8e8e93)',
+              color: favorite ? '#ff453a' : 'var(--w-text-2)',
               cursor: 'pointer',
               padding: '6px',
               display: 'flex',
@@ -791,7 +791,7 @@ export default function NowPlayingCard({
             {playing ? <Pause size={18} weight="fill" /> : <Play size={18} weight="fill" style={{ marginLeft: '1px' }} />}
           </button>
         </div>
-        {progressScrubber('var(--w-text, #111113)', 'rgba(0,0,0,0.08)')}
+        {progressScrubber('var(--w-text)', 'rgba(0,0,0,0.08)')}
       </div>
     )
   }
@@ -928,7 +928,7 @@ export default function NowPlayingCard({
             </button>
           </div>
           {progressScrubber()}
-          {transportRow('var(--w-text, #ffffff)', true)}
+          {transportRow('var(--w-text)', true)}
         </div>
       )
     }
@@ -960,7 +960,7 @@ export default function NowPlayingCard({
           </span>
         </div>
         {progressScrubber()}
-        {transportRow('var(--w-text, #ffffff)', true)}
+        {transportRow('var(--w-text)', true)}
       </div>
     )
   }
@@ -1649,7 +1649,7 @@ export default function NowPlayingCard({
           <div
             style={{
               padding: '8px 0',
-              borderTop: '1px solid var(--w-border, rgba(255,255,255,0.08))',
+              borderTop: '1px solid var(--w-border)',
               display: 'flex',
               flexDirection: 'column',
               gap: '6px',
@@ -1674,7 +1674,7 @@ export default function NowPlayingCard({
                     gap: '10px',
                     padding: '6px 8px',
                     borderRadius: '8px',
-                    background: 'var(--w-inset, rgba(255,255,255,0.03))',
+                    background: 'var(--w-inset)',
                     cursor: 'pointer',
                   }}
                 >
@@ -1743,7 +1743,7 @@ export default function NowPlayingCard({
         {progressScrubber()}
         {transportRow()}
 
-        <div style={{ borderTop: '1px solid var(--w-border, rgba(255,255,255,0.08))', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div style={{ borderTop: '1px solid var(--w-border)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: 'var(--w-text-2)', fontWeight: 700, letterSpacing: '0.04em' }}>
             <span>DAILY LISTENING / MINUTES</span>
             <span>42 PLAYS</span>
@@ -1755,7 +1755,7 @@ export default function NowPlayingCard({
                   style={{
                     width: '100%',
                     height: `${(stat.minutes / 60) * 36}px`,
-                    background: 'var(--w-accent, #ff9f0a)',
+                    background: 'var(--w-accent)',
                     borderRadius: '2px',
                     opacity: 0.85,
                   }}

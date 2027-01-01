@@ -125,7 +125,7 @@ export default function ComposioConnectCard({ url, app = 'App' }) {
             padding: '0 16px',
             borderRadius: '10px',
             background: 'var(--accent)',
-            color: 'var(--on-accent, #fff)',
+            color: 'var(--on-accent)',
             fontSize: '13px',
             fontWeight: 500,
             textDecoration: 'none',

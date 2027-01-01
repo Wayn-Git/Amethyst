@@ -123,7 +123,7 @@ export async function resolveMobileVideoStream(item) {
 
     for (const cand of candidates) {
       try {
-        const timeoutMs = cand.isAdbFallback ? 12000 : 35000
+        const timeoutMs = cand.isAdbFallback ? 4000 : 5000
         const ok = await probeMediaEndpoint(cand.url, timeoutMs)
         if (ok) {
           if (cand.isAdbFallback) {

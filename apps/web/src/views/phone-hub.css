@@ -130,68 +130,68 @@
 .dark .phx-modal-backdrop,
 [data-theme='dark'] .phx-app,
 [data-theme='dark'] .phx-modal-backdrop {
-  /* Exact dark-mode dashboard palette tokens */
-  --phx-bg: #0B0B0D;
-  --phx-card: #131315;
-  --phx-card-low: #1A1A1D;
-  --phx-card-mid: #202024;
-  --phx-card-high: #27272B;
-  --phx-card-highest: #313136;
-  --phx-sheet: #131315;
-  --phx-surface: #131315;
-  --phx-surface-2: #1A1A1D;
-  --phx-surface-3: #202024;
-  --phx-inset: #27272B;
-  --phx-text: #F4F4F5;
-  --phx-text-dim: #9A9AA0;
-  --phx-text-faint: #6E6E74;
-  --phx-line: #242428;
-  --phx-line-strong: #313136;
-  --phx-accent: #F4F4F5;
-  --phx-accent-hover: #FFFFFF;
-  --phx-accent-container: #3A3A40;
-  --phx-accent-soft: #212125;
-  --phx-accent-wash: #1A1A1D;
-  --phx-accent-ink: #F4F4F5;
-  --phx-on-accent: #0B0B0D;
-  --phx-accent-grad: linear-gradient(90deg, #3A3A40 0%, #F4F4F5 100%);
-  --phx-hero-bg: #131315;
-  --phx-hero-border: #242428;
-  --phx-hero-fg: #F4F4F5;
-  --phx-hero-dim: #9A9AA0;
-  --phx-hero-well: #1A1A1D;
-  --phx-hero-well-hover: #202024;
-  --phx-hero-well-dark: #1A1A1D;
-  --phx-hero-lat-bg: #27272B;
-  --phx-hero-line: #242428;
-  --phx-hero-pill-active-bg: #F4F4F5;
-  --phx-hero-pill-active-fg: #0B0B0D;
-  --phx-nav-active-bg: #F4F4F5;
-  --phx-nav-active-fg: #0B0B0D;
-  --phx-badge-bg: #212125;
-  --phx-badge-fg: #F4F4F5;
-  --phx-bubble-out-bg: #F4F4F5;
-  --phx-bubble-out-fg: #0B0B0D;
-  --phx-bubble-out-time: rgba(11, 11, 13, 0.72);
-  --phx-bubble-in-bg: #1A1A1D;
-  --phx-bubble-in-fg: #F4F4F5;
-  --phx-live: #127A48;
-  --phx-live-ink: #6EE7B7;
-  --phx-live-soft: #143326;
-  --phx-stop: #DC2626;
-  --phx-stop-soft: rgba(127, 29, 29, 0.45);
-  --phx-on-stop: #FFFFFF;
+  /* Native Amethyst File Studio palette (tokens.css) */
+  --phx-bg: var(--bg, #111111);
+  --phx-card: var(--card, #1a1a1a);
+  --phx-card-low: var(--raise, #222222);
+  --phx-card-mid: var(--subon, #2b2b2b);
+  --phx-card-high: var(--subon, #2b2b2b);
+  --phx-card-highest: var(--edge, #2b2b2b);
+  --phx-sheet: var(--bg, #111111);
+  --phx-surface: var(--card, #1a1a1a);
+  --phx-surface-2: var(--raise, #222222);
+  --phx-surface-3: var(--subon, #2b2b2b);
+  --phx-inset: var(--rail, #080808);
+  --phx-text: var(--text, #fcfcfc);
+  --phx-text-dim: var(--muted, #9c9c9c);
+  --phx-text-faint: color-mix(in srgb, var(--muted, #9c9c9c) 72%, transparent);
+  --phx-line: var(--line, #232323);
+  --phx-line-strong: var(--edge, #2b2b2b);
+  --phx-accent: var(--accent, #0169cc);
+  --phx-accent-hover: var(--accent-hover, #2880d4);
+  --phx-accent-container: var(--accent, #0169cc);
+  --phx-accent-soft: var(--accent-soft, rgba(1, 105, 204, 0.16));
+  --phx-accent-wash: var(--accent-wash, rgba(1, 105, 204, 0.1));
+  --phx-accent-ink: var(--accent, #0169cc);
+  --phx-on-accent: var(--on-accent, #fcfcfc);
+  --phx-accent-grad: linear-gradient(90deg, var(--accent, #0169cc) 0%, var(--accent-hover, #2880d4) 100%);
+  --phx-hero-bg: var(--card, #1a1a1a);
+  --phx-hero-border: var(--line, #232323);
+  --phx-hero-fg: var(--text, #fcfcfc);
+  --phx-hero-dim: var(--muted, #9c9c9c);
+  --phx-hero-well: var(--raise, #222222);
+  --phx-hero-well-hover: var(--subon, #2b2b2b);
+  --phx-hero-well-dark: var(--raise, #222222);
+  --phx-hero-lat-bg: var(--rail, #080808);
+  --phx-hero-line: var(--line, #232323);
+  --phx-hero-pill-active-bg: var(--accent, #0169cc);
+  --phx-hero-pill-active-fg: var(--on-accent, #fcfcfc);
+  --phx-nav-active-bg: var(--subon, #2b2b2b);
+  --phx-nav-active-fg: var(--text, #fcfcfc);
+  --phx-badge-bg: var(--raise, #222222);
+  --phx-badge-fg: var(--text, #fcfcfc);
+  --phx-bubble-out-bg: var(--accent, #0169cc);
+  --phx-bubble-out-fg: var(--on-accent, #fcfcfc);
+  --phx-bubble-out-time: rgba(252, 252, 252, 0.72);
+  --phx-bubble-in-bg: var(--raise, #222222);
+  --phx-bubble-in-fg: var(--text, #fcfcfc);
+  --phx-live: var(--ok, #2fc888);
+  --phx-live-ink: var(--ok, #2fc888);
+  --phx-live-soft: var(--live-soft, rgba(47, 200, 136, 0.14));
+  --phx-stop: var(--bad, #fb7185);
+  --phx-stop-soft: var(--stop-soft, rgba(251, 113, 133, 0.14));
+  --phx-on-stop: var(--rail, #080808);
   --phx-card-hover-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.45);
-  --phx-knob: #131315;
-  --phx-focus-color: #F4F4F5;
-  --phx-notch-track: #131315;
-  --phx-notch-border: #242428;
-  --phx-notch-tick: rgba(110, 110, 116, 0.55);
-  --phx-notch-handle: rgba(255, 255, 255, 0.92);
-  --phx-frame-bg: #27272B;
-  --phx-frame-fg: #F4F4F5;
-  --phx-frame-muted: #9A9AA0;
-  --phx-frame-border: #313136;
+  --phx-knob: var(--card, #1a1a1a);
+  --phx-focus-color: var(--accent, #0169cc);
+  --phx-notch-track: var(--card, #1a1a1a);
+  --phx-notch-border: var(--line, #232323);
+  --phx-notch-tick: rgba(156, 156, 156, 0.45);
+  --phx-notch-handle: rgba(252, 252, 252, 0.92);
+  --phx-frame-bg: var(--raise, #222222);
+  --phx-frame-fg: var(--text, #fcfcfc);
+  --phx-frame-muted: var(--muted, #9c9c9c);
+  --phx-frame-border: var(--edge, #2b2b2b);
 }
 
 .phx-app *,
@@ -303,12 +303,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 16px 0 18px;
-  height: 56px;
+  padding: 0 24px;
+  height: 54px;
   flex: none;
   color: var(--phx-text);
   border-bottom: 1px solid var(--phx-line);
-  background: var(--phx-bg);
+  background: var(--sub, var(--phx-card));
 }
 .phx-brand {
   display: inline-flex;
@@ -2096,7 +2096,7 @@
   width: 240px;
   height: 240px;
   max-width: 100%;
-  background: #FFFFFF;
+  background: var(--card);
   color: #191B23;
   border: 1px solid var(--phx-line);
   border-radius: var(--phx-r-sm);
@@ -2622,9 +2622,9 @@
 .phx-top-icon.is-on { background: var(--phx-nav-active-bg); color: var(--phx-nav-active-fg); border-color: transparent; }
 .phx-top-icon:active { transform: scale(0.96); }
 
-/* Full-width shell body — fills almost entire viewport cleanly with no max-width cap */
+/* Native edge-to-edge body — sits directly on --bg like File Converter without outer component box */
 .phx-body.is-wide {
-  padding: 20px 24px 24px;
+  padding: 20px 28px 28px;
   gap: 0;
   overflow-y: auto;
   overflow-x: clip;
@@ -2652,10 +2652,10 @@
   flex-direction: column;
 }
 .phx-sheet.is-card-full {
-  background: var(--phx-card);
-  border: 1px solid var(--phx-line);
-  border-radius: var(--phx-r-lg);
-  padding: 16px 18px 18px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
   width: 100%;
   max-width: none;
   margin: 0;
@@ -5476,7 +5476,7 @@
 }
 .phx-photo-hero-copy b {
   font-size: var(--phx-fs-sm);
-  color: #fff;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5493,7 +5493,7 @@
   border-radius: var(--phx-r-xs);
   background: rgba(0, 0, 0, 0.55);
   border: 1px solid rgba(255, 255, 255, 0.22);
-  color: #fff;
+  color: var(--text);
   font-family: var(--phx-mono);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
@@ -5530,7 +5530,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  color: #fff;
+  color: var(--text);
   font-size: 11.5px;
   font-weight: 500;
 }
@@ -6863,7 +6863,7 @@
   border-radius: 5px;
   background: rgba(11, 11, 13, 0.85);
   border: 1px solid var(--phx-line);
-  color: #fff;
+  color: var(--text);
   font-family: var(--phx-mono);
   font-size: var(--phx-fs-xs);
   font-variant-numeric: tabular-nums;

@@ -159,7 +159,7 @@ export default function PairPrompt({
               position: 'fixed',
               inset: 0,
               zIndex: 300,
-              background: '#000000',
+              background: 'var(--rail)',
               display: 'flex',
               flexDirection: 'column',
               padding: 'max(16px, env(safe-area-inset-top, 16px)) 16px max(24px, env(safe-area-inset-bottom, 24px))',

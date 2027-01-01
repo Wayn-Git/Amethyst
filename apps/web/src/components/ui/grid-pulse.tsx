@@ -456,7 +456,7 @@ export function GridPulse({
           zIndex: 0,
           "--grid-pulse-cell": `${cell}px`,
           "--grid-pulse-line":
-            "color-mix(in srgb, var(--accent, #7132f5) 15%, var(--hairline, rgba(255, 255, 255, 0.08)))",
+            "color-mix(in srgb, var(--accent) 15%, var(--hairline))",
           backgroundImage:
             "linear-gradient(to right, var(--grid-pulse-line) 1px, transparent 1px), linear-gradient(to bottom, var(--grid-pulse-line) 1px, transparent 1px)",
           backgroundSize: `${cell}px ${cell}px`,

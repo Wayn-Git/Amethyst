@@ -68,7 +68,7 @@ function formatInlineMarkdown(str) {
     if (match[2]) {
       // **bold**
       tokens.push(
-        <strong key={key++} style={{ fontWeight: 700, color: '#151517' }}>
+        <strong key={key++} style={{ fontWeight: 700, color: 'var(--card)' }}>
           {match[2]}
         </strong>
       )
@@ -586,7 +586,7 @@ export default function VideoDetailScreen({
         // Clean up candidate title
         candidateTitle = candidateTitle.replace(/\s*\(\d{4}\)$/, '').trim()
 
-        const posterUrl = item.thumbnail_url || item.thumbnailUrl || (item.slides && item.slides[0]?.url) || (item.slides && item.slides[0]?.remote_url) || null
+        const posterUrl = item.entity?.poster || item.entity?.cover || null
 
         list.push({
           id: `ent-heuristic-${item.id}`,
@@ -767,54 +767,6 @@ export default function VideoDetailScreen({
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen
               />
-            ) : igShortcode ? (
-              <div style={{ position: 'relative', width: '100%', height: '100%', background: '#000', overflow: 'hidden' }}>
-                <iframe
-                  src={`https://www.instagram.com/reel/${igShortcode}/embed/`}
-                  title={item.title || 'Instagram reel'}
-                  style={{ width: '100%', height: '100%', border: 0, background: '#000' }}
-                  allowFullScreen
-                />
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    openUrl(item.url || `https://www.instagram.com/reel/${igShortcode}/`)
-                  }}
-                  style={{
-                    position: 'absolute',
-                    top: 12,
-                    left: 12,
-                    height: 32,
-                    padding: '0 12px',
-                    borderRadius: 16,
-                    border: '1px solid rgba(255, 255, 255, 0.25)',
-                    background: 'rgba(0, 0, 0, 0.65)',
-                    backdropFilter: 'blur(10px)',
-                    WebkitBackdropFilter: 'blur(10px)',
-                    color: '#FFF',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    cursor: 'pointer',
-                    zIndex: 20,
-                  }}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z" />
-                  </svg>
-                  <span>Instagram</span>
-                </button>
-              </div>
-            ) : tiktokId ? (
-              <iframe
-                src={`https://www.tiktok.com/embed/v2/${tiktokId}`}
-                title={item.title || 'TikTok video'}
-                style={{ width: '100%', height: '100%', border: 0 }}
-                allowFullScreen
-              />
             ) : (
               <div
                 style={{
@@ -824,38 +776,60 @@ export default function VideoDetailScreen({
                   flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 10,
+                  gap: 12,
                   padding: 20,
                   textAlign: 'center',
                   color: '#fff',
                   background: 'radial-gradient(circle at center, rgba(255,255,255,0.08), #0d0f14)',
                 }}
               >
-                <span style={{ fontSize: 13, fontWeight: 600, opacity: 0.85 }}>
-                  Inline video playback is blocked by the source platform.
+                <span style={{ fontSize: 13, fontWeight: 600, opacity: 0.9 }}>
+                  Native video stream unavailable without PC connection.
                 </span>
-                {item?.url && (
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation()
-                      openUrl(item.url)
+                      setStreamUnavailable(false)
                     }}
                     style={{
                       height: 36,
                       padding: '0 16px',
                       borderRadius: 18,
-                      border: '1px solid rgba(255,255,255,0.25)',
-                      background: 'rgba(255,255,255,0.14)',
+                      border: '1px solid rgba(255,255,255,0.28)',
+                      background: 'rgba(255,255,255,0.16)',
                       color: '#fff',
                       fontSize: 13,
                       fontWeight: 700,
                       cursor: 'pointer',
                     }}
                   >
-                    Watch on Original Site
+                    Retry Native Player
                   </button>
-                )}
+                  {item?.url && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        openUrl(item.url)
+                      }}
+                      style={{
+                        height: 36,
+                        padding: '0 16px',
+                        borderRadius: 18,
+                        border: 0,
+                        background: '#0B5FD9',
+                        color: '#fff',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Open Original
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1240,7 +1214,7 @@ export default function VideoDetailScreen({
                 width: 40,
                 height: 40,
                 borderRadius: 20,
-                background: '#151517',
+                background: 'var(--card)',
                 color: '#fff',
                 display: 'flex',
                 alignItems: 'center',
@@ -1391,19 +1365,22 @@ export default function VideoDetailScreen({
           />
 
           {/* FOUND IN THIS POST (with counter & Save All) */}
-          {!(
-            (item.overview_block || item.extra_data?.overview_block)?.type === 'entity_checklist' &&
-            Array.isArray((item.overview_block || item.extra_data?.overview_block)?.items) &&
-            (item.overview_block || item.extra_data?.overview_block).items.length >= 2
-          ) && (
-            <FoundInPostSection
-              foundItems={foundItems}
-              savedSourceRefs={savedSourceRefs}
-              savingAll={savingAllNotes}
-              onNavigateToEntity={onNavigateToEntity}
-              onOpenLink={onOpenLink}
-              onSaveAllNotes={onSaveAllNotes}
-            />
+          <FoundInPostSection
+            foundItems={foundItems}
+            savedSourceRefs={savedSourceRefs}
+            savingAll={savingAllNotes}
+            isEnriching={isEnriching}
+            onNavigateToEntity={onNavigateToEntity}
+            onOpenLink={onOpenLink}
+            onSaveAllNotes={onSaveAllNotes}
+          />
+
+          {isEnriching && !captionText && (
+            <div className="libi-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="libi-shimmer" style={{ height: 12, width: 120, borderRadius: 6 }} />
+              <div className="libi-shimmer" style={{ height: 14, width: '94%', borderRadius: 6 }} />
+              <div className="libi-shimmer" style={{ height: 14, width: '78%', borderRadius: 6 }} />
+            </div>
           )}
 
           {/* ORIGINAL CAPTION */}
@@ -1635,7 +1612,19 @@ export default function VideoDetailScreen({
               </span>
             </div>
 
-            {realResources.length > 0 ? (
+            {isEnriching && realResources.length === 0 ? (
+              <div className="libi-card" style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {[0, 1].map((idx) => (
+                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div className="libi-shimmer" style={{ width: 48, height: 48, borderRadius: 15, flex: 'none' }} />
+                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                      <div className="libi-shimmer" style={{ height: 15, width: idx === 0 ? '62%' : '48%', borderRadius: 7 }} />
+                      <div className="libi-shimmer" style={{ height: 12, width: '80%', borderRadius: 6 }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : realResources.length > 0 ? (
               <div
                 className="libi-card"
                 style={{
@@ -1782,6 +1771,12 @@ export default function VideoDetailScreen({
               Tags
             </h2>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+              {isEnriching && (
+                <>
+                  <div className="libi-shimmer" style={{ height: 42, width: 88, borderRadius: 21 }} />
+                  <div className="libi-shimmer" style={{ height: 42, width: 108, borderRadius: 21 }} />
+                </>
+              )}
               {tagList.map((tag, i) => {
                 const displayTag = tag.startsWith('#') ? tag : `#${tag}`
                 return (
@@ -1791,7 +1786,7 @@ export default function VideoDetailScreen({
                       height: 42,
                       padding: '0 16px',
                       borderRadius: 21,
-                      background: '#151517',
+                      background: 'var(--card)',
                       color: '#fff',
                       fontSize: 15,
                       fontWeight: 600,
@@ -1932,7 +1927,7 @@ export default function VideoDetailScreen({
                   fontFamily: 'inherit',
                   fontSize: 16,
                   lineHeight: '25px',
-                  color: '#151517',
+                  color: 'var(--card)',
                 }}
               />
 

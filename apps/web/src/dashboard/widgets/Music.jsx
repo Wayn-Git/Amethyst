@@ -60,7 +60,7 @@ export default function Music({ data, onAction, size = 'm', design = 'media-sm-0
             {artists}
           </p>
           <div style={{ display: 'flex', gap: '8px', marginTop: '12px', alignItems: 'center' }}>
-            <button className="bt" aria-label={isPlaying ? 'Pause' : 'Play'} onClick={() => handleControl(isPlaying ? 'pause' : 'play')} style={{ background: 'var(--mst, #1d1650)', color: 'var(--ms, #fff)', width: '38px', height: '38px' }}>
+            <button className="bt" aria-label={isPlaying ? 'Pause' : 'Play'} onClick={() => handleControl(isPlaying ? 'pause' : 'play')} style={{ background: 'var(--mst)', color: 'var(--ms)', width: '38px', height: '38px' }}>
               {isPlaying ? (
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M9 5v14M15 5v14" />
@@ -108,7 +108,7 @@ export default function Music({ data, onAction, size = 'm', design = 'media-sm-0
         </div>
 
         {/* Progress bar */}
-        <div style={{ height: '6px', borderRadius: '3px', background: 'var(--wt, rgba(255,255,255,0.3))', margin: '20px 0 6px', position: 'relative' }}>
+        <div style={{ height: '6px', borderRadius: '3px', background: 'var(--wt)', margin: '20px 0 6px', position: 'relative' }}>
           <div style={{ width: `${progressPercent}%`, height: '100%', borderRadius: '3px', background: 'currentColor' }} />
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 500 }}>
@@ -123,7 +123,7 @@ export default function Music({ data, onAction, size = 'm', design = 'media-sm-0
               <path d="M19 5l-9 7 9 7zM6 5v14" />
             </svg>
           </button>
-          <button className="bt" aria-label={isPlaying ? 'Pause' : 'Play'} onClick={() => handleControl(isPlaying ? 'pause' : 'play')} style={{ background: 'var(--mst, #fff)', color: 'var(--ms, #1d1650)', width: '52px', height: '52px' }}>
+          <button className="bt" aria-label={isPlaying ? 'Pause' : 'Play'} onClick={() => handleControl(isPlaying ? 'pause' : 'play')} style={{ background: 'var(--mst)', color: 'var(--ms)', width: '52px', height: '52px' }}>
             {isPlaying ? (
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M9 5v14M15 5v14" />
@@ -310,7 +310,7 @@ export default function Music({ data, onAction, size = 'm', design = 'media-sm-0
         <div style={{ position: 'absolute', inset: '24px', borderRadius: '50%', border: '1.5px solid rgba(255,255,255,0.12)' }} />
         <div style={{ position: 'absolute', inset: '36px', borderRadius: '50%', border: '1.5px solid rgba(255,255,255,0.12)' }} />
         <div style={{ position: 'absolute', inset: '56px', borderRadius: '50%', background: '#ff6a2b' }} />
-        <div style={{ position: 'absolute', inset: '80px', borderRadius: '50%', background: 'var(--ms, #e3dfff)' }} />
+        <div style={{ position: 'absolute', inset: '80px', borderRadius: '50%', background: 'var(--ms)' }} />
       </div>
       <div style={{ position: 'absolute', left: '150px', right: '22px', top: '20px', bottom: '16px', display: 'flex', flexDirection: 'column' }}>
         <p className="gm-label">

@@ -92,6 +92,10 @@ test('Link Icons: getLinkPlatform distinguishes Instagram and never shows fake Y
   const spotifyMeta = getLinkPlatform('https://open.spotify.com/track/123')
   assert.equal(spotifyMeta.platform, 'spotify')
 
+  assert.equal(getLinkPlatform('', 'tool', 'DLSS 5').platform, 'nvidia')
+  assert.equal(getLinkPlatform('', 'game', 'Grand Theft Auto VI').platform, 'rockstar')
+  assert.equal(getLinkPlatform('', 'tool', 'RenoDX.4').platform, 'hdr')
+
   const genericMeta = getLinkPlatform('https://news.ycombinator.com/item?id=123')
   assert.equal(genericMeta.platform, 'web')
   assert.equal(genericMeta.label, 'News')

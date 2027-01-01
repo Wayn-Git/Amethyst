@@ -13,6 +13,7 @@ import { loadSavedItems, persistSavedItems } from '../capturePipeline.js'
 import { loadCachedLibraryFromDb } from '../storageDb.js'
 import { isInstagramUrl } from '../shareJob.js'
 import { extractInstagramTier1 } from '../instagramExtractor.js'
+import { extractPlatformPost } from '../socialExtractor.js'
 import { GlassIconButton } from '../components/libraryUi.jsx'
 import { getLibraryDetailScreen } from './libraryPresentation.js'
 import LibraryTypeDetails from './LibraryTypeDetails.jsx'
@@ -22,6 +23,7 @@ import SavingToast from '../components/library/SavingToast.jsx'
 import RecipeReminderSheet from '../components/library/RecipeReminderSheet.jsx'
 import { AddToCollectionSheet } from '../components/libraryUi.jsx'
 import { INK, MUTED } from '../components/library/tokens.js'
+import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching, isInFlightEnrich } from '../enrichmentState.js'
 import {
   buildSyntheticEntityItem,
   applyNestedEntityPatch,
@@ -30,13 +32,14 @@ import {
 
 import './libraryItem.css'
 
-export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem }) {
+export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgent, onDeleteItem, onOpenLibraryItem }) {
   const mainScrollRef = useRef(null)
   const prefersReduced = useReducedMotion()
   const drillVariants = useMemo(() => getSubTabVariants(Boolean(prefersReduced)), [prefersReduced])
   const [item, setItem] = useState(initialItem)
   const [resources, setResources] = useState(initialItem?.resources || [])
-  const [activeEntityScreen, setActiveEntityScreen] = useState(null)
+  const [entityStack, setEntityStack] = useState([])
+  const activeEntityScreen = entityStack.length > 0 ? entityStack[entityStack.length - 1] : null
   const [actionMenuOpen, setActionMenuOpen] = useState(false)
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
@@ -56,6 +59,103 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
     return map
   })
   const [toast, setToast] = useState({ visible: false, status: 'success', message: '' })
+
+  const effectiveEnriching = Boolean(
+    isEnriching ||
+    item?.is_enriching ||
+    item?.status === 'enriching' ||
+    isInFlightEnrich(item) ||
+    isItemActivelyEnriching(item)
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.__amethystItemBack = () => {
+      if (actionMenuOpen) {
+        setActionMenuOpen(false)
+        return true
+      }
+      if (collectionSheetOpen) {
+        setCollectionSheetOpen(false)
+        return true
+      }
+      if (deleteModalOpen) {
+        setDeleteModalOpen(false)
+        return true
+      }
+      if (reminderOpen) {
+        setReminderOpen(false)
+        return true
+      }
+      if (entityStack.length > 0) {
+        setEntityStack((prev) => prev.slice(0, -1))
+        return true
+      }
+      return false
+    }
+    return () => {
+      if (window.__amethystItemBack) {
+        delete window.__amethystItemBack
+      }
+    }
+  }, [entityStack.length, actionMenuOpen, collectionSheetOpen, deleteModalOpen, reminderOpen])
+
+  useEffect(() => {
+    const onItemUpdated = (e) => {
+      const updated = e?.detail
+      if (!updated || typeof updated !== 'object') return
+      const sameId =
+        (updated.id != null && (String(updated.id) === String(item?.id) || String(updated.id) === String(item?.backend_id))) ||
+        (updated.backend_id != null && String(updated.backend_id) === String(item?.backend_id || item?.id)) ||
+        (updated.url && item?.url && updated.url === item.url)
+      if (!sameId) return
+      setItem((prev) => ({ ...prev, ...updated }))
+      if (Array.isArray(updated.resources)) {
+        setResources(updated.resources)
+      }
+      if (!updated.is_enriching && updated.status === 'ready') {
+        clearItemEnriching(updated)
+      }
+    }
+    window.addEventListener('amethyst:library:item-updated', onItemUpdated)
+    return () => window.removeEventListener('amethyst:library:item-updated', onItemUpdated)
+  }, [item?.id, item?.backend_id, item?.url])
+
+  useEffect(() => {
+    if (!effectiveEnriching || isEnriching) return
+    const targetId = /^\d+$/.test(String(item?.backend_id || ''))
+      ? Number(item.backend_id)
+      : (/^\d+$/.test(String(item?.id || '')) ? Number(item.id) : null)
+    if (!targetId) return
+
+    let cancelled = false
+    let ticks = 0
+    const poll = setInterval(async () => {
+      if (cancelled || ticks >= 45) {
+        clearInterval(poll)
+        return
+      }
+      ticks += 1
+      try {
+        const latest = await api.libraryItem?.(targetId)
+        if (cancelled || !latest) return
+        if (!latest.is_enriching && latest.status !== 'enriching') {
+          clearItemEnriching(latest)
+          clearItemEnriching(item)
+          const done = { ...item, ...latest, is_enriching: false, status: 'ready' }
+          setItem(done)
+          if (Array.isArray(latest.resources)) setResources(latest.resources)
+          window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: done }))
+          clearInterval(poll)
+        }
+      } catch {}
+    }, 2500)
+
+    return () => {
+      cancelled = true
+      clearInterval(poll)
+    }
+  }, [effectiveEnriching, isEnriching, item?.id, item?.backend_id])
 
   const showToast = (message, status = 'success') => {
     setToast({ visible: true, status, message })
@@ -153,6 +253,20 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
       if (cancelled || !fullItem) return
 
+      if (fullItem.status === 'enriching' || fullItem.is_enriching) {
+        markItemEnriching(fullItem)
+      } else {
+        clearItemEnriching(fullItem)
+        clearItemEnriching(initialItem)
+      }
+
+      const resolvedIsEnriching = Boolean(
+        isInFlightEnrich(fullItem) ||
+        isInFlightEnrich(initialItem) ||
+        fullItem.is_enriching ||
+        fullItem.status === 'enriching'
+      )
+
       setItem((prev) => {
         const resolvedKeyPoints = (Array.isArray(fullItem.key_points) && fullItem.key_points.length > 0)
           ? fullItem.key_points
@@ -163,13 +277,23 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         const resolvedItems = (Array.isArray(fullItem.items) && fullItem.items.length > 0)
           ? fullItem.items
           : (prev.items?.length ? prev.items : (prev.extra_data?.items?.length ? prev.extra_data.items : []))
-        const resolvedSummary = (fullItem.summary && fullItem.summary.length > (prev.summary?.length || 0))
+        const prevSumTrim = String(prev.summary || '').trim()
+        const prevLooksPolluted = /^category:\s*["']?/i.test(prevSumTrim)
+        const resolvedSummary = fullItem.summary && (
+          fullItem.enriched_at !== prev.enriched_at ||
+          prev.is_enriching ||
+          prevLooksPolluted ||
+          !prevSumTrim ||
+          fullItem.summary.length >= prevSumTrim.length
+        )
           ? fullItem.summary
           : (prev.summary || fullItem.summary || '')
 
         return {
           ...prev,
           ...fullItem,
+          is_enriching: resolvedIsEnriching,
+          status: resolvedIsEnriching ? 'enriching' : (fullItem.status === 'enriching' ? 'ready' : (fullItem.status || 'ready')),
           summary: resolvedSummary,
           key_points: resolvedKeyPoints,
           takeaways: resolvedTakeaways,
@@ -211,7 +335,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [activeEntityScreen, item?.id])
+  }, [entityStack.length, activeEntityScreen, item?.id])
 
   const savedSourceRefs = useMemo(() => new Set(Object.keys(savedNotesByRef)), [savedNotesByRef])
 
@@ -295,23 +419,37 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
 
   const handleOpenSavedNote = (savedNote) => {
     if (!savedNote) return
-    setActiveEntityScreen(null)
-    setItem(savedNote)
-    setResources(Array.isArray(savedNote.resources) ? savedNote.resources : [])
+    const currentParent = activeEntityScreen ? activeEntityScreen.item : item
+    setEntityStack((prev) => [
+      ...prev,
+      {
+        screen: 'note',
+        item: {
+          ...savedNote,
+          synthetic: true,
+          savedFrom: currentParent,
+        },
+        parentItem: currentParent,
+      },
+    ])
   }
 
   const handleNavigateToEntity = (found) => {
     if (!found) return
-    const built = buildSyntheticEntityItem(item, found)
+    const currentParent = activeEntityScreen ? activeEntityScreen.item : item
+    const built = buildSyntheticEntityItem(currentParent, found)
     if (!built) return
-    setActiveEntityScreen({
-      ...built,
-      item: {
-        ...built.item,
-        savedFrom: item,
+    setEntityStack((prev) => [
+      ...prev,
+      {
+        ...built,
+        item: {
+          ...built.item,
+          savedFrom: currentParent,
+        },
+        parentItem: currentParent,
       },
-      parentItem: item,
-    })
+    ])
   }
 
   const isFavorite = item.is_favorite || item.favorite
@@ -325,7 +463,11 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
         activeEntityScreen,
         patch,
       )
-      setActiveEntityScreen(nextActiveEntityScreen)
+      setEntityStack((prev) =>
+        prev.length > 0 && nextActiveEntityScreen
+          ? [...prev.slice(0, -1), nextActiveEntityScreen]
+          : prev,
+      )
       if (parentPatch) {
         setItem((prev) => ({ ...prev, ...parentPatch }))
         try {
@@ -422,9 +564,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
   }
 
   const handleReEnrich = async () => {
-    if (isEnriching || !item?.id) return
+    if (effectiveEnriching || !item?.id) return
     setIsEnriching(true)
-    const enrichingState = { ...item, is_enriching: true, status: 'ready' }
+    markItemEnriching(item)
+    const enrichingState = { ...item, is_enriching: true, status: 'enriching' }
     setItem(enrichingState)
     window.dispatchEvent(
       new CustomEvent('amethyst:library:item-updated', { detail: enrichingState })
@@ -469,6 +612,30 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       } catch (t1Err) {
         console.warn('[ReEnrich] Tier 1 fetch notice:', t1Err)
       }
+    } else if (!isReel && working.url && (!working.thumbnail_url || !working.caption || !working.resources?.length || isGenericTitle)) {
+      try {
+        const meta = await extractPlatformPost(working.url)
+        if (meta && meta.status !== 'error') {
+          working = {
+            ...working,
+            title: (isGenericTitle && meta.title) ? meta.title : working.title,
+            caption: working.caption || meta.caption || meta.text || '',
+            thumbnail_url: working.thumbnail_url || meta.thumbnailUrl || null,
+            thumbnailUrl: working.thumbnailUrl || meta.thumbnailUrl || null,
+            video_url: working.video_url || meta.videoUrl || null,
+            videoUrl: working.videoUrl || meta.videoUrl || null,
+            resources: (Array.isArray(working.resources) && working.resources.length > 0)
+              ? working.resources
+              : (Array.isArray(meta.resources) ? meta.resources : []),
+          }
+          setItem(working)
+          window.dispatchEvent(
+            new CustomEvent('amethyst:library:item-updated', { detail: working })
+          )
+        }
+      } catch (extErr) {
+        console.warn('[ReEnrich] Platform extract notice:', extErr)
+      }
     }
 
     let finalItem = null
@@ -504,9 +671,10 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
 
       if (remoteId) {
-        const pcPromise = api.enrichLibraryItem?.(remoteId, { force: true })
+        const needsReExtract = Boolean(!working.caption || !working.resources?.length || isGenericTitle)
+        const pcPromise = api.enrichLibraryItem?.(remoteId, { force: true, re_extract: needsReExtract })
         const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('PC timeout')), 45000)
+          setTimeout(() => reject(new Error('PC timeout')), 105000)
         )
         const updated = await Promise.race([pcPromise, timeoutPromise])
         if (updated && updated.id) {
@@ -541,6 +709,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           throw new Error('Configure mobile AI engine in Settings to summarize offline.')
         }
       } catch (err) {
+        clearItemEnriching(working)
         showToast(err.message || 'Enrichment failed', 'error')
         const reverted = { ...working, is_enriching: false, status: 'ready' }
         setItem(reverted)
@@ -552,10 +721,12 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
       }
     }
 
+    clearItemEnriching(working)
     if (finalItem) {
+      clearItemEnriching(finalItem)
       finalItem.is_enriching = false
       finalItem.status = 'ready'
-      setActiveEntityScreen(null)
+      setEntityStack([])
       setItem(finalItem)
       if (Array.isArray(finalItem.resources)) {
         setResources(finalItem.resources)
@@ -616,7 +787,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           type="button"
           aria-label="Back"
           className="libi-glass"
-          onClick={activeEntityScreen ? () => setActiveEntityScreen(null) : onBack}
+          onClick={entityStack.length > 0 ? () => setEntityStack((prev) => prev.slice(0, -1)) : onBack}
           style={{
             width: 46,
             height: 46,
@@ -625,7 +796,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: '#151517',
+            color: 'var(--card)',
             cursor: 'pointer',
           }}
         >
@@ -655,7 +826,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#151517',
+                color: 'var(--card)',
                 cursor: 'pointer',
               }}
             >
@@ -678,7 +849,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--card)',
               cursor: 'pointer',
             }}
           >
@@ -700,7 +871,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#151517',
+              color: 'var(--card)',
               cursor: 'pointer',
             }}
           >
@@ -729,10 +900,14 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
           width: '100%',
         }}
       >
-        <AnimatePresence mode="popLayout" custom={activeEntityScreen ? 1 : -1} initial={false}>
+        <AnimatePresence mode="popLayout" custom={entityStack.length > 0 ? 1 : -1} initial={false}>
           <motion.div
-            key={activeEntityScreen ? `entity-${activeEntityScreen.item?.id || activeEntityScreen.screen}` : `root-${item.id}`}
-            custom={activeEntityScreen ? 1 : -1}
+            key={
+              entityStack.length > 0
+                ? `entity-${entityStack.length}-${activeEntityScreen?.item?.entityKey || activeEntityScreen?.item?.title || activeEntityScreen?.screen}`
+                : `root-${item.id}`
+            }
+            custom={entityStack.length > 0 ? 1 : -1}
             variants={drillVariants}
             initial="enter"
             animate="center"
@@ -744,18 +919,19 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
               screen={activeEntityScreen ? activeEntityScreen.screen : screen}
               resources={activeEntityScreen ? (activeEntityScreen.item?.resources || []) : resources}
               sourceText={item.text_content || item.notes || ''}
-              isEnriching={isEnriching}
+              isEnriching={effectiveEnriching}
               onUpdate={handleUpdate}
               onOpenLink={handleOpenLink}
               onReEnrich={handleReEnrich}
               showToast={showToast}
               onNavigateToEntity={handleNavigateToEntity}
-              onBackToParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+              onBackToParent={entityStack.length > 0 ? () => setEntityStack((prev) => prev.slice(0, -1)) : undefined}
               onSaveToLibrary={handleSaveToLibrary}
               savedChildNote={savedChildNote}
               savingToLibrary={savingToLibrary}
               onOpenSavedNote={handleOpenSavedNote}
-              onOpenParent={activeEntityScreen ? () => setActiveEntityScreen(null) : undefined}
+              onOpenParent={entityStack.length > 0 ? () => setEntityStack((prev) => prev.slice(0, -1)) : undefined}
+              onOpenLibraryItem={onOpenLibraryItem}
               onSaveAllNotes={handleSaveAllNotes}
               savedSourceRefs={savedSourceRefs}
               savingAllNotes={savingAllNotes}
@@ -799,7 +975,7 @@ export default function MobileLibraryItem({ item: initialItem, onBack, onAskAgen
             justifyContent: 'center',
             cursor: 'pointer',
             pointerEvents: 'auto',
-            color: '#151517',
+            color: 'var(--card)',
           }}
         >
           <svg width="24" height="24" viewBox="0 0 24 24" fill={isFavorite ? '#F5A524' : 'none'} stroke={isFavorite ? '#F5A524' : 'currentColor'} strokeWidth="2" strokeLinejoin="round">

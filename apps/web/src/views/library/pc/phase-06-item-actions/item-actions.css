@@ -25,8 +25,8 @@
   z-index: 70;
   padding: 6px;
   box-sizing: border-box;
-  color: var(--ink, #f2f2f3);
-  background: color-mix(in srgb, var(--surface, #202023) 86%, transparent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
   backdrop-filter: blur(28px) saturate(180%);
   box-shadow:
@@ -41,8 +41,8 @@
   border-radius: 16px;
   box-sizing: border-box;
   padding: 26px;
-  color: var(--ink, #f2f2f3);
-  background: color-mix(in srgb, var(--surface, #202023) 86%, transparent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
   backdrop-filter: blur(28px) saturate(180%);
   box-shadow:
@@ -64,8 +64,8 @@
   display: flex;
   align-items: center;
   justify-content: space-around;
-  color: var(--ink, #f2f2f3);
-  background: color-mix(in srgb, var(--surface, #202023) 86%, transparent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
   backdrop-filter: blur(28px) saturate(180%);
   box-shadow:
@@ -80,7 +80,7 @@
 :root[data-theme='light'] .lb-pc-p6-menu,
 :root[data-theme='light'] .lb-pc-p6-dialog,
 :root[data-theme='light'] .lb-pc-p6-pill-bar {
-  background: color-mix(in srgb, var(--surface, #ffffff) 90%, transparent);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.7),
     0 0 0 1px var(--border, rgba(0, 0, 0, 0.08)),
@@ -100,7 +100,7 @@
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
-  color: var(--ink, #f2f2f3);
+  color: var(--ink);
   text-align: left;
   cursor: pointer;
 }
@@ -110,19 +110,19 @@
 }
 
 .lb-pc-p6-menu-item.is-danger {
-  color: var(--err, #ff6b61);
+  color: var(--err);
 }
 
 .lb-pc-p6-menu-item:focus-visible,
 .lb-pc-p6-pill-btn:focus-visible,
 .lb-pc-p6-btn:focus-visible {
-  outline: 2px solid var(--accent, #3b82f6);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 .lb-pc-p6-divider {
   height: 1px;
-  background: var(--border, #262628);
+  background: var(--border);
   margin: 5px 2px;
 }
 
@@ -149,7 +149,7 @@
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink, #f2f2f3);
+  color: var(--ink);
   cursor: pointer;
 }
 
@@ -159,7 +159,7 @@
 }
 
 .lb-pc-p6-pill-btn.is-danger {
-  color: var(--err, #ff6b61);
+  color: var(--err);
 }
 
 .lb-pc-p6-card-badge {
@@ -170,8 +170,8 @@
   width: 22px;
   height: 22px;
   border-radius: 11px;
-  background: var(--accent, #3b82f6);
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -183,8 +183,8 @@
   width: 52px;
   height: 52px;
   border-radius: 14px;
-  background: color-mix(in srgb, var(--err, #ff6b61) 14%, transparent);
-  color: var(--err, #ff6b61);
+  background: color-mix(in srgb, var(--err) 14%, transparent);
+  color: var(--err);
   align-items: center;
   justify-content: center;
 }
@@ -197,25 +197,25 @@
   height: 34px;
   padding: 0 14px;
   border-radius: 8px;
-  border: 1px solid var(--border, #262628);
+  border: 1px solid var(--border);
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
-  color: var(--ink, #f2f2f3);
-  background: var(--surface-2, #1d1d1f);
+  color: var(--ink);
+  background: var(--surface-2);
   cursor: pointer;
 }
 
 .lb-pc-p6-btn.is-danger {
-  background: var(--err, #ff6b61);
+  background: var(--err);
   border-color: transparent;
-  color: #ffffff;
+  color: var(--text);
 }
 
 .lb-pc-p6-btn.is-ghost {
   background: transparent;
   border-color: transparent;
-  color: var(--ink-2, #9a9aa0);
+  color: var(--ink-2);
 }
 

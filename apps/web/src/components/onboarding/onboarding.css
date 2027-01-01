@@ -26,7 +26,7 @@
   border-radius: 20px;
   position: relative;
   overflow: hidden;
-  color: #fff;
+  color: var(--text);
   background: radial-gradient(60% 70% at 85% 10%, #5f8cff 0, transparent 70%),
               radial-gradient(60% 70% at 10% 95%, #1328d6 0, transparent 70%),
               #2441ff;
@@ -115,7 +115,7 @@
   letter-spacing: -0.03em;
   font-weight: 700;
   margin: 0;
-  color: #fff;
+  color: var(--text);
 }
 
 .onb-desc {
@@ -131,7 +131,7 @@
   border-radius: 12px;
   min-height: 46px;
   width: 100%;
-  color: #fff;
+  color: var(--text);
   font: 600 14px Inter, -apple-system, sans-serif;
   display: flex;
   align-items: center;
@@ -155,7 +155,7 @@
   min-height: 46px;
   padding: 0 20px;
   background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  color: var(--text);
   font: 600 14px Inter, -apple-system, sans-serif;
   cursor: pointer;
   transition: background 0.12s ease-out, transform 0.12s ease-out;
@@ -183,7 +183,7 @@
 }
 
 .onb-btn-skip:hover {
-  color: #fff;
+  color: var(--text);
 }
 
 .onb-nav-row {
@@ -213,7 +213,7 @@
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.07);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
-  color: #fff;
+  color: var(--text);
   font: 14px Inter, -apple-system, sans-serif;
   padding: 0 12px;
   transition: box-shadow 0.15s ease-out;
@@ -266,7 +266,7 @@
   justify-content: center;
   flex: none;
   background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  color: var(--text);
 }
 
 .onb-row-meta {
@@ -298,7 +298,7 @@
   background: rgba(255, 255, 255, 0.08);
   padding: 6px 12px;
   font-size: 12px;
-  color: #fff;
+  color: var(--text);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -308,7 +308,7 @@
   border: 0;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.12);
-  color: #fff;
+  color: var(--text);
   font: 500 13px Inter, -apple-system, sans-serif;
   min-height: 36px;
   padding: 0 18px;
@@ -346,11 +346,11 @@
 }
 
 .onb-tab-btn:hover:not(.on) {
-  color: #ffffff;
+  color: var(--text);
 }
 
 .onb-tab-btn.on {
-  background: #ffffff;
+  background: var(--card);
   color: #1a1d3a;
   font-weight: 600;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
@@ -370,7 +370,7 @@
   width: 164px;
   height: 164px;
   border-radius: 17px;
-  background: #ffffff;
+  background: var(--card);
   padding: 12px;
   box-sizing: border-box;
   display: flex;

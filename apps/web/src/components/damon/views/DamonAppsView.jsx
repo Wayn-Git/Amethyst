@@ -91,7 +91,7 @@ export default function DamonAppsView({
                   >
                     <div
                       className="damon-row-icon-wrap"
-                      style={isAmethyst ? { background: '#7132f5', color: '#ffffff' } : undefined}
+                      style={isAmethyst ? { background: 'var(--accent)', color: '#ffffff' } : undefined}
                     >
                       {isAmethyst ? (
                         <Icon name="diamond" size={18} />
@@ -137,7 +137,7 @@ export default function DamonAppsView({
                   className="damon-app-preview-hero-icon"
                   style={
                     current.title?.toLowerCase() === 'amethyst'
-                      ? { background: '#7132f5', color: '#ffffff' }
+                      ? { background: 'var(--accent)', color: '#ffffff' }
                       : undefined
                   }
                 >

@@ -15,15 +15,20 @@ import {
   buildCuratedLinks,
   formatSavedDate,
 } from '../phase-07-video-detail/PcDetailPrimitives.jsx'
+import { getLinkPlatform } from '../../../../mobile/linkIcons.jsx'
 import './pc-reading-detail.css'
 
 export default function PcNoteDetail({
   item: initialItem,
   backLabel,
+  savedNotesByRef = null,
+  savedSourceRefs = null,
   onClose,
   onUpdate,
   onDelete,
   onSaveSynthetic,
+  onOpenParentItem,
+  onOpenSavedNote,
   toast,
 }) {
   const {
@@ -44,20 +49,40 @@ export default function PcNoteDetail({
   const entity = useMemo(() => normalizeEntity(item), [item])
   const lowKind = String(item?.kind || item?.category || 'note').toLowerCase()
   const isToolOrEntityPage = Boolean(
-    item?.synthetic || ['tool', 'app', 'software', 'website', 'repo'].includes(lowKind)
+    item?.synthetic || ['tool', 'app', 'software', 'website', 'repo', 'library', 'mod', 'shader', 'plugin', 'framework'].includes(lowKind)
   )
   const entityActions = useMemo(() => normalizeArray(entity?.actions), [entity?.actions])
   const entityAttributes = useMemo(
     () => (entity?.attributes && typeof entity.attributes === 'object' ? Object.entries(entity.attributes) : []),
     [entity?.attributes]
   )
+  const structuredSpecs = useMemo(() => {
+    const raw = normalizeArray(item?.specs).length
+      ? normalizeArray(item?.specs)
+      : normalizeArray(extra?.specs).length
+        ? normalizeArray(extra?.specs)
+        : normalizeArray(entity?.specs)
+    return raw.map((s) => String(s || '').trim()).filter(Boolean)
+  }, [item?.specs, extra?.specs, entity?.specs])
+  const sourceExcerpt = useMemo(
+    () => String(item?.source_excerpt || extra?.source_excerpt || entity?.source_excerpt || '').trim(),
+    [item?.source_excerpt, extra?.source_excerpt, entity?.source_excerpt]
+  )
+  const parentTitle = item?.savedFrom?.title || extra?.parent_title || ''
+  const parentId = item?.savedFrom?.id || item?.parentId || extra?.parent_id || null
+  const parentUrl = item?.savedFrom?.url || extra?.parent_url || ''
+  const entitySourceRef = item?.source_ref || extra?.source_ref || ''
+  const existingSavedNote = entitySourceRef && savedNotesByRef?.get ? savedNotesByRef.get(entitySourceRef) : null
+  const isAlreadySavedNote = Boolean(
+    item?.saved_item_id || existingSavedNote || (entitySourceRef && savedSourceRefs?.has?.(entitySourceRef))
+  )
   const resolvedInitialBody = useMemo(() => {
-    const rawSynopsis = String(entity?.synopsis || entity?.summary || entity?.description || '').trim()
     const rawNotes = String(item?.notes || '').trim()
     const rawContent = String(item?.text_content || '').trim()
+    const rawSynopsis = String(entity?.synopsis || entity?.summary || entity?.description || '').trim()
     const rawSummary = String(item?.summary || '').trim()
-    if (isToolOrEntityPage && (rawSynopsis || rawSummary)) return rawSynopsis || rawSummary
     if (rawNotes && !/^selection from\s+/i.test(rawNotes)) return rawNotes
+    if (isToolOrEntityPage && (rawSynopsis || rawSummary)) return rawSynopsis || rawSummary
     if (rawContent) return rawContent
     const contentFile = String(item?.content || '')
       .replace(/^#\s*[^\n]+\n+/, '')
@@ -95,12 +120,28 @@ export default function PcNoteDetail({
 
   const tags = useMemo(() => normalizeArray(item?.tags).map(String).filter(Boolean), [item?.tags])
   const linkedSaves = useMemo(() => {
-    const raw = normalizeArray(item?.linked_saves).length
+    const explicitLinks = normalizeArray(item?.links).length
+      ? normalizeArray(item?.links)
+      : normalizeArray(extra?.links).length
+        ? normalizeArray(extra?.links)
+        : normalizeArray(entity?.links)
+    const rawSaved = normalizeArray(item?.linked_saves).length
       ? normalizeArray(item?.linked_saves)
       : normalizeArray(extra?.linked_saves)
-    if (raw.length > 0) return raw
+    if (explicitLinks.length > 0) {
+      const normalizedExplicit = explicitLinks
+        .filter((l) => l && (l.url || l.search_url))
+        .map((l) => ({
+          title: l.label || l.title || getDomain(l.url || l.search_url) || 'Open link',
+          url: l.url || l.search_url,
+          type: l.type || l.kind || lowKind || 'link',
+          description: l.url_verified === false ? 'Search link' : getDomain(l.url || l.search_url),
+        }))
+      if (normalizedExplicit.length > 0) return normalizedExplicit
+    }
+    if (rawSaved.length > 0) return rawSaved
     return buildCuratedLinks(item, harvestedLinks)
-  }, [item, extra?.linked_saves, harvestedLinks])
+  }, [item, extra?.links, extra?.linked_saves, entity?.links, harvestedLinks, lowKind])
 
   const doneCount = checklist.filter((c) => c.done).length
   const editedLabel = formatSavedDate(item)
@@ -207,6 +248,7 @@ export default function PcNoteDetail({
           : (ls.title && ls.title !== cleanUrl ? ls.title : (getDomain(cleanUrl) || cleanUrl))
         const domain = !isSearchStub ? getDomain(cleanUrl) : ''
         const canOpen = Boolean(cleanUrl && !isSearchStub)
+        const plat = getLinkPlatform(canOpen ? cleanUrl : '', ls.type || ls.kind, displayLabel)
         return (
           <div
             key={idx}
@@ -223,18 +265,21 @@ export default function PcNoteDetail({
               display: 'flex',
               alignItems: 'center',
               gap: 10,
-              minHeight: 48,
+              minHeight: 50,
               padding: '6px 0',
               minWidth: 0,
               cursor: canOpen ? 'pointer' : 'default',
               borderBottom: idx < linkedSaves.length - 1 ? '1px solid var(--pc-line2)' : 'none',
             }}
           >
-            <span className="pc-link-icon" style={{ width: 30, height: 30, borderRadius: 7 }}>
-              <PcLinkFavicon url={canOpen ? cleanUrl : ''} title={displayLabel} type={ls.type || ls.kind} size={18} />
+            <span
+              className="pc-link-icon"
+              style={{ width: 34, height: 34, borderRadius: 10, background: plat.iconBg || 'var(--pc-surf3)' }}
+            >
+              <PcLinkFavicon url={canOpen ? cleanUrl : ''} title={displayLabel} explicitType={ls.type || ls.kind} size={18} />
             </span>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="pc-clamp1" style={{ fontSize: 13, fontWeight: 600 }}>
+              <div className="pc-clamp1" style={{ fontSize: 13, fontWeight: 650 }}>
                 {displayLabel}
               </div>
               {domain && (
@@ -243,8 +288,8 @@ export default function PcNoteDetail({
                 </div>
               )}
             </div>
-            <span className="pc-badge" style={{ flex: 'none', textTransform: 'capitalize' }}>
-              {ls.type || ls.kind || 'Link'}
+            <span className="pc-badge pc-kind-pill" style={{ flex: 'none' }}>
+              {ls.type || ls.kind || plat.badgeText || 'Link'}
             </span>
           </div>
         )
@@ -342,6 +387,36 @@ export default function PcNoteDetail({
         </div>
       ) : (
         <>
+          {parentTitle && (item?.synthetic || parentId) && (
+            <button
+              type="button"
+              className="pc-badge"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                marginBottom: 10,
+                cursor: 'pointer',
+                color: 'var(--pc-blue-ink)',
+                border: '1px solid var(--pc-line)',
+                background: 'var(--pc-surf2)',
+                padding: '4px 10px',
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+              onClick={() => {
+                if (item?.synthetic) {
+                  onClose?.()
+                } else if (parentId && onOpenParentItem) {
+                  onOpenParentItem(parentId, parentUrl)
+                }
+              }}
+            >
+              <PcIcon name="back" size={12} />
+              <span>From: {parentTitle}</span>
+            </button>
+          )}
           <div className="pc-mono" style={{ fontSize: 11, color: 'var(--pc-mute2)', textTransform: 'uppercase' }}>
             {editedLabel ? `EDITED ${editedLabel}` : formattedKindLabel.toUpperCase()}
           </div>
@@ -382,12 +457,36 @@ export default function PcNoteDetail({
               Open on {getDomain(item.url) || 'Source'}
             </button>
           )}
-          {onSaveSynthetic && !item?.saved_item_id && (
-            <button type="button" className="pc-btn s" onClick={onSaveSynthetic}>
-              <PcIcon name="plus" size={14} />
-              Save to Library
+          {onSaveSynthetic && (
+            <button
+              type="button"
+              className={isAlreadySavedNote ? 'pc-btn s' : 'pc-btn p'}
+              onClick={() => {
+                if (existingSavedNote && onOpenSavedNote) {
+                  onOpenSavedNote(existingSavedNote)
+                } else if (!isAlreadySavedNote) {
+                  onSaveSynthetic()
+                }
+              }}
+            >
+              <PcIcon name={isAlreadySavedNote ? 'check' : 'plus'} size={14} />
+              {existingSavedNote ? 'Saved ✓ — View Note' : isAlreadySavedNote ? 'Saved ✓' : 'Save to Library'}
             </button>
           )}
+        </div>
+      )}
+
+      {structuredSpecs.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          {structuredSpecs.map((spec, spIdx) => (
+            <span
+              key={spIdx}
+              className="pc-badge pc-mono"
+              style={{ fontSize: 11.5, color: 'var(--pc-ink)', background: 'var(--pc-surf2)' }}
+            >
+              {spec}
+            </span>
+          ))}
         </div>
       )}
 
@@ -429,6 +528,24 @@ export default function PcNoteDetail({
             </div>
           )}
 
+          {sourceExcerpt && (
+            <div
+              className="pc-card"
+              style={{
+                marginTop: 14,
+                borderLeft: '3px solid var(--pc-blue-ink)',
+                background: 'var(--pc-surf2)',
+              }}
+            >
+              <div className="pc-mono" style={{ fontSize: 10.5, color: 'var(--pc-mute2)', textTransform: 'uppercase', marginBottom: 6 }}>
+                Mentioned in source
+              </div>
+              <div style={{ fontSize: 13.5, lineHeight: '20px', color: 'var(--pc-ink)', fontStyle: 'italic' }}>
+                “{sourceExcerpt}”
+              </div>
+            </div>
+          )}
+
           {linkedSaves.length > 0 && (
             <div className="pc-section" style={{ marginTop: 22 }}>
               <div className="pc-section-head">
@@ -437,53 +554,87 @@ export default function PcNoteDetail({
                   {linkedSaves.length}
                 </span>
               </div>
-              <div className="pc-card" style={{ padding: '4px 18px' }}>
-                {linkedSaves.map((ls, idx) => (
-                  <div
-                    key={`${ls.url || ls.title}-${idx}`}
-                    className="pc-link-row"
-                    style={{ borderBottom: idx < linkedSaves.length - 1 ? '1px solid var(--pc-line2)' : 'none' }}
-                  >
-                    <span className="pc-link-icon">
-                      <PcLinkFavicon url={ls.url} title={ls.title} type={ls.type} size={18} />
-                    </span>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div className="pc-clamp1" style={{ fontSize: 13.5, fontWeight: 600 }}>
-                        {ls.title}
-                      </div>
-                      {ls.description && (
-                        <div className="pc-clamp1" style={{ fontSize: 12, color: 'var(--pc-mute)' }}>
-                          {ls.description}
+              <div className="pc-card pc-links-card">
+                {linkedSaves.map((ls, idx) => {
+                  const plat = getLinkPlatform(ls.url, ls.type, ls.title || '')
+                  return (
+                    <div
+                      key={`${ls.url || ls.title}-${idx}`}
+                      role={ls.url ? 'button' : undefined}
+                      tabIndex={ls.url ? 0 : undefined}
+                      className={`pc-link-row ${ls.url ? 'is-clickable' : ''}`}
+                      onClick={() => ls.url && window.open(ls.url, '_blank', 'noopener,noreferrer')}
+                      onKeyDown={(e) => {
+                        if (ls.url && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault()
+                          window.open(ls.url, '_blank', 'noopener,noreferrer')
+                        }
+                      }}
+                    >
+                      <span className="pc-link-icon" style={{ background: plat.iconBg || 'var(--pc-surf3)' }}>
+                        <PcLinkFavicon url={ls.url} title={ls.title} explicitType={ls.type} size={22} />
+                      </span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="pc-clamp1" style={{ fontSize: 14, fontWeight: 650 }}>
+                          {ls.title}
                         </div>
+                        {ls.description && (
+                          <div className="pc-clamp1" style={{ fontSize: 12.5, color: 'var(--pc-mute)', marginTop: 2 }}>
+                            {ls.description}
+                          </div>
+                        )}
+                      </div>
+                      <span className="pc-badge pc-kind-pill">
+                        {plat.badgeText || ls.type || 'link'}
+                      </span>
+                      {ls.url && (
+                        <button
+                          type="button"
+                          className="pc-btn s"
+                          style={{ height: 28, padding: '0 10px' }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            window.open(ls.url, '_blank', 'noopener,noreferrer')
+                          }}
+                        >
+                          <PcIcon name="external" size={13} />
+                          Open
+                        </button>
                       )}
                     </div>
-                    <span className="pc-badge" style={{ textTransform: 'capitalize' }}>
-                      {ls.type || 'link'}
-                    </span>
-                    {ls.url && (
-                      <button
-                        type="button"
-                        className="pc-btn s"
-                        style={{ height: 28, padding: '0 10px' }}
-                        onClick={() => window.open(ls.url, '_blank', 'noopener,noreferrer')}
-                      >
-                        <PcIcon name="external" size={13} />
-                        Open
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           )}
         </>
       ) : !editingBody ? (
         <div
-          style={{ margin: '20px 0 0', fontSize: 15, lineHeight: '24px', cursor: 'pointer' }}
+          style={{ margin: '20px 0 0', cursor: 'pointer' }}
           title="Click to edit note"
           onClick={() => setEditingBody(true)}
         >
-          {bodyText || <span style={{ color: 'var(--pc-mute)' }}>Click to add note text…</span>}
+          {bodyText ? (
+            <PcFormattedProse text={bodyText} />
+          ) : (
+            <span style={{ color: 'var(--pc-mute)', fontSize: 15 }}>Click to add note text…</span>
+          )}
+          {sourceExcerpt && (
+            <div
+              style={{
+                marginTop: 14,
+                padding: '10px 14px',
+                borderRadius: 10,
+                borderLeft: '3px solid var(--pc-blue-ink)',
+                background: 'var(--pc-surf2)',
+                fontSize: 13.5,
+                fontStyle: 'italic',
+                color: 'var(--pc-mute)',
+              }}
+            >
+              “{sourceExcerpt}”
+            </div>
+          )}
         </div>
       ) : (
         <div style={{ marginTop: 18 }}>

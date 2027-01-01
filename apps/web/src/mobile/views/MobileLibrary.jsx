@@ -32,6 +32,7 @@ import {
   refreshSavedItemsFromDb,
 } from '../capturePipeline.js'
 import { resolveWebOrFallbackThumbnail, preloadThumbnails, isSmallFaviconUrl } from '../thumbnailLoader.jsx'
+import { markItemEnriching, clearItemEnriching, isItemActivelyEnriching, isInFlightEnrich } from '../enrichmentState.js'
 import { deleteLibraryItemEverywhere, flushPendingDeletes, getPendingDeletes, isTombstoned, clearTombstone } from '../deleteLibraryItem.js'
 import { reconcileTombstonesWithServer } from '../tombstones.js'
 import { resolveItemDate } from '../driveSync.js'
@@ -299,7 +300,24 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
         serverSyncedRef.current = true
         setSyncNotice(null)
         reconcileTombstonesWithServer(libRes.value.items, getPendingDeletes())
-        const fresh = libRes.value.items.filter((it) => !isTombstoned(it.id, it.url))
+        const fresh = libRes.value.items
+          .filter((it) => !isTombstoned(it.id, it.url))
+          .map((it) => {
+            if (it.status === 'enriching' || it.is_enriching || isInFlightEnrich(it)) {
+              markItemEnriching(it)
+              return { ...it, status: 'enriching', is_enriching: true }
+            }
+            if (isItemActivelyEnriching(it)) {
+              return { ...it, status: 'enriching', is_enriching: true }
+            }
+            clearItemEnriching(it)
+            return { ...it, is_enriching: false }
+          })
+        if (fresh.some((it) => it.status === 'enriching' || it.is_enriching)) {
+          setTimeout(() => {
+            if (mountedRef.current) loadData()
+          }, 3000)
+        }
         const currentSaved = await refreshSavedItemsFromDb().catch(() => loadSavedItems())
         const { nextSaved, toPush, changed } = reconcileSavedItemsWithServer(currentSaved, fresh, isTombstoned)
         if (changed) {
@@ -484,6 +502,45 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     return () => { mountedRef.current = false }
   }, [])
 
+function sanitizeStaleProcessingItems(list) {
+  if (!Array.isArray(list)) return { items: [], changed: false }
+  const now = Date.now()
+  const STALE_MS = 3 * 60 * 1000
+  let changed = false
+  const cleaned = list.map((it) => {
+    if (!it || typeof it !== 'object') return it
+    let itemChanged = false
+    const copy = { ...it }
+    const tsRaw = copy.updated_at || copy.savedAt || copy.created_at
+    const ageMs = tsRaw ? (now - new Date(tsRaw).getTime()) : STALE_MS + 1
+    const isStale = Number.isNaN(ageMs) || ageMs > STALE_MS
+    const activelyEnriching = isItemActivelyEnriching(copy)
+    if (activelyEnriching || ((copy.status === 'enriching' || copy.is_enriching) && !isStale)) {
+      if (!copy.is_enriching || copy.status !== 'enriching') {
+        copy.is_enriching = true
+        copy.status = 'enriching'
+        itemChanged = true
+      }
+    } else {
+      if (copy.is_enriching) {
+        copy.is_enriching = false
+        itemChanged = true
+      }
+      if (copy.is_deleting) {
+        copy.is_deleting = false
+        itemChanged = true
+      }
+      if (copy.status === 'enriching' || (isStale && (copy.status === 'processing' || copy.status === 'received'))) {
+        copy.status = (copy.summary || copy.caption || copy.title) ? 'ready' : 'ready_partial'
+        itemChanged = true
+      }
+    }
+    if (itemChanged) changed = true
+    return copy
+  })
+  return { items: cleaned, changed }
+}
+
   const hydrateFromLocalAndDb = useCallback(async () => {
     const readJsonArray = (key) => {
       try {
@@ -524,12 +581,12 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
       return
     }
 
-    const mappedSaved = combinedSaved.map(formatPipelineItem).filter(Boolean)
-    const fallbackCached = idbCached.length > 0 ? idbCached : rawCached
+    const mappedSaved = sanitizeStaleProcessingItems(combinedSaved.map(formatPipelineItem).filter(Boolean)).items
+    const fallbackCached = sanitizeStaleProcessingItems(idbCached.length > 0 ? idbCached : rawCached).items
 
     setItems((prev) => {
       if (serverSyncedRef.current && prev.length > 0) return prev
-      const base = idbCached.length > 0 ? idbCached : (prev.length > 0 ? prev : fallbackCached)
+      const base = fallbackCached.length > 0 ? fallbackCached : prev
       const reconciled = reconcileHydratedLibraryItems(mappedSaved, base)
       return reconciled.filter((it) => !isTombstoned(it.id, it.url))
     })
@@ -596,29 +653,9 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
   useEffect(() => {
     try {
       const saved = loadSavedItems()
-      if (Array.isArray(saved) && saved.length > 0) {
-        let changed = false
-        const cleaned = saved.map((i) => {
-          let itemChanged = false
-          const copy = { ...i }
-          if (copy.is_enriching) {
-            copy.is_enriching = false
-            itemChanged = true
-          }
-          if (copy.is_deleting) {
-            copy.is_deleting = false
-            itemChanged = true
-          }
-          if (copy.status === 'enriching') {
-            copy.status = 'ready'
-            itemChanged = true
-          }
-          if (itemChanged) changed = true
-          return copy
-        })
-        if (changed) {
-          persistSavedItems(cleaned)
-        }
+      const { items: cleaned, changed } = sanitizeStaleProcessingItems(saved)
+      if (changed) {
+        persistSavedItems(cleaned)
       }
     } catch {}
 
@@ -638,9 +675,15 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
     const updated = (maybePatch !== undefined && typeof idOrItem === 'number')
       ? { id: idOrItem, ...maybePatch }
       : (idOrItem?.detail || idOrItem)
-    if (!updated?.id) return
+    if (!updated || (updated.id == null && updated.backend_id == null && !updated.url)) return
     setItems((prev) => {
-      const next = prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+      const next = prev.map((item) => {
+        const matches =
+          (updated.id != null && (String(item.id) === String(updated.id) || String(item.backend_id) === String(updated.id))) ||
+          (updated.backend_id != null && (String(item.id) === String(updated.backend_id) || String(item.backend_id) === String(updated.backend_id))) ||
+          (updated.url && item.url && item.url === updated.url)
+        return matches ? { ...item, ...updated, id: item.id, backend_id: updated.backend_id || item.backend_id } : item
+      })
       queueMicrotask(() => {
         persistCachedLibraryToDb(next).catch(() => {})
         try {
@@ -713,7 +756,7 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
   // Processed Items (filtered & sorted) - exclude in-flight/failed saves handled by SavingBanners
   const processedItems = useMemo(() => {
     let list = items.filter(
-      (it) => it.status !== 'received' && it.status !== 'processing' && it.status !== 'enriching' && it.status !== 'failed'
+      (it) => it.status !== 'received' && it.status !== 'processing' && it.status !== 'failed'
     )
 
     // Type filter
@@ -1808,20 +1851,61 @@ const MobileLibrary = memo(function MobileLibrary({ onSelectItem, onOpenAsk, onO
           onToggleFavorite={handleToggleFavorite}
           onRemind={(it) => setReminderItem(it)}
           onEditTags={() => setTagManagerOpen(true)}
-          onReEnrich={(it) => {
+          onReEnrich={async (it) => {
             showToast('Enriching item with AI…')
-            setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'enriching' } : item))
-            api.enrichLibraryItem?.(it.id).then((res) => {
-              if (res && res.id) {
-                setItems((prev) => prev.map((item) => item.id === res.id ? { ...item, ...res, status: 'ready' } : item))
-              } else {
-                api.libraryItem?.(it.id).then((latest) => {
-                  if (latest) setItems((prev) => prev.map((item) => item.id === latest.id ? { ...item, ...latest, status: 'ready' } : item))
-                }).catch(() => {})
+            markItemEnriching(it)
+            const enrichingItem = { ...it, status: 'enriching', is_enriching: true }
+            setItems((prev) => prev.map((item) => item.id === it.id ? enrichingItem : item))
+            window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: enrichingItem }))
+            try {
+              let remoteId = /^\d+$/.test(String(it.backend_id || ''))
+                ? Number(it.backend_id)
+                : (/^\d+$/.test(String(it.id || '')) ? Number(it.id) : null)
+              if (!remoteId && it.url) {
+                const searchRes = await api.library({ q: it.url, limit: 10 }).catch(() => null)
+                const match = searchRes?.items?.find((x) => x.url === it.url)
+                if (match?.id) remoteId = match.id
               }
-            }).catch(() => {
-              setItems((prev) => prev.map((item) => item.id === it.id ? { ...item, status: 'ready' } : item))
-            })
+              if (!remoteId && it.url) {
+                const created = await api.createLibraryItem?.({
+                  url: it.url,
+                  title: it.title,
+                  kind: it.kind,
+                  notes: it.notes || undefined,
+                }).catch(() => null)
+                if (created?.id) remoteId = created.id
+              }
+              let updated = null
+              if (remoteId) {
+                updated = await api.enrichLibraryItem?.(remoteId, { force: true, re_extract: true }).catch(() => null)
+              }
+              if (!updated || !updated.id) {
+                const [{ getBundle }, { summarizeInstagramItem }] = await Promise.all([
+                  import('../bundle.js'),
+                  import('../shareQueue.js'),
+                ])
+                const bundle = await getBundle().catch(() => null)
+                if (bundle?.llm) {
+                  updated = await summarizeInstagramItem(it, bundle)
+                }
+              }
+              if (updated) {
+                clearItemEnriching(it)
+                clearItemEnriching(updated)
+                const doneItem = { ...it, ...updated, id: it.id, backend_id: updated.id || it.backend_id, status: 'ready', is_enriching: false }
+                setItems((prev) => prev.map((item) => item.id === it.id ? doneItem : item))
+                window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: doneItem }))
+                showToast('Enriched successfully')
+              } else {
+                throw new Error('Enrichment failed')
+              }
+            } catch (err) {
+              clearItemEnriching(it)
+              const revertedItem = { ...it, status: 'ready', is_enriching: false }
+              setItems((prev) => prev.map((item) => item.id === it.id ? revertedItem : item))
+              window.dispatchEvent(new CustomEvent('amethyst:library:item-updated', { detail: revertedItem }))
+              showToast(err?.message || 'Enrichment failed', 'error')
+            }
           }}
           onOpenOriginal={(it) => {
             if (it.url) window.open(it.url, '_blank')

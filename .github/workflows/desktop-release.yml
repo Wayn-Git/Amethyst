@@ -4,6 +4,7 @@ name: Release
   push:
     branches:
       - main
+      - master
   workflow_dispatch:
 
 permissions:

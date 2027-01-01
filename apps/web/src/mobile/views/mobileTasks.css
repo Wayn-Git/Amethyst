@@ -44,7 +44,7 @@
   padding: 0 16px 0 14px;
   border-radius: 20px;
   background: #111114;
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -71,7 +71,7 @@
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 0 0 1px #E6E6EC;
   display: flex;
   align-items: center;
@@ -102,7 +102,7 @@
 
 /* Bento Cards & Tiles */
 .crt-card {
-  background: #fff;
+  background: var(--card);
   border-radius: 24px;
   box-shadow: 0 0 0 1px #EDEDF1;
   overflow: hidden;
@@ -181,7 +181,7 @@
   height: 56px;
   border-radius: 50%;
   background: #0B6BDB;
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -201,7 +201,7 @@
   height: 44px;
   padding: 0 16px;
   border-radius: 22px;
-  background: #fff;
+  background: var(--card);
   box-shadow: inset 0 0 0 1.5px #D9D9E1;
   display: inline-flex;
   align-items: center;
@@ -216,7 +216,7 @@
 }
 .crt-chip.on {
   background: #111114;
-  color: #fff;
+  color: var(--text);
   box-shadow: none;
 }
 .crt-chip:active {
@@ -239,7 +239,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background: #fff;
+  background: var(--card);
   border-radius: 28px 28px 0 0;
   box-shadow: 0 -8px 32px rgba(17, 17, 20, 0.18);
   display: flex;
@@ -263,7 +263,7 @@
   height: 52px;
   border-radius: 26px;
   background: #0B6BDB;
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -287,7 +287,7 @@
 .crt-btns {
   height: 52px;
   border-radius: 26px;
-  background: #fff;
+  background: var(--card);
   box-shadow: inset 0 0 0 1.5px #D9D9E1;
   color: #111114;
   display: flex;
@@ -349,7 +349,7 @@
 .crt-chk.is-done .crt-chk-ring {
   background: #0B6BDB;
   border-color: #0B6BDB;
-  color: #fff;
+  color: var(--text);
 }
 
 .crt-star-btn {
@@ -395,7 +395,7 @@
 }
 .crt-cell.s {
   background: #0B6BDB;
-  color: #fff;
+  color: var(--text);
   font-weight: 800;
 }
 .crt-cell:disabled {

@@ -776,3 +776,52 @@ async def test_resolve_links_decouples_registries_from_web_and_cleanup_guards():
     assert "beacons.ai" in BIO_HUB_DOMAINS
     assert "stan.store" in BIO_HUB_DOMAINS
     assert "bit.ly" in REDIRECT_SHORTENER_DOMAINS
+
+
+def test_pc_port_video_rejects_movie_and_keeps_xbox_series_xs():
+    from backend.library.enrichment.classification import is_genuine_movie_context
+    import re as _re
+
+    assert is_genuine_movie_context(
+        "Best GTA 6 PC port? Tequila v1.0 DX12",
+        "Native PC DX12 engine with Mod Manager, DLSS 5, Frame Gen, Smart VRAM",
+        ["cinema", "streaming", "gta6"],
+        verified_tmdb_match=True,
+    ) is False
+
+    parts = [p.strip() for p in _re.split(r"\s*,\s*|\s+/\s+", "PlayStation 5 / Xbox Series X/S") if p.strip()]
+    assert parts == ["PlayStation 5", "Xbox Series X/S"]
+
+
+@pytest.mark.asyncio
+async def test_pypi_resolver_rejects_unrelated_context_collisions():
+    from backend.library.enrichment.links_resolver import resolve_via_registries
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "pypi.org" and "/tequila/" in request.url.path:
+            return httpx.Response(200, json={"info": {"name": "tequila", "summary": "A minecraft server manager", "version": "1.1.1"}})
+        if request.url.host == "registry.npmjs.org":
+            return httpx.Response(404)
+        if request.url.host == "api.github.com":
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        hit = await resolve_via_registries(
+            "Tequila",
+            "tool",
+            "GTA VI native PC port DX12 renderer DLSS 5 Smart VRAM",
+            client=client,
+            use_cache=False,
+        )
+        assert hit is None
+
+        py_hit = await resolve_via_registries(
+            "Tequila",
+            "tool",
+            "Python CLI for Minecraft server manager",
+            client=client,
+            use_cache=False,
+        )
+        assert py_hit is not None
+        assert py_hit["url"] == "https://pypi.org/project/tequila/"

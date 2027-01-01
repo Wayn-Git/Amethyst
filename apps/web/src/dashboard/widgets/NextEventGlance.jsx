@@ -93,10 +93,10 @@ export default function NextEventGlance({ data, size = 's', design = 'calendar-s
                 borderRadius: '16px',
                 padding: '10px 14px',
                 background: idx === 0 ? 'currentColor' : 'rgba(0,0,0,0.06)',
-                color: idx === 0 ? 'var(--ev, #fff1b8)' : 'inherit',
+                color: idx === 0 ? 'var(--ev)' : 'inherit',
               }}
             >
-              <i style={{ width: '4px', height: '28px', borderRadius: '2px', background: idx === 0 ? 'var(--ev, #fff1b8)' : 'currentColor' }} />
+              <i style={{ width: '4px', height: '28px', borderRadius: '2px', background: idx === 0 ? 'var(--ev)' : 'currentColor' }} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <p className="t" style={{ fontSize: '15px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {item.title}

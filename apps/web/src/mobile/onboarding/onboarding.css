@@ -125,7 +125,7 @@
   align-items: center;
   gap: 8px;
   padding: max(46px, calc(env(safe-area-inset-top, 0px) + 12px)) 16px 14px;
-  color: #fff;
+  color: var(--text);
 }
 
 .sky-header-btn {
@@ -134,7 +134,7 @@
   flex: none;
   border-radius: 22px;
   background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -167,7 +167,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: #fff;
+  color: var(--text);
 }
 
 .sky-header-sub {
@@ -256,7 +256,7 @@
   height: 36px;
   flex: none;
   border-radius: 18px;
-  background: #fff;
+  background: var(--card);
   color: var(--onb-accent);
   display: flex;
   align-items: center;
@@ -320,7 +320,7 @@
   flex: none;
   border-radius: 12px;
   background: var(--onb-ink);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -403,7 +403,7 @@
 
 .sky-btn--primary {
   background: var(--onb-ink);
-  color: #fff;
+  color: var(--text);
 }
 
 .sky-btn--secondary {
@@ -413,7 +413,7 @@
 
 .sky-btn--blue {
   background: var(--onb-accent);
-  color: #fff;
+  color: var(--text);
 }
 
 .sky-btn:disabled {
@@ -449,7 +449,7 @@
   font-size: 16px;
   font-weight: 400;
   line-height: 1.4;
-  background: #fff;
+  background: var(--card);
   color: var(--onb-ink);
   outline: none;
   box-shadow: none;
@@ -457,13 +457,13 @@
 }
 
 .onb-shell .sky-input[data-slot='input']:hover:not(:disabled) {
-  background: #fff;
+  background: var(--card);
   border-color: #C7D0E0;
 }
 
 .onb-shell .sky-input[data-slot='input']:focus,
 .onb-shell .sky-input:focus {
-  background: #fff;
+  background: var(--card);
   border-color: var(--onb-accent);
 }
 
@@ -516,7 +516,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   border-radius: 24px 24px 0 0;
-  background: #FFFFFF;
+  background: var(--card);
   box-shadow: 0 -10px 32px rgba(17, 19, 24, 0.18);
   padding: 10px 16px max(24px, env(safe-area-inset-bottom, 16px));
   z-index: 50;
@@ -538,7 +538,7 @@
   height: 100dvh;
   margin: 0 auto;
   overflow: hidden;
-  color: #fff;
+  color: var(--text);
   background: radial-gradient(120% 80% at 50% 35%, #3A4254, #0B0D12);
 }
 
@@ -559,7 +559,7 @@
   flex: none;
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.18);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -572,7 +572,7 @@
   padding: 10px 18px;
   border-radius: 20px;
   background: rgba(0, 0, 0, 0.45);
-  color: #fff;
+  color: var(--text);
   white-space: nowrap;
 }
 
@@ -592,7 +592,7 @@
   position: absolute;
   width: 34px;
   height: 34px;
-  border: 4px solid #fff;
+  border: 4px solid var(--edge);
   animation: pair-corner-lock 800ms var(--onb-ease-out) 220ms both;
 }
 
@@ -631,7 +631,7 @@
   flex: 1;
   height: 48px;
   border-radius: 16px;
-  background: #fff;
+  background: var(--card);
   color: var(--onb-ink);
   display: flex;
   align-items: center;
@@ -646,7 +646,7 @@
   height: 48px;
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.16);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -692,7 +692,7 @@
   height: 68px;
   border-radius: 22px;
   background: var(--onb-accent);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -728,7 +728,7 @@
   padding: 18px 16px;
   border-radius: 22px;
   border: 0;
-  background: #fff;
+  background: var(--card);
   color: var(--onb-ink-alt);
   text-align: left;
   transition: transform 140ms var(--onb-ease-out);
@@ -740,7 +740,7 @@
   height: 52px;
   border-radius: 16px;
   background: var(--onb-accent);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -815,7 +815,7 @@
   max-width: calc(100vw - 32px);
   bottom: 92px;
   background: var(--onb-ink);
-  color: #fff;
+  color: var(--text);
   padding: 12px 18px;
   border-radius: 16px;
   font-size: 14px;
@@ -843,7 +843,7 @@
   right: 8%;
   height: 2px;
   border-radius: 1px;
-  background: #38bdf8;
+  background: var(--accent);
   box-shadow: 0 0 10px rgba(56, 189, 248, 0.8), 0 0 3px #fff;
   animation: onb-scan 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
 }

@@ -228,7 +228,7 @@
 .settings-view input:-webkit-autofill,
 .settings-view input:-webkit-autofill:hover,
 .settings-view input:-webkit-autofill:focus {
-  -webkit-box-shadow: 0 0 0 1000px var(--surface-2, var(--raised, #18181b)) inset !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--surface-2, var(--raised)) inset !important;
   -webkit-text-fill-color: var(--text) !important;
   caret-color: var(--text) !important;
   transition: background-color 9999s ease-out 0s;
@@ -242,7 +242,7 @@
 }
 
 .settings-view .int-status-text.is-active {
-  color: var(--ok, #22c55e);
+  color: var(--ok);
 }
 
 .settings-view .set-value-pill {

@@ -211,10 +211,11 @@ export default function PcMovieDetail({
   // Auto-hydrate unenriched synthetic movie items (e.g. from large roundups) on mount
   useEffect(() => {
     if (!item?.synthetic || !item?.title) return
+    if (typeof api.searchLibraryLookup !== 'function' || typeof api.lookupLibraryItem !== 'function') return
     const hasPoster = Boolean(item?.thumbnail_url || entity?.poster || entity?.cover || extra?.poster || extra?.cover)
     if (hasPoster && synopsis && synopsis.length > 35) return
     let cancelled = false
-    api.searchLibraryLookup('movie', item.title, 3)
+    Promise.resolve(api.searchLibraryLookup('movie', item.title, 3))
       .then((res) => {
         const hits = res?.items || []
         const chosen = hits.find((h) => !/(film series|franchise)/i.test(String(h?.id || ''))) || hits[0]

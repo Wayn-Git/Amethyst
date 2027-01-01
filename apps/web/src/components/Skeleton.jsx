@@ -328,7 +328,7 @@ export function SkeletonView({ rows = 6, aside = false, variant = 'dither' }) {
                 padding: '10px 14px',
                 borderRadius: 7,
                 border: '1px solid var(--hairline)',
-                background: 'var(--surface-subtle, rgba(255, 255, 255, 0.015))',
+                background: 'var(--surface-subtle)',
               }}
             >
               <Skeleton w={16} h={16} r={99} rounded variant={variant} />

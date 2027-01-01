@@ -206,7 +206,7 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                       height: 28,
                       borderRadius: 8,
                       background: 'rgba(168, 85, 247, 0.15)',
-                      color: 'var(--accent, #a855f7)',
+                      color: 'var(--accent)',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -218,7 +218,7 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                     <h2 id="composio-connect-title" className="mcp-modal-title" style={{ fontSize: 16, lineHeight: 1.2 }}>
                       {isConfigured ? 'Composio Settings' : 'Connect with Composio'}
                     </h2>
-                    <span style={{ fontSize: 12, color: 'var(--text-dim, #888)' }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>
                       1-click cloud SaaS apps & managed OAuth
                     </span>
                   </div>
@@ -246,8 +246,8 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                   style={{
                     padding: '12px 14px',
                     borderRadius: 8,
-                    background: isConfigured ? 'rgba(34, 197, 94, 0.08)' : 'var(--surface-2, rgba(255, 255, 255, 0.03))',
-                    border: `1px solid ${isConfigured ? 'rgba(34, 197, 94, 0.25)' : 'var(--border, rgba(255, 255, 255, 0.08))'}`,
+                    background: isConfigured ? 'rgba(34, 197, 94, 0.08)' : 'var(--surface-2)',
+                    border: `1px solid ${isConfigured ? 'rgba(34, 197, 94, 0.25)' : 'var(--border)'}`,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -260,7 +260,7 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                         width: 8,
                         height: 8,
                         borderRadius: '50%',
-                        background: isConfigured ? 'var(--live, #22c55e)' : 'var(--text-faint, #666)',
+                        background: isConfigured ? 'var(--live)' : 'var(--text-faint)',
                         boxShadow: isConfigured ? '0 0 8px rgba(34, 197, 94, 0.5)' : 'none',
                       }}
                     />
@@ -337,8 +337,8 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                         style={{
                           padding: '18px',
                           borderRadius: 10,
-                          background: 'var(--surface-2, rgba(255, 255, 255, 0.03))',
-                          border: '1px solid var(--accent, #a855f7)',
+                          background: 'var(--surface-2)',
+                          border: '1px solid var(--accent)',
                           textAlign: 'center',
                           marginBottom: 16,
                         }}
@@ -369,13 +369,13 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                               gap: 8,
                               padding: '6px 14px',
                               borderRadius: 6,
-                              background: 'var(--canvas, #000)',
+                              background: 'var(--canvas)',
                               border: '1px solid var(--border)',
                               fontFamily: 'var(--font-mono, monospace)',
                               fontSize: 18,
                               fontWeight: 700,
                               letterSpacing: '0.1em',
-                              color: 'var(--accent, #a855f7)',
+                              color: 'var(--accent)',
                               marginBottom: 14,
                             }}
                           >
@@ -417,7 +417,7 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                         </div>
 
                         {pollError && (
-                          <div style={{ marginTop: 12, fontSize: 12, color: 'var(--coral, #ef4444)' }}>
+                          <div style={{ marginTop: 12, fontSize: 12, color: 'var(--coral)' }}>
                             {pollError}
                           </div>
                         )}
@@ -425,7 +425,7 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                     )}
 
                     {/* Secondary Accordion: Manual API Key Fallback */}
-                    <div style={{ borderTop: '1px solid var(--border, rgba(255, 255, 255, 0.08))', paddingTop: 12 }}>
+                    <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
                       <HouseButton
                         type="button"
                         onClick={() => setShowManualKey((s) => !s)}
@@ -466,8 +466,8 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                                 width: '100%',
                                 padding: '9px 40px 9px 12px',
                                 borderRadius: 6,
-                                background: 'var(--surface, rgba(0, 0, 0, 0.2))',
-                                border: '1px solid var(--border, rgba(255, 255, 255, 0.12))',
+                                background: 'var(--surface)',
+                                border: '1px solid var(--border)',
                                 color: 'var(--text)',
                                 fontSize: 13,
                                 fontFamily: 'var(--font-mono, monospace)',
@@ -532,7 +532,7 @@ export default function ComposioConnectModal({ open, onClose, onConnected, compo
                         className="btn btn--small btn--danger"
                         onClick={handleDisconnect}
                         disabled={disconnecting}
-                        style={{ color: 'var(--coral, #ef4444)' }}
+                        style={{ color: 'var(--coral)' }}
                       >
                         {disconnecting ? 'Disconnecting…' : 'Disconnect'}
                       </HouseButton>

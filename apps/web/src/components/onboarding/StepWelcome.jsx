@@ -40,7 +40,7 @@ export default function StepWelcome({ onStart }) {
         <button
           type="button"
           className="onb-btn-primary"
-          style={{ background: accentColor || 'var(--accent, #7132f5)' }}
+          style={{ background: accentColor || 'var(--accent)' }}
           onClick={onStart}
         >
           <span>Get started</span>

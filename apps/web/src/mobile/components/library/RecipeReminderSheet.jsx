@@ -610,7 +610,7 @@ export default function RecipeReminderSheet({
               margin: '4px 0 0',
               textAlign: 'center',
               fontSize: 12.5,
-              color: '#94A3B8',
+              color: 'var(--muted)',
             }}
           >
             You'll receive a notification on this device.
