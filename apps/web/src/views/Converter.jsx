@@ -5,6 +5,7 @@ import { Button as HouseButton, Input as HouseInput, Select as HouseSelect } fro
 import Icon from '../components/Icon.jsx'
 import { useApp } from '../store.jsx'
 import { api } from '../api.js'
+import { REDUCED_MOTION } from '../motion.js'
 
 import {
   CATEGORY_TOOL_COUNTS,
@@ -88,6 +89,45 @@ function groupToolsByGroup(tools) {
 }
 
 const STUDIO_NAV_CATEGORIES = STUDIO_CATEGORIES.filter((c) => !['all', 'files'].includes(c.id))
+const HOME_FILTER_CATEGORIES = STUDIO_CATEGORIES.filter((c) => c.id !== 'files')
+
+const CONVERTER_EASE = [0.22, 1, 0.36, 1]
+
+function getViewDepth(category, toolId) {
+  if (toolId) return 2
+  if (category === 'all') return 0
+  return 1
+}
+
+const converterViewVariants = {
+  enter: (dir) => (
+    REDUCED_MOTION
+      ? { opacity: 0 }
+      : { opacity: 0, x: dir * 8, filter: 'blur(3px)' }
+  ),
+  center: {
+    opacity: 1,
+    x: 0,
+    filter: 'blur(0px)',
+    transition: {
+      duration: REDUCED_MOTION ? 0.01 : 0.25,
+      ease: CONVERTER_EASE,
+    },
+  },
+  exit: (dir) => (
+    REDUCED_MOTION
+      ? { opacity: 0 }
+      : {
+          opacity: 0,
+          x: dir * -8,
+          filter: 'blur(2px)',
+          transition: {
+            duration: 0.15,
+            ease: CONVERTER_EASE,
+          },
+        }
+  ),
+}
 
 export default function Converter() {
   const { toast, sidebar, setSidebar, compact, closeRail } = useApp()
@@ -116,9 +156,11 @@ export default function Converter() {
   // activeToolId: null (shows directory / studio overview / workbench) | tool.id (opens dedicated tool)
   const [selectedCategory, setSelectedCategory] = useState('all')
   const [activeToolId, setActiveToolId] = useState(null)
+  const [navDirection, setNavDirection] = useState(1)
+  const [headerActionsNode, setHeaderActionsNode] = useState(null)
   const [sidebarSearch, setSidebarSearch] = useState('')
   const [gridSearch, setGridSearch] = useState('')
-  const [gridTagFilter, setGridTagFilter] = useState('all')
+  const [homeCategoryFilter, setHomeCategoryFilter] = useState('all')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
@@ -127,9 +169,16 @@ export default function Converter() {
       return false
     }
   })
+  const [toolSidebarExpanded, setToolSidebarExpanded] = useState(false)
   const sidebarSearchRef = useRef(null)
 
+  const effectiveSidebarCollapsed = activeToolId ? !toolSidebarExpanded : sidebarCollapsed
+
   const toggleSidebarCollapsed = useCallback(() => {
+    if (activeToolId) {
+      setToolSidebarExpanded((prev) => !prev)
+      return
+    }
     setSidebarCollapsed((prev) => {
       const next = !prev
       try {
@@ -137,15 +186,19 @@ export default function Converter() {
       } catch {}
       return next
     })
-  }, [])
+  }, [activeToolId])
 
   const handleCollapsedSearchClick = useCallback(() => {
-    setSidebarCollapsed(false)
-    try {
-      window.localStorage.setItem('amethyst.converter.sidebarCollapsed', '0')
-    } catch {}
+    if (activeToolId) {
+      setToolSidebarExpanded(true)
+    } else {
+      setSidebarCollapsed(false)
+      try {
+        window.localStorage.setItem('amethyst.converter.sidebarCollapsed', '0')
+      } catch {}
+    }
     window.setTimeout(() => sidebarSearchRef.current?.focus(), 220)
-  }, [])
+  }, [activeToolId])
 
   // Backend capabilities
   const [capabilities, setCapabilities] = useState(null)
@@ -206,23 +259,29 @@ export default function Converter() {
   }, [capabilities])
 
   const openCategory = useCallback((catId) => {
+    setNavDirection(getViewDepth(catId, null) >= getViewDepth(selectedCategory, activeToolId) ? 1 : -1)
     setSelectedCategory(catId)
     setActiveToolId(null)
-    setGridTagFilter('all')
+    setToolSidebarExpanded(false)
+    setHomeCategoryFilter('all')
     setMobileNavOpen(false)
-  }, [])
+  }, [selectedCategory, activeToolId])
 
   const openTool = useCallback((tool) => {
     if (!tool) return
     if (tool.view === 'files') {
+      setNavDirection(getViewDepth('files', null) >= getViewDepth(selectedCategory, activeToolId) ? 1 : -1)
       setSelectedCategory('files')
       setActiveToolId(null)
+      setToolSidebarExpanded(false)
     } else {
+      setNavDirection(1)
       setSelectedCategory(tool.category)
       setActiveToolId(tool.id)
+      setToolSidebarExpanded(false)
     }
     setMobileNavOpen(false)
-  }, [])
+  }, [selectedCategory, activeToolId])
 
   // Add files to Universal Converter queue
   const addFilesToQueue = useCallback((fileList) => {
@@ -434,28 +493,19 @@ export default function Converter() {
   // Filtering for directory & sidebar search
   const effectiveSearch = (sidebarSearch || gridSearch).trim().toLowerCase()
 
-  const featuredTools = useMemo(() => TOOLS_CATALOG.filter((t) => t.featured), [])
-  const popularTools = useMemo(() => TOOLS_CATALOG.filter((t) => t.popular).slice(0, 6), [])
-
-  const availableTags = useMemo(() => {
-    const set = new Set()
-    for (const t of TOOLS_CATALOG) {
-      if (t.tag) set.add(t.tag)
-    }
-    return ['all', ...Array.from(set)]
-  }, [])
+  const featuredTools = useMemo(() => TOOLS_CATALOG.filter((t) => t.featured).slice(0, 3), [])
 
   const filteredDirectoryTools = useMemo(() => {
     return TOOLS_CATALOG.filter((t) => {
-      const matchTag = gridTagFilter === 'all' || t.tag === gridTagFilter
+      const matchCat = homeCategoryFilter === 'all' || t.category === homeCategoryFilter
       const matchSearch = !effectiveSearch ||
         t.title.toLowerCase().includes(effectiveSearch) ||
         t.shortDesc.toLowerCase().includes(effectiveSearch) ||
         t.tag.toLowerCase().includes(effectiveSearch) ||
         t.category.toLowerCase().includes(effectiveSearch)
-      return matchTag && matchSearch
+      return matchCat && matchSearch
     })
-  }, [gridTagFilter, effectiveSearch])
+  }, [homeCategoryFilter, effectiveSearch])
 
   const studioTools = useMemo(() => {
     return TOOLS_CATALOG.filter((t) => t.category === selectedCategory)
@@ -484,60 +534,34 @@ export default function Converter() {
     const missing = getMissingEngines(tool, capabilities)
     const isUnavailable = missing.length > 0
 
-    if (variant === 'featured') {
+    if (variant === 'featured-row') {
       return (
-        <button
+        <HouseButton
           key={tool.id}
           type="button"
-          className={`fc-featured-card${isUnavailable ? ' is-missing-engine' : ''}`}
+          className={`fc-home-featured-row${isUnavailable ? ' is-missing-engine' : ''}`}
           onClick={() => openTool(tool)}
         >
-          <div className="fc-featured-card-top">
-            <span>{tool.tag}</span>
-            <span>FEATURED</span>
-          </div>
-          <div className="fc-featured-card-art">
-            <div className="fc-featured-art-icon">
-              <Icon name={tool.icon} size={28} />
-            </div>
-          </div>
-          <div className="fc-featured-card-body">
-            <div className="fc-featured-card-title-row">
-              <span className="fc-card-icon-sm"><Icon name={tool.icon} size={15} /></span>
-              <span className="fc-featured-card-title">{tool.title}</span>
-            </div>
-            <p className="fc-card-desc">{tool.shortDesc}</p>
-            <div className="fc-featured-card-foot">
-              {isUnavailable ? (
-                <span className="fc-engine-missing-pill">Needs {missing.join(', ')}</span>
-              ) : (
-                <span className="fc-featured-open">OPEN <Icon name="arrow-right" size={12} /></span>
-              )}
-            </div>
-          </div>
-        </button>
-      )
-    }
-
-    if (variant === 'compact') {
-      return (
-        <button
-          key={tool.id}
-          type="button"
-          className={`fc-popular-card${isUnavailable ? ' is-missing-engine' : ''}`}
-          onClick={() => openTool(tool)}
-        >
-          <span className="fc-card-icon-sm"><Icon name={tool.icon} size={15} /></span>
-          <span className="fc-popular-card-text">
-            <span className="fc-card-title">{tool.title}</span>
-            <span className="fc-card-desc">{tool.shortDesc}</span>
+          <span className="fc-home-featured-icon">
+            <Icon name={tool.icon} size={16} />
           </span>
-        </button>
+          <span className="fc-home-featured-text">
+            <span className="fc-home-featured-title">{tool.title}</span>
+            <span className="fc-home-featured-desc">{tool.shortDesc}</span>
+          </span>
+          {isUnavailable ? (
+            <span className="fc-engine-missing-pill shrink-0">Needs {missing.join(', ')}</span>
+          ) : (
+            <span className="fc-home-featured-arrow" aria-hidden="true">
+              <Icon name="arrow-up-right" size={14} />
+            </span>
+          )}
+        </HouseButton>
       )
     }
 
     return (
-      <button
+      <HouseButton
         key={tool.id}
         type="button"
         className={`fc-tool-card${isUnavailable ? ' is-missing-engine' : ''}`}
@@ -560,12 +584,14 @@ export default function Converter() {
           <span className="fc-card-title">{tool.title}</span>
           <p className="fc-card-desc">{tool.shortDesc}</p>
         </div>
-      </button>
+      </HouseButton>
     )
   }
 
+  const isStudioToolActive = ['image-resizer', 'video-tools'].includes(activeTool?.view)
+
   return (
-    <div className="fc-shell">
+    <div className={`fc-shell${isStudioToolActive ? ' is-studio-active' : ''}`}>
       {/* Mobile overlay backdrop */}
       {mobileNavOpen && (
         <div
@@ -577,9 +603,9 @@ export default function Converter() {
 
       {/* 1. Secondary Sub-Sidebar for File Converter */}
       <aside
-        className={`fc-sidebar${mobileNavOpen ? ' is-open' : ''}${sidebarCollapsed ? ' is-collapsed' : ''}`}
+        className={`fc-sidebar${mobileNavOpen ? ' is-open' : ''}${effectiveSidebarCollapsed ? ' is-collapsed' : ''}`}
         aria-label="File Converter navigation"
-        aria-expanded={!sidebarCollapsed}
+        aria-expanded={!effectiveSidebarCollapsed}
       >
         <div className="fc-sidebar-brand">
           <div className="fc-sidebar-brand-text">
@@ -590,16 +616,16 @@ export default function Converter() {
             type="button"
             className="fc-sidebar-toggle"
             onClick={toggleSidebarCollapsed}
-            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-label={sidebarCollapsed ? 'Expand File Converter sidebar' : 'Collapse File Converter sidebar'}
-            aria-pressed={sidebarCollapsed}
+            title={effectiveSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={effectiveSidebarCollapsed ? 'Expand File Converter sidebar' : 'Collapse File Converter sidebar'}
+            aria-pressed={effectiveSidebarCollapsed}
           >
             <Icon name="sidebar" size={16} />
           </button>
         </div>
 
         <div className="fc-sidebar-search">
-          {sidebarCollapsed ? (
+          {effectiveSidebarCollapsed ? (
             <button
               type="button"
               className="fc-sidebar-search-btn"
@@ -636,7 +662,7 @@ export default function Converter() {
         </div>
 
         <div className="fc-sidebar-scroll">
-          {!sidebarCollapsed && sidebarSearch.trim() ? (
+          {!effectiveSidebarCollapsed && sidebarSearch.trim() ? (
             <div className="fc-sidebar-group">
               <div className="fc-sidebar-section-label">Matches</div>
               {sidebarMatches.length === 0 ? (
@@ -737,7 +763,7 @@ export default function Converter() {
 
       {/* 2. Scrollable Main Workspace */}
       <main className="fc-main">
-        <div className={`fc-main-inner${activeTool?.view === 'image-resizer' ? ' fc-main-inner--full' : ''}`}>
+        <div className={`fc-main-inner${['image-resizer', 'video-tools'].includes(activeTool?.view) ? ' fc-main-inner--full' : ''}`}>
           {/* Mobile menu trigger */}
           <div className="fc-mobile-bar">
             <button
@@ -750,25 +776,37 @@ export default function Converter() {
             </button>
           </div>
 
+          <AnimatePresence mode="wait" initial={false} custom={navDirection}>
+            <motion.div
+              key={activeTool ? `tool:${activeTool.id}` : `cat:${selectedCategory}`}
+              custom={navDirection}
+              variants={converterViewVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              className="flex-1 flex flex-col min-h-0"
+            >
           {/* VIEW A: Active Dedicated Tool */}
           {activeTool ? (
             <section className="fc-workspace-view">
-              <div className="fc-breadcrumb">
-                <button
-                  type="button"
-                  className="fc-breadcrumb-back"
-                  onClick={() => setActiveToolId(null)}
-                >
-                  <Icon name="arrow-left" size={14} />
-                  <span>{currentCategoryMeta.studioTitle || currentCategoryMeta.label}</span>
-                </button>
-                <span className="fc-breadcrumb-sep">/</span>
-                <span className="fc-breadcrumb-current">{activeTool.title}</span>
-              </div>
-
-              <div className="fc-page-header">
-                <h1 className="fc-page-title">{activeTool.title}</h1>
-                <p className="fc-page-sub">{activeTool.shortDesc}</p>
+              <div className="fc-tool-topbar">
+                <div className="fc-breadcrumb">
+                  <HouseButton
+                    type="button"
+                    className="fc-breadcrumb-back"
+                    onClick={() => {
+                      setNavDirection(-1)
+                      setActiveToolId(null)
+                      setToolSidebarExpanded(false)
+                    }}
+                  >
+                    <Icon name="arrow-left" size={14} />
+                    <span>{currentCategoryMeta.studioTitle || currentCategoryMeta.label}</span>
+                  </HouseButton>
+                  <span className="fc-breadcrumb-sep">/</span>
+                  <h1 className="fc-tool-topbar-title">{activeTool.title}</h1>
+                </div>
+                <div className="fc-page-header-actions" ref={setHeaderActionsNode} />
               </div>
 
               {(() => {
@@ -784,9 +822,9 @@ export default function Converter() {
                 )
               })()}
 
-              {activeTool.view === 'image-resizer' && <ImageResizerTool />}
+              {activeTool.view === 'image-resizer' && <ImageResizerTool headerActionsTarget={headerActionsNode} />}
               {activeTool.view === 'pdf-tools' && <PdfToolsTool initialTab={activeTool.tab || ''} />}
-              {activeTool.view === 'video-tools' && <VideoToolsTool initialTab={activeTool.tab || ''} />}
+              {activeTool.view === 'video-tools' && <VideoToolsTool initialTab={activeTool.tab || ''} headerActionsTarget={headerActionsNode} />}
               {activeTool.view === 'ocr' && <OcrTool />}
               {activeTool.view === 'qr-code' && <QrGeneratorTool />}
               {activeTool.view === 'unit-converter' && <UnitConverterTool />}
@@ -1111,9 +1149,24 @@ export default function Converter() {
                             )}
 
                             {isDone && item.result && (
-                              <div className="fc-result-banner">
+                              <motion.div
+                                initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(2px)' }}
+                                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                                transition={{ duration: REDUCED_MOTION ? 0.01 : 0.25, ease: CONVERTER_EASE }}
+                                className="fc-result-banner"
+                              >
                                 <div className="fc-result-info">
-                                  <Icon name="check" size={15} />
+                                  <span className="t-success-check" data-state="in" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none">
+                                      <path
+                                        d="M5 12.5l4.2 4.2L19 7"
+                                        stroke="currentColor"
+                                        strokeWidth="2.4"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      />
+                                    </svg>
+                                  </span>
                                   <span className="fc-result-name">{item.result.filename}</span>
                                   <span className="fc-result-delta">
                                     {formatBytes(item.result.size)}
@@ -1141,7 +1194,7 @@ export default function Converter() {
                                     <span>Download</span>
                                   </a>
                                 </div>
-                              </div>
+                              </motion.div>
                             )}
 
                             {hasError && (
@@ -1201,98 +1254,100 @@ export default function Converter() {
               ))}
             </section>
           ) : (
-            /* VIEW D: All Tools Home (ihatetool-inspired Featured + Popular + Directory) */
+            /* VIEW D: All Tools Home — Dropzone Hero + Featured Quick Links + Filterable Tool Grid */
             <section className="fc-home-view">
               <div className="fc-page-header">
                 <h1 className="fc-page-title">File Converter</h1>
                 <p className="fc-page-sub">
-                  Edit, convert, optimize, and inspect files locally. Nothing leaves this device.
+                  Convert, compress, and transform files locally. Nothing leaves this device.
                 </p>
-                <div className="fc-header-meta">
-                  <span className="fc-count-badge">{TOOLS_CATALOG.length} TOOLS</span>
-                  <span className="fc-local-badge">
-                    <span className="fc-status-dot is-live" />
-                    EVERYTHING RUNS LOCALLY
-                  </span>
+              </div>
+
+              {/* Top Bento Split: Live Dropzone (left) + 3 Featured Quick-Launch Rows (right) */}
+              <div className="fc-home-hero">
+                <ToolDropzone
+                  heading="Drop files here to convert"
+                  formats={['PNG', 'JPG', 'WEBP', 'PDF', 'DOCX', 'MP4', 'MP3', 'ZIP']}
+                  multiple
+                  onFiles={addFilesToQueue}
+                  dataDropAttr
+                  className="fc-home-dropzone"
+                />
+
+                <div className="fc-home-featured-stack" aria-label="Featured tools">
+                  {featuredTools.map((tool) => renderToolCard(tool, 'featured-row'))}
                 </div>
               </div>
 
-              {/* Top Row: Featured (left) + Popular (right) */}
-              <div className="fc-top-split">
-                <div className="fc-featured-col">
-                  <div className="fc-section-head-line">
-                    <h2 className="fc-section-heading">Featured</h2>
-                  </div>
-                  <div className="fc-featured-grid">
-                    {featuredTools.map((tool) => renderToolCard(tool, 'featured'))}
-                  </div>
+              {/* Filter Pills + Inline Tool Search */}
+              <div className="fc-home-filter-bar">
+                <div className="fc-home-filter-pills" role="tablist" aria-label="Filter tools by category">
+                  {HOME_FILTER_CATEGORIES.map((cat) => {
+                    const active = homeCategoryFilter === cat.id
+                    return (
+                      <HouseButton
+                        key={cat.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className={`fc-home-filter-pill${active ? ' is-active' : ''}`}
+                        onClick={() => setHomeCategoryFilter(cat.id)}
+                      >
+                        {cat.id === 'all' ? 'All' : cat.label}
+                      </HouseButton>
+                    )
+                  })}
                 </div>
 
-                <div className="fc-popular-col">
-                  <div className="fc-section-head-line">
-                    <h2 className="fc-section-heading">Popular</h2>
-                  </div>
-                  <div className="fc-popular-grid">
-                    {popularTools.map((tool) => renderToolCard(tool, 'compact'))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom Directory: Filter bar + Tag chips + Grid */}
-              <div className="fc-directory-section">
-                <div className="fc-directory-bar">
-                  <h2 className="fc-section-heading">All Tools</h2>
-                  <div className="fc-directory-rule" />
-                  <div className="fc-directory-search">
-                    <Icon name="search" size={14} className="fc-sidebar-search-icon" />
-                    <input
-                      type="text"
-                      className="fc-sidebar-search-input"
-                      placeholder={`Filter ${TOOLS_CATALOG.length} tools…`}
-                      value={gridSearch}
-                      onChange={(e) => setGridSearch(e.target.value)}
-                      aria-label="Filter tools"
-                    />
-                  </div>
-                </div>
-
-                <div className="fc-tag-chips">
-                  {availableTags.map((tag) => (
-                    <button
-                      key={tag}
+                <div className="fc-home-filter-search">
+                  <Icon name="search" size={14} className="fc-sidebar-search-icon" />
+                  <HouseInput
+                    type="text"
+                    className="fc-sidebar-search-input"
+                    placeholder="Filter tools…"
+                    value={gridSearch}
+                    onChange={(e) => setGridSearch(e.target.value)}
+                    aria-label="Filter tools"
+                  />
+                  {gridSearch && (
+                    <HouseButton
                       type="button"
-                      className={`fc-tag-chip${gridTagFilter === tag ? ' is-active' : ''}`}
-                      onClick={() => setGridTagFilter(tag)}
+                      className="fc-sidebar-search-clear"
+                      onClick={() => setGridSearch('')}
+                      aria-label="Clear filter"
                     >
-                      {tag === 'all' ? 'All' : tag}
-                    </button>
-                  ))}
+                      <Icon name="x" size={12} />
+                    </HouseButton>
+                  )}
                 </div>
-
-                {filteredDirectoryTools.length === 0 ? (
-                  <div className="fc-empty-state">
-                    <Icon name="search" size={20} />
-                    <span>No tools match your current filter.</span>
-                    <button
-                      type="button"
-                      className="fc-btn fc-btn-secondary"
-                      onClick={() => {
-                        setGridSearch('')
-                        setSidebarSearch('')
-                        setGridTagFilter('all')
-                      }}
-                    >
-                      Reset filters
-                    </button>
-                  </div>
-                ) : (
-                  <div className="fc-card-grid">
-                    {filteredDirectoryTools.map((tool) => renderToolCard(tool, 'standard'))}
-                  </div>
-                )}
               </div>
+
+              {/* Tools Directory Grid */}
+              {filteredDirectoryTools.length === 0 ? (
+                <div className="fc-empty-state">
+                  <Icon name="search" size={20} />
+                  <span>No tools match your current filter.</span>
+                  <HouseButton
+                    type="button"
+                    className="fc-btn fc-btn-secondary"
+                    onClick={() => {
+                      setGridSearch('')
+                      setSidebarSearch('')
+                      setHomeCategoryFilter('all')
+                    }}
+                  >
+                    Reset filters
+                  </HouseButton>
+                </div>
+              ) : (
+                <div className="fc-home-grid">
+                  {filteredDirectoryTools.map((tool) => renderToolCard(tool, 'standard'))}
+                </div>
+              )}
             </section>
           )}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </main>
 

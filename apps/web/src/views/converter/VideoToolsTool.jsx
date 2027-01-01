@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { FileIcon } from '@untitledui/file-icons'
 import { Button as HouseButton } from '../../components/ui/bento/index.jsx'
@@ -41,7 +42,7 @@ const RATIO_DIMS = {
   '4:5': { w: 4, h: 5 },
 }
 
-export default function VideoToolsTool({ initialTab = '' }) {
+export default function VideoToolsTool({ initialTab = '', headerActionsTarget = null }) {
   const { toast } = useApp()
 
   const [activeTab, setActiveTab] = useState(initialTab || 'convert-video')
@@ -539,8 +540,22 @@ export default function VideoToolsTool({ initialTab = '' }) {
       ? Math.round((1 - result.size / file.size) * 100)
       : null
 
+  const headerActions = file ? (
+    <>
+      <HouseButton type="button" onClick={clearFile} className="fc-resizer-action-btn">
+        <Icon name="video" size={14} />
+        <span>Change Media</span>
+      </HouseButton>
+      <HouseButton type="button" onClick={handleResetSettings} className="fc-resizer-action-btn">
+        <Icon name="refresh" size={14} />
+        <span>Reset</span>
+      </HouseButton>
+    </>
+  ) : null
+
   return (
-    <div className="fc-tool-workspace">
+    <div className="fc-tool-workspace flex-1 flex flex-col min-h-0">
+      {headerActions && headerActionsTarget && createPortal(headerActions, headerActionsTarget)}
       {!file ? (
         <ToolDropzone
           icon={activeTab === 'audio-converter' ? 'speaker' : 'video'}
@@ -555,23 +570,17 @@ export default function VideoToolsTool({ initialTab = '' }) {
           }}
         />
       ) : (
-        <div className="flex flex-col gap-4">
-          {/* Top Action Bar */}
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <HouseButton type="button" onClick={clearFile} className="fc-resizer-action-btn">
-              <Icon name="video" size={14} />
-              <span>Change Media</span>
-            </HouseButton>
-            <HouseButton type="button" onClick={handleResetSettings} className="fc-resizer-action-btn">
-              <Icon name="refresh" size={14} />
-              <span>Reset</span>
-            </HouseButton>
-          </div>
+        <div className="flex-1 flex flex-col gap-3 min-h-0">
+          {!headerActionsTarget && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {headerActions}
+            </div>
+          )}
 
-          {/* Studio Split: Controls (370px) + Canvas Preview (1fr) */}
-          <div className="grid grid-cols-1 lg:grid-cols-[370px_minmax(0,1fr)] gap-4 items-stretch lg:min-h-[calc(100vh-175px)]">
+          {/* Studio Split: Controls (356px) + Canvas Preview (1fr) */}
+          <div className="grid grid-cols-1 lg:grid-cols-[356px_minmax(0,1fr)] gap-3.5 items-stretch lg:flex-1 lg:min-h-[480px] lg:max-h-[calc(100dvh-160px)]">
             {/* Left Panel: Controls */}
-            <section aria-label="Media and audio controls" className="fc-resizer-panel justify-between">
+            <section aria-label="Media and audio controls" className="fc-resizer-panel justify-between overflow-y-auto">
               <div className="flex flex-col gap-5">
                 {/* 5-Mode Tabs */}
                 <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-[var(--fc-bg)] border border-[var(--fc-border)]" role="tablist">

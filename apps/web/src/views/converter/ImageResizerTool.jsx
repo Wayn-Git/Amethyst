@@ -1,13 +1,32 @@
 import { Button as HouseButton } from '../../components/ui/bento/index.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import Icon from '../../components/Icon.jsx'
 import { api } from '../../api.js'
 import { useApp } from '../../store.jsx'
+import { REDUCED_MOTION } from '../../motion.js'
 import { consumeHandoff } from './handoff.js'
 import { formatBytes } from './catalog.js'
 import ToolDropzone from './components/ToolDropzone.jsx'
 import AiImageLoader from './components/AiImageLoader.jsx'
+
+const SMOOTH_OUT = [0.22, 1, 0.36, 1]
+const RASTER_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp'])
+
+function fitStageBox(w, h, maxW = 440, maxH = 300) {
+  const ratio = w > 0 && h > 0 ? w / h : 16 / 10
+  let boxW = maxW
+  let boxH = boxW / ratio
+  if (boxH > maxH) {
+    boxH = maxH
+    boxW = boxH * ratio
+  }
+  return {
+    w: Math.max(120, Math.round(boxW)),
+    h: Math.max(90, Math.round(boxH)),
+  }
+}
 
 const PRESETS = [
   { title: 'IG Square', ratio: '1:1', width: 1080, height: 1080 },
@@ -22,7 +41,7 @@ const PRESETS = [
 const FORMATS = ['JPG', 'PNG', 'WEBP', 'AVIF', 'ICO', 'PDF']
 const ROTATIONS = [0, 90, 180, 270]
 
-export default function ImageResizerTool({ handoffSlug = '' }) {
+export default function ImageResizerTool({ handoffSlug = '', headerActionsTarget = null }) {
   const { toast } = useApp()
 
   const [file, setFile] = useState(null)
@@ -47,10 +66,11 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
   const [grayscale, setGrayscale] = useState(false)
   const [rotateAngle, setRotateAngle] = useState(0)
 
-  // Status, zoom, pan & pack-into-letter animation
+  // Status, zoom, pan & particle export animation
   const [processing, setProcessing] = useState(false)
   const [result, setResult] = useState(null)
-  const [animPhase, setAnimPhase] = useState('idle') // 'idle' | 'packing' | 'sealed' | 'ready'
+  const [resultPreviewFailed, setResultPreviewFailed] = useState(false)
+  const [animPhase, setAnimPhase] = useState('idle') // 'idle' | 'packing' | 'ready'
   const [livePreviewUrl, setLivePreviewUrl] = useState(null)
   const [liveMeta, setLiveMeta] = useState({ width: 0, height: 0, estimatedBytes: 0 })
   const [liveZoom, setLiveZoom] = useState(1)
@@ -375,6 +395,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
     clearAnimTimers()
     setProcessing(true)
     setResult(null)
+    setResultPreviewFailed(false)
     setAnimPhase('packing')
 
     try {
@@ -400,7 +421,6 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
       })
 
       setResult(res)
-      toast('Image optimized & ready to download!', 'good')
     } catch (err) {
       console.error(err)
       clearAnimTimers()
@@ -416,16 +436,54 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
   const origW = origDimensions.width || outW
   const origH = origDimensions.height || outH
   const estBytes = liveMeta.estimatedBytes || 0
+  const displayBytes = animPhase === 'ready' && result?.size > 0 ? result.size : estBytes
   const savingsPct =
-    file?.size > 0 && estBytes > 0 ? Math.round((1 - estBytes / file.size) * 100) : null
+    file?.size > 0 && displayBytes > 0 ? Math.round((1 - displayBytes / file.size) * 100) : null
 
   // Proportional target frame dimensions inside the Original Ghost Reference Box
+  const baseStageBox = fitStageBox(origW, origH, 480, 340)
   const widthPct = Math.min(100, Math.max(22, (outW / Math.max(1, origW)) * 100))
   const heightPct = Math.min(100, Math.max(22, (outH / Math.max(1, origH)) * 100))
   const useHeightAxis = outH / Math.max(1, outW) > origH / Math.max(1, origW)
 
+  const canBackendImagePreview =
+    result?.job_id &&
+    !resultPreviewFailed &&
+    RASTER_PREVIEW_EXTS.has((result.ext || targetFormat || '').toLowerCase())
+  const readyImageSrc = canBackendImagePreview
+    ? api.converterPreviewUrl(result.job_id)
+    : livePreviewUrl || filePreview
+
+  const headerActions = file ? (
+    <>
+      <HouseButton
+        type="button"
+        onClick={() => {
+          clearAnimTimers()
+          setFile(null)
+          setFilePreview(null)
+          setResult(null)
+          setAnimPhase('idle')
+        }}
+        className="fc-resizer-action-btn"
+      >
+        <Icon name="image" size={14} />
+        <span>Change Image</span>
+      </HouseButton>
+      <HouseButton
+        type="button"
+        onClick={handleResetSettings}
+        className="fc-resizer-action-btn"
+      >
+        <Icon name="refresh" size={14} />
+        <span>Reset</span>
+      </HouseButton>
+    </>
+  ) : null
+
   return (
-    <div className="fc-tool-workspace">
+    <div className="fc-tool-workspace flex-1 flex flex-col min-h-0">
+      {headerActions && headerActionsTarget && createPortal(headerActions, headerActionsTarget)}
       {!file ? (
         <ToolDropzone
           icon="image"
@@ -440,42 +498,22 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
           }}
         />
       ) : (
-        <div className="flex flex-col gap-4">
-          {/* Top Action Bar */}
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <HouseButton
-              type="button"
-              onClick={() => {
-                clearAnimTimers()
-                setFile(null)
-                setFilePreview(null)
-                setResult(null)
-                setAnimPhase('idle')
-              }}
-              className="fc-resizer-action-btn"
-            >
-              <Icon name="image" size={14} />
-              <span>Change Image</span>
-            </HouseButton>
-            <HouseButton
-              type="button"
-              onClick={handleResetSettings}
-              className="fc-resizer-action-btn"
-            >
-              <Icon name="refresh" size={14} />
-              <span>Reset</span>
-            </HouseButton>
-          </div>
+        <div className="flex-1 flex flex-col gap-3 min-h-0">
+          {!headerActionsTarget && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {headerActions}
+            </div>
+          )}
 
-          {/* Studio Split: Controls (370px) + Canvas Preview (1fr) */}
-          <div className="grid grid-cols-1 lg:grid-cols-[370px_minmax(0,1fr)] gap-4 items-stretch lg:min-h-[calc(100vh-175px)]">
+          {/* Studio Split: Controls (356px) + Canvas Preview (1fr) */}
+          <div className="grid grid-cols-1 lg:grid-cols-[356px_minmax(0,1fr)] gap-4 items-stretch lg:flex-1 lg:min-h-[540px]">
             {/* Left Panel: Controls */}
             <section
               aria-label="Resize and export controls"
-              className="fc-resizer-panel justify-between"
+              className="fc-resizer-panel justify-between overflow-y-auto"
             >
               <div className="flex flex-col gap-5">
-                {/* Mode Tabs */}
+                {/* Mode Tabs with sliding indicator */}
                 <div
                   className="fc-resizer-tabs"
                   role="tablist"
@@ -485,70 +523,99 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                     { id: 'dimensions', label: 'Pixels' },
                     { id: 'percentage', label: 'Percent' },
                     { id: 'presets', label: 'Presets' },
-                  ].map((m) => (
-                    <HouseButton
-                      key={m.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={mode === m.id}
-                      onClick={() => setMode(m.id)}
-                      className={`fc-resizer-tab${mode === m.id ? ' is-active' : ''}`}
-                    >
-                      {m.label}
-                    </HouseButton>
-                  ))}
+                  ].map((m) => {
+                    const active = mode === m.id
+                    return (
+                      <HouseButton
+                        key={m.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setMode(m.id)}
+                        className={`fc-resizer-tab${active ? ' is-active' : ''}`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="fc-resizer-mode-pill"
+                            className="fc-resizer-tab-pill"
+                            transition={
+                              REDUCED_MOTION
+                                ? { duration: 0.01 }
+                                : { duration: 0.25, ease: SMOOTH_OUT }
+                            }
+                          />
+                        )}
+                        <span className="relative z-10">{m.label}</span>
+                      </HouseButton>
+                    )
+                  })}
                 </div>
 
-                {/* Percentage Quick Picks */}
-                {mode === 'percentage' && (
-                  <div className="flex flex-col gap-2">
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[25, 50, 75, 100, 150, 200].map((pct) => (
-                        <HouseButton
-                          key={pct}
-                          type="button"
-                          onClick={() => applyScalePercent(pct)}
-                          className={`fc-resizer-pill font-mono${percentage === pct ? ' is-active' : ''}`}
-                        >
-                          {pct}%
-                        </HouseButton>
-                      ))}
-                    </div>
-                    <input
-                      type="range"
-                      min="10"
-                      max="200"
-                      step="5"
-                      value={percentage}
-                      onChange={(e) => applyScalePercent(Number(e.target.value))}
-                      className="fc-range-slider w-full"
-                    />
-                  </div>
-                )}
+                {/* Percentage & Social Presets Panels */}
+                <AnimatePresence mode="wait" initial={false}>
+                  {mode === 'percentage' && (
+                    <motion.div
+                      key="mode-percentage"
+                      initial={REDUCED_MOTION ? { opacity: 1 } : { opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.18, ease: SMOOTH_OUT }}
+                      className="flex flex-col gap-2"
+                    >
+                      <div className="grid grid-cols-6 gap-1">
+                        {[25, 50, 75, 100, 150, 200].map((pct) => (
+                          <HouseButton
+                            key={pct}
+                            type="button"
+                            onClick={() => applyScalePercent(pct)}
+                            className={`fc-resizer-chip-sm font-mono${percentage === pct ? ' is-active' : ''}`}
+                          >
+                            {pct}%
+                          </HouseButton>
+                        ))}
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="200"
+                        step="5"
+                        value={percentage}
+                        onChange={(e) => applyScalePercent(Number(e.target.value))}
+                        className="fc-range-slider w-full"
+                      />
+                    </motion.div>
+                  )}
 
-                {/* Social Presets */}
-                {mode === 'presets' && (
-                  <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-0.5">
-                    {PRESETS.map((p) => {
-                      const active = width === p.width && height === p.height
-                      return (
-                        <HouseButton
-                          key={p.title}
-                          type="button"
-                          onClick={() => applyPresetOrQuickSize(p.width, p.height)}
-                          className={`fc-resizer-preset${active ? ' is-active' : ''}`}
-                        >
-                          <span className="text-xs font-semibold text-[var(--fc-text)]">{p.title}</span>
-                          <span className="font-mono text-[11px] text-[var(--fc-text-dim)]">
-                            {p.width}×{p.height} · {p.ratio}
-                          </span>
-                        </HouseButton>
-                      )
-                    })}
-                  </div>
-                )}
+                  {mode === 'presets' && (
+                    <motion.div
+                      key="mode-presets"
+                      initial={REDUCED_MOTION ? { opacity: 1 } : { opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.18, ease: SMOOTH_OUT }}
+                      className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-0.5"
+                    >
+                      {PRESETS.map((p) => {
+                        const active = width === p.width && height === p.height
+                        return (
+                          <HouseButton
+                            key={p.title}
+                            type="button"
+                            onClick={() => applyPresetOrQuickSize(p.width, p.height)}
+                            className={`fc-resizer-preset${active ? ' is-active' : ''}`}
+                          >
+                            <span className="text-xs font-semibold text-[var(--fc-text)]">{p.title}</span>
+                            <span className="font-mono text-[11px] text-[var(--fc-text-dim)]">
+                              {p.width}×{p.height} · {p.ratio}
+                            </span>
+                          </HouseButton>
+                        )
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
-                {/* Width & Height with Centered Aspect Lock */}
+                {/* Chunk 1: Dimensions + Compact Quick Size */}
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Dimensions</span>
@@ -604,12 +671,8 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                       </span>
                     </label>
                   </div>
-                </div>
 
-                {/* Quick Size Compare */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Quick Size Compare</span>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-4 gap-1.5 pt-0.5">
                     {[
                       { label: '100%', w: origW, h: origH },
                       { label: '720p', w: 1280, h: 720 },
@@ -622,7 +685,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                           key={q.label}
                           type="button"
                           onClick={() => applyPresetOrQuickSize(q.w, q.h, true)}
-                          className={`fc-resizer-pill font-mono${active ? ' is-active' : ''}`}
+                          className={`fc-resizer-chip-sm font-mono${active ? ' is-active' : ''}`}
                         >
                           {q.label}
                         </HouseButton>
@@ -631,48 +694,49 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                   </div>
                 </div>
 
-                {/* Output Format Segmented Pills */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Format</span>
-                  <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Output format">
-                    {FORMATS.map((fmt) => {
-                      const active = targetFormat === fmt.toLowerCase()
-                      return (
-                        <HouseButton
-                          key={fmt}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setTargetFormat(fmt.toLowerCase())}
-                          className={`fc-resizer-pill font-mono${active ? ' is-active' : ''}`}
-                        >
-                          {fmt}
-                        </HouseButton>
-                      )
-                    })}
+                {/* Chunk 2: Output Format (1 clean row) + Quality */}
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Format</span>
+                    <div className="grid grid-cols-6 gap-1" role="group" aria-label="Output format">
+                      {FORMATS.map((fmt) => {
+                        const active = targetFormat === fmt.toLowerCase()
+                        return (
+                          <HouseButton
+                            key={fmt}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setTargetFormat(fmt.toLowerCase())}
+                            className={`fc-resizer-pill font-mono text-[11px] px-1${active ? ' is-active' : ''}`}
+                          >
+                            {fmt}
+                          </HouseButton>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Quality</span>
+                      <span className="fc-resizer-badge is-accent">
+                        {quality}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="10"
+                      max="100"
+                      value={quality}
+                      aria-label="Compression quality"
+                      onChange={(e) => setQuality(Number(e.target.value))}
+                      className="fc-range-slider w-full"
+                    />
                   </div>
                 </div>
 
-                {/* Compression Quality Slider */}
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Compression Quality</span>
-                    <span className="fc-resizer-badge is-accent">
-                      {quality}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="10"
-                    max="100"
-                    value={quality}
-                    aria-label="Compression quality"
-                    onChange={(e) => setQuality(Number(e.target.value))}
-                    className="fc-range-slider w-full"
-                  />
-                </div>
-
-                {/* Transform: Rotation & Color */}
-                <div className="grid grid-cols-2 gap-3">
+                {/* Chunk 3: Rotate & Color with balanced proportions */}
+                <div className="grid grid-cols-[1.5fr_1fr] gap-2.5">
                   <div className="flex flex-col gap-1.5">
                     <span className="text-xs font-semibold text-[var(--fc-text-dim)]">Rotate</span>
                     <div className="grid grid-cols-4 gap-1">
@@ -706,7 +770,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                             type="button"
                             aria-pressed={active}
                             onClick={() => setGrayscale(c.val)}
-                            className={`fc-resizer-pill${active ? ' is-active' : ''}`}
+                            className={`fc-resizer-pill text-[11px] px-1.5${active ? ' is-active' : ''}`}
                           >
                             {c.label}
                           </HouseButton>
@@ -780,24 +844,24 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                 )}
               </div>
 
-              {/* Studio Stage: Original Ghost Bounds + Live Scaled Target Frame */}
+              {/* Studio Stage: Unified Preview → Full-Canvas Particle Morph → Ready Output */}
               <div
                 ref={livePreviewBoxRef}
                 className={`fc-resizer-stage ${
                   animPhase === 'idle' ? 'overflow-auto' : 'overflow-hidden'
-                }`}
+                }${animPhase === 'packing' ? ' is-converting' : ''}${animPhase === 'ready' ? ' is-ready' : ''}`}
               >
-                <AnimatePresence mode="wait">
+                <AnimatePresence mode="wait" initial={false}>
                   {animPhase === 'idle' && (livePreviewUrl || filePreview) && (
                     <motion.div
                       key="ghost-canvas-stage"
-                      initial={{ opacity: 0.7, scale: 0.96 }}
+                      initial={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, scale: 0.985 }}
                       animate={{ opacity: 1, scale: 1 }}
-                      exit={{ opacity: 0, scale: 0.35, y: 60 }}
-                      transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.14, ease: SMOOTH_OUT }}
                       className="relative border border-dashed border-[var(--fc-text-faint)]/50 rounded-lg flex items-center justify-center bg-[var(--fc-surface)]/40 shrink-0 m-auto"
                       style={{
-                        width: `${Math.max(140, Math.round(480 * liveZoom))}px`,
+                        width: `${Math.max(120, Math.round(baseStageBox.w * liveZoom))}px`,
                         aspectRatio: `${origW} / ${origH}`,
                       }}
                     >
@@ -806,7 +870,7 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                       </span>
 
                       <div
-                        className="relative rounded-md overflow-hidden border-2 border-[var(--fc-accent)] shadow-2xl transition-all duration-200 flex items-center justify-center bg-[var(--fc-surface)]"
+                        className="fc-resizer-preview-frame"
                         style={{
                           aspectRatio: `${outW} / ${outH}`,
                           width: useHeightAxis ? 'auto' : `${widthPct}%`,
@@ -830,20 +894,27 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                   {animPhase === 'packing' && (
                     <motion.div
                       key="ai-image-loader-stage"
-                      className="w-full flex flex-col items-center justify-center"
-                      initial={{ opacity: 0, scale: 0.94 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      exit={{ opacity: 0, scale: 0.96 }}
-                      transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+                      className="w-full h-full flex-1 flex flex-col items-stretch justify-stretch"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, filter: 'blur(2px)' }}
+                      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.18, ease: SMOOTH_OUT }}
                     >
                       <AiImageLoader
+                        sourceSrc={filePreview}
                         src={livePreviewUrl || filePreview}
+                        sourceWidth={origW}
+                        sourceHeight={origH}
                         targetWidth={outW}
                         targetHeight={outH}
-                        duration={10}
+                        duration={8}
+                        minDuration={2.4}
                         isComplete={Boolean(result)}
-                        onCompleteDone={() => setAnimPhase('ready')}
-                        label={`Rendering ${targetFormat.toUpperCase()} (${outW}×${outH})…`}
+                        onCompleteDone={() => {
+                          setAnimPhase('ready')
+                          toast('Image optimized & ready to download!', 'good')
+                        }}
+                        label={`${targetFormat.toUpperCase()} · ${outW}×${outH}`}
                       />
                     </motion.div>
                   )}
@@ -851,41 +922,96 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
                   {animPhase === 'ready' && result && (
                     <motion.div
                       key="letter-download-ready"
-                      className="w-full flex flex-col items-center justify-center gap-4 text-center max-w-sm"
-                      initial={{ opacity: 0, scale: 0.82, y: 8 }}
-                      animate={{ opacity: 1, scale: 1, y: 0 }}
-                      exit={{ opacity: 0, scale: 0.92 }}
-                      transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+                      className="fc-resizer-ready-card"
+                      initial={
+                        REDUCED_MOTION
+                          ? { opacity: 0 }
+                          : { opacity: 0, scale: 0.985, filter: 'blur(2px)' }
+                      }
+                      animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                      exit={REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, scale: 0.98 }}
+                      transition={{ duration: REDUCED_MOTION ? 0.01 : 0.24, ease: SMOOTH_OUT }}
                     >
-                      <div className="text-xs font-mono text-[var(--fc-text-dim)]">
-                        <span className="font-semibold text-[var(--fc-text)]">{result.filename}</span>
-                        <span> · {formatBytes(result.size)}</span>
-                        {file?.size > 0 && result.size !== file.size && (
-                          <span className={result.size < file.size ? ' text-emerald-400' : ' text-amber-400'}>
-                            {' '}({result.size < file.size ? '' : '+'}{Math.round(((result.size - file.size) / file.size) * 100)}%)
+                      {/* Keep the converted image framed on the stage */}
+                      {readyImageSrc && (
+                        <div className="fc-resizer-ready-media-wrap">
+                          <img
+                            src={readyImageSrc}
+                            alt={`Converted ${result.filename}`}
+                            onError={() => setResultPreviewFailed(true)}
+                            className="fc-resizer-ready-img"
+                          />
+                          <span className="fc-resizer-ready-tag">
+                            {outW}×{outH} · {(result.ext || targetFormat).toUpperCase()}
                           </span>
-                        )}
+                        </div>
+                      )}
+
+                      {/* Unified Export Complete Dock */}
+                      <div className="fc-resizer-ready-dock">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="fc-resizer-ready-check">
+                            <span className="t-success-check" data-state="in" aria-hidden="true">
+                              <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+                                <path
+                                  d="M5 12.5l4.2 4.2L19 7"
+                                  stroke="currentColor"
+                                  strokeWidth="2.5"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </span>
+                          </span>
+                          <div className="flex flex-col min-w-0">
+                            <span className="text-xs font-semibold text-[var(--fc-text)] truncate" title={result.filename}>
+                              {result.filename}
+                            </span>
+                            <div className="flex items-center gap-1.5 text-[11px] font-mono text-[var(--fc-text-dim)] tabular-nums">
+                              {file?.size > 0 && (
+                                <>
+                                  <span>{formatBytes(file.size)}</span>
+                                  <span>→</span>
+                                </>
+                              )}
+                              <span className="font-semibold text-[var(--fc-text)]">
+                                {formatBytes(result.size)}
+                              </span>
+                              {file?.size > 0 && result.size !== file.size && (
+                                <span
+                                  className={
+                                    result.size < file.size
+                                      ? 'text-[var(--fc-live)] font-semibold'
+                                      : 'text-[var(--fc-warn)] font-semibold'
+                                  }
+                                >
+                                  ({result.size < file.size ? '' : '+'}
+                                  {Math.round(((result.size - file.size) / file.size) * 100)}%)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <HouseButton
+                            type="button"
+                            className="fc-btn fc-btn-secondary h-9 text-xs"
+                            onClick={() => setAnimPhase('idle')}
+                          >
+                            <Icon name="sliders" size={13} />
+                            <span>Adjust</span>
+                          </HouseButton>
+                          <a
+                            href={api.converterDownloadUrl(result.job_id)}
+                            download={result.filename}
+                            className="fc-btn fc-btn-success h-9 px-4 text-xs font-semibold"
+                          >
+                            <Icon name="download" size={14} />
+                            <span>Download {(result.ext || targetFormat).toUpperCase()}</span>
+                          </a>
+                        </div>
                       </div>
-
-                      <motion.a
-                        href={api.converterDownloadUrl(result.job_id)}
-                        download={result.filename}
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.97 }}
-                        className="fc-btn fc-btn-success px-6 py-3 h-auto text-sm font-semibold shadow-lg"
-                      >
-                        <Icon name="download" size={16} />
-                        <span>Download Resized Image</span>
-                      </motion.a>
-
-                      <HouseButton
-                        type="button"
-                        className="fc-btn fc-btn-ghost text-xs"
-                        onClick={() => setAnimPhase('idle')}
-                      >
-                        <Icon name="eye" size={13} />
-                        <span>Back to Live Preview</span>
-                      </HouseButton>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -893,17 +1019,20 @@ export default function ImageResizerTool({ handoffSlug = '' }) {
 
               {/* Bottom Size & Savings Comparison Bar */}
               <div className="fc-resizer-footer">
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span className="font-mono text-xs text-[var(--fc-text-dim)] tabular-nums">
-                    {file.name} · {origW}×{origH} · {formatBytes(file.size)}
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="font-mono text-xs text-[var(--fc-text-dim)] tabular-nums truncate max-w-[165px]" title={file.name}>
+                    {file.name}
                   </span>
-                  <Icon name="arrow-right" size={14} className="text-[var(--fc-text-faint)]" />
-                  <span className="font-mono text-xs font-semibold text-[var(--fc-text)] tabular-nums">
-                    {outW}×{outH} px{estBytes > 0 ? ` · ~${formatBytes(estBytes)}` : ''}
+                  <span className="font-mono text-xs text-[var(--fc-text-faint)] tabular-nums whitespace-nowrap">
+                    {origW}×{origH} · {formatBytes(file.size)}
+                  </span>
+                  <Icon name="arrow-right" size={12} className="text-[var(--fc-text-faint)] shrink-0" />
+                  <span className="font-mono text-xs font-semibold text-[var(--fc-text)] tabular-nums whitespace-nowrap">
+                    {outW}×{outH}{displayBytes > 0 ? ` · ${animPhase === 'ready' ? '' : '~'}${formatBytes(displayBytes)}` : ''}
                   </span>
                 </div>
                 {savingsPct !== null && (
-                  <span className="fc-resizer-savings">
+                  <span className="fc-resizer-savings shrink-0">
                     {savingsPct >= 0 ? `-${savingsPct}% smaller` : `+${Math.abs(savingsPct)}% larger`}
                   </span>
                 )}

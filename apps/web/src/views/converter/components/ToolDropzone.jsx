@@ -1,556 +1,423 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
-import Icon from '../../../components/Icon.jsx'
-import { MAX_UPLOAD_MB } from '../catalog.js'
+import { useEffect, useRef, useState } from 'react'
+import {
+  RiCheckLine,
+  RiFileExcel2Line,
+  RiFileImageLine,
+  RiFileTextLine,
+  RiMusic2Line,
+  RiUploadCloud2Line,
+  RiVideoLine,
+} from '@remixicon/react'
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB } from '../catalog.js'
+import { Input as HouseInput } from '../../../components/ui/bento/index.jsx'
 
-const SPRING_PILL = { type: 'spring', stiffness: 360, damping: 28, mass: 0.9 }
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff', 'tif', 'bmp', 'ico', 'svg', 'heic'])
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mkv', 'mov', 'avi', 'wmv', 'flv', 'm4v'])
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'wma'])
 
-// SVG coordinate space matches pill geometry with generous vertical bleed for curves
-const SVG_PAD_Y = 26
-const SVG_H = 58 + SVG_PAD_Y * 2 // 110px total SVG height
+function formatFileSize(bytes) {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024)
+    return `${mb >= 10 ? Math.round(mb) : Math.round(mb * 10) / 10} MB`
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
 
-function getShortFileBadge(name = '') {
-  const ext = name.split('.').pop()?.toUpperCase() || 'FILE'
-  return ext.slice(0, 4)
+function extensionFor(fileName = '') {
+  return fileName.split('.').pop()?.toLowerCase() ?? ''
+}
+
+function DefaultFileIcon({ file, complete }) {
+  if (complete) {
+    return <RiCheckLine className="size-5 shrink-0" aria-hidden />
+  }
+  const ext = extensionFor(file?.name)
+  if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    return <RiFileExcel2Line className="size-5 shrink-0" aria-hidden />
+  }
+  if (IMAGE_EXTS.has(ext) || file?.type?.startsWith('image/')) {
+    return <RiFileImageLine className="size-5 shrink-0" aria-hidden />
+  }
+  if (VIDEO_EXTS.has(ext) || file?.type?.startsWith('video/')) {
+    return <RiVideoLine className="size-5 shrink-0" aria-hidden />
+  }
+  if (AUDIO_EXTS.has(ext) || file?.type?.startsWith('audio/')) {
+    return <RiMusic2Line className="size-5 shrink-0" aria-hidden />
+  }
+  return <RiFileTextLine className="size-5 shrink-0" aria-hidden />
+}
+
+/** Drives Transitions.dev t-stagger state cleanly across mount/unmount cycles. */
+function useStaggerState(active) {
+  const [state, setState] = useState(active ? 'shown' : 'hidden')
+
+  useEffect(() => {
+    if (active) {
+      const raf = window.requestAnimationFrame(() => setState('shown'))
+      return () => window.cancelAnimationFrame(raf)
+    }
+    const hideRaf = window.requestAnimationFrame(() => {
+      setState((prev) => (prev === 'hidden' ? 'hidden' : 'hiding'))
+    })
+    const timer = window.setTimeout(() => setState('hidden'), 200)
+    return () => {
+      window.cancelAnimationFrame(hideRaf)
+      window.clearTimeout(timer)
+    }
+  }, [active])
+
+  return state
+}
+
+/** Rounded-rect progress path beginning at top-center and running clockwise. */
+function ringPath(width, height, inset, radius) {
+  const x0 = inset
+  const y0 = inset
+  const x1 = width - inset
+  const y1 = height - inset
+  const arc = (endX, endY) => `A ${radius} ${radius} 0 0 1 ${endX} ${endY}`
+
+  return [
+    `M ${width / 2} ${y0}`,
+    `H ${x1 - radius}`,
+    arc(x1, y0 + radius),
+    `V ${y1 - radius}`,
+    arc(x1 - radius, y1),
+    `H ${x0 + radius}`,
+    arc(x0, y1 - radius),
+    `V ${y0 + radius}`,
+    arc(x0 + radius, y0),
+    'Z',
+  ].join(' ')
+}
+
+function isFileAccepted(file, accept, allowedExtensions) {
+  const ext = extensionFor(file?.name)
+  if (allowedExtensions?.length) {
+    return allowedExtensions.some((e) => e.toLowerCase() === ext)
+  }
+  if (!accept) return true
+  const tokens = accept.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)
+  if (tokens.length === 0) return true
+  const mime = (file?.type || '').toLowerCase()
+  return tokens.some((tok) => {
+    if (tok === '*/*') return true
+    if (tok.startsWith('.')) return ext === tok.slice(1)
+    if (tok.endsWith('/*')) {
+      const prefix = tok.slice(0, -1)
+      if (mime.startsWith(prefix)) return true
+      if (prefix === 'image/') return IMAGE_EXTS.has(ext)
+      if (prefix === 'video/') return VIDEO_EXTS.has(ext)
+      if (prefix === 'audio/') return AUDIO_EXTS.has(ext)
+      return false
+    }
+    return mime === tok
+  })
 }
 
 /**
- * Generates ONE continuous closed capsule SVG path whose top OR bottom edge
- * smoothly curves into a seamless bell-shaped elastic bulge centered at `bulgeX`
- * (in SVG px coordinates). Zero seams, zero detached divs.
- */
-function buildElasticPillPath(width, pillHeight, padY, bx, topAmp, botAmp) {
-  const w = Math.max(pillHeight + 16, width)
-  const r = pillHeight / 2
-  const yTop = padY
-  const yBot = padY + pillHeight
-
-  // Keep bulge safely inside the flat horizontal segment
-  const spread = Math.min(72, Math.max(38, (w - r * 2) * 0.28))
-  const minCx = r + spread * 0.45
-  const maxCx = w - r - spread * 0.45
-  const cx = Math.max(minCx, Math.min(maxCx, bx))
-
-  const parts = [`M ${r.toFixed(1)} ${yTop.toFixed(1)}`]
-
-  // Top edge (left -> right) with smooth elastic peak when topAmp > 0.2
-  if (topAmp > 0.25) {
-    const x1 = Math.max(r, cx - spread)
-    const x2 = Math.min(w - r, cx + spread)
-    const peakY = yTop - topAmp
-    const leftC1 = x1 + (cx - x1) * 0.48
-    const leftC2 = cx - (cx - x1) * 0.42
-    const rightC1 = cx + (x2 - cx) * 0.42
-    const rightC2 = x2 - (x2 - cx) * 0.48
-    parts.push(
-      `L ${x1.toFixed(1)} ${yTop.toFixed(1)}`,
-      `C ${leftC1.toFixed(1)} ${yTop.toFixed(1)}, ${leftC2.toFixed(1)} ${peakY.toFixed(1)}, ${cx.toFixed(1)} ${peakY.toFixed(1)}`,
-      `C ${rightC1.toFixed(1)} ${peakY.toFixed(1)}, ${rightC2.toFixed(1)} ${yTop.toFixed(1)}, ${x2.toFixed(1)} ${yTop.toFixed(1)}`,
-      `L ${(w - r).toFixed(1)} ${yTop.toFixed(1)}`
-    )
-  } else {
-    parts.push(`L ${(w - r).toFixed(1)} ${yTop.toFixed(1)}`)
-  }
-
-  // Right semicircle cap
-  parts.push(`A ${r.toFixed(1)} ${r.toFixed(1)} 0 0 1 ${(w - r).toFixed(1)} ${yBot.toFixed(1)}`)
-
-  // Bottom edge (right -> left) with smooth elastic dip when botAmp > 0.2
-  if (botAmp > 0.25) {
-    const x1 = Math.max(r, cx - spread)
-    const x2 = Math.min(w - r, cx + spread)
-    const dipY = yBot + botAmp
-    const rightC1 = x2 - (x2 - cx) * 0.48
-    const rightC2 = cx + (x2 - cx) * 0.42
-    const leftC1 = cx - (cx - x1) * 0.42
-    const leftC2 = x1 + (cx - x1) * 0.48
-    parts.push(
-      `L ${x2.toFixed(1)} ${yBot.toFixed(1)}`,
-      `C ${rightC1.toFixed(1)} ${yBot.toFixed(1)}, ${rightC2.toFixed(1)} ${dipY.toFixed(1)}, ${cx.toFixed(1)} ${dipY.toFixed(1)}`,
-      `C ${leftC1.toFixed(1)} ${dipY.toFixed(1)}, ${leftC2.toFixed(1)} ${yBot.toFixed(1)}, ${x1.toFixed(1)} ${yBot.toFixed(1)}`,
-      `L ${r.toFixed(1)} ${yBot.toFixed(1)}`
-    )
-  } else {
-    parts.push(`L ${r.toFixed(1)} ${yBot.toFixed(1)}`)
-  }
-
-  // Left semicircle cap + close
-  parts.push(`A ${r.toFixed(1)} ${r.toFixed(1)} 0 0 1 ${r.toFixed(1)} ${yTop.toFixed(1)}`, 'Z')
-  return parts.join(' ')
-}
-
-/**
- * Stretchy liquid-pill drag-and-drop file picker with a continuous 60/120fps
- * spring-simulated SVG elastic membrane border:
- *  - Drag near/over: continuous border smoothly curves toward the cursor X/Y
- *  - Progress: travelling file card glides left→right with a soft bottom curve
- *    and live percentage readout riding above it
- *  - Complete: green liquid wave fill + animated checkmark + compact pill
- *    with rising celebratory bubbles, then smoothly drains back to idle
+ * Keyboard-accessible drag-and-drop FileUpload surface modeled after Board UI:
+ * - Validation for accepted extensions/types and max size
+ * - Animated SVG perimeter progress indicator + top-center % pill
+ * - Transitions.dev staggered content transitions between idle, uploading, and complete
  */
 export default function ToolDropzone({
-  icon = 'upload',
-  heading = 'Drop file to upload',
-  subtext = `Up to ${MAX_UPLOAD_MB} MB per file · Processed locally on this device`,
+  heading = 'Drag and drop to upload or',
+  subtext,
   formats = [],
   accept,
+  allowedExtensions,
+  maxBytes = MAX_UPLOAD_BYTES,
   multiple = false,
-  buttonLabel = 'Select Files',
   compact = false,
   deferOnFiles = false,
   onFiles,
   dataDropAttr,
+  className = '',
 }) {
-  const inputRef = useRef(null)
-  const pillRef = useRef(null)
-  const svgRef = useRef(null)
-  const pathRef = useRef(null)
-  const timersRef = useRef([])
-  const uploadRafRef = useRef(null)
-  const springRafRef = useRef(null)
-
-  const pillHeight = compact ? 50 : 58
-  const svgHeight = pillHeight + SVG_PAD_Y * 2
-
-  // Spring physics state (mutated in rAF for zero-jank 60/120fps curves)
-  const physRef = useRef({
-    w: compact ? 248 : 300,
-    x: 150,
-    vx: 0,
-    tx: 150,
-    topAmp: 0,
-    vTop: 0,
-    tTop: 0,
-    botAmp: 0,
-    vBot: 0,
-    tBot: 0,
-  })
-
-  // phase: 'idle' | 'dragover' | 'progress' | 'liquid' | 'done' | 'drain'
-  const [phase, setPhase] = useState('idle')
-  const phaseRef = useRef('idle')
-  phaseRef.current = phase
-
+  const [phase, setPhase] = useState('idle') // 'idle' | 'uploading' | 'complete'
   const [progress, setProgress] = useState(0)
-  const [activeFileName, setActiveFileName] = useState('')
-  const [activeFileBadge, setActiveFileBadge] = useState('FILE')
-  const [fileCount, setFileCount] = useState(1)
+  const [selectedFiles, setSelectedFiles] = useState([])
+  const [rejection, setRejection] = useState(null)
+  const [dragOver, setDragOver] = useState(false)
 
-  const clearTimers = useCallback(() => {
+  const inputRef = useRef(null)
+  const boxRef = useRef(null)
+  const [box, setBox] = useState({ width: 533, height: compact ? 152 : 184 })
+  const timersRef = useRef([])
+
+  const clearTimers = () => {
     for (const id of timersRef.current) window.clearTimeout(id)
     timersRef.current = []
-    if (uploadRafRef.current) {
-      window.cancelAnimationFrame(uploadRafRef.current)
-      uploadRafRef.current = null
-    }
+  }
+
+  useEffect(() => {
+    const element = boxRef.current
+    if (!element || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      if (width > 0 && height > 0) setBox({ width, height })
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
   }, [])
 
-  // Keep SVG viewBox + path synchronized with live spring physics
-  const paintPath = useCallback(() => {
-    const p = physRef.current
-    const el = pathRef.current
-    const svg = svgRef.current
-    if (!el || !svg) return
-    svg.setAttribute('viewBox', `0 0 ${p.w.toFixed(1)} ${svgHeight}`)
-    el.setAttribute('d', buildElasticPillPath(p.w, pillHeight, SVG_PAD_Y, p.x, p.topAmp, p.botAmp))
-  }, [pillHeight, svgHeight])
-
-  const startSpringLoop = useCallback(() => {
-    if (springRafRef.current) return
-    let last = performance.now()
-    const step = (now) => {
-      const dt = Math.min(0.032, Math.max(0.001, (now - last) / 1000))
-      last = now
-      const p = physRef.current
-
-      // Measure actual rendered pill width so layout transitions stay seamless
-      if (pillRef.current) {
-        const measured = pillRef.current.getBoundingClientRect().width
-        if (measured > 0) p.w = measured
-      }
-
-      // Smooth critically-damped elastic spring
-      const stiffness = 210
-      const damping = 18
-
-      const ax = (p.tx - p.x) * stiffness - p.vx * damping
-      p.vx += ax * dt
-      p.x += p.vx * dt
-
-      const aTop = (p.tTop - p.topAmp) * stiffness - p.vTop * damping
-      p.vTop += aTop * dt
-      p.topAmp = Math.max(0, p.topAmp + p.vTop * dt)
-
-      const aBot = (p.tBot - p.botAmp) * stiffness - p.vBot * damping
-      p.vBot += aBot * dt
-      p.botAmp = Math.max(0, p.botAmp + p.vBot * dt)
-
-      paintPath()
-
-      const settled =
-        Math.abs(p.tx - p.x) < 0.15 &&
-        Math.abs(p.vx) < 0.15 &&
-        Math.abs(p.tTop - p.topAmp) < 0.1 &&
-        Math.abs(p.vTop) < 0.1 &&
-        Math.abs(p.tBot - p.botAmp) < 0.1 &&
-        Math.abs(p.vBot) < 0.1
-
-      if (!settled || phaseRef.current === 'dragover' || phaseRef.current === 'progress') {
-        springRafRef.current = window.requestAnimationFrame(step)
-      } else {
-        p.x = p.tx
-        p.topAmp = p.tTop
-        p.botAmp = p.tBot
-        paintPath()
-        springRafRef.current = null
-      }
-    }
-    springRafRef.current = window.requestAnimationFrame(step)
-  }, [paintPath])
-
-  // Sync size on mount and resize
   useEffect(() => {
-    const sync = () => {
-      if (!pillRef.current) return
-      const rect = pillRef.current.getBoundingClientRect()
-      if (rect.width > 0) {
-        physRef.current.w = rect.width
-        if (phaseRef.current === 'idle') {
-          physRef.current.x = rect.width * 0.35
-          physRef.current.tx = rect.width * 0.35
-        }
-        paintPath()
-      }
-    }
-    sync()
-    window.addEventListener('resize', sync)
-    return () => {
-      window.removeEventListener('resize', sync)
-      clearTimers()
-      if (springRafRef.current) window.cancelAnimationFrame(springRafRef.current)
-    }
-  }, [clearTimers, paintPath])
+    return () => clearTimers()
+  }, [])
 
-  // Re-sync SVG shape whenever phase changes
-  useEffect(() => {
-    const p = physRef.current
-    if (phase === 'idle' || phase === 'liquid' || phase === 'done' || phase === 'drain') {
-      p.tTop = 0
-      p.tBot = 0
-    }
-    startSpringLoop()
-  }, [phase, startSpringLoop])
-
-  // Update spring target from cursor position anywhere inside the dropzone wrapper
-  const updateElasticTarget = useCallback((clientX, clientY) => {
-    const pill = pillRef.current
-    if (!pill) return
-    const rect = pill.getBoundingClientRect()
-    if (!rect.width) return
-
-    const p = physRef.current
-    p.w = rect.width
-    const localX = clientX - rect.left
-    p.tx = Math.max(rect.height / 2 + 12, Math.min(rect.width - rect.height / 2 - 12, localX))
-
-    // Pull smoothly toward cursor Y: stronger when close, bends top or bottom edge
-    const pillCenterY = rect.top + rect.height / 2
-    const dy = clientY - pillCenterY
-    const absDist = Math.abs(dy)
-    const maxPull = 20
-    const proximity = Math.max(0.35, 1 - Math.max(0, absDist - rect.height * 0.45) / 140)
-    const pull = Math.round(maxPull * proximity * 10) / 10
-
-    if (dy <= 6) {
-      p.tTop = pull
-      p.tBot = 0
-    } else {
-      p.tTop = 0
-      p.tBot = pull
-    }
-    startSpringLoop()
-  }, [startSpringLoop])
-
-  const runUploadAnimation = useCallback((fileList) => {
+  const startUpload = (fileList) => {
     if (!fileList || fileList.length === 0) return
-    const arr = Array.from(fileList)
-    const first = arr[0]
+    const filesArr = Array.from(fileList)
+    const batch = multiple ? filesArr : [filesArr[0]]
+
+    const invalidType = batch.find((f) => !isFileAccepted(f, accept, allowedExtensions))
+    if (invalidType) {
+      const allowedText = (allowedExtensions?.length ? allowedExtensions : formats)
+        .map((v) => v.toUpperCase())
+        .join(', ')
+      setRejection(
+        allowedText
+          ? `Only ${allowedText} files are supported`
+          : `Unsupported file type: ${invalidType.name}`
+      )
+      clearTimers()
+      timersRef.current.push(window.setTimeout(() => setRejection(null), 2600))
+      return
+    }
+
+    const oversized = batch.find((f) => f.size > maxBytes)
+    if (oversized) {
+      setRejection(`That file is larger than ${formatFileSize(maxBytes)}`)
+      clearTimers()
+      timersRef.current.push(window.setTimeout(() => setRejection(null), 2600))
+      return
+    }
+
     clearTimers()
-
-    setActiveFileName(arr.length === 1 ? first.name : `${arr.length} files selected`)
-    setActiveFileBadge(arr.length === 1 ? getShortFileBadge(first.name) : `${arr.length}`)
-    setFileCount(arr.length)
+    setRejection(null)
+    setSelectedFiles(batch)
     setProgress(0)
-    setPhase('progress')
+    setPhase('uploading')
 
-    // Notify parent immediately (default), or after the checkmark animation
-    // finishes for single-file tools that unmount the dropzone once `file` is set.
+    // For multi-file / non-unmounting tools (Universal Converter, PDF, OCR), queue immediately
     if (!deferOnFiles) {
-      onFiles?.(fileList)
+      onFiles?.(batch)
     }
 
-    // Smoothly animate 0 -> 100% with travelling elastic bottom curve
-    const duration = compact ? 750 : 1050
-    const start = performance.now()
-    const tick = (now) => {
-      const t = Math.min(1, (now - start) / duration)
-      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
-      const pct = Math.round(eased * 100)
-      setProgress(pct)
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
-      const p = physRef.current
-      const normX = 0.14 + eased * 0.72
-      p.tx = p.w * normX
-      p.tTop = 0
-      // Subtle travelling wave height peaking through the middle of the pill
-      p.tBot = 14 * Math.sin(eased * Math.PI)
-      startSpringLoop()
+    if (reducedMotion) {
+      setProgress(100)
+      setPhase('complete')
+      timersRef.current.push(
+        window.setTimeout(() => {
+          if (deferOnFiles) onFiles?.(batch)
+          setPhase('idle')
+          setSelectedFiles([])
+        }, 350)
+      )
+      return
+    }
 
-      if (t < 1) {
-        uploadRafRef.current = window.requestAnimationFrame(tick)
-      } else {
-        p.tTop = 0
-        p.tBot = 0
-        setPhase('liquid')
-        timersRef.current.push(
-          window.setTimeout(() => setPhase('done'), 400),
-          ...(deferOnFiles
-            ? [window.setTimeout(() => onFiles?.(fileList), 950)]
-            : []),
-          window.setTimeout(() => setPhase('drain'), 1850),
-          window.setTimeout(() => {
-            setPhase('idle')
-            setProgress(0)
-          }, 2300)
-        )
+    let value = 0
+    const tick = () => {
+      value = Math.min(100, value + 7 + Math.random() * 11)
+      setProgress(Math.round(value))
+      if (value < 100) {
+        timersRef.current.push(window.setTimeout(tick, 65))
+        return
       }
-    }
-    uploadRafRef.current = window.requestAnimationFrame(tick)
-  }, [clearTimers, compact, deferOnFiles, onFiles, startSpringLoop])
 
-  const activeX = 0.14 + (progress / 100) * 0.72
-  const pctColor =
-    progress >= 95 ? 'var(--fc-live)' : progress >= 65 ? 'var(--fc-warn)' : 'var(--fc-text-dim)'
+      setPhase('complete')
+      timersRef.current.push(
+        window.setTimeout(() => {
+          if (deferOnFiles) {
+            onFiles?.(batch)
+          }
+          setPhase('idle')
+          setSelectedFiles([])
+        }, deferOnFiles ? 780 : 1200)
+      )
+    }
+
+    timersRef.current.push(window.setTimeout(tick, 140))
+  }
+
+  const busy = phase !== 'idle'
+  const progressPath = ringPath(box.width, box.height, 1, 15)
+  const idleReveal = useStaggerState(!busy)
+  const busyReveal = useStaggerState(busy)
+  const uploadingLine = useStaggerState(phase === 'uploading')
+  const completeLine = useStaggerState(phase === 'complete')
+
+  const primaryFile = selectedFiles[0] || null
+  const totalBytes = selectedFiles.reduce((acc, f) => acc + (f?.size || 0), 0)
+  const fileLabel =
+    selectedFiles.length > 1
+      ? `${selectedFiles.length} files (${primaryFile?.name || 'selected'})`
+      : primaryFile?.name || ''
+
+  const allowedLabel = formats.length
+    ? `${formats
+        .filter((ext) => ext.toLowerCase() !== 'jpeg')
+        .map((ext) => ext.toUpperCase())
+        .join(', ')} (max ${MAX_UPLOAD_MB} MB)`
+    : subtext || `Up to ${formatFileSize(maxBytes)} · Processed locally`
 
   return (
     <div
-      className={`fc-sdrop-wrap${compact ? ' is-compact' : ''}${phase === 'dragover' ? ' is-dragover' : ''}`}
+      ref={boxRef}
+      role="button"
+      tabIndex={busy ? -1 : 0}
+      aria-label={heading}
       {...(dataDropAttr ? { 'data-jk-universal-drop': '' } : {})}
-      onDragEnter={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        if (phase === 'idle' || phase === 'dragover') {
-          setPhase('dragover')
-          updateElasticTarget(e.clientX, e.clientY)
+      onClick={() => {
+        if (!busy) inputRef.current?.click()
+      }}
+      onKeyDown={(event) => {
+        if (!busy && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault()
+          inputRef.current?.click()
         }
       }}
-      onDragOver={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        if (phase === 'idle' || phase === 'dragover') {
-          if (phase !== 'dragover') setPhase('dragover')
-          updateElasticTarget(e.clientX, e.clientY)
+      onDragEnter={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!busy) setDragOver(true)
+      }}
+      onDragOver={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!busy) setDragOver(true)
+      }}
+      onDragLeave={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setDragOver(false)
         }
       }}
-      onDragLeave={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        if (!e.currentTarget.contains(e.relatedTarget) && phase === 'dragover') {
-          setPhase('idle')
+      onDrop={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragOver(false)
+        if (!busy && event.dataTransfer?.files?.length) {
+          startUpload(event.dataTransfer.files)
         }
       }}
-      onDrop={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        if (e.dataTransfer?.files?.length) {
-          runUploadAnimation(e.dataTransfer.files)
-        } else {
-          setPhase('idle')
-        }
-      }}
+      className={`fc-fupload${compact ? ' is-compact' : ''}${busy ? ' is-busy' : ''}${
+        phase === 'complete' ? ' is-complete' : ''
+      }${dragOver ? ' is-dragover' : ''}${className ? ` ${className}` : ''}`}
     >
-      <input
+      <HouseInput
         ref={inputRef}
         type="file"
+        aria-label="Choose a file to upload"
         accept={accept}
         multiple={multiple}
         className="fc-sr-only"
-        onChange={(e) => {
-          if (e.target.files?.length) {
-            runUploadAnimation(e.target.files)
-            e.target.value = ''
-          }
+        tabIndex={-1}
+        onChange={(event) => {
+          const picked = event.target.files ? Array.from(event.target.files) : []
+          event.target.value = ''
+          if (picked.length > 0) startUpload(picked)
         }}
       />
 
-      {/* Interactive Stretchy Capsule */}
-      <div className="fc-sdrop-stage">
-        {/* Travelling Percentage Readout (above the pill) */}
-        <AnimatePresence>
-          {phase === 'progress' && (
-            <motion.div
-              className="fc-sdrop-pct"
-              style={{ left: `${activeX * 100}%`, color: pctColor }}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16 }}
-            >
-              {progress}%
-            </motion.div>
-          )}
-        </AnimatePresence>
+      {/* Idle dashed border */}
+      <div aria-hidden="true" className="fc-fupload-dashed" />
 
-        {/* Floating Bubbles on Success */}
-        <AnimatePresence>
-          {phase === 'done' && (
-            <div className="fc-sdrop-bubbles" aria-hidden="true">
-              <motion.span
-                className="fc-sdrop-bubble is-lg"
-                initial={{ opacity: 0, y: 8, scale: 0.4 }}
-                animate={{ opacity: [0, 1, 0], y: -22, scale: [0.4, 1, 0.8] }}
-                transition={{ duration: 0.85, ease: 'easeOut' }}
-              />
-              <motion.span
-                className="fc-sdrop-bubble is-sm"
-                initial={{ opacity: 0, y: 6, scale: 0.4 }}
-                animate={{ opacity: [0, 1, 0], y: -14, x: 8, scale: [0.4, 1.1, 0.7] }}
-                transition={{ duration: 0.7, delay: 0.1, ease: 'easeOut' }}
-              />
-            </div>
-          )}
-        </AnimatePresence>
+      {/* Animated perimeter progress ring */}
+      <svg
+        aria-hidden="true"
+        viewBox={`0 0 ${box.width} ${box.height}`}
+        preserveAspectRatio="none"
+        className="fc-fupload-svg"
+      >
+        <rect
+          x={1}
+          y={1}
+          width={Math.max(2, box.width - 2)}
+          height={Math.max(2, box.height - 2)}
+          rx={15}
+          fill="none"
+          stroke="var(--fc-border-strong)"
+          strokeWidth={2}
+        />
+        <path
+          d={progressPath}
+          fill="none"
+          strokeWidth={2}
+          strokeLinecap="round"
+          pathLength={100}
+          strokeDasharray={`${busy ? (progress >= 100 ? 102 : progress) : 0} 200`}
+          className="fc-fupload-progress-path"
+        />
+      </svg>
 
-        {/* The Continuous Elastic Pill Button */}
-        <motion.button
-          ref={pillRef}
-          type="button"
-          layout
-          transition={SPRING_PILL}
-          className={`fc-sdrop-pill is-${phase}${compact ? ' is-compact' : ''}`}
-          onClick={() => {
-            if (phase === 'idle' || phase === 'dragover') {
-              inputRef.current?.click()
-            }
-          }}
-          aria-label={heading}
-        >
-          {/* Single Continuous SVG Elastic Membrane Border & Fill */}
-          <svg
-            ref={svgRef}
-            className="fc-sdrop-svg"
-            style={{ height: `${svgHeight}px`, top: `${-SVG_PAD_Y}px` }}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            <path
-              ref={pathRef}
-              className="fc-sdrop-svg-path"
-              d={buildElasticPillPath(compact ? 248 : 300, pillHeight, SVG_PAD_Y, 100, 0, 0)}
-            />
-          </svg>
-
-          {/* Liquid Green Fill Layer (clipped cleanly inside pill border) */}
-          <span className="fc-sdrop-liquid-clip" aria-hidden="true">
-            <AnimatePresence>
-              {(phase === 'liquid' || phase === 'done' || phase === 'drain') && (
-                <motion.span
-                  className={`fc-sdrop-liquid is-${phase}`}
-                  initial={{ x: '-102%' }}
-                  animate={
-                    phase === 'drain'
-                      ? { x: '0%', y: '100%' }
-                      : { x: '0%', y: '0%' }
-                  }
-                  exit={{ opacity: 0 }}
-                  transition={
-                    phase === 'drain'
-                      ? { duration: 0.42, ease: [0.4, 0, 0.2, 1] }
-                      : { duration: 0.38, ease: [0.16, 1, 0.3, 1] }
-                  }
-                />
-              )}
-            </AnimatePresence>
-          </span>
-
-          {/* Travelling Mini File Card inside pill during progress */}
-          {phase === 'progress' && (
-            <span
-              className="fc-sdrop-ghost-file"
-              style={{ left: `${activeX * 100}%` }}
-              aria-hidden="true"
-            >
-              <span className="fc-sdrop-ghost-lines" />
-              <span className="fc-sdrop-ghost-badge">{activeFileBadge}</span>
-            </span>
-          )}
-
-          {/* Foreground Content Layer */}
-          <span className="fc-sdrop-content">
-            {phase === 'done' ? (
-              <span className="fc-sdrop-done-inner">
-                <svg className="fc-sdrop-check" viewBox="0 0 24 24" width="16" height="16" fill="none">
-                  <motion.path
-                    d="M5 13l4.2 4.2L19 7"
-                    stroke="currentColor"
-                    strokeWidth="2.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    initial={{ pathLength: 0 }}
-                    animate={{ pathLength: 1 }}
-                    transition={{ duration: 0.32, ease: 'easeOut' }}
-                  />
-                </svg>
-                <span>{fileCount > 1 ? `Added ${fileCount}` : 'Added'}</span>
-              </span>
-            ) : phase === 'liquid' ? (
-              <span className="fc-sdrop-done-inner">
-                <svg className="fc-sdrop-check" viewBox="0 0 24 24" width="18" height="18" fill="none">
-                  <motion.path
-                    d="M5 13l4.2 4.2L19 7"
-                    stroke="currentColor"
-                    strokeWidth="2.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    initial={{ pathLength: 0 }}
-                    animate={{ pathLength: 1 }}
-                    transition={{ duration: 0.28, ease: 'easeOut' }}
-                  />
-                </svg>
-              </span>
-            ) : phase === 'progress' ? (
-              <>
-                <span className="fc-sdrop-icon-bubble">
-                  <Icon name={icon} size={16} />
-                </span>
-                <span className="fc-sdrop-filename" title={activeFileName}>
-                  {activeFileName}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="fc-sdrop-icon-bubble">
-                  <Icon name={icon} size={compact ? 16 : 18} />
-                </span>
-                <span className="fc-sdrop-label">
-                  {phase === 'dragover' ? 'Release to upload' : heading}
-                </span>
-              </>
-            )}
-          </span>
-        </motion.button>
+      {/* Top-center floating percentage badge */}
+      <div aria-hidden="true" className="fc-fupload-pct">
+        {progress}%
       </div>
 
-      {/* Supporting Hint + Format Tags */}
-      <div className="fc-sdrop-meta">
-        <span className="fc-sdrop-subtext">{subtext}</span>
-        {formats.length > 0 && (
-          <div className="fc-dropzone-formats">
-            {formats.map((fmt) => (
-              <span key={fmt} className="fc-format-tag">.{fmt.toLowerCase()}</span>
-            ))}
-          </div>
-        )}
+      {/* Idle / Validation Layer */}
+      <div
+        className={`fc-fupload-layer gap-3 t-stagger${
+          idleReveal === 'shown' ? ' is-shown' : idleReveal === 'hiding' ? ' is-hiding' : ''
+        }${busy ? ' is-inert' : ''}`}
+      >
+        <span className="t-stagger-line t-stagger-line--1 fc-fupload-icon-disc">
+          <RiUploadCloud2Line className="size-5 shrink-0" aria-hidden />
+        </span>
+
+        <div className="flex flex-col items-center gap-1.5 text-center">
+          <p
+            className={`t-stagger-line t-stagger-line--2 m-0 text-[13.5px] font-medium ${
+              rejection ? 'text-[var(--fc-stop)]' : 'text-[var(--fc-text-dim)]'
+            }`}
+          >
+            {rejection ?? (
+              <>
+                {dragOver ? 'Release to upload' : heading.replace(/,?\s*or click to browse$/i, '')}{' '}
+                {!dragOver && (
+                  <>
+                    or <span className="text-[var(--fc-accent)] font-semibold">select</span>
+                  </>
+                )}
+              </>
+            )}
+          </p>
+          <p className="t-stagger-line t-stagger-line--3 m-0 text-xs text-[var(--fc-text-faint)]">
+            {allowedLabel}
+          </p>
+        </div>
+      </div>
+
+      {/* Uploading / Complete Layer */}
+      <div
+        className={`fc-fupload-layer t-stagger${
+          busyReveal === 'shown' ? ' is-shown' : busyReveal === 'hiding' ? ' is-hiding' : ''
+        }${!busy ? ' is-inert' : ''}`}
+      >
+        <span className="t-stagger-line t-stagger-line--1 fc-fupload-icon-disc is-file">
+          {primaryFile && <DefaultFileIcon file={primaryFile} complete={phase === 'complete'} />}
+        </span>
+
+        <p className="t-stagger-line t-stagger-line--2 mt-3 mb-0 max-w-[90%] truncate text-[13.5px] font-medium text-[var(--fc-text)]">
+          {fileLabel}
+        </p>
+
+        <div className="t-stagger-line t-stagger-line--3 fc-fupload-status-wrap">
+          <p className={`fc-fupload-status-line is-${uploadingLine}`}>
+            Uploading {totalBytes > 0 ? formatFileSize(totalBytes) : ''}…
+          </p>
+          <p className={`fc-fupload-status-line is-${completeLine}`}>
+            Uploaded successfully!
+          </p>
+        </div>
       </div>
     </div>
   )
