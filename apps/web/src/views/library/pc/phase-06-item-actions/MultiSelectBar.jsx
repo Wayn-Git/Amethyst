@@ -27,7 +27,7 @@ export default function MultiSelectBar({
   return (
     <>
       <div className="lb-pc-p6-select-bar" role="region" aria-label="Selection controls">
-        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-ink, #7aa9fa)' }}>
+        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-ink)' }}>
           {selectedCount} selected
         </span>
         <span style={{ flex: 1 }} />

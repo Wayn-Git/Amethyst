@@ -227,7 +227,7 @@ export default function RemoteMedia() {
             max="100"
             value={volume}
             onChange={handleVolumeChange}
-            style={{ flex: 1, accentColor: 'var(--accent, #6366f1)', height: 6, cursor: 'pointer' }}
+            style={{ flex: 1, accentColor: 'var(--accent)', height: 6, cursor: 'pointer' }}
           />
           <span style={{ fontSize: 16, fontWeight: 700, minWidth: 42, textAlign: 'right', color: 'var(--text)' }}>
             {volume}%
@@ -365,7 +365,7 @@ export default function RemoteMedia() {
               gap: 6,
               fontSize: 12,
               fontWeight: 700,
-              color: '#ef4444',
+              color: 'var(--bad)',
             }}
           >
             <span
@@ -373,7 +373,7 @@ export default function RemoteMedia() {
                 width: 8,
                 height: 8,
                 borderRadius: '50%',
-                background: '#ef4444',
+                background: 'var(--bad)',
                 boxShadow: '0 0 8px #ef4444',
                 animation: 'pulse 1s infinite',
               }}
@@ -398,9 +398,9 @@ export default function RemoteMedia() {
             width: 84,
             height: 84,
             borderRadius: '50%',
-            border: `3px solid ${isTalking ? '#ef4444' : 'var(--accent, #6366f1)'}`,
+            border: `3px solid ${isTalking ? '#ef4444' : 'var(--accent)'}`,
             background: isTalking ? '#ef4444' : 'rgba(99, 102, 241, 0.1)',
-            color: isTalking ? '#fff' : 'var(--accent, #6366f1)',
+            color: isTalking ? '#fff' : 'var(--accent)',
             display: 'grid',
             placeItems: 'center',
             cursor: 'pointer',
@@ -419,7 +419,7 @@ export default function RemoteMedia() {
         </span>
 
         {pttError && (
-          <div style={{ color: '#ef4444', fontSize: 11, marginTop: 8 }}>
+          <div style={{ color: 'var(--bad)', fontSize: 11, marginTop: 8 }}>
             {pttError}
           </div>
         )}

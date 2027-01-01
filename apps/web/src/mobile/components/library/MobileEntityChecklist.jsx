@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { INK, BLUE, BLUE_SOFT } from './tokens.js'
+import { RealLinkIcon, getLinkPlatform } from '../../linkIcons.jsx'
 
 function parseExtra(item) {
   if (!item) return {}
@@ -136,7 +137,7 @@ export default function MobileEntityChecklist({
                   height: 48,
                   borderRadius: 12,
                   overflow: 'hidden',
-                  background: BLUE_SOFT,
+                  background: getLinkPlatform(entry.url || entry.entity_data?.url || '', entryKind).iconBg || BLUE_SOFT,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -153,9 +154,11 @@ export default function MobileEntityChecklist({
                     }}
                   />
                 ) : (
-                  <span style={{ color: BLUE, fontSize: 16, fontWeight: 800 }}>
-                    {(entry.title || '?')[0].toUpperCase()}
-                  </span>
+                  <RealLinkIcon
+                    url={entry.url || entry.entity_data?.url || ''}
+                    explicitType={entryKind}
+                    size={22}
+                  />
                 )}
               </div>
 

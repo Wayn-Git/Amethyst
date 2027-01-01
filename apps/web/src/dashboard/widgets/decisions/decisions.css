@@ -96,7 +96,7 @@
   font-weight: 500;
   border: 1px solid var(--w-border, rgba(255, 255, 255, 0.1));
   background: var(--w-card, rgba(255, 255, 255, 0.04));
-  color: var(--w-text, #fff);
+  color: var(--w-text);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -106,7 +106,7 @@
 }
 
 .decisions-direction-btn.is-active {
-  background: var(--w-accent, #3b82f6);
-  color: #fff;
-  border-color: var(--w-accent, #3b82f6);
+  background: var(--w-accent);
+  color: var(--text);
+  border-color: var(--w-accent);
 }

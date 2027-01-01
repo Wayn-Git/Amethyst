@@ -240,9 +240,9 @@ export const ConfirmationModal = ({
                             className
                         )}
                         style={{
-                            background: "var(--canvas, #0e131f)",
-                            color: "var(--text, #ffffff)",
-                            border: "1px solid var(--hairline-strong, rgba(255, 255, 255, 0.12))",
+                            background: "var(--canvas)",
+                            color: "var(--text)",
+                            border: "1px solid var(--hairline-strong)",
                             borderRadius: "20px",
                             boxShadow: "0 28px 72px -12px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.05)",
                             padding: "24px",
@@ -306,17 +306,17 @@ export const ConfirmationModal = ({
                                     justifyContent: "center",
                                     background: "rgba(255, 255, 255, 0.04)",
                                     border: "1px solid rgba(255, 255, 255, 0.08)",
-                                    color: "var(--text-dim, #94a3b8)",
+                                    color: "var(--text-dim)",
                                     cursor: "pointer",
                                     transition: "all 120ms ease",
                                 }}
                                 onMouseEnter={(e) => {
                                     e.currentTarget.style.background = "rgba(255, 255, 255, 0.1)";
-                                    e.currentTarget.style.color = "var(--text, #ffffff)";
+                                    e.currentTarget.style.color = "var(--text)";
                                 }}
                                 onMouseLeave={(e) => {
                                     e.currentTarget.style.background = "rgba(255, 255, 255, 0.04)";
-                                    e.currentTarget.style.color = "var(--text-dim, #94a3b8)";
+                                    e.currentTarget.style.color = "var(--text-dim)";
                                 }}
                             >
                                 <XClose className="size-4" />
@@ -332,7 +332,7 @@ export const ConfirmationModal = ({
                                     fontSize: "17px",
                                     fontWeight: 600,
                                     letterSpacing: "-0.015em",
-                                    color: "var(--text, #ffffff)",
+                                    color: "var(--text)",
                                     lineHeight: 1.35,
                                 }}
                             >
@@ -364,7 +364,7 @@ export const ConfirmationModal = ({
                                         style={{
                                             fontFamily: "var(--font-mono, monospace)",
                                             fontSize: "12px",
-                                            color: "var(--text, #e2e8f0)",
+                                            color: "var(--text)",
                                             overflow: "hidden",
                                             textOverflow: "ellipsis",
                                             whiteSpace: "nowrap",
@@ -383,7 +383,7 @@ export const ConfirmationModal = ({
                                     style={{
                                         margin: "10px 0 0 0",
                                         fontSize: "13.5px",
-                                        color: "var(--text-dim, #94a3b8)",
+                                        color: "var(--text-dim)",
                                         lineHeight: 1.55,
                                     }}
                                 >
@@ -415,7 +415,7 @@ export const ConfirmationModal = ({
                                     borderRadius: "12px",
                                     background: "rgba(255, 255, 255, 0.05)",
                                     border: "1px solid rgba(255, 255, 255, 0.08)",
-                                    color: "var(--text, #cbd5e1)",
+                                    color: "var(--text)",
                                     fontFamily: "var(--font-mono, monospace)",
                                     fontSize: "11px",
                                     fontWeight: 600,
@@ -433,7 +433,7 @@ export const ConfirmationModal = ({
                                 }}
                                 onMouseLeave={(e) => {
                                     e.currentTarget.style.background = "rgba(255, 255, 255, 0.05)";
-                                    e.currentTarget.style.color = "var(--text, #cbd5e1)";
+                                    e.currentTarget.style.color = "var(--text)";
                                 }}
                             >
                                 <span>{cancelLabel}</span>
@@ -444,7 +444,7 @@ export const ConfirmationModal = ({
                                         borderRadius: "4px",
                                         background: "rgba(0, 0, 0, 0.35)",
                                         border: "1px solid rgba(255, 255, 255, 0.08)",
-                                        color: "var(--text-dim, #64748b)",
+                                        color: "var(--text-dim)",
                                     }}
                                 >
                                     Esc

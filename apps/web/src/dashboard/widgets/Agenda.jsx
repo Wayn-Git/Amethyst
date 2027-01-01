@@ -501,7 +501,7 @@ export default function Agenda({
         </div>
 
         {error && (
-          <p className="agenda-detail-subtitle" style={{ color: 'var(--w-danger, #ff453a)' }}>
+          <p className="agenda-detail-subtitle" style={{ color: 'var(--w-danger)' }}>
             {error}
           </p>
         )}

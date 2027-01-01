@@ -41,7 +41,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #151517;
+  color: var(--text);
   cursor: pointer;
   outline: none;
   padding: 0;
@@ -56,9 +56,9 @@
 }
 
 .amethyst-map-btn.active {
-  background: #0B5FD9;
-  color: #ffffff;
-  border-color: #0B5FD9;
+  background: var(--accent);
+  color: var(--text);
+  border-color: var(--accent);
 }
 
 /* Matching 40px Pill Button (e.g. Open in Maps) */
@@ -80,7 +80,7 @@
   font-family: inherit;
   font-size: 13.5px;
   font-weight: 700;
-  color: #151517;
+  color: var(--text);
   text-decoration: none;
   cursor: pointer;
   outline: none;
@@ -192,23 +192,23 @@
 .amethyst-style-name {
   font-size: 12.5px;
   font-weight: 600;
-  color: #151517;
+  color: var(--text);
   line-height: 1.2;
 }
 
 .amethyst-style-option.selected .amethyst-style-name {
-  color: #0B5FD9;
+  color: var(--accent);
 }
 
 .amethyst-style-tag {
   font-size: 10px;
   font-weight: 500;
-  color: #8E8E93;
+  color: var(--muted);
   line-height: 1.1;
 }
 
 .amethyst-style-check {
-  color: #0B5FD9;
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -231,8 +231,8 @@
 .amethyst-marker-pin {
   width: 36px;
   height: 36px;
-  background: #0B5FD9;
-  border: 2.5px solid #FFFFFF;
+  background: var(--accent);
+  border: 2.5px solid var(--edge);
   border-radius: 18px 18px 18px 4px;
   transform: rotate(-45deg);
   display: flex;
@@ -251,7 +251,7 @@
   transform: rotate(45deg);
   width: 18px;
   height: 18px;
-  color: #ffffff;
+  color: var(--text);
 }
 
 /* Bottom Location Preview Card for Collections */
@@ -291,7 +291,7 @@
 
 .amethyst-map-preview-address {
   font-size: 12px;
-  color: #636366;
+  color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -300,8 +300,8 @@
 .amethyst-map-preview-action {
   padding: 7px 14px;
   border-radius: 12px;
-  background: #0B5FD9;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
   border: none;

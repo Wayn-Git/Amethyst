@@ -7,8 +7,8 @@
   overflow: hidden;
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
   border-radius: 12px;
-  background: var(--surface, #0f1015);
-  color: var(--foreground, #f8fafc);
+  background: var(--surface);
+  color: var(--foreground);
   margin: 8px 0;
 }
 
@@ -36,7 +36,7 @@
 
 .searchIcon {
   flex: none;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 .input {
@@ -46,13 +46,13 @@
   padding: 0 2px;
   border: 0;
   background: transparent;
-  color: var(--foreground, #f8fafc);
+  color: var(--foreground);
   font-size: 12px;
   outline: none;
 }
 
 .input::placeholder {
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 .matches {
@@ -64,7 +64,7 @@
 
 .count {
   padding-inline: 4px;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   font-size: 11px;
 }
 
@@ -89,14 +89,14 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .tool:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: var(--foreground, #f8fafc);
+  color: var(--foreground);
 }
 
 .tree {
@@ -146,7 +146,7 @@
   height: 14px;
   flex: none;
   place-items: center;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   transition: transform 0.15s ease;
 }
 
@@ -165,13 +165,13 @@
 
 .index {
   flex: none;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 .colon {
   flex: none;
   margin-left: -3px;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 .summary {
@@ -185,13 +185,13 @@
 .preview {
   min-width: 0;
   overflow: hidden;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   text-overflow: ellipsis;
 }
 
 .countLabel {
   flex: none;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   font-size: 11px;
 }
 
@@ -202,19 +202,19 @@
 }
 
 .value[data-type="string"] {
-  color: #34d399;
+  color: var(--ok);
 }
 
 .value[data-type="number"] {
-  color: #fb923c;
+  color: var(--warn);
 }
 
 .value[data-type="boolean"] {
-  color: #38bdf8;
+  color: var(--accent);
 }
 
 .value[data-type="null"] {
-  color: #94a3b8;
+  color: var(--muted);
   font-style: italic;
 }
 
@@ -235,7 +235,7 @@
   padding-right: 4px;
   padding-left: 20px;
   border-radius: 0 6px 6px 0;
-  background: linear-gradient(to right, transparent, var(--surface, #0f1015) 16px);
+  background: linear-gradient(to right, transparent, var(--surface) 16px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease;
@@ -254,18 +254,18 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .action:hover {
   background: rgba(255, 255, 255, 0.1);
-  color: var(--foreground, #f8fafc);
+  color: var(--foreground);
 }
 
 .action[data-state="done"] {
-  color: var(--success, #10b981);
+  color: var(--success);
 }
 
 .pathBar {
@@ -282,7 +282,7 @@
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-secondary);
   font-family: var(--mono);
   font-size: 11px;
   text-overflow: ellipsis;
@@ -291,7 +291,7 @@
 
 .pathType {
   flex: none;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   font-size: 11px;
 }
 

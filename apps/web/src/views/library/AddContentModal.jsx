@@ -474,7 +474,7 @@ export default function AddContentModal({
                       width: 44,
                       height: 26,
                       borderRadius: 13,
-                      background: summarizeLongContent ? 'var(--accent, #9333ea)' : 'var(--hairline-strong, #c7c7cc)',
+                      background: summarizeLongContent ? 'var(--accent)' : 'var(--hairline-strong)',
                       border: 'none',
                       padding: 2,
                       cursor: 'pointer',

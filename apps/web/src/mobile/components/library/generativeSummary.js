@@ -357,29 +357,59 @@ export function parseStructuredSummary(item) {
 
   const layoutType = parsed?.layout_type || directLayout
 
-  // Deduplicate keyPoints against structured items so points do not repeat twice
-  const itemFingerprintSet = new Set(
-    normalizedItems.map((it) => `${it.label} ${it.detail}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()).filter(Boolean)
-  )
-  const dedupedKeyPoints = normalizedItems.length > 0
-    ? keyPoints.filter((pt) => {
-        const normPt = String(pt || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-        if (!normPt) return false
-        for (const fp of itemFingerprintSet) {
-          if (fp.includes(normPt) || normPt.includes(fp)) return false
-        }
-        return true
-      })
-    : keyPoints
-
-  const mergedSections = parsedSections.length > 0
+  const rawSections = parsedSections.length > 0
     ? parsedSections
     : (directSections.length > 0 ? directSections : mdSections)
+
+  // Suppress whatItIs when it verbatim duplicates the start of summary
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const normSummary = norm(summary)
+  const normWhat = norm(whatItIs)
+  const cleanWhatItIs = (normWhat && normSummary && (normSummary.startsWith(normWhat) || normWhat === normSummary))
+    ? ''
+    : whatItIs
+
+  // Deduplicate structured sections against normalizedItems
+  const itemFingerprintSet = new Set(
+    normalizedItems.map((it) => norm(`${it.label} ${it.detail}`)).filter(Boolean)
+  )
+  const labelSet = new Set(
+    normalizedItems.map((it) => norm(it.label)).filter(Boolean)
+  )
+  const mergedSections = rawSections
+    .map((sec) => {
+      const uniqueItems = (sec.items || []).filter((entry) => {
+        const l = norm(entry?.label)
+        const full = norm(`${entry?.label || ''} ${entry?.detail || ''}`)
+        if (l && labelSet.has(l)) return false
+        if (full && itemFingerprintSet.has(full)) return false
+        return true
+      })
+      return { ...sec, items: uniqueItems }
+    })
+    .filter((sec) => sec.items.length > 0 || (sec.text && !normSummary.includes(norm(sec.text))))
+
+  for (const sec of mergedSections) {
+    for (const entry of sec.items || []) {
+      const fp = norm(`${entry?.label || ''} ${entry?.detail || ''}`)
+      if (fp) itemFingerprintSet.add(fp)
+    }
+  }
+
+  // Deduplicate keyPoints against structured items, sections, and summary
+  const dedupedKeyPoints = keyPoints.filter((pt) => {
+    const normPt = norm(pt)
+    if (!normPt) return false
+    for (const fp of itemFingerprintSet) {
+      if (fp.includes(normPt) || normPt.includes(fp)) return false
+    }
+    return true
+  })
 
   return {
     summary: summary || '',
     overview: summary || '',
-    whatItIs,
+    whatItIs: cleanWhatItIs,
     items: normalizedItems,
     keyPoints: dedupedKeyPoints,
     sections: mergedSections,

@@ -72,17 +72,33 @@ export async function fetchHostThumbnail(itemId, hostBase) {
       console.log(`[thumbnail] host thumbnail request for item ${itemId}, token present: ${Boolean(token)}`)
     }
 
-    const cleanHost = hostBase.replace(/\/+$/, '')
-    const url = appendAuthToken(`${cleanHost}/api/library/${itemId}/thumbnail`)
-    const headers = {}
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`
-      headers['X-Amethyst-Device-Token'] = token
+    const tryFetch = async (baseUrl, timeoutMs) => {
+      const cleanHost = baseUrl.replace(/\/+$/, '')
+      const url = appendAuthToken(`${cleanHost}/api/library/${itemId}/thumbnail`)
+      const headers = {}
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`
+        headers['X-Amethyst-Device-Token'] = token
+      }
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null
+      try {
+        const res = await fetch(url, { headers, ...(ctrl ? { signal: ctrl.signal } : {}) })
+        if (!res.ok) return null
+        return await res.blob()
+      } catch {
+        return null
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
     }
-    const res = await fetch(url, { headers })
-    if (!res.ok) return null
 
-    const blob = await res.blob()
+    let blob = await tryFetch(hostBase, 4500)
+    if (!blob && !hostBase.includes('127.0.0.1:8000') && typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+      blob = await tryFetch('http://127.0.0.1:8000', 2500)
+    }
+    if (!blob) return null
+
     const blobUrl = URL.createObjectURL(blob)
 
     // LRU eviction
@@ -189,6 +205,9 @@ export function useItemThumbnail(item) {
           setThumbSrc(fallbackUrl)
         } else if (instant && !instant.includes('/api/library/')) {
           setThumbSrc(instant)
+        } else {
+          const domainFallback = resolveWebOrFallbackThumbnail({ ...item, thumbnail_url: null, thumbnailUrl: null })
+          if (domainFallback) setThumbSrc(domainFallback)
         }
       })
       return () => { isMounted = false }

@@ -79,7 +79,7 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
               borderRadius: 14,
               background: 'rgba(239, 68, 68, 0.12)',
               border: '1px solid rgba(239, 68, 68, 0.4)',
-              color: '#ef4444',
+              color: 'var(--bad)',
               marginBottom: 16,
               display: 'flex',
               flexDirection: 'column',
@@ -103,7 +103,7 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
                 type="button"
                 onClick={handleUnpair}
                 style={{
-                  background: '#ef4444',
+                  background: 'var(--bad)',
                   color: '#fff',
                   fontWeight: 600,
                   fontSize: 13,
@@ -148,8 +148,8 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
               style={{
                 padding: '10px 14px',
                 borderRadius: 12,
-                background: 'var(--pair-surface, #fff)',
-                border: '1px solid var(--pair-border, rgba(0,0,0,0.1))',
+                background: 'var(--pair-surface)',
+                border: '1px solid var(--pair-border)',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
@@ -173,8 +173,8 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
               style={{
                 padding: '10px 14px',
                 borderRadius: 12,
-                background: 'var(--pair-surface, #fff)',
-                border: '1px solid var(--pair-border, rgba(0,0,0,0.1))',
+                background: 'var(--pair-surface)',
+                border: '1px solid var(--pair-border)',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
@@ -198,7 +198,7 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
           <div
             style={{
               width: '100%',
-              borderTop: '1px solid var(--pair-border, rgba(0,0,0,0.08))',
+              borderTop: '1px solid var(--pair-border)',
               paddingTop: 16,
               textAlign: 'left',
             }}
@@ -270,8 +270,8 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
                       flex: 1,
                       padding: '8px 10px',
                       borderRadius: 8,
-                      border: '1px solid var(--pair-border, rgba(0,0,0,0.2))',
-                      background: 'var(--pair-surface, #fff)',
+                      border: '1px solid var(--pair-border)',
+                      background: 'var(--pair-surface)',
                       color: 'var(--pair-text)',
                       fontSize: 13,
                     }}
@@ -322,8 +322,8 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
                       style={{
                         padding: '10px 12px',
                         borderRadius: 10,
-                        background: 'var(--pair-surface, #fff)',
-                        border: '1px solid var(--pair-border, rgba(0,0,0,0.08))',
+                        background: 'var(--pair-surface)',
+                        border: '1px solid var(--pair-border)',
                         display: 'flex',
                         flexDirection: 'column',
                         gap: 4,
@@ -482,7 +482,7 @@ export default function MobilePaired({ bundle, onUnpair, onDesktop }) {
           type="button"
           className="pair-auth-btn"
           style={{
-            background: '#ef4444',
+            background: 'var(--bad)',
             color: '#ffffff',
             borderRadius: 999,
             minHeight: 46,

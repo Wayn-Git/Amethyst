@@ -8,7 +8,7 @@
   flex-direction: column;
   width: 100%;
   height: 100%;
-  background: var(--canvas-deep, #f8f9fa);
+  background: var(--canvas-deep);
   color: var(--text);
   overflow: hidden;
   position: relative;
@@ -18,8 +18,8 @@
 :root[data-theme-mode='dark'] .fennel-home-root,
 .dark .fennel-home-root,
 :root.dark-mode .fennel-home-root {
-  background: var(--canvas, #0d0f14);
-  color: var(--text, #f3f4f6);
+  background: var(--canvas);
+  color: var(--text);
 }
 
 /* ==========================================================================
@@ -32,7 +32,7 @@
   height: 52px;
   min-height: 52px;
   padding: 0 20px;
-  background: var(--surface, #ffffff);
+  background: var(--surface);
   border-bottom: 1px solid var(--hairline, rgba(0, 0, 0, 0.08));
   z-index: 20;
   transition: background 0.15s ease, border-color 0.15s ease;
@@ -41,7 +41,7 @@
 :root[data-theme-mode='dark'] .fennel-top-bar,
 .dark .fennel-top-bar,
 :root.dark-mode .fennel-top-bar {
-  background: var(--surface, #141720);
+  background: var(--surface);
   border-bottom-color: var(--hairline, rgba(255, 255, 255, 0.08));
 }
 
@@ -101,7 +101,7 @@
 }
 
 .fennel-star-btn:hover {
-  color: #f59e0b;
+  color: var(--warn);
   transform: scale(1.1);
 }
 
@@ -274,7 +274,7 @@
 .fennel-prompt-card {
   width: 440px;
   max-width: 100%;
-  background: var(--surface, #ffffff);
+  background: var(--surface);
   border: 1px solid var(--hairline, rgba(0, 0, 0, 0.08));
   border-radius: 14px;
   padding: 12px 14px 10px;
@@ -293,7 +293,7 @@
 :root[data-theme-mode='dark'] .fennel-prompt-card,
 .dark .fennel-prompt-card,
 :root.dark-mode .fennel-prompt-card {
-  background: var(--surface, #151822);
+  background: var(--surface);
   border-color: var(--hairline, rgba(255, 255, 255, 0.09));
   box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.5);
 }
@@ -384,7 +384,7 @@
   border-radius: 50%;
   background: var(--accent);
   border: none;
-  color: #ffffff;
+  color: var(--text);
   cursor: pointer;
   transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease;
   opacity: 0.65;
@@ -409,7 +409,7 @@
 }
 
 .fennel-stat-card {
-  background: var(--surface, #ffffff);
+  background: var(--surface);
   border: 1px solid var(--hairline, rgba(0, 0, 0, 0.07));
   border-radius: 12px;
   padding: 16px 18px;
@@ -429,7 +429,7 @@
 :root[data-theme-mode='dark'] .fennel-stat-card,
 .dark .fennel-stat-card,
 :root.dark-mode .fennel-stat-card {
-  background: var(--surface, #151822);
+  background: var(--surface);
   border-color: var(--hairline, rgba(255, 255, 255, 0.08));
   box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.4);
 }
@@ -487,7 +487,7 @@
 
 /* Card Foundation */
 .fennel-card {
-  background: var(--surface, #ffffff);
+  background: var(--surface);
   border: 1px solid var(--hairline, rgba(0, 0, 0, 0.07));
   border-radius: 14px;
   padding: 18px 20px;
@@ -505,7 +505,7 @@
 :root[data-theme-mode='dark'] .fennel-card,
 .dark .fennel-card,
 :root.dark-mode .fennel-card {
-  background: var(--surface, #151822);
+  background: var(--surface);
   border-color: var(--hairline, rgba(255, 255, 255, 0.08));
   box-shadow: 0 2px 12px -2px rgba(0, 0, 0, 0.45);
 }
@@ -600,20 +600,20 @@
   width: 34px;
   height: 34px;
   border-radius: 8px;
-  color: #ffffff;
+  color: var(--text);
   flex-shrink: 0;
 }
 
 .fennel-app-icon--mail {
-  background: #0284c7;
+  background: var(--accent);
 }
 
 .fennel-app-icon--sheet {
-  background: #10b981;
+  background: var(--ok);
 }
 
 .fennel-app-icon--web {
-  background: #e11d48;
+  background: var(--bad);
 }
 
 .fennel-approval-text {
@@ -669,7 +669,7 @@
   border-radius: 6px;
   background: var(--accent);
   border: none;
-  color: #ffffff;
+  color: var(--text);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -864,7 +864,7 @@
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  color: #ffffff;
+  color: var(--text);
   margin-bottom: 8px;
 }
 
@@ -873,7 +873,7 @@
 }
 
 .fennel-agent-tile-icon--connector {
-  background: #0284c7;
+  background: var(--accent);
 }
 
 .fennel-agent-tile-name {
@@ -895,7 +895,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #10b981;
+  background: var(--ok);
 }
 
 /* Empty State */

@@ -12,7 +12,7 @@ import './game.css'
 const EASE = [0.16, 1, 0.3, 1]
 const PROGRESS_STEPS = ['unstarted', 'in_progress', 'completed']
 const PLATFORM_KEYS = ['platforms', 'platform', 'available on']
-const PLATFORM_SPLIT = /\s*(?:\/|,|·|\||\band\b)\s*/i
+const PLATFORM_SPLIT = /\s*(?:,|·|\||\band\b)\s*|\s+\/\s+/i
 
 function GamepadIcon({ size = 22 }) {
   return (
@@ -239,8 +239,8 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
     return loadingEnrich ? 'Checking…' : 'Not fetched'
   })()
   const glanceStatus = inferredReleaseStatus
-  const glanceReleaseDisplay = glanceRelease || (loadingEnrich ? 'Fetching…' : 'Not listed')
-  const glancePlatforms = platforms.length > 0 ? platforms.join(' · ') : (loadingEnrich ? 'Fetching…' : 'Not listed')
+  const glanceReleaseDisplay = glanceRelease || (loadingEnrich ? 'Checking…' : 'Not announced')
+  const glancePlatforms = platforms.length > 0 ? platforms.join(', ') : (loadingEnrich ? 'Checking…' : 'Unconfirmed')
   const glanceGenre = genre || (loadingEnrich ? 'Fetching…' : 'Game')
 
   // Source video card data
@@ -576,29 +576,43 @@ export default function GameScreen({ item, resources = [], sourceText = '', isEn
               )}
             </Section>
 
-            {/* Release Alert (§8.8.8: Tell me at release) */}
+            {/* Context-aware Release / Backlog Alert */}
             <Section delay={0.14}>
-              <div className="gm-alert-card">
-                <div className="gm-alert-icon">
-                  <BellIcon />
-                </div>
-                <div className="gm-alert-info">
-                  <div className="gm-alert-title">Tell me at release</div>
-                  <div className="gm-alert-sub">
-                    {glanceRelease === 'TBA' ? 'No date yet' : `Expected ${glanceRelease}`}
+              {(() => {
+                const isUpcoming = glanceStatus === 'Upcoming' || !glanceRelease || /^tba$/i.test(glanceRelease)
+                const mentionsPcPort = !platforms.some((p) => /\b(?:pc|windows)\b/i.test(p)) && /\bpc\s*port\b|\bpc\s*version\b/i.test(
+                  `${item?.title || ''} ${savedFrom?.title || ''} ${sourceText || ''} ${videoTakeaway || ''}`,
+                )
+                const alertTitle = isUpcoming
+                  ? 'Tell me at release'
+                  : (mentionsPcPort ? 'Tell me on PC release' : 'Remind me to play')
+                const alertSub = isUpcoming
+                  ? (glanceRelease === 'TBA' || !glanceRelease ? 'No release date yet' : `Expected ${glanceRelease}`)
+                  : (mentionsPcPort
+                      ? `Console out ${glanceRelease} · PC unannounced`
+                      : `Released ${glanceRelease} · Track in backlog`)
+                return (
+                  <div className="gm-alert-card">
+                    <div className="gm-alert-icon">
+                      <BellIcon />
+                    </div>
+                    <div className="gm-alert-info">
+                      <div className="gm-alert-title">{alertTitle}</div>
+                      <div className="gm-alert-sub">{alertSub}</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={notifyAtRelease}
+                      aria-label={alertTitle}
+                      className={`gm-switch${notifyAtRelease ? ' on' : ''}`}
+                      onClick={toggleNotification}
+                    >
+                      <span className="gm-switch-knob" />
+                    </button>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={notifyAtRelease}
-                  aria-label="Notify at release"
-                  className={`gm-switch${notifyAtRelease ? ' on' : ''}`}
-                  onClick={toggleNotification}
-                >
-                  <span className="gm-switch-knob" />
-                </button>
-              </div>
+                )
+              })()}
             </Section>
 
             {/* From the Video (§8.8.9) */}

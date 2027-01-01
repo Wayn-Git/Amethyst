@@ -8,23 +8,23 @@
   --w-radius-inner: 8px;
 
   /* INSTRUCTIONS.md surfaces */
-  --w-stage: var(--canvas-deep, #0b0b0d);
-  --w-card: var(--raised, var(--canvas, #1c1c1e));
-  --w-card-hover: var(--surface-2, #202022);
-  --w-inset: var(--surface, #111113);
-  --w-skeleton: color-mix(in srgb, var(--text, #ffffff) 8%, transparent);
+  --w-stage: var(--canvas-deep);
+  --w-card: var(--raised, var(--canvas));
+  --w-card-hover: var(--surface-2);
+  --w-inset: var(--surface);
+  --w-skeleton: color-mix(in srgb, var(--text) 8%, transparent);
   --w-border: var(--hairline, rgba(255, 255, 255, 0.08));
   --w-hairline: var(--hairline, rgba(255, 255, 255, 0.08));
 
   /* INSTRUCTIONS.md text */
-  --w-text: var(--text, #ffffff);
-  --w-text-2: var(--text-dim, #8e8e93);
+  --w-text: var(--text);
+  --w-text-2: var(--text-dim);
   --w-focus: var(--focus-ring, rgba(255, 255, 255, 0.6));
 
   /* INSTRUCTIONS.md color with meaning */
-  --w-accent: var(--accent, #ff9f0a);
-  --w-positive: var(--live, #30d158);
-  --w-negative: var(--stop, #ff453a);
+  --w-accent: var(--accent);
+  --w-positive: var(--live);
+  --w-negative: var(--stop);
 
   --tile-radius: var(--w-radius);
   --tile-control-radius: 12px;
@@ -59,9 +59,9 @@
   --tile-accent: var(--accent-wash, rgba(139, 92, 246, 0.12));
   --tile-accent-text: var(--w-text);
   --tile-accent-muted: var(--w-text-2);
-  --tile-action-hover: var(--accent-hover, #5b25b1);
-  --tile-action: var(--accent, #7132d6);
-  --tile-on-action: var(--on-accent, #ffffff);
+  --tile-action-hover: var(--accent-hover);
+  --tile-action: var(--accent);
+  --tile-on-action: var(--on-accent);
   --tile-shadow: none;
   --tile-canvas: var(--w-stage);
   --tile-calendar: #bc353b;

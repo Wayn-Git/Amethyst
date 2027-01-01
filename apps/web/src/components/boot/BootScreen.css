@@ -126,7 +126,7 @@
 }
 
 .boot-scene.is-ready .boot-word {
-  color: #ffffff;
+  color: var(--text);
 }
 
 /* ---- footer -------------------------------------------------------------- */
@@ -141,7 +141,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 24px;
-  color: #ffffff;
+  color: var(--text);
 }
 
 .boot-id {
@@ -159,7 +159,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 24px;
-  background: #ffffff;
+  background: var(--card);
   box-shadow: 0 18px 40px rgba(20, 4, 60, 0.32);
 }
 
@@ -202,13 +202,13 @@
 }
 
 .boot-step.is-filled {
-  background: #ffffff;
+  background: var(--card);
 }
 
 .boot-step-sweep {
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, transparent, #ffffff, transparent);
+  background: linear-gradient(90deg, transparent, var(--card), transparent);
   animation: boot-sweep 1.4s ease-in-out infinite;
 }
 
@@ -238,19 +238,19 @@
 }
 
 .boot-btn:focus-visible {
-  outline: 3px solid #ffffff;
+  outline: 3px solid var(--edge);
   outline-offset: 3px;
 }
 
 .boot-btn--primary {
-  background: #ffffff;
+  background: var(--card);
   color: #8a0d33;
 }
 
 .boot-btn--ghost {
   border: 1px solid rgba(255, 255, 255, 0.65);
   background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  color: var(--text);
 }
 
 @media (max-width: 720px) {

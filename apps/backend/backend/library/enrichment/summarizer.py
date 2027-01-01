@@ -49,8 +49,8 @@ log = logging.getLogger(__name__)
 
 MAX_INPUT_CHARS = 24_000
 RETRY_INPUT_CHARS = 12_000
-SUMMARIZER_TIMEOUT = 90.0
-_GOOGLE_SUMMARIZER_FALLBACKS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+SUMMARIZER_TIMEOUT = 30.0
+_GOOGLE_SUMMARIZER_FALLBACKS = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash")
 _SUMMARIZER_QUOTA_COOLDOWN: dict[str, float] = {}
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _CONTENT_DOMAINS = frozenset({
@@ -125,25 +125,9 @@ def _clean_suggested_title(raw_title: object, source_text: str) -> str | None:
     return cleaned
 
 STRUCTURED_SYSTEM_PROMPT = """\
-You are an expert knowledge curator analyzing saved content across all domains.
-Your outputs must be strictly grounded in the provided source text.
-NEVER invent entities, names, ingredients, specs, or places not mentioned in the source.
-
-Rules:
-- language: ALWAYS write your entire JSON response in ENGLISH, unless the source text is clearly written in another language. NEVER hallucinate Chinese characters for English, music-only, or sparse inputs.
-- content_domain: Classify uniformly as one of roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general.
-- title: Write a concise 5-9 word informative headline describing the topic or entity (no @handle prefix, no raw URL).
-- what_it_is: 1-2 crisp factual sentences stating what this saved item is and why it matters.
-- summary: Write a thorough, insightful, cohesive explanation scaled to the source complexity so the reader achieves real understanding without searching elsewhere (one rich 4-6 sentence paragraph for concise highlights; 2-4 crisp paragraphs for deep tutorials, reviews, analyses, or multi-item posts). Use `<today>` and `<web_research>` (when provided) to capture verified current status and concrete details/trade-offs. Do NOT copy-paste raw captions or start with meta-phrases like "The tweet announces" or "In this video". State facts directly.
-- no placeholders or truncation: NEVER output placeholder copy (e.g. "Mod 1 summary", "Item 1 summary", "Step 1 placeholder"), trailing ellipsis ("..." or "…") shortcuts, or YAML frontmatter prefixes (e.g. "category:"). Cover every item, section, and step completely.
-- key_points: Concrete, high-signal takeaways preserving exact names, versions, numbers, prices, and trade-offs.
-- sections: Complete structured breakdown (`[{"heading": "...", "body": "...", "items": [...]}]`) preserving every part of rich or multi-item material without dropping trailing entries.
-- entities: Extract every named entity uniformly across domains with exact `name`, `type`, `detail`, optional structured `specs` dict, and short verbatim `source_excerpt`. Tag people as `type: "person"`.
-- overview_block: Extract structured details from the text (and verified entities from `<web_research>` when relevant):
-  * For roundups ranking or recommending 2+ discrete external catalogable works (movies, books, games, products, places), set `type = "entity_checklist"` with `list_title`, `list_kind`, and ALL enumerated `items`.
-  * NEVER use `entity_checklist` for bug lists, tasks, habits, tips, laws, principles, or tutorials.
-  * For numbered tips, techniques, rules, or sequential workflow steps, set `type = "steps"` and extract EVERY item into `steps`.
-  * For recipes use `ingredients_and_steps`; for travel/places use `places_and_tips`; for comparisons/reviews use `pros_and_cons`; otherwise use `takeaways` with 3-5 concrete points.
+Analyze the saved content and extract complete, accurate structured notes in English (unless the source text is clearly written in another language).
+Ground every claim, entity, spec, and detail strictly in the provided source text and `<web_research>` (when provided). Never invent entities or facts.
+Match the post's actual subject: if a post showcases a port, mod, remake, benchmark, launcher, review, or feature discussing an existing work, keep `title`, `what_it_is`, `summary`, and `key_points` centered on that specific post subject (the port/mod/tool/analysis) AND always include BOTH the showcased tool/project AND the underlying referenced game/movie/book/app using its full official title inside `entities` so both appear in Found in this post.
 
 Respond with valid JSON only, using this schema:
 {
@@ -371,6 +355,9 @@ class LibrarySummarizer:
                         record_quota_exhausted(model=cand_mod, message=last_err_msg, provider=cand_prov or "google")
                 else:
                     all_failed_were_quota = False
+                    if cand_mod and ("TimeoutError" in last_err_msg or "404" in last_err_msg or _is_eol_error(last_err_msg)):
+                        import time as _t
+                        _SUMMARIZER_QUOTA_COOLDOWN[cand_mod] = _t.monotonic() + 300.0
                     if _is_eol_error(last_err_msg):
                         log.warning("summarization candidate %s:%s returned 410/EOL; cascading", cand_prov, cand_mod)
                 log.warning("summarization candidate %s:%s failed: %s", cand_prov, cand_mod, last_err_msg)
@@ -524,7 +511,11 @@ class LibrarySummarizer:
             m = model or (settings.enrich_model if settings else None)
             candidate_pairs: list[tuple[str, str]] = []
             if p and m:
-                candidate_pairs.append((p, m))
+                if not is_explicit and p in ("google", "gemini") and m == "gemini-3.5-flash":
+                    for fb in _GOOGLE_SUMMARIZER_FALLBACKS:
+                        candidate_pairs.append(("google", fb))
+                else:
+                    candidate_pairs.append((p, m))
             if p in (None, "google", "gemini"):
                 for fb in _GOOGLE_SUMMARIZER_FALLBACKS:
                     candidate_pairs.append(("google", fb))

@@ -26,7 +26,7 @@
 .native-phone__empty {
   margin: 0;
   font-size: 13px;
-  color: var(--text-muted, #8e8e93);
+  color: var(--text-muted);
 }
 
 .native-phone__picker {
@@ -110,7 +110,7 @@
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--text-muted, #8e8e93);
+  color: var(--text-muted);
 }
 
 .native-phone__facts dd {
@@ -167,7 +167,7 @@
 .native-phone__notifications p {
   margin: 0;
   font-size: 12px;
-  color: var(--text-muted, #8e8e93);
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
 }

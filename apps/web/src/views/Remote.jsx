@@ -76,7 +76,7 @@ export default function Remote({ onUnpair, onDesktop }) {
         flexDirection: 'column',
         height: '100%',
         minHeight: '100dvh',
-        background: 'var(--bg, #0b0c10)',
+        background: 'var(--bg)',
         paddingBottom: 76, // room for bottom nav
       }}
     >
@@ -132,7 +132,7 @@ export default function Remote({ onUnpair, onDesktop }) {
               type="button"
               className="set-btn-sm"
               onClick={onUnpair}
-              style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)', padding: '6px 10px', fontSize: 11 }}
+              style={{ color: 'var(--bad)', borderColor: 'rgba(239, 68, 68, 0.4)', padding: '6px 10px', fontSize: 11 }}
             >
               Unpair
             </HouseButton>
@@ -164,14 +164,14 @@ export default function Remote({ onUnpair, onDesktop }) {
                 background: 'rgba(245, 158, 11, 0.2)',
                 display: 'grid',
                 placeItems: 'center',
-                color: '#f59e0b',
+                color: 'var(--warn)',
                 flexShrink: 0,
               }}
             >
               <Icon name="wifi" size={18} />
             </div>
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 13, fontWeight: 700, color: '#f59e0b' }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--warn)' }}>
                 Local Network Available
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-sub)', marginTop: 2, lineHeight: 1.4 }}>
@@ -188,7 +188,7 @@ export default function Remote({ onUnpair, onDesktop }) {
               gap: 8,
               padding: '10px 16px',
               borderRadius: '10px',
-              background: '#f59e0b',
+              background: 'var(--warn)',
               color: '#000',
               fontWeight: 700,
               fontSize: 12,
@@ -220,7 +220,7 @@ export default function Remote({ onUnpair, onDesktop }) {
           left: 0,
           right: 0,
           height: 64,
-          background: 'var(--raised, #111218)',
+          background: 'var(--raised)',
           borderTop: '1px solid var(--hairline-strong)',
           display: 'grid',
           gridTemplateColumns: 'repeat(6, 1fr)',
@@ -251,7 +251,7 @@ export default function Remote({ onUnpair, onDesktop }) {
                 gap: 3,
                 background: 'transparent',
                 border: 'none',
-                color: isActive ? 'var(--accent, #6366f1)' : 'var(--text-sub)',
+                color: isActive ? 'var(--accent)' : 'var(--text-sub)',
                 cursor: 'pointer',
                 padding: '4px 0',
                 transition: 'color 0.15s ease',

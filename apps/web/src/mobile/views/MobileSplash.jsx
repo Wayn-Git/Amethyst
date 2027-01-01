@@ -3,22 +3,20 @@ import { motion } from 'framer-motion'
 import { M_EASE_CUSTOM } from '../motionTokens.js'
 import './MobileSplash.css'
 
-const WORDMARK = 'Amethyst'.split('')
 const CENTER_ORIGIN = { transformBox: 'view-box', transformOrigin: '295px 570px' }
 const WING_ORIGIN = { transformBox: 'view-box', transformOrigin: '295px 452px' }
 const BASE_ORIGIN = { transformBox: 'view-box', transformOrigin: '295px 570px' }
 
-/* SkySplash boot screen: #1766CF -> #3F8AE6, white 84x96 Nova mark,
-   measured Amethyst wordmark, 20px gap.
-   The Nova crystal blooms open facet by facet from a halo, the wordmark
-   tracks in letter by letter, then tapping or booting skips straight into
-   the app with the radial mask bloom. */
+/* SkySplash boot screen:
+   Single luminous Nova crystal centerpiece (Prägnanz + Occam's Razor),
+   Doherty-fast emergence (<400ms), continuous crystalline breath while held,
+   and radial iris bloom into the live view. */
 export default function MobileSplash({ blooming = false, onSkip }) {
   return (
     <div
       className={'m-splash' + (blooming ? ' is-blooming' : '')}
       role="status"
-      aria-label="Amethyst is starting"
+      aria-label="Starting"
       onClick={onSkip}
     >
       <div className="m-splash-bg" />
@@ -28,68 +26,66 @@ export default function MobileSplash({ blooming = false, onSkip }) {
           <motion.span
             className="m-splash-halo"
             aria-hidden="true"
-            initial={{ opacity: 0.55, scale: 0.5 }}
-            animate={{ opacity: 0, scale: 1.45 }}
-            transition={{ duration: 0.95, ease: M_EASE_CUSTOM, delay: 0.08 }}
+            initial={{ opacity: 0.65, scale: 0.42 }}
+            animate={{ opacity: 0, scale: 1.75 }}
+            transition={{ duration: 0.9, ease: M_EASE_CUSTOM, delay: 0.04 }}
           />
-          <svg
+          <motion.span
+            className="m-splash-glow"
+            aria-hidden="true"
+            initial={{ opacity: 0, scale: 0.7 }}
+            animate={{ opacity: [0.35, 0.72, 0.45], scale: [0.96, 1.08, 0.98] }}
+            transition={{ duration: 2.8, ease: 'easeInOut', repeat: Infinity }}
+          />
+          <motion.svg
             className="m-splash-crystal"
-            width="84"
-            height="96"
+            width="92"
+            height="106"
             viewBox="78 78 434 494"
             fill="#fff"
             role="img"
-            aria-label="Nova"
+            aria-label="Amethyst logo"
+            initial={{ scale: 0.94, opacity: 0.3 }}
+            animate={blooming ? { scale: 1.08, opacity: 0 } : { scale: [1, 1.025, 1], opacity: 1 }}
+            transition={
+              blooming
+                ? { duration: 0.42, ease: [0.22, 1, 0.36, 1] }
+                : {
+                    opacity: { duration: 0.24, ease: M_EASE_CUSTOM },
+                    scale: { duration: 3.0, ease: 'easeInOut', repeat: Infinity, delay: 0.38 },
+                  }
+            }
           >
             <motion.path
               d="M295 80L405 183 310 515H283L185 183z"
               style={CENTER_ORIGIN}
-              initial={{ opacity: 0, y: 74, scale: 0.58, rotate: -10 }}
+              initial={{ opacity: 0.25, y: 42, scale: 0.68, rotate: -7 }}
               animate={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
-              transition={{ type: 'spring', stiffness: 190, damping: 20, mass: 0.92, delay: 0.04 }}
+              transition={{ type: 'spring', stiffness: 240, damping: 21, mass: 0.84 }}
             />
             <motion.path
               d="M100 230l80 18 75 239-97-99-78-20z"
               style={WING_ORIGIN}
-              initial={{ opacity: 0, scale: 0.72, rotate: 16 }}
-              animate={{ opacity: 0.78, scale: 1, rotate: 0 }}
-              transition={{ type: 'spring', stiffness: 170, damping: 21, mass: 0.92, delay: 0.14 }}
+              initial={{ opacity: 0, x: 18, scale: 0.76, rotate: 13 }}
+              animate={{ opacity: 0.82, x: 0, scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 215, damping: 22, mass: 0.86, delay: 0.07 }}
             />
             <motion.path
               d="M490 230l-80 18-73 239 98-99 75-20z"
               style={WING_ORIGIN}
-              initial={{ opacity: 0, scale: 0.72, rotate: -16 }}
-              animate={{ opacity: 0.78, scale: 1, rotate: 0 }}
-              transition={{ type: 'spring', stiffness: 170, damping: 21, mass: 0.92, delay: 0.19 }}
+              initial={{ opacity: 0, x: -18, scale: 0.76, rotate: -13 }}
+              animate={{ opacity: 0.82, x: 0, scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 215, damping: 22, mass: 0.86, delay: 0.11 }}
             />
             <motion.path
               d="M82 402h76l125 113h27l125-113h73L295 570z"
               style={BASE_ORIGIN}
-              initial={{ opacity: 0, y: 52, scaleX: 0.84, scaleY: 0.45 }}
-              animate={{ opacity: 0.55, y: 0, scaleX: 1, scaleY: 1 }}
-              transition={{ type: 'spring', stiffness: 155, damping: 23, mass: 0.95, delay: 0.28 }}
+              initial={{ opacity: 0, y: 34, scaleX: 0.86, scaleY: 0.52 }}
+              animate={{ opacity: 0.58, y: 0, scaleX: 1, scaleY: 1 }}
+              transition={{ type: 'spring', stiffness: 195, damping: 23, mass: 0.9, delay: 0.16 }}
             />
-          </svg>
+          </motion.svg>
         </div>
-
-        <h1 className="m-splash-word" aria-label="Amethyst">
-          {WORDMARK.map((char, i) => (
-            <span key={`${char}-${i}`} className="m-splash-char-mask" aria-hidden="true">
-              <motion.span
-                className="m-splash-char"
-                initial={{ opacity: 0, y: '108%' }}
-                animate={{ opacity: 1, y: '0%' }}
-                transition={{
-                  duration: 0.46,
-                  ease: M_EASE_CUSTOM,
-                  delay: 0.44 + i * 0.035,
-                }}
-              >
-                {char}
-              </motion.span>
-            </span>
-          ))}
-        </h1>
       </div>
     </div>
   )

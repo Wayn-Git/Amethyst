@@ -337,7 +337,7 @@ export default function ConfirmModal({ pending = [], onDecide }) {
                   </div>
                   <div className="confirm-remember-desc">
                     {sensitive ? (
-                      <span style={{ color: 'var(--stop, #ef4444)' }}>
+                      <span style={{ color: 'var(--stop)' }}>
                         Sensitive paths always require confirmation and cannot be stored.
                       </span>
                     ) : (

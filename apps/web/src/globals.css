@@ -109,9 +109,9 @@
     --color-accent-soft: var(--accent-soft);
     --color-ok: var(--ok);
     --color-warn: var(--warn);
-    --color-green: var(--live, #149e61);
+    --color-green: var(--live);
     --color-green-tint: var(--live-soft, rgba(20, 158, 97, 0.14));
-    --color-red: var(--stop, #d42a45);
+    --color-red: var(--stop);
     --color-red-tint: var(--stop-soft, rgba(212, 42, 69, 0.12));
     --radius-chip: calc(var(--radius) - 2px);
     --radius-control: var(--radius);

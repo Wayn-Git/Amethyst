@@ -92,7 +92,7 @@ export default function RemoteCamera() {
             padding: '8px 12px',
             borderRadius: 6,
             background: 'rgba(239, 68, 68, 0.1)',
-            color: '#ef4444',
+            color: 'var(--bad)',
             fontSize: 12,
           }}
         >

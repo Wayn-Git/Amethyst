@@ -159,7 +159,7 @@ export default function RemoteAgent({ onOpenDiagnostics, transportState }) {
             style={{
               padding: '6px 12px',
               borderRadius: 8,
-              background: conv.id === activeId ? 'var(--accent, #6366f1)' : 'var(--bg-inset)',
+              background: conv.id === activeId ? 'var(--accent)' : 'var(--bg-inset)',
               color: conv.id === activeId ? '#fff' : 'var(--text-sub)',
               border: '1px solid var(--hairline-strong)',
               fontSize: 12,
@@ -252,7 +252,7 @@ export default function RemoteAgent({ onOpenDiagnostics, transportState }) {
                     style={{
                       padding: '10px 14px',
                       borderRadius: 12,
-                      background: isUser ? 'var(--accent, #6366f1)' : 'var(--bg)',
+                      background: isUser ? 'var(--accent)' : 'var(--bg)',
                       color: isUser ? '#fff' : 'var(--text)',
                       border: isUser ? '0' : '1px solid var(--hairline-strong)',
                       fontSize: 13,
@@ -279,7 +279,7 @@ export default function RemoteAgent({ onOpenDiagnostics, transportState }) {
               padding: '8px 12px',
               borderRadius: 8,
               background: 'rgba(99, 102, 241, 0.1)',
-              border: '1px solid var(--accent, #6366f1)',
+              border: '1px solid var(--accent)',
               fontSize: 12,
               color: 'var(--text)',
             }}
@@ -291,7 +291,7 @@ export default function RemoteAgent({ onOpenDiagnostics, transportState }) {
             <HouseButton
               type="button"
               onClick={stopTurn}
-              style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)', padding: '2px 8px', fontSize: 11 }}
+              style={{ color: 'var(--bad)', borderColor: 'rgba(239, 68, 68, 0.4)', padding: '2px 8px', fontSize: 11 }}
             >
               Stop
             </HouseButton>
@@ -345,7 +345,7 @@ export default function RemoteAgent({ onOpenDiagnostics, transportState }) {
             padding: 0,
             display: 'grid',
             placeItems: 'center',
-            background: text.trim() ? 'var(--accent, #6366f1)' : 'var(--bg-inset)',
+            background: text.trim() ? 'var(--accent)' : 'var(--bg-inset)',
             color: text.trim() ? '#fff' : 'var(--text-sub)',
             borderRadius: 10,
           }}

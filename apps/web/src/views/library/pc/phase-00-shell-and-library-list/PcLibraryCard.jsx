@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { PcIcon } from './PcIcons.jsx'
+import { RealLinkIcon, getLinkPlatform } from '../../../../mobile/linkIcons.jsx'
 import {
   formatDuration,
   formatShortDate,
@@ -19,12 +20,12 @@ function CardThumbnail({ item, heightClass = '', iconSize = 40 }) {
   const thumb = getItemThumbnail(item)
   const duration = formatDuration(item.duration_seconds || item.duration)
   const tint = getKindTint(item.kind)
-  const kindIcon = getKindIcon(item.kind)
+  const plat = getLinkPlatform(item.url || '', item.kind || 'article', item.title || '')
 
   return (
     <div
       className={`pc-lib-thumb ${heightClass}`}
-      style={{ background: fitMode === 'contain' ? '#0d0f14' : tint }}
+      style={{ background: fitMode === 'contain' ? '#0d0f14' : (thumb && !imgFailed ? tint : (plat.iconBg || tint)) }}
     >
       {thumb && !imgFailed ? (
         <img
@@ -52,7 +53,24 @@ function CardThumbnail({ item, heightClass = '', iconSize = 40 }) {
           onError={() => setImgFailed(true)}
         />
       ) : (
-        <PcIcon name={kindIcon} size={iconSize} strokeWidth={1.5} />
+        <div
+          style={{
+            width: Math.max(46, Math.round(iconSize * 1.45)),
+            height: Math.max(46, Math.round(iconSize * 1.45)),
+            borderRadius: 15,
+            background: plat.iconBg || 'var(--surf)',
+            boxShadow: '0 4px 14px rgba(0,0,0,0.08)',
+            display: 'grid',
+            placeItems: 'center',
+          }}
+        >
+          <RealLinkIcon
+            url={item.url || ''}
+            explicitType={item.kind || 'article'}
+            name={item.title || item.site || ''}
+            size={Math.max(24, Math.round(iconSize * 0.72))}
+          />
+        </div>
       )}
       {duration ? (
         <span className="pc-lib-glass-dark pc-lib-mono pc-lib-duration">
@@ -227,8 +245,13 @@ export function PcTimelineItemCard({
           }}
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-            <span style={{ color: 'var(--mute2)', display: 'inline-flex', flex: 'none' }}>
-              <PcIcon name={kindIcon} size={12} />
+            <span style={{ display: 'inline-flex', flex: 'none' }}>
+              <RealLinkIcon
+                url={item.url || ''}
+                explicitType={item.kind || 'article'}
+                name={item.title || sourceLabel}
+                size={14}
+              />
             </span>
             <span className="pc-lib-clamp1">{sourceLabel}</span>
           </span>
@@ -306,15 +329,17 @@ export function PcTimelineItemCard({
                 className="pc-lib-link-chip"
                 onClick={(e) => e.stopPropagation()}
               >
-                <span style={{ color: 'var(--mute)', display: 'inline-flex' }}>
-                  <PcIcon
-                    name={lnk.type === 'video' ? 'video' : lnk.type === 'game' ? 'game' : 'globe'}
-                    size={11}
+                <span style={{ display: 'inline-flex', flex: 'none' }}>
+                  <RealLinkIcon
+                    url={lnk.url || ''}
+                    explicitType={lnk.type || 'link'}
+                    name={lnk.label || ''}
+                    size={13}
                   />
                 </span>
                 <span>{lnk.label}</span>
-                <span style={{ color: 'var(--mute2)', display: 'inline-flex' }}>
-                  <PcIcon name="external" size={9} strokeWidth={2.2} />
+                <span style={{ opacity: 0.65, display: 'inline-flex' }}>
+                  <PcIcon name="external" size={10} strokeWidth={2.2} />
                 </span>
               </a>
             ))}

@@ -239,21 +239,48 @@ export function getItemResourceLinks(item) {
       res = []
     }
   }
-  const links = []
-  if (Array.isArray(res)) {
-    for (const r of res) {
-      if (!r || !r.url || r.type === 'avatar' || r.type === 'slide') continue
-      const label = r.name || getItemDomain(r.url)
-      if (label) {
-        links.push({ url: r.url, label, type: r.type || 'link' })
+  const extra = typeof item.extra_data === 'string'
+    ? (() => { try { return JSON.parse(item.extra_data) } catch { return {} } })()
+    : (item.extra_data || {})
+  const candidates = []
+  if (Array.isArray(res)) candidates.push(...res)
+  if (Array.isArray(extra?.entities)) {
+    for (const ent of extra.entities) {
+      if (ent && ent.url && ent.url_verified !== false) {
+        candidates.push({ url: ent.url, name: ent.name || ent.title, type: ent.type || ent.kind || 'link' })
       }
-      if (links.length >= 2) break
+      if (Array.isArray(ent?.links)) {
+        for (const lnk of ent.links) {
+          if (lnk?.url && lnk.url_verified !== false) {
+            candidates.push({ url: lnk.url, name: lnk.label || ent.name, type: ent.type || 'link' })
+          }
+        }
+      }
     }
+  }
+  const links = []
+  const seenUrls = new Set()
+  for (const r of candidates) {
+    if (!r || !r.url) continue
+    const t = String(r.type || '').toLowerCase()
+    if (['avatar', 'slide', 'image', 'photo', 'video', 'mp4'].includes(t)) continue
+    const uStr = String(r.url).trim()
+    if (!/^https?:\/\//i.test(uStr)) continue
+    if (/^https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|bing\.com\/search)\b/i.test(uStr)) continue
+    if (/(?:fbcdn\.net|scontent[^.]*\.|cdninstagram\.com)/i.test(uStr)) continue
+    const key = uStr.toLowerCase()
+    if (seenUrls.has(key)) continue
+    seenUrls.add(key)
+    const label = r.name || r.title || getItemDomain(uStr)
+    if (label) {
+      links.push({ url: uStr, label, type: t || 'link' })
+    }
+    if (links.length >= 2) break
   }
   if (links.length === 0 && item.url) {
     const domain = getItemDomain(item.url)
     if (domain) {
-      links.push({ url: item.url, label: domain, type: 'globe' })
+      links.push({ url: item.url, label: domain, type: item.kind || 'globe' })
     }
   }
   return links

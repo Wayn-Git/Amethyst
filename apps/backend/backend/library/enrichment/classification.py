@@ -51,6 +51,8 @@ _NON_FILM_TERMS_RE = re.compile(
     r"cinematic|cinematography|shader|shaders|mod|mods|modding|modpack|"
     r"plugin|plugins|extension|extensions|lut|luts|preset|presets|"
     r"photorealistic|blender|unreal|unity|godot|minecraft|gameplay|gaming|"
+    r"pc\s+port|recomp|recompilation|mod\s+manager|dx12|vulkan|dlss|xess|"
+    r"frame\s+gen|multi-frame|vram|upscaler|benchmark|ray\s+tracing|fps|"
     r"playthrough|b-?roll|software|recipe|recipes|tutorial|programming|"
     r"coding|library|framework|dataset|repo|github|npm|pypi|workflow|"
     r"davinci|premiere|lightroom|after\s+effects|capcut|figma|css|webgl|"
@@ -69,6 +71,7 @@ _NON_FILM_TERMS_RE = re.compile(
 _STRICT_NON_FILM_TITLE_RE = re.compile(
     r"\b(?:"
     r"minecraft|modpack|shader|shaders|iris\s+loader|optifine|"
+    r"pc\s+port|recompilation|mod\s+manager|benchmark|dx12|dlss|"
     r"fabric\s+loader|forge\s+loader|color\s+grading|colour\s+grading|"
     r"lut|luts|camera\s+settings|travel\s+reel|travel\s+vlog|b-?roll|"
     r"tutorial|recipe|recipes|davinci\s+resolve|blender|unreal\s+engine|"
@@ -81,6 +84,8 @@ _STRICT_NON_FILM_TITLE_RE = re.compile(
 _DOMINANT_NON_FILM_RE = re.compile(
     r"\b(?:"
     r"mod|mods|modpack|modding|shader|shaders|iris\s+loader|optifine|"
+    r"pc\s+port|recompilation|mod\s+manager|dx12|vulkan|dlss|xess|"
+    r"frame\s+gen|multi-frame|vram|upscaler|benchmark|"
     r"fabric\s+loader|forge\s+loader|minecraft|plugin|plugins|extension|"
     r"lut|luts|preset|presets|color\s+grading|colour\s+grading|"
     r"camera\s+settings|travel\s+reel|travel\s+vlog|b-?roll|tutorial|"

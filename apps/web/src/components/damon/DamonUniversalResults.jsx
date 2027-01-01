@@ -17,7 +17,7 @@ function AppIconRenderer({ icon, iconUrl, title, isApp = false, isMath = false }
 
   if (isBrandAmethyst) {
     return (
-      <div className="damon-row-icon-wrap" style={{ background: '#7132f5', color: '#ffffff' }}>
+      <div className="damon-row-icon-wrap" style={{ background: 'var(--accent)', color: '#ffffff' }}>
         <Icon name="diamond" size={18} />
       </div>
     )
@@ -64,7 +64,7 @@ export default function DamonUniversalResults({
           title: `Search the web for “${cleanQ}”`,
           subtitle: 'DuckDuckGo / Web search',
           icon: 'globe',
-          color: '#3b82f6',
+          color: 'var(--accent)',
           url: `https://duckduckgo.com/?q=${encodeURIComponent(cleanQ)}`,
         },
         {
@@ -73,7 +73,7 @@ export default function DamonUniversalResults({
           title: `Search YouTube for “${cleanQ}”`,
           subtitle: 'Videos & tutorials',
           icon: 'play',
-          color: '#ef4444',
+          color: 'var(--bad)',
           url: `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQ)}`,
         },
         {
@@ -91,7 +91,7 @@ export default function DamonUniversalResults({
           title: `Ask Amethyst: “${cleanQ}”`,
           subtitle: 'AI reasoning & synthesis',
           icon: 'spark',
-          color: '#7132f5',
+          color: 'var(--accent)',
           isAsk: true,
           askQuery: cleanQ,
         },
@@ -117,11 +117,11 @@ export default function DamonUniversalResults({
                 cursor: 'default',
               }}
             >
-              <div className="damon-row-icon-wrap" style={{ background: 'rgba(239, 68, 68, 0.18)', color: '#ef4444' }}>
+              <div className="damon-row-icon-wrap" style={{ background: 'rgba(239, 68, 68, 0.18)', color: 'var(--bad)' }}>
                 <Icon name="alert-triangle" size={17} />
               </div>
               <div className="damon-row-main">
-                <div className="damon-row-title" style={{ color: '#ef4444' }}>
+                <div className="damon-row-title" style={{ color: 'var(--bad)' }}>
                   {mathResult.error}
                 </div>
                 <div className="damon-row-subtitle" style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11 }}>

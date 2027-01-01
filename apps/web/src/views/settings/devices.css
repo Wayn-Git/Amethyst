@@ -51,7 +51,7 @@
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.25;
-  color: var(--text, #ffffff);
+  color: var(--text);
   margin: 0 0 12px 0;
   text-wrap: balance;
 }
@@ -60,7 +60,7 @@
   font-size: 15px;
   font-weight: 400;
   line-height: 1.5;
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   margin: 0 0 32px 0;
   max-width: 440px;
   text-wrap: balance;
@@ -69,7 +69,7 @@
 /* 3-Row Benefit Feature Card */
 .devices-feature-card {
   width: 100%;
-  background: var(--bg-inset, #18181b);
+  background: var(--bg-inset);
   border: 1px solid var(--hairline-strong, rgba(255, 255, 255, 0.08));
   border-radius: 20px;
   overflow: hidden;
@@ -94,7 +94,7 @@
 
 .devices-feature-icon {
   flex-shrink: 0;
-  color: var(--text, #f4f4f5);
+  color: var(--text);
   margin-top: 2px;
   display: flex;
   align-items: center;
@@ -114,14 +114,14 @@
 .devices-feature-title {
   font-size: 15px;
   font-weight: 600;
-  color: var(--text, #f4f4f5);
+  color: var(--text);
   line-height: 1.35;
 }
 
 .devices-feature-desc {
   font-size: 13.5px;
   font-weight: 400;
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   line-height: 1.45;
 }
 
@@ -136,8 +136,8 @@
   width: 100%;
   height: 48px;
   border-radius: 9999px;
-  background: #ffffff;
-  color: #09090b;
+  background: var(--card);
+  color: var(--text);
   font-size: 15px;
   font-weight: 600;
   border: none;
@@ -160,7 +160,7 @@
 }
 
 .devices-get-started-btn:focus-visible {
-  outline: 2px solid #007aff;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 
@@ -174,7 +174,7 @@
   font-size: 12.5px;
   font-weight: 400;
   line-height: 1.55;
-  color: var(--text-faint, #71717a);
+  color: var(--text-faint);
   margin-top: 22px;
   max-width: 440px;
   text-align: center;
@@ -189,7 +189,7 @@
   gap: 6px;
   background: var(--bg-inset, rgba(255, 255, 255, 0.04));
   border: 1px solid var(--hairline-strong, rgba(255, 255, 255, 0.08));
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   font-size: 12.5px;
   font-weight: 500;
   padding: 6px 14px;
@@ -200,7 +200,7 @@
 }
 
 .conn-back-nav:hover {
-  color: var(--text, #ffffff);
+  color: var(--text);
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.18);
   transform: translateY(-1px);
@@ -222,7 +222,7 @@
   font-size: 32px;
   font-weight: 700;
   letter-spacing: -0.025em;
-  color: var(--text, #ffffff);
+  color: var(--text);
   margin: 0 0 16px 0;
   line-height: 1.2;
 }
@@ -240,7 +240,7 @@
   position: relative;
   border: none;
   background: transparent;
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   font-size: 14px;
   font-weight: 500;
   padding: 8px 18px;
@@ -251,7 +251,7 @@
 }
 
 .conn-nav-pill:hover:not(.is-active) {
-  color: var(--text, #ffffff);
+  color: var(--text);
 }
 
 .conn-nav-pill.is-active {
@@ -285,13 +285,13 @@
 .conn-section-title {
   font-size: 14px;
   font-weight: 500;
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
 }
 
 .conn-icon-btn {
   background: transparent;
   border: none;
-  color: var(--text-faint, #71717a);
+  color: var(--text-faint);
   padding: 6px;
   border-radius: 6px;
   cursor: pointer;
@@ -302,7 +302,7 @@
 }
 
 .conn-icon-btn:hover {
-  color: var(--text, #ffffff);
+  color: var(--text);
 }
 
 .conn-icon-btn:active {
@@ -354,7 +354,7 @@
   height: 38px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.05);
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -372,12 +372,12 @@
 .conn-row-title {
   font-size: 15px;
   font-weight: 500;
-  color: var(--text, #ffffff);
+  color: var(--text);
 }
 
 .conn-row-desc {
   font-size: 13px;
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   line-height: 1.45;
   max-width: 520px;
 }
@@ -390,7 +390,7 @@
   border-radius: 9999px;
   border: none;
   cursor: pointer;
-  background: #3f3f46;
+  background: var(--subon);
   transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   padding: 0;
   outline: none;
@@ -398,11 +398,11 @@
 }
 
 .conn-switch.is-on {
-  background: #007aff;
+  background: var(--accent);
 }
 
 .conn-switch:focus-visible {
-  box-shadow: 0 0 0 2px var(--bg, #000), 0 0 0 4px #007aff;
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 }
 
 .conn-switch-knob {
@@ -412,7 +412,7 @@
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--card);
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
   pointer-events: none;
 }
@@ -431,7 +431,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   margin-bottom: 12px;
 }
 
@@ -443,7 +443,7 @@
 
 .conn-empty-text {
   font-size: 13.5px;
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   margin-bottom: 16px;
 }
 
@@ -451,8 +451,8 @@
   height: 32px;
   padding: 0 18px;
   border-radius: 9999px;
-  background: #ffffff;
-  color: #09090b;
+  background: var(--card);
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
   border: none;
@@ -476,14 +476,14 @@
 }
 
 .conn-btn-pill:focus-visible {
-  outline: 2px solid #007aff;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 .conn-empty-guide-link {
   background: transparent;
   border: none;
-  color: var(--text-faint, #71717a);
+  color: var(--text-faint);
   font-size: 12px;
   cursor: pointer;
   margin-top: 10px;
@@ -492,7 +492,7 @@
 }
 
 .conn-empty-guide-link:hover {
-  color: var(--text, #ffffff);
+  color: var(--text);
   text-decoration: underline;
 }
 
@@ -533,7 +533,7 @@
   height: 40px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.05);
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -545,7 +545,7 @@
   padding: 3px 8px;
   border-radius: 5px;
   background: var(--bg-inset, rgba(255, 255, 255, 0.06));
-  color: var(--text-sub, #a1a1aa);
+  color: var(--text-sub);
   text-transform: capitalize;
   font-weight: 500;
 }
@@ -567,7 +567,7 @@
 
 .conn-status-pill.is-offline {
   background: var(--bg-inset, rgba(255, 255, 255, 0.06));
-  color: var(--text-faint, #71717a);
+  color: var(--text-faint);
 }
 
 .conn-status-dot {
@@ -591,7 +591,7 @@
   font-weight: 500;
   background: var(--surface-raised, rgba(255, 255, 255, 0.06));
   border: 1px solid var(--hairline, rgba(255, 255, 255, 0.1));
-  color: var(--text, #ffffff);
+  color: var(--text);
   cursor: pointer;
   transition: all 0.15s ease;
   display: inline-flex;
@@ -609,14 +609,14 @@
 }
 
 .conn-btn-sm.is-danger {
-  color: #f87171;
+  color: var(--bad);
   background: rgba(239, 68, 68, 0.08);
   border-color: rgba(239, 68, 68, 0.2);
 }
 
 .conn-btn-sm.is-danger:hover {
   background: rgba(239, 68, 68, 0.2);
-  color: #ffffff;
+  color: var(--text);
 }
 
 /* --- REVOLUTIONIZED SCOPES EDITOR (PREVENTS LINE WRAPPING & ADDS BREATHING ROOM) --- */
@@ -655,7 +655,7 @@
   border-radius: 10px;
   border: 1px solid var(--hairline);
   background: var(--raised);
-  color: var(--text-dim, #a1a1aa);
+  color: var(--text-dim);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -674,7 +674,7 @@
 
 .conn-scope-chip.is-active {
   background: rgba(0, 122, 255, 0.15);
-  border-color: #007aff;
+  border-color: var(--accent);
   color: var(--text);
   font-weight: 600;
   box-shadow: 0 0 14px rgba(0, 122, 255, 0.15);
@@ -694,9 +694,9 @@
 }
 
 .conn-scope-chip.is-active .conn-scope-chip-check {
-  background: #007aff;
-  border-color: #007aff;
-  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 .conn-scopes-foot {
@@ -743,7 +743,7 @@
 .conn-modal-banner {
   height: 180px;
   position: relative;
-  background: linear-gradient(135deg, #1e40af 0%, #3b82f6 45%, #93c5fd 85%, #bfdbfe 100%);
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent) 45%, var(--accent) 85%, #bfdbfe 100%);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -759,7 +759,7 @@
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.35);
   border: none;
-  color: #ffffff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -781,9 +781,9 @@
 .conn-mockup-phone {
   width: 168px;
   height: 220px;
-  background: #09090b;
+  background: var(--rail);
   border-radius: 26px 26px 0 0;
-  border: 4px solid #27272a;
+  border: 4px solid var(--line);
   border-bottom: none;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
   display: flex;
@@ -798,21 +798,21 @@
   width: 44px;
   height: 12px;
   border-radius: 9999px;
-  background: #000000;
+  background: var(--rail);
   margin-bottom: 12px;
 }
 
 .conn-mockup-screen-card {
   width: 100%;
   flex: 1;
-  background: #ffffff;
+  background: var(--card);
   border-radius: 12px;
   padding: 12px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  color: #18181b;
+  color: var(--text);
   box-sizing: border-box;
 }
 
@@ -821,14 +821,14 @@
   font-weight: 700;
   line-height: 1.35;
   margin-top: 8px;
-  color: #09090b;
+  color: var(--text);
 }
 
 /* Desktop Window Mockup (Computer Mode) */
 .conn-mockup-window {
   width: 250px;
   height: 160px;
-  background: #ffffff;
+  background: var(--card);
   border-radius: 12px 12px 0 0;
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.38);
   display: flex;
@@ -839,8 +839,8 @@
 
 .conn-mockup-window-bar {
   height: 24px;
-  background: #f4f4f5;
-  border-bottom: 1px solid #e4e4e7;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   padding: 0 8px;
@@ -880,7 +880,7 @@
   font-size: 16px;
   font-weight: 600;
   line-height: 1.35;
-  color: var(--text, #ffffff);
+  color: var(--text);
   margin: 0 0 16px 0;
   max-width: 320px;
 }
@@ -904,7 +904,7 @@
   border-radius: 7px;
   border: none;
   background: transparent;
-  color: #a1a1aa;
+  color: var(--muted);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -917,7 +917,7 @@
 }
 
 .conn-segmented-tab.is-active {
-  color: #ffffff;
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -956,7 +956,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #ffffff;
+  background: var(--card);
   padding: 12px;
   box-sizing: border-box;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.38);
@@ -976,8 +976,8 @@
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  background: #007aff;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -997,7 +997,7 @@
   font-size: 38px;
   font-weight: 700;
   letter-spacing: 0.22em;
-  color: #ffffff;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Mono", var(--font-mono, monospace);
   background: rgba(255, 255, 255, 0.04);
@@ -1021,7 +1021,7 @@
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
-  color: #a1a1aa;
+  color: var(--muted);
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 999px;
@@ -1032,7 +1032,7 @@
 
 .conn-code-copy-pill:hover {
   background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  color: var(--text);
 }
 
 .conn-expiry-badge {
@@ -1040,7 +1040,7 @@
   align-items: center;
   gap: 6px;
   font-size: 11.5px;
-  color: #8e8e93;
+  color: var(--muted);
   margin-top: 6px;
 }
 
@@ -1056,7 +1056,7 @@
 .conn-help-toggle {
   background: none;
   border: none;
-  color: #71717a;
+  color: var(--muted);
   font-size: 11px;
   cursor: pointer;
   margin-top: 6px;
@@ -1067,7 +1067,7 @@
 }
 
 .conn-help-toggle:hover {
-  color: #a1a1aa;
+  color: var(--muted);
 }
 
 .conn-box-corner-tools {
@@ -1085,7 +1085,7 @@
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.06);
   border: none;
-  color: #a1a1aa;
+  color: var(--muted);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -1095,7 +1095,7 @@
 
 .conn-tool-btn:hover {
   background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  color: var(--text);
   transform: scale(1.05);
 }
 
@@ -1106,7 +1106,7 @@
 /* Footer Instructions */
 .conn-modal-instruction {
   font-size: 12.5px;
-  color: #8e8e93;
+  color: var(--muted);
   line-height: 1.5;
   margin-top: 14px;
   max-width: 340px;
@@ -1114,7 +1114,7 @@
 }
 
 .conn-modal-instruction strong {
-  color: #ffffff;
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -1150,7 +1150,7 @@
   gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text);
 }
 
 .conn-qr-expanded-body {
@@ -1165,7 +1165,7 @@
   position: relative;
   width: 348px;
   height: 348px;
-  background: #ffffff;
+  background: var(--card);
   border-radius: 22px;
   padding: 16px;
   box-sizing: border-box;
@@ -1192,7 +1192,7 @@
 .conn-qr-expanded-footer {
   text-align: center;
   font-size: 13px;
-  color: #a1a1aa;
+  color: var(--muted);
   line-height: 1.45;
   padding: 0 10px;
 }

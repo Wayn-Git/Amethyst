@@ -90,7 +90,10 @@ class GameProvider(BaseProvider):
         if (not cover or not synopsis or not (steam_fields or rawg_fields)) and (game_title or clean_id):
             wiki = await self._fetch_wikipedia_game(game_title or clean_id)
             if wiki:
-                game_title = game_title or wiki.get("title") or ""
+                if wiki.get("title") and not (steam_fields.get("title") or rawg_fields.get("title")):
+                    game_title = wiki["title"]
+                else:
+                    game_title = game_title or wiki.get("title") or ""
                 if not synopsis and wiki.get("synopsis"):
                     synopsis = wiki["synopsis"]
                 if not cover and wiki.get("cover"):
@@ -104,7 +107,7 @@ class GameProvider(BaseProvider):
         plat_set = []
         for raw_p in (steam_plat, rawg_plat, wiki_plat):
             if raw_p:
-                plat_set.extend([p.strip() for p in re.split(r"\s*[/,]\s*", str(raw_p)) if p.strip()])
+                plat_set.extend([p.strip() for p in re.split(r"\s*,\s*|\s+/\s+", str(raw_p)) if p.strip()])
         seen_plat: set[str] = set()
         dedup_plat = []
         for p in plat_set:

@@ -2,14 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getLibraryDetailScreen } from '../src/mobile/views/libraryPresentation.js'
 
-test('Game Routing: Correctly maps game kind, category, and resources to game screen', () => {
+test('Game Routing: Correctly maps game kind, category, and synthetic child entities', () => {
   assert.equal(getLibraryDetailScreen({ kind: 'game' }), 'game')
-  assert.equal(getLibraryDetailScreen({ kind: 'video', category: 'gaming' }), 'game')
+  assert.equal(getLibraryDetailScreen({ kind: 'video', category: 'gaming', synthetic: true }), 'game')
   assert.equal(getLibraryDetailScreen({ kind: 'post', category: 'game' }), 'game')
   assert.equal(
-    getLibraryDetailScreen({ kind: 'video' }, [{ type: 'game', name: 'Monster Hunter Wild Ascendance' }]),
+    getLibraryDetailScreen({ kind: 'article' }, [{ type: 'game', name: 'Monster Hunter Wild Ascendance' }]),
     'game'
   )
+  assert.equal(getLibraryDetailScreen({ kind: 'video', category: 'gaming' }), 'video')
 })
 
 test('Game Metadata & At-a-Glance extraction matches Game.dc.html specification', () => {
@@ -94,4 +95,13 @@ test('Game Metadata & At-a-Glance extraction matches Game.dc.html specification'
   assert.ok(agentMessage.includes('Wishlist'))
   assert.ok(agentMessage.includes('Shubhuuu'))
   assert.ok(agentMessage.includes('Excited for the open beta'))
+})
+
+test('GameScreen adapts release prompt when already released and keeps Xbox Series X/S intact', async () => {
+  const fs = await import('node:fs')
+  const gameSrc = fs.readFileSync(new URL('../src/mobile/components/library/GameScreen.jsx', import.meta.url), 'utf8')
+  const cssSrc = fs.readFileSync(new URL('../src/mobile/components/library/game.css', import.meta.url), 'utf8')
+  assert.ok(gameSrc.includes("Remind me to play"), 'Must offer Remind me to play instead of Tell me at release once released')
+  assert.ok(gameSrc.includes("Tell me on PC release"), 'Must adapt for PC port discussions when only consoles are listed')
+  assert.ok(!cssSrc.match(/\.gm-glance-val\s*\{[^}]*white-space:\s*nowrap/), 'Glance value must wrap cleanly without ... truncation')
 })

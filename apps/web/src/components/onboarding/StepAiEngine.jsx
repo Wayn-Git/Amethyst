@@ -325,7 +325,7 @@ export default function StepAiEngine({ onNext, onBack, onSkip }) {
             style={{
               fontSize: 12,
               margin: '-10px 4px 14px',
-              color: '#f87171',
+              color: 'var(--bad)',
               display: 'flex',
               alignItems: 'center',
               gap: 6,

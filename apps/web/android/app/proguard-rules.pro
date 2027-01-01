@@ -19,3 +19,15 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+-keep class app.amethyst.companion.** { *; }
+-keepclasseswithmembers class * {
+    @com.getcapacitor.annotation.CapacitorPlugin <fields>;
+    @com.getcapacitor.annotation.CapacitorPlugin <methods>;
+    @com.getcapacitor.PluginMethod <methods>;
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class * {
+    native <methods>;
+}
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod

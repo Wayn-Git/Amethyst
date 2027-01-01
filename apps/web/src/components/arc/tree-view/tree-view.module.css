@@ -6,8 +6,8 @@
   padding: 6px 8px;
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
   border-radius: 12px;
-  background: var(--surface, #0f1015);
-  color: var(--foreground, #f8fafc);
+  background: var(--surface);
+  color: var(--foreground);
   overflow: hidden;
   margin: 10px 0;
 }
@@ -33,7 +33,7 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-secondary);
   font: inherit;
   font-size: 13px;
   line-height: 1;
@@ -44,7 +44,7 @@
 }
 
 .item[aria-selected="true"] {
-  color: var(--foreground, #f8fafc);
+  color: var(--foreground);
 }
 
 .selection {
@@ -80,7 +80,7 @@
   height: 14px;
   flex: 0 0 14px;
   place-items: center;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 .icon {
@@ -89,12 +89,12 @@
   height: 16px;
   flex: 0 0 16px;
   place-items: center;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   transition: color 0.15s ease;
 }
 
 .folder {
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-secondary);
 }
 
 .item[aria-expanded="true"] .folder,
@@ -110,15 +110,15 @@
 }
 
 .typescript {
-  color: #38bdf8;
+  color: var(--accent);
 }
 
 .javascript {
-  color: #facc15;
+  color: var(--warn);
 }
 
 .python {
-  color: #38bdf8;
+  color: var(--accent);
 }
 
 .stylesheet {
@@ -126,15 +126,15 @@
 }
 
 .markdown {
-  color: #34d399;
+  color: var(--ok);
 }
 
 .json {
-  color: #fb923c;
+  color: var(--warn);
 }
 
 .file {
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
 }
 
 .label {
@@ -150,6 +150,6 @@
 @media (hover: hover) and (pointer: fine) {
   .item:hover {
     background: var(--surface-muted, rgba(255, 255, 255, 0.05));
-    color: var(--foreground, #f8fafc);
+    color: var(--foreground);
   }
 }

@@ -18,7 +18,7 @@ export function ErrorStatesShowcase({
   const [phoneLatency, setPhoneLatency] = useState(phoneStatus === 'direct' ? 4 : -1)
 
   return (
-    <div className="error-states-showcase" style={{ padding: '24px', background: '#000000', minHeight: '100%', fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif' }}>
+    <div className="error-states-showcase" style={{ padding: '24px', background: 'var(--rail)', minHeight: '100%', fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif' }}>
       <div style={{ marginBottom: '20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <div>
           <h2 style={{ fontSize: '15px', fontWeight: 600, color: '#f5f5f7', margin: 0, letterSpacing: '-0.01em' }}>
@@ -88,7 +88,7 @@ export function ErrorStatesShowcase({
         {/* Companion iPhone Frame */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
           <Phone frame="pro" width={340}>
-            <div style={{ padding: '8px 12px 16px', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', background: '#000000' }}>
+            <div style={{ padding: '8px 12px 16px', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', background: 'var(--rail)' }}>
               {/* Dynamic Island at top */}
               <div style={{ marginTop: '2px', marginBottom: '28px' }}>
                 <DynamicIslandStatus

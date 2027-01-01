@@ -730,16 +730,16 @@ export default function MobileSettings({
             style={{ padding: '12px 0', gap: 12, cursor: 'pointer', borderTop: '1px solid rgba(0,0,0,0.06)' }}
             onClick={onOpenSpikes}
           >
-            <span className="it" style={{ color: '#10b981' }}>
+            <span className="it" style={{ color: 'var(--ok)' }}>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
               </svg>
             </span>
             <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 500, color: '#10b981' }}>Spike Harness (Debug)</div>
+              <div style={{ fontWeight: 500, color: 'var(--ok)' }}>Spike Harness (Debug)</div>
               <div className="m">Run tests &amp; export results.json</div>
             </div>
-            <span style={{ color: '#10b981', display: 'flex' }}>
+            <span style={{ color: 'var(--ok)', display: 'flex' }}>
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="m9 18 6-6-6-6" />
               </svg>

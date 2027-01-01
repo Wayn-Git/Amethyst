@@ -297,7 +297,7 @@ export default function RemoteFiles() {
                     type="button"
                     className="set-btn-sm"
                     onClick={() => handleDelete(file.name)}
-                    style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)', padding: '6px 10px' }}
+                    style={{ color: 'var(--bad)', borderColor: 'rgba(239, 68, 68, 0.4)', padding: '6px 10px' }}
                   >
                     <Icon name="trash" size={14} />
                   </HouseButton>
@@ -440,7 +440,7 @@ export default function RemoteFiles() {
                     type="button"
                     className="set-btn-sm"
                     onClick={() => handleDeleteSharedNote(note.id)}
-                    style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)' }}
+                    style={{ color: 'var(--bad)', borderColor: 'rgba(239, 68, 68, 0.4)' }}
                   >
                     <Icon name="trash" size={13} />
                   </HouseButton>

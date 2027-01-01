@@ -71,13 +71,55 @@ export function getCleanDomain(url) {
   }
 }
 
+const NAME_BRAND_PATTERNS = [
+  { re: /\b(?:nvidia|dlss|rtx|geforce|cuda)\b/i, platform: 'nvidia', label: 'NVIDIA', domain: 'nvidia.com', badgeBg: '#ECF7DF', badgeColor: '#4D7C0F', iconBg: '#EBF7DF', iconColor: '#76B900' },
+  { re: /\b(?:intel|xess|xemfg|intel\s*arc)\b/i, platform: 'intel', label: 'Intel', domain: 'intel.com', badgeBg: '#E5F2FC', badgeColor: '#005A9E', iconBg: '#E5F2FC', iconColor: '#0071C5' },
+  { re: /\b(?:amd|radeon|fsr)\b/i, platform: 'amd', label: 'AMD', domain: 'amd.com', badgeBg: '#FDECEC', badgeColor: '#B91C1C', iconBg: '#FDECEC', iconColor: '#ED1C24' },
+  { re: /\b(?:rockstar|grand\s+theft\s+auto|gta\s*(?:vi|6|v|5|iv|san\s*andreas)?)\b/i, platform: 'rockstar', label: 'Rockstar Games', domain: 'rockstargames.com', badgeBg: '#FEF4DC', badgeColor: '#92400E', iconBg: '#1C1917', iconColor: '#FCAF17' },
+  { re: /\b(?:vulkan)\b/i, platform: 'vulkan', label: 'Vulkan', domain: 'vulkan.org', badgeBg: '#FCE8E8', badgeColor: '#991B1B', iconBg: '#FCE8E8', iconColor: '#AC162C' },
+  { re: /\b(?:opengl)\b/i, platform: 'opengl', label: 'OpenGL', domain: 'opengl.org', badgeBg: '#E8F2FC', badgeColor: '#1E40AF', iconBg: '#E8F2FC', iconColor: '#5586A4' },
+  { re: /\b(?:unreal\s*engine)\b/i, platform: 'unreal', label: 'Unreal Engine', domain: 'unrealengine.com', badgeBg: '#ECECF0', badgeColor: '#18181B', iconBg: '#18181B', iconColor: '#FFFFFF' },
+  { re: /\b(?:unity)\b/i, platform: 'unity', label: 'Unity', domain: 'unity.com', badgeBg: '#ECECF0', badgeColor: '#18181B', iconBg: '#ECECF0', iconColor: '#18181B' },
+  { re: /\b(?:godot)\b/i, platform: 'godot', label: 'Godot', domain: 'godotengine.org', badgeBg: '#E8F3FC', badgeColor: '#2563EB', iconBg: '#E8F3FC', iconColor: '#478CBF' },
+  { re: /\b(?:playstation|ps5|ps4)\b/i, platform: 'playstation', label: 'PlayStation', domain: 'playstation.com', badgeBg: '#E6EEFC', badgeColor: '#003791', iconBg: '#E6EEFC', iconColor: '#0070D1' },
+  { re: /\b(?:modrinth)\b/i, platform: 'modrinth', label: 'Modrinth', domain: 'modrinth.com', badgeBg: '#E5FAED', badgeColor: '#047857', iconBg: '#E5FAED', iconColor: '#00AF5C' },
+  { re: /\b(?:curseforge)\b/i, platform: 'curseforge', label: 'CurseForge', domain: 'curseforge.com', badgeBg: '#FFF0E6', badgeColor: '#C2410C', iconBg: '#FFF0E6', iconColor: '#F16436' },
+  { re: /\b(?:itch\.?io)\b/i, platform: 'itchio', label: 'itch.io', domain: 'itch.io', badgeBg: '#FDECEF', badgeColor: '#BE123C', iconBg: '#FDECEF', iconColor: '#FA5C5C' },
+  { re: /\b(?:twitch)\b/i, platform: 'twitch', label: 'Twitch', domain: 'twitch.tv', badgeBg: '#F3EBFF', badgeColor: '#6D28D9', iconBg: '#F3EBFF', iconColor: '#9146FF' },
+  { re: /\b(?:discord)\b/i, platform: 'discord', label: 'Discord', domain: 'discord.com', badgeBg: '#EBEFFE', badgeColor: '#4338CA', iconBg: '#EBEFFE', iconColor: '#5865F2' },
+  { re: /\b(?:anthropic|claude)\b/i, platform: 'anthropic', label: 'Anthropic', domain: 'anthropic.com', badgeBg: '#FAEEE6', badgeColor: '#9A3412', iconBg: '#FAEEE6', iconColor: '#D97757' },
+  { re: /\b(?:gemini)\b/i, platform: 'gemini', label: 'Gemini', domain: 'gemini.google.com', badgeBg: '#E8F0FE', badgeColor: '#1967D2', iconBg: '#E8F0FE', iconColor: '#4285F4' },
+  { re: /\b(?:hugging\s*face)\b/i, platform: 'huggingface', label: 'Hugging Face', domain: 'huggingface.co', badgeBg: '#FEF7DF', badgeColor: '#92400E', iconBg: '#FEF7DF', iconColor: '#D97706' },
+  { re: /\b(?:ollama)\b/i, platform: 'ollama', label: 'Ollama', domain: 'ollama.com', badgeBg: '#F2F2F7', badgeColor: '#18181B', iconBg: '#F2F2F7', iconColor: '#18181B' },
+  { re: /\b(?:react(?:\s*native)?)\b/i, platform: 'react', label: 'React', domain: 'react.dev', badgeBg: '#E6F9FE', badgeColor: '#0284C7', iconBg: '#0E2433', iconColor: '#61DAFB' },
+  { re: /\b(?:next\.?js)\b/i, platform: 'nextjs', label: 'Next.js', domain: 'nextjs.org', badgeBg: '#F2F2F7', badgeColor: '#111318', iconBg: '#111318', iconColor: '#FFFFFF' },
+  { re: /\b(?:tailwind(?:\s*css)?)\b/i, platform: 'tailwind', label: 'Tailwind CSS', domain: 'tailwindcss.com', badgeBg: '#E6F8FC', badgeColor: '#0369A1', iconBg: '#E6F8FC', iconColor: '#06B6D4' },
+  { re: /\b(?:typescript)\b/i, platform: 'typescript', label: 'TypeScript', domain: 'typescriptlang.org', badgeBg: '#E6F0FA', badgeColor: '#1D4ED8', iconBg: '#3178C6', iconColor: '#FFFFFF' },
+  { re: /\b(?:python|pypi)\b/i, platform: 'python', label: 'Python', domain: 'python.org', badgeBg: '#EAF3FC', badgeColor: '#1D4ED8', iconBg: '#EAF3FC', iconColor: '#3776AB' },
+  { re: /\b(?:rust)\b/i, platform: 'rust', label: 'Rust', domain: 'rust-lang.org', badgeBg: '#FCEEE6', badgeColor: '#9A3412', iconBg: '#FCEEE6', iconColor: '#1F2328' },
+  { re: /\b(?:docker)\b/i, platform: 'docker', label: 'Docker', domain: 'docker.com', badgeBg: '#E8F3FC', badgeColor: '#0369A1', iconBg: '#E8F3FC', iconColor: '#2496ED' },
+  { re: /\b(?:figma)\b/i, platform: 'figma', label: 'Figma', domain: 'figma.com', badgeBg: '#FCEBE9', badgeColor: '#C2410C', iconBg: '#1E1E1E', iconColor: '#F24E1E' },
+  { re: /\b(?:blender)\b/i, platform: 'blender', label: 'Blender', domain: 'blender.org', badgeBg: '#FFF1E6', badgeColor: '#C2410C', iconBg: '#FFF1E6', iconColor: '#E87D0D' },
+  { re: /\b(?:framer(?:\s*motion)?)\b/i, platform: 'framer', label: 'Framer', domain: 'framer.com', badgeBg: '#E6F0FF', badgeColor: '#1D4ED8', iconBg: '#111827', iconColor: '#0055FF' },
+  { re: /\b(?:vercel)\b/i, platform: 'vercel', label: 'Vercel', domain: 'vercel.com', badgeBg: '#F2F2F7', badgeColor: '#111318', iconBg: '#111318', iconColor: '#FFFFFF' },
+  { re: /\b(?:supabase)\b/i, platform: 'supabase', label: 'Supabase', domain: 'supabase.com', badgeBg: '#E7FAEE', badgeColor: '#15803D', iconBg: '#E7FAEE', iconColor: '#3ECF8E' },
+  { re: /\b(?:obsidian)\b/i, platform: 'obsidian', label: 'Obsidian', domain: 'obsidian.md', badgeBg: '#F2EBFE', badgeColor: '#6D28D9', iconBg: '#F2EBFE', iconColor: '#7C3AED' },
+  { re: /\b(?:notion)\b/i, platform: 'notion', label: 'Notion', domain: 'notion.so', badgeBg: '#F2F2F7', badgeColor: '#18181B', iconBg: '#F2F2F7', iconColor: '#18181B' },
+  { re: /\b(?:renodx|reshade|hdr\s*engine)\b/i, platform: 'hdr', label: 'HDR Engine', domain: '', badgeBg: '#FFF3E0', badgeColor: '#B45309', iconBg: '#FFF3E0', iconColor: '#EA580C' },
+  { re: /\b(?:apple(?:\s*tv)?|macos|ios|iphone|ipad)\b/i, platform: 'apple', label: 'Apple', domain: 'apple.com', badgeBg: '#F2F2F7', badgeColor: '#18181B', iconBg: '#F2F2F7', iconColor: '#18181B' },
+  { re: /\b(?:android)\b/i, platform: 'android', label: 'Android', domain: 'android.com', badgeBg: '#E8FAED', badgeColor: '#15803D', iconBg: '#E8FAED', iconColor: '#3DDC84' },
+  { re: /\b(?:netflix)\b/i, platform: 'netflix', label: 'Netflix', domain: 'netflix.com', badgeBg: '#FEEAEA', badgeColor: '#B91C1C', iconBg: '#18181B', iconColor: '#E50914' },
+  { re: /\b(?:linux|ubuntu|arch|fedora)\b/i, platform: 'linux', label: 'Linux', domain: 'linux.org', badgeBg: '#FEF7DF', badgeColor: '#92400E', iconBg: '#FEF7DF', iconColor: '#18181B' },
+]
+
 /**
  * Resolves platform identity, brand colors, badge label, and real website favicon URL.
  */
-export function getLinkPlatform(url, explicitType = null) {
+export function getLinkPlatform(url, explicitType = null, nameHint = '') {
   const host = getCleanDomain(url)
   const u = (url || '').toLowerCase()
   const t = (explicitType || '').toLowerCase()
+  const hint = `${nameHint || ''} ${host || ''}`.trim()
 
   // 1. Instagram
   if (host.includes('instagram.com') || host.includes('instagr.am')) {
@@ -248,7 +290,27 @@ export function getLinkPlatform(url, explicitType = null) {
     }
   }
 
-  // 12. Type-specific overrides when not matched by domain
+  // 11.5 Known brand / technology identity from domain or entity name (works even without verified URL)
+  if (hint) {
+    for (const rule of NAME_BRAND_PATTERNS) {
+      if (rule.re.test(hint)) {
+        const effDomain = host || rule.domain
+        return {
+          platform: rule.platform,
+          label: rule.label,
+          badgeText: rule.label,
+          badgeBg: rule.badgeBg,
+          badgeColor: rule.badgeColor,
+          iconBg: rule.iconBg,
+          iconColor: rule.iconColor,
+          domain: effDomain || rule.label,
+          faviconUrl: effDomain ? `https://www.google.com/s2/favicons?domain=${effDomain}&sz=64` : null,
+        }
+      }
+    }
+  }
+
+  // 12. Type-specific overrides when not matched by domain or brand name
   if (t === 'game') {
     return {
       platform: 'game',

@@ -264,14 +264,46 @@ function applyTheme(theme) {
 // Applied before React mounts, so the first paint is already the right colour.
 applyTheme(normalizeTheme(loadPrefs().theme || 'dark'))
 
+function hexToRgb(hex) {
+  if (!hex || typeof hex !== 'string') return null
+  const clean = hex.replace('#', '').trim()
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.slice(0, 6)
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return null
+  return [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)]
+}
+
+function relativeLuminance([r, g, b]) {
+  const lin = (v) => {
+    const s = v / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+function contrastRatio(l1, l2) {
+  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+function computeOnAccent(hex) {
+  const rgb = hexToRgb(hex)
+  if (!rgb) return '#fcfcfc'
+  const lum = relativeLuminance(rgb)
+  const darkLum = relativeLuminance([8, 8, 8])
+  const lightLum = relativeLuminance([252, 252, 252])
+  return contrastRatio(lum, darkLum) >= contrastRatio(lum, lightLum) ? '#080808' : '#fcfcfc'
+}
+
 function applyAccentColor(hex) {
   const root = document.documentElement
   const styleTag = document.getElementById('custom-accent-style')
   if (styleTag) styleTag.remove()
 
   const accentKeys = [
-    '--accent', '--accent-hover', '--accent-line', '--accent-soft', '--accent-wash',
-    '--ember', '--focus-ring', '--color-brand', '--primary',
+    '--accent', '--on-accent', '--accent-foreground', '--primary-foreground',
+    '--accent-hover', '--accent-pressed', '--accent-line', '--accent-soft', '--accent-wash',
+    '--accent-tint', '--accent-ink', '--ember', '--focus-ring', '--color-brand', '--primary',
+    '--ring', '--sidebar-primary', '--sidebar-primary-foreground', '--sidebar-ring',
     '--color-accent-50', '--color-accent-100', '--color-accent-200', '--color-accent-300',
     '--color-accent-400', '--color-accent-500', '--color-accent-600', '--color-accent-700',
     '--color-accent-800', '--color-accent-900', '--color-accent-950'
@@ -279,35 +311,48 @@ function applyAccentColor(hex) {
 
   if (!hex || typeof hex !== 'string') {
     accentKeys.forEach((key) => root.style.removeProperty(key))
+    root.style.setProperty('--on-accent', computeOnAccent('#0169cc'))
     return
   }
 
   const validHex = hex.startsWith('#') ? hex : '#' + hex
-  const hoverHex = `color-mix(in srgb, ${validHex} 82%, black)`
-  const softHex = `color-mix(in srgb, ${validHex} 18%, transparent)`
-  const washHex = `color-mix(in srgb, ${validHex} 9%, transparent)`
-  const ringHex = `color-mix(in srgb, ${validHex} 35%, transparent)`
+  const onAccent = computeOnAccent(validHex)
+  const hoverMix = `color-mix(in srgb, ${validHex} 85%, #fcfcfc)`
+  const pressedMix = `color-mix(in srgb, ${validHex} 82%, #080808)`
+  const softMix = `color-mix(in srgb, ${validHex} 16%, transparent)`
+  const washMix = `color-mix(in srgb, ${validHex} 10%, transparent)`
+  const ringMix = `0 0 0 2px color-mix(in srgb, ${validHex} 45%, transparent)`
 
   root.style.setProperty('--accent', validHex)
-  root.style.setProperty('--accent-hover', hoverHex)
+  root.style.setProperty('--on-accent', onAccent)
+  root.style.setProperty('--accent-foreground', onAccent)
+  root.style.setProperty('--primary-foreground', onAccent)
+  root.style.setProperty('--accent-hover', hoverMix)
+  root.style.setProperty('--accent-pressed', pressedMix)
   root.style.setProperty('--accent-line', validHex)
-  root.style.setProperty('--accent-soft', softHex)
-  root.style.setProperty('--accent-wash', washHex)
+  root.style.setProperty('--accent-soft', softMix)
+  root.style.setProperty('--accent-wash', washMix)
+  root.style.setProperty('--accent-tint', softMix)
+  root.style.setProperty('--accent-ink', validHex)
   root.style.setProperty('--ember', validHex)
-  root.style.setProperty('--focus-ring', ringHex)
+  root.style.setProperty('--focus-ring', ringMix)
+  root.style.setProperty('--ring', validHex)
+  root.style.setProperty('--sidebar-primary', validHex)
+  root.style.setProperty('--sidebar-primary-foreground', onAccent)
+  root.style.setProperty('--sidebar-ring', validHex)
 
-  // Tailwind / BoardUI 11-step ramp
-  root.style.setProperty('--color-accent-50', `color-mix(in srgb, ${validHex} 6%, white)`)
-  root.style.setProperty('--color-accent-100', `color-mix(in srgb, ${validHex} 12%, white)`)
-  root.style.setProperty('--color-accent-200', `color-mix(in srgb, ${validHex} 24%, white)`)
-  root.style.setProperty('--color-accent-300', `color-mix(in srgb, ${validHex} 45%, white)`)
-  root.style.setProperty('--color-accent-400', `color-mix(in srgb, ${validHex} 70%, white)`)
+  // Tailwind / BoardUI 11-step ramp derived from --accent via color-mix
+  root.style.setProperty('--color-accent-50', `color-mix(in srgb, ${validHex} 6%, #fcfcfc)`)
+  root.style.setProperty('--color-accent-100', `color-mix(in srgb, ${validHex} 12%, #fcfcfc)`)
+  root.style.setProperty('--color-accent-200', `color-mix(in srgb, ${validHex} 24%, #fcfcfc)`)
+  root.style.setProperty('--color-accent-300', `color-mix(in srgb, ${validHex} 45%, #fcfcfc)`)
+  root.style.setProperty('--color-accent-400', `color-mix(in srgb, ${validHex} 70%, #fcfcfc)`)
   root.style.setProperty('--color-accent-500', validHex)
-  root.style.setProperty('--color-accent-600', `color-mix(in srgb, ${validHex} 85%, black)`)
-  root.style.setProperty('--color-accent-700', `color-mix(in srgb, ${validHex} 70%, black)`)
-  root.style.setProperty('--color-accent-800', `color-mix(in srgb, ${validHex} 52%, black)`)
-  root.style.setProperty('--color-accent-900', `color-mix(in srgb, ${validHex} 36%, black)`)
-  root.style.setProperty('--color-accent-950', `color-mix(in srgb, ${validHex} 20%, black)`)
+  root.style.setProperty('--color-accent-600', `color-mix(in srgb, ${validHex} 85%, #080808)`)
+  root.style.setProperty('--color-accent-700', `color-mix(in srgb, ${validHex} 70%, #080808)`)
+  root.style.setProperty('--color-accent-800', `color-mix(in srgb, ${validHex} 52%, #080808)`)
+  root.style.setProperty('--color-accent-900', `color-mix(in srgb, ${validHex} 36%, #080808)`)
+  root.style.setProperty('--color-accent-950', `color-mix(in srgb, ${validHex} 20%, #080808)`)
   root.style.setProperty('--color-brand', validHex)
   root.style.setProperty('--primary', validHex)
 }

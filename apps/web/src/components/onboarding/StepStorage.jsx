@@ -329,7 +329,7 @@ export default function StepStorage({ onNext, onBack }) {
               </div>
             )}
             {keyError && (
-              <div style={{ width: '100%', fontSize: 12, color: '#f87171', marginLeft: 46 }}>
+              <div style={{ width: '100%', fontSize: 12, color: 'var(--bad)', marginLeft: 46 }}>
                 {keyError}
               </div>
             )}
@@ -364,7 +364,7 @@ export default function StepStorage({ onNext, onBack }) {
               </button>
             )}
             {driveError && (
-              <div style={{ width: '100%', fontSize: 12, color: '#f87171', marginLeft: 46 }}>
+              <div style={{ width: '100%', fontSize: 12, color: 'var(--bad)', marginLeft: 46 }}>
                 {driveError}
               </div>
             )}

@@ -121,8 +121,8 @@
   padding: 6px 12px;
   border-radius: 8px;
   border: 1px solid var(--w-border, rgba(0, 0, 0, 0.1));
-  background: var(--w-surface, #ffffff);
-  color: var(--w-text, #111111);
+  background: var(--w-surface);
+  color: var(--w-text);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -132,8 +132,8 @@
 }
 
 .activity-direction-btn.is-active {
-  border-color: var(--w-accent, #6366f1);
+  border-color: var(--w-accent);
   background: var(--w-accent-subtle, rgba(99, 102, 241, 0.08));
-  color: var(--w-accent, #6366f1);
+  color: var(--w-accent);
   font-weight: 600;
 }

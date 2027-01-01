@@ -169,9 +169,14 @@ class LibrarySyncEngine:
                         discovered.append(item)
                         seen_ids.add(sfid)
 
-        # Sort discovered files so library-catalog.json is processed first
+        # Sort discovered files so library-catalog.json is processed first and shards are loaded alongside it
         catalog_files = [f for f in discovered if f.get("name") in ("library-catalog.json", ".amethyst-catalog.json")]
-        other_files = [f for f in discovered if f.get("name") not in ("library-catalog.json", ".amethyst-catalog.json")]
+        other_files = [
+            f
+            for f in discovered
+            if f.get("name") not in ("library-catalog.json", ".amethyst-catalog.json")
+            and not re.match(r"^library-catalog\.part-\d+\.json$", str(f.get("name") or ""))
+        ]
         return catalog_files + other_files
 
     async def ingest_inbound_item(self, drive_file: dict[str, Any]) -> dict[str, Any]:
@@ -190,11 +195,39 @@ class LibrarySyncEngine:
         conn = get_connection()
         store = LibraryStore(conn)
 
-        # Special case: library-catalog.json from Google Drive
+        # Special case: library-catalog.json (with optional sharded parts) from Google Drive
         if name in ("library-catalog.json", ".amethyst-catalog.json"):
             try:
                 content = await self.bridge.download_file(drive_id)
                 catalog_data = json.loads(content.decode("utf-8"))
+                shard_names = catalog_data.get("shards")
+                if isinstance(shard_names, list) and shard_names:
+                    merged_items = list(catalog_data.get("items") or [])
+                    parents = drive_file.get("parents") or []
+                    root_id = parents[0] if isinstance(parents, list) and parents else None
+                    q_shard = (
+                        f"'{root_id}' in parents and name contains 'library-catalog.part-' and trashed = false"
+                        if root_id
+                        else "name contains 'library-catalog.part-' and trashed = false"
+                    )
+                    shard_listing = await self.bridge._execute("GOOGLEDRIVE_FIND_FILE", {"q": q_shard})
+                    by_name = {
+                        f.get("name"): f.get("id")
+                        for f in (shard_listing.get("files") or [])
+                        if isinstance(f, dict) and f.get("id")
+                    } if isinstance(shard_listing, dict) else {}
+                    for s_name in shard_names:
+                        s_id = by_name.get(s_name)
+                        if not s_id:
+                            continue
+                        try:
+                            s_bytes = await self.bridge.download_file(s_id)
+                            s_json = json.loads(s_bytes.decode("utf-8"))
+                            if isinstance(s_json.get("items"), list):
+                                merged_items.extend(s_json["items"])
+                        except Exception as s_err:
+                            log.debug("Could not download catalog shard %s: %s", s_name, s_err)
+                    catalog_data["items"] = merged_items
                 await self.import_catalog_data(catalog_data)
                 return {"status": "imported", "item_id": 0, "title": "Library Catalog"}
             except Exception as cat_err:
@@ -950,15 +983,17 @@ class LibrarySyncEngine:
 
             update_fields: dict[str, Any] = {}
             for col in (
-                "title", "url", "author", "site", "published_on", "consumed_on",
+                "kind", "title", "url", "author", "site", "published_on", "consumed_on",
                 "saved_at", "notes", "rating", "summary", "tags", "resources", "category",
-                "progress", "is_pinned", "position", "duration_seconds", "status",
+                "progress", "is_pinned", "is_favorite", "position", "duration_seconds", "status",
                 "entity", "extra_data", "checklist", "latitude", "longitude",
+                "enrichment_model", "enriched_at", "text_source", "remind_at", "remind_action",
+                "uuid", "updated_hlc", "summary_fields",
                 "external_id", "storage_provider", "sync_state"
             ):
                 if col in item and item[col] is not None:
                     val = item[col]
-                    if col in ("tags", "resources") and not isinstance(val, str):
+                    if col in ("tags", "resources", "entity", "extra_data", "checklist", "summary_fields") and not isinstance(val, str):
                         val = json.dumps(val)
                     update_fields[col] = val
 
@@ -1017,14 +1052,13 @@ class LibrarySyncEngine:
         conn.commit()
 
     async def export_catalog_to_drive(self, root_folder_id: str) -> None:
-        """Export full library catalog to Google Drive as library-catalog.json."""
+        """Export full library catalog to Google Drive, sharding automatically to avoid HTTP 413."""
         conn = get_connection()
         rows = conn.execute(
-            "SELECT * FROM library_items WHERE (deleted_at IS NULL OR deleted_at = '') ORDER BY id ASC"
+            "SELECT * FROM library_items WHERE (deleted_at IS NULL OR deleted_at = '') ORDER BY id DESC"
         ).fetchall()
         items: list[dict[str, Any]] = []
         exported_ids: set[int] = set()
-        import base64
         for r in rows:
             d = dict(r)
             if _is_stub_item(d.get("title"), d.get("url"), d.get("notes") or d.get("summary")):
@@ -1035,7 +1069,7 @@ class LibrarySyncEngine:
             th_path = d.pop("thumbnail_path", None)
             d.pop("media_path", None)
 
-            # Preserve & populate thumbnail_url for mobile off-LAN access
+            # Resolve lightweight non-base64 thumbnail_url so catalog never balloons with multi-MB inline blobs
             thumb_url = None
             raw_res = d.get("resources")
             parsed_res = []
@@ -1045,13 +1079,11 @@ class LibrarySyncEngine:
                 except Exception:
                     parsed_res = []
 
-            # 1. YouTube direct thumbnail
             if d.get("url"):
                 yt_m = re.search(r"(?:watch\?v=|shorts/|youtu\.be/)([\w-]{11})", d["url"])
                 if yt_m:
                     thumb_url = f"https://img.youtube.com/vi/{yt_m.group(1)}/hqdefault.jpg"
 
-            # 2. External thumbnail, avatar, or slide from resources
             if not thumb_url and parsed_res:
                 for res in parsed_res:
                     if not isinstance(res, dict):
@@ -1066,50 +1098,19 @@ class LibrarySyncEngine:
                         thumb_url = r_remote
                         break
 
-            # 3. Local disk thumbnail embedded as compact base64 data URI for instant offline display
-            if not thumb_url and (th_path or d.get("id")):
-                cand_path = None
-                if th_path:
-                    p = Path(th_path).expanduser()
-                    if p.is_file():
-                        cand_path = p
-                    else:
-                        opt = p.parent / f"{int(d['id']):06d}-thumb-opt.jpg"
-                        if opt.is_file():
-                            cand_path = opt
-                        else:
-                            reg = p.parent / f"{int(d['id']):06d}-thumb.jpg"
-                            if reg.is_file():
-                                cand_path = reg
-                if not cand_path and d.get("id"):
-                    from backend.library.store import thumbnail_path
-                    try:
-                        p = thumbnail_path(d["id"])
-                        if p and p.is_file():
-                            cand_path = p
-                    except Exception:
-                        pass
+            # Trim transient evidence strings from extra_data copy if oversized
+            raw_ed = d.get("extra_data")
+            if raw_ed:
+                try:
+                    ed_obj = json.loads(raw_ed) if isinstance(raw_ed, str) else dict(raw_ed)
+                    if isinstance(ed_obj, dict) and isinstance(ed_obj.get("entities"), list):
+                        for ent in ed_obj["entities"]:
+                            if isinstance(ent, dict) and "evidence" in ent:
+                                ent.pop("evidence", None)
+                        d["extra_data"] = json.dumps(ed_obj, separators=(",", ":"))
+                except Exception:
+                    pass
 
-                if cand_path and cand_path.is_file():
-                    try:
-                        import io
-                        from PIL import Image
-                        im = Image.open(cand_path)
-                        im.thumbnail((240, 240))
-                        buf = io.BytesIO()
-                        im.save(buf, format="WEBP", quality=80, method=4)
-                        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-                        thumb_url = f"data:image/webp;base64,{b64}"
-                    except Exception:
-                        try:
-                            if cand_path.stat().st_size <= 200 * 1024:
-                                b64 = base64.b64encode(cand_path.read_bytes()).decode("ascii")
-                                mime = "image/jpeg" if cand_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
-                                thumb_url = f"data:{mime};base64,{b64}"
-                        except Exception:
-                            pass
-
-            # 4. Fallback to API endpoint
             if not thumb_url and (th_path or d.get("id")):
                 thumb_url = f"/api/library/{d['id']}/thumbnail"
 
@@ -1124,27 +1125,67 @@ class LibrarySyncEngine:
             if not r["item_id"] or int(r["item_id"]) in exported_ids
         ]
 
+        # Shard oversized catalogs so every Drive upload stays comfortably below Composio 413 payload caps
+        MAX_PART_BYTES = 520 * 1024
+        primary_items: list[dict[str, Any]] = []
+        shard_batches: list[list[dict[str, Any]]] = []
+        meta_overhead = len(json.dumps({"lists": lists, "list_members": members}, separators=(",", ":")).encode("utf-8")) + 1024
+        running_bytes = meta_overhead
+        current_shard: list[dict[str, Any]] = []
+        current_shard_bytes = 64
+
+        for it in items:
+            it_bytes = len(json.dumps(it, separators=(",", ":")).encode("utf-8")) + 2
+            if not shard_batches and (running_bytes + it_bytes <= MAX_PART_BYTES or not primary_items):
+                primary_items.append(it)
+                running_bytes += it_bytes
+            else:
+                if current_shard and current_shard_bytes + it_bytes > MAX_PART_BYTES:
+                    shard_batches.append(current_shard)
+                    current_shard = [it]
+                    current_shard_bytes = 64 + it_bytes
+                else:
+                    current_shard.append(it)
+                    current_shard_bytes += it_bytes
+        if current_shard:
+            shard_batches.append(current_shard)
+
+        shard_names = [f"library-catalog.part-{idx + 1}.json" for idx in range(len(shard_batches))]
+        exported_at = datetime.now().isoformat()
         catalog = {
-            "version": 1,
+            "version": 2 if shard_names else 1,
             "app": "amethyst",
-            "exported_at": datetime.now().isoformat(),
-            "items": items,
+            "exported_at": exported_at,
+            "items": primary_items,
             "lists": lists,
             "list_members": members,
+            **({"shards": shard_names} if shard_names else {}),
         }
-        catalog_bytes = json.dumps(catalog, indent=2).encode("utf-8")
+        catalog_bytes = json.dumps(catalog, separators=(",", ":")).encode("utf-8")
         try:
             existing = await self.bridge._execute(
                 "GOOGLEDRIVE_FIND_FILE",
-                {"q": f"'{root_folder_id}' in parents and name = 'library-catalog.json' and trashed = false"},
+                {"q": f"'{root_folder_id}' in parents and name contains 'library-catalog' and trashed = false"},
             )
             if isinstance(existing, dict) and existing.get("files"):
                 for old_f in existing["files"]:
-                    if old_f.get("id"):
+                    old_name = str(old_f.get("name") or "")
+                    if old_f.get("id") and (old_name == "library-catalog.json" or re.match(r"^library-catalog\.part-\d+\.json$", old_name)):
                         try:
                             await self.bridge.delete_file(old_f["id"])
                         except Exception:
                             pass
+            for shard_name, shard_items in zip(shard_names, shard_batches):
+                shard_bytes = json.dumps(
+                    {"version": 2, "app": "amethyst", "exported_at": exported_at, "items": shard_items},
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                await self.bridge.upload_file(
+                    name=shard_name,
+                    content=shard_bytes,
+                    mime_type="application/json",
+                    parent_id=root_folder_id,
+                )
             await self.bridge.upload_file(
                 name="library-catalog.json",
                 content=catalog_bytes,

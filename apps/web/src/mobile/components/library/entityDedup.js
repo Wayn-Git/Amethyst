@@ -88,6 +88,13 @@ const KIND_ALIASES = {
   gadget: 'product',
   software: 'tool',
   framework: 'library',
+  'open-source library': 'library',
+  'open source library': 'library',
+  'open-source': 'library',
+  repository: 'repo',
+  github: 'repo',
+  package: 'library',
+  project: 'repo',
   code: 'repo',
   website: 'resource',
   site: 'resource',
@@ -232,10 +239,24 @@ function hostOf(url) {
   }
 }
 
+const TECH_COMPAT_KINDS = new Set([
+  'tool', 'library', 'repo', 'website', 'resource', 'app', 'mod',
+  'plugin', 'extension', 'software', 'framework', 'package', 'project', 'link', 'product',
+])
+
+const BARE_SOCIAL_HOSTS = new Set([
+  'instagram.com', 'instagr.am', 'youtube.com', 'youtu.be', 'tiktok.com',
+  'x.com', 'twitter.com', 'reddit.com', 'threads.net', 'threads.com',
+  'pinterest.com', 'github.com', 'facebook.com',
+])
+
 function normalizeKind(raw) {
   const k = String(raw || '').trim().toLowerCase()
   if (GENERIC_KINDS.has(k)) return ''
-  return KIND_ALIASES[k] || k
+  if (KIND_ALIASES[k]) return KIND_ALIASES[k]
+  if (k.includes('library') || k.includes('framework')) return 'library'
+  if (k.includes('repo')) return 'repo'
+  return k
 }
 
 function isGenericOrDomainTitle(title, url = '') {
@@ -378,7 +399,7 @@ export function dedupeEntityEntries(entries) {
       for (const bucket of buckets) {
         const sharesUrl = [...entryUrlKeys].some((k) => bucket.urlKeys.has(k))
         const compatibleKind = !kind || !bucket.kind || kind === bucket.kind ||
-          (new Set(['tool', 'website', 'resource']).has(kind) && new Set(['tool', 'website', 'resource']).has(bucket.kind))
+          (TECH_COMPAT_KINDS.has(kind) && TECH_COMPAT_KINDS.has(bucket.kind))
         const sharesName = Boolean(normName && bucket.normName === normName && compatibleKind)
         if (sharesUrl || sharesName) {
           match = bucket
@@ -813,10 +834,12 @@ export function buildSyntheticEntityItem(parentItem, found) {
       cast_crew: ent.cast_crew || parentExtra.cast_crew,
       similar: ent.similar || parentExtra.similar,
     },
+    ...(found.poster ? {} : { thumbnail_path: null }),
     entity: {
       ...ent,
       title: cleanEntityTitle,
       poster: found.poster || ent.poster || ent.cover || null,
+      cover: found.poster || ent.cover || ent.poster || null,
       category: resolvedKind,
       synopsis: ent.synopsis || found.note || parentItem.summary || '',
       specs,
@@ -847,6 +870,7 @@ export const FOUND_IN_POST_TYPES = new Set([
   'movie', 'show', 'game', 'music', 'podcast', 'video', 'creator',
   'recipe', 'ingredient', 'place', 'product', 'course', 'event',
   'technique', 'resource', 'other',
+  'link', 'site', 'github', 'package', 'project', 'code',
   // Legacy aliases accepted as input types
   'film', 'series', 'restaurant', 'cafe', 'software', 'framework',
   'website', 'hardware', 'gear', 'gadget',
@@ -875,9 +899,17 @@ export function buildFoundItemsForPost(item, resources = []) {
     const isNoiseEntity = /^(list of|linkedin sign|sign (up|in)|log in|agree\s*&\s*join|security verification)/i.test(entTitle)
     const isSameAsPostTitle = Boolean(parentTitleKey && entKey && (entKey === parentTitleKey || (parentTitleKey.includes(entKey) && entKey.length >= 6)))
     const isNonCatalogPostEntity = !rawEntKind || SELF_ONLY_ENTITY_KINDS.has(rawEntKind)
-    const isCatalogable = ['movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place'].includes(rawEntKind)
+    const isCatalogable = [
+      'movie', 'film', 'show', 'series', 'book', 'game', 'product', 'place',
+      'tool', 'library', 'repo', 'mod', 'plugin', 'app', 'model', 'dataset',
+      'framework', 'package', 'project', 'github', 'software', 'website', 'site',
+    ].includes(rawEntKind)
 
-    if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle) && !isSameAsPostTitle) {
+    const parentIsContainer = ['video', 'reel', 'post', 'article', 'newsletter', 'note'].includes(
+      String(item.kind || '').toLowerCase(),
+    )
+    const isMediaCatalogKind = ['movie', 'film', 'show', 'series', 'book', 'game'].includes(rawEntKind)
+    if (!isNoiseEntity && !isNonCatalogPostEntity && (isCatalogable || !isSameAsPostTitle)) {
       const normKind = normalizeKind(rawEntKind) || rawEntKind
       const primaryUrl = (ent.actions?.[0]?.url && !isGoogleSearchStubUrl(ent.actions[0].url)) ? safeHttpUrl(ent.actions[0].url) : ''
       const specs = sanitizeSpecs(ent.specs)
@@ -890,7 +922,9 @@ export function buildFoundItemsForPost(item, resources = []) {
         detail: ent.synopsis || ent.detail || '',
         kind: normKind,
         type: normKind,
-        poster: safeHttpUrl(ent.poster || ent.cover || ent.backdrop || item.thumbnail_url || item.thumbnailUrl) || null,
+        poster: safeHttpUrl(
+          ent.poster || ent.cover || ent.backdrop || (isMediaCatalogKind && !parentIsContainer ? (item.thumbnail_url || item.thumbnailUrl) : ''),
+        ) || null,
         url: primaryUrl,
         url_verified: Boolean(primaryUrl),
         search_url: safeHttpUrl(ent.search_url),
@@ -913,15 +947,28 @@ export function buildFoundItemsForPost(item, resources = []) {
     : (Array.isArray(item.resources) ? item.resources : [])
   const combinedEntries = [...structuredEntities, ...rawResList]
 
+  const parentUrlKey = canonicalUrlKey(item.url || item.canonicalUrl || '')
+
   combinedEntries.forEach((r, idx) => {
     if (!r || typeof r !== 'object') return
     const type = String(r.type || r.kind || '').toLowerCase()
+    const normKindType = normalizeKind(type) || type
     const title = String(r.name || r.title || '').trim()
     if (!title || title.toLowerCase().startsWith('list of') || title.toLowerCase().startsWith('category:')) return
     if (type === 'person' || type === 'author') return
-    if (!FOUND_IN_POST_TYPES.has(type)) return
+    if (!FOUND_IN_POST_TYPES.has(type) && !FOUND_IN_POST_TYPES.has(normKindType)) return
 
     const rUrl = safeHttpUrl(r.url)
+    const rUrlKey = canonicalUrlKey(rUrl)
+    if (parentUrlKey && rUrlKey && rUrlKey === parentUrlKey) return
+    if (rUrl) {
+      try {
+        const parsed = new URL(rUrl)
+        const h = parsed.hostname.replace(/^www\./i, '').toLowerCase()
+        const pathTrim = parsed.pathname.replace(/\/+$/, '')
+        if (BARE_SOCIAL_HOSTS.has(h) && !pathTrim && !parsed.search) return
+      } catch {}
+    }
     const isStub = isGoogleSearchStubUrl(rUrl)
     const urlVerified = r.url_verified !== undefined ? Boolean(r.url_verified) : (Boolean(rUrl) && !isStub)
     const cleanUrl = (rUrl && !isStub && urlVerified) ? rUrl : ''
@@ -947,7 +994,7 @@ export function buildFoundItemsForPost(item, resources = []) {
       detail: cleanDetail,
       kind: normalizedType,
       type: normalizedType,
-      poster: safeHttpUrl(r.poster || r.image || r.thumbnail || item.thumbnail_url) || null,
+      poster: safeHttpUrl(r.poster || r.cover || r.entity?.poster || r.entity?.cover || r.image || r.thumbnail) || null,
       url: cleanUrl,
       url_verified: urlVerified,
       search_url: searchUrl,
@@ -962,7 +1009,54 @@ export function buildFoundItemsForPost(item, resources = []) {
     })
   })
 
-  return foldSingleProductStoreLinks(dedupeEntityEntries(list), rawResList)
+  let finalEntries = foldSingleProductStoreLinks(dedupeEntityEntries(list), rawResList)
+
+  // Drop bare domain-root links when a deeper URL on the same host already exists
+  const deepHosts = new Set()
+  for (const entry of finalEntries) {
+    if (!entry?.url) continue
+    try {
+      const p = new URL(entry.url)
+      if (p.pathname.replace(/\/+$/, '') || p.search) {
+        deepHosts.add(p.hostname.replace(/^www\./i, '').toLowerCase())
+      }
+    } catch {}
+  }
+  if (deepHosts.size > 0) {
+    finalEntries = finalEntries.filter((entry) => {
+      if (!entry?.url || entry.type !== 'link') return true
+      try {
+        const p = new URL(entry.url)
+        const h = p.hostname.replace(/^www\./i, '').toLowerCase()
+        if (!p.pathname.replace(/\/+$/, '') && !p.search && deepHosts.has(h) && isGenericOrDomainTitle(entry.title, entry.url)) {
+          return false
+        }
+      } catch {}
+      return true
+    })
+  }
+
+  // Exclude entities already listed verbatim in MobileEntityChecklist to avoid back-to-back duplicate cards
+  const extraObj = parseObjectField(item.extra_data)
+  const overviewBlk = (item.overview_block && typeof item.overview_block === 'object')
+    ? item.overview_block
+    : (extraObj.overview_block && typeof extraObj.overview_block === 'object' ? extraObj.overview_block : null)
+  if (overviewBlk?.type === 'entity_checklist' && Array.isArray(overviewBlk.items) && overviewBlk.items.length >= 2) {
+    const checklistNames = new Set(
+      overviewBlk.items.map((c) => normalizeEntityKey(c?.title || c?.name || '')).filter(Boolean)
+    )
+    const checklistUrls = new Set(
+      overviewBlk.items.map((c) => canonicalUrlKey(c?.url || c?.entity_data?.url || '')).filter(Boolean)
+    )
+    return finalEntries.filter((entry) => {
+      const kName = normalizeEntityKey(entry?.title || entry?.name || '')
+      const kUrl = canonicalUrlKey(entry?.url || '')
+      if (kName && checklistNames.has(kName)) return false
+      if (kUrl && checklistUrls.has(kUrl)) return false
+      return true
+    })
+  }
+  return finalEntries
 }
 
 /**

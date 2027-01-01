@@ -94,7 +94,7 @@ export default function Storage() {
         </div>
 
         {/* Prebuilt Recharts Horizontal Stacked Bar Chart */}
-        <div style={{ width: '100%', height: 14, margin: '12px 0 10px', background: 'var(--surface-3, #3f3f46)', borderRadius: 7, overflow: 'hidden' }}>
+        <div style={{ width: '100%', height: 14, margin: '12px 0 10px', background: 'var(--surface-3)', borderRadius: 7, overflow: 'hidden' }}>
           <ResponsiveContainer width="100%" height={14}>
             <BarChart
               layout="vertical"
@@ -156,7 +156,7 @@ export default function Storage() {
             <span>Archived chats <span style={{ color: 'var(--text)', fontWeight: 500 }}>{stats?.archived_formatted || '0 bytes'}</span></span>
           </div>
           <div className="codex-legend-item">
-            <span className="codex-legend-dot" style={{ backgroundColor: '#22c55e' }} />
+            <span className="codex-legend-dot" style={{ backgroundColor: 'var(--ok)' }} />
             <span>Worktrees <span style={{ color: 'var(--text)', fontWeight: 500 }}>{stats?.worktrees_formatted || '0 bytes'}</span></span>
           </div>
           <div className="codex-legend-item">
@@ -164,7 +164,7 @@ export default function Storage() {
             <span>Library <span style={{ color: 'var(--text)', fontWeight: 500 }}>{stats?.library_formatted || '0 bytes'}</span></span>
           </div>
           <div className="codex-legend-item">
-            <span className="codex-legend-dot" style={{ backgroundColor: '#71717a' }} />
+            <span className="codex-legend-dot" style={{ backgroundColor: 'var(--muted)' }} />
             <span>Other <span style={{ color: 'var(--text)', fontWeight: 500 }}>{stats?.other_formatted || '0 bytes'}</span></span>
           </div>
         </div>
@@ -186,7 +186,7 @@ export default function Storage() {
             {stats?.path || '~/.amethyst'}
           </span>
           {copied && (
-            <span style={{ fontSize: '11px', color: 'var(--ok, #22c55e)' }}>
+            <span style={{ fontSize: '11px', color: 'var(--ok)' }}>
               Copied!
             </span>
           )}
@@ -411,7 +411,7 @@ function ReviewChatsModal({ onClose }) {
               className="set-btn-sm"
               onClick={handleDeleteSelected}
               disabled={deleting}
-              style={{ background: 'var(--bad, #ef4444)', color: '#fff', borderColor: 'transparent' }}
+              style={{ background: 'var(--bad)', color: '#fff', borderColor: 'transparent' }}
             >
               {deleting ? 'Deleting…' : `Delete (${selectedIds.size})`}
             </HouseButton>
@@ -453,8 +453,8 @@ function ReviewChatsModal({ onClose }) {
                         width: 16,
                         height: 16,
                         borderRadius: 4,
-                        border: isSelected ? '1px solid var(--accent, #6366f1)' : '1px solid var(--hairline-strong)',
-                        background: isSelected ? 'var(--accent, #6366f1)' : 'var(--surface-2)',
+                        border: isSelected ? '1px solid var(--accent)' : '1px solid var(--hairline-strong)',
+                        background: isSelected ? 'var(--accent)' : 'var(--surface-2)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -714,7 +714,7 @@ function ArchivedChatsModal({ onClose }) {
                     className="icon-btn"
                     onClick={() => handleDelete(c.id, c.title)}
                     title="Delete permanently"
-                    style={{ color: 'var(--bad, #ef4444)', padding: 4 }}
+                    style={{ color: 'var(--bad)', padding: 4 }}
                   >
                     <Icon name="trash" size={13} />
                   </HouseButton>

@@ -124,13 +124,13 @@
 .approval-card-risk-pill[data-risk="critical"] {
   background: var(--stop-soft, rgba(239, 68, 68, 0.12));
   border-color: var(--stop-line, rgba(239, 68, 68, 0.3));
-  color: var(--stop, #ef4444);
+  color: var(--stop);
 }
 
 .approval-card-risk-pill[data-risk="medium"] {
   background: var(--confirm-soft, rgba(245, 158, 11, 0.12));
   border-color: var(--confirm-line, rgba(245, 158, 11, 0.3));
-  color: var(--confirm, #f59e0b);
+  color: var(--confirm);
 }
 
 .approval-card-dismiss-btn {
@@ -273,9 +273,9 @@
 }
 
 .approval-card-option.is-selected .approval-card-option-badge {
-  background: var(--accent, #7132f5);
-  border-color: var(--accent, #7132f5);
-  color: var(--on-accent, #fff);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 
 .approval-card-option-content {
@@ -455,7 +455,7 @@
   border-radius: 10px;
   border: 1px solid transparent;
   background: var(--accent);
-  color: var(--on-accent, #fff);
+  color: var(--on-accent);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;

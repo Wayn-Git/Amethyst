@@ -5,7 +5,7 @@ import { parseStructuredSummary, formatItemForClipboard } from './generativeSumm
 
 export { parseStructuredSummary, formatItemForClipboard }
 
-function renderInlineMarkdown(text) {
+export function renderInlineMarkdown(text) {
   if (!text) return null
   const regex = /(\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)]+)\))/g
   const parts = []
@@ -278,6 +278,33 @@ export default function GenerativeSummaryCard({
           </>
         )}
       </div>
+
+      {/* SKELETON BREAKDOWN PLACEHOLDER WHILE ENRICHING */}
+      {isEnriching && (
+        <div
+          className="libi-card"
+          style={{
+            background: CARD,
+            borderRadius: 20,
+            border: `1px solid ${LINE}`,
+            padding: '14px 16px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+          }}
+        >
+          <div className="libi-shimmer" style={{ height: 15, width: 132, borderRadius: 7 }} />
+          {[0, 1, 2].map((rIdx) => (
+            <div key={rIdx} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: rIdx > 0 ? 8 : 0, borderTop: rIdx > 0 ? `1px solid ${LINE}` : 'none' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div className="libi-shimmer" style={{ height: 18, width: 28, borderRadius: 6 }} />
+                <div className="libi-shimmer" style={{ height: 15, width: rIdx === 0 ? '58%' : rIdx === 1 ? '46%' : '64%', borderRadius: 7 }} />
+              </div>
+              <div className="libi-shimmer" style={{ height: 13, width: '92%', borderRadius: 6, marginLeft: 34 }} />
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* CARD 2: UNIFIED BREAKDOWN NOTE CARD (All items together, one-tap copy all) */}
       {items.length > 0 && !isEnriching && (

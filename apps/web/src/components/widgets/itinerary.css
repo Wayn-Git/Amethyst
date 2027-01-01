@@ -37,7 +37,7 @@
   overflow: hidden;
   height: 340px;
   margin: 8px 0 20px 0;
-  background: #111113;
+  background: var(--bg);
 }
 
 .itinerary-hero-left {
@@ -79,7 +79,7 @@
   right: 12px;
   background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(8px);
-  color: #ffffff;
+  color: var(--text);
   font-size: 12px;
   font-weight: 500;
   padding: 4px 10px;
@@ -208,7 +208,7 @@
 .itinerary-map-pill {
   background: rgba(18, 18, 20, 0.85);
   backdrop-filter: blur(8px);
-  color: #ffffff;
+  color: var(--text);
   font-size: 12px;
   font-weight: 500;
   padding: 5px 12px;
@@ -233,7 +233,7 @@
   top: calc(100% + 6px);
   left: 0;
   z-index: 1010;
-  background: var(--surface-2, #1c1c1f);
+  background: var(--surface-2);
   backdrop-filter: blur(12px);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg, 10px);
@@ -272,7 +272,7 @@
 .itinerary-map-info-btn {
   background: rgba(18, 18, 20, 0.85);
   backdrop-filter: blur(8px);
-  color: #ffffff;
+  color: var(--text);
   width: 26px;
   height: 26px;
   border-radius: 50%;
@@ -292,7 +292,7 @@
   z-index: 1000;
   background: rgba(18, 18, 20, 0.85);
   backdrop-filter: blur(8px);
-  color: #ffffff;
+  color: var(--text);
   font-size: 12px;
   font-weight: 500;
   padding: 5px 12px;
@@ -320,8 +320,8 @@
 .itinerary-pin-start {
   width: 26px;
   height: 26px;
-  background: #ffffff;
-  color: #000000;
+  background: var(--card);
+  color: var(--text);
   font-size: 13px;
   font-weight: 700;
 }
@@ -330,8 +330,8 @@
   width: 26px;
   height: 26px;
   background: #141417;
-  color: #ffffff;
-  border: 2px solid #ffffff;
+  color: var(--text);
+  border: 2px solid var(--edge);
   font-size: 12px;
 }
 
@@ -339,13 +339,13 @@
   width: 26px;
   height: 26px;
   background: #101012;
-  color: #ffffff;
-  border: 2px solid #ffffff;
+  color: var(--text);
+  border: 2px solid var(--edge);
   font-size: 12px;
 }
 
 .itinerary-marker-wrapper.is-active .itinerary-pin {
-  box-shadow: 0 0 0 4px var(--accent, #7132f5), 0 4px 12px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 0 0 4px var(--accent), 0 4px 12px rgba(0, 0, 0, 0.6);
   transform: scale(1.18);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }

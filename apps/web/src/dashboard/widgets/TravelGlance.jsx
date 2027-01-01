@@ -64,7 +64,7 @@ export default function TravelGlance({ data, size = 'm', design = 'travel-sm-01'
             <path d="M24 150C24 90 110 110 110 70S150 30 166 24" fill="none" stroke="currentColor" strokeWidth="6" strokeLinecap="round" strokeDasharray="1 12" />
             <circle cx="24" cy="150" r="10" fill="currentColor" />
             <circle cx="166" cy="24" r="14" fill="currentColor" />
-            <circle cx="166" cy="24" r="5" fill="var(--tr, #30d158)" />
+            <circle cx="166" cy="24" r="5" fill="var(--tr)" />
           </svg>
         </div>
         <div style={{ display: 'flex', gap: '8px', marginTop: 'auto' }}>

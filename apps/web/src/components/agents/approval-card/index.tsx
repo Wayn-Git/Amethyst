@@ -96,11 +96,11 @@ export function ApprovalCard({
                 className="approval-card-icon-pill"
                 style={{
                   background: isGood
-                    ? "var(--live-soft, rgba(16, 185, 129, 0.12))"
-                    : "var(--surface-3, rgba(255, 255, 255, 0.08))",
+                    ? "var(--live-soft)"
+                    : "var(--surface-3)",
                   color: isGood
-                    ? "var(--live, #10b981)"
-                    : "var(--text-faint, #94a3b8)",
+                    ? "var(--live)"
+                    : "var(--text-faint)",
                 }}
               >
                 {isGood ? (
@@ -242,11 +242,11 @@ export function ApprovalCard({
                 style={{
                   background:
                     settledStatus === "approved"
-                      ? "var(--live-soft, rgba(16, 185, 129, 0.12))"
+                      ? "var(--live-soft)"
                       : "var(--surface-3)",
                   color:
                     settledStatus === "approved"
-                      ? "var(--live, #10b981)"
+                      ? "var(--live)"
                       : "var(--text-faint)",
                 }}
               >

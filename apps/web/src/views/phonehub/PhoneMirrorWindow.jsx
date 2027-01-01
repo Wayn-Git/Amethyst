@@ -426,8 +426,8 @@ export default function PhoneMirrorWindow({ deviceId: propDeviceId, appPkg: prop
             padding: '7px 14px',
             fontSize: 12,
             borderBottom: '1px solid var(--hairline)',
-            background: errorMsg ? 'color-mix(in oklch, var(--danger, #dc2626) 12%, var(--canvas))' : 'var(--surface-2)',
-            color: errorMsg ? 'var(--danger, #ef4444)' : 'var(--text-dim)',
+            background: errorMsg ? 'color-mix(in oklch, var(--danger) 12%, var(--canvas))' : 'var(--surface-2)',
+            color: errorMsg ? 'var(--danger)' : 'var(--text-dim)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -486,7 +486,7 @@ export default function PhoneMirrorWindow({ deviceId: propDeviceId, appPkg: prop
                 ? `Opening ${appName} wirelessly…`
                 : 'Stream paused'}
             </div>
-            <p style={{ margin: 0, fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
+            <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>
               {errorMsg || 'If prompted on your phone, tap Start now to stream into this isolated window.'}
             </p>
             <button type="button" className="phx-p phx-btn-sm" onClick={() => setSessionNonce((n) => n + 1)}>

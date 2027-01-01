@@ -153,7 +153,7 @@
   position: absolute;
   inset: 0;
   border-radius: 22px;
-  background: var(--m2-blue-soft, #EAF2FF);
+  background: var(--m2-blue-soft);
   z-index: 0;
 }
 
@@ -289,7 +289,7 @@
   width: 5px;
   height: 5px;
   border-radius: 3px;
-  background: #0A5FE0;
+  background: var(--accent);
   display: inline-block;
   animation: m5-dot-wave 900ms ease-in-out infinite;
 }
@@ -362,7 +362,7 @@
   top: 16px;
   height: 2px;
   border-radius: 2px;
-  background: linear-gradient(90deg, transparent 0%, #60A5FA 50%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
   opacity: 0.72;
   pointer-events: none;
   animation: m4-scan-sweep 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;

@@ -66,7 +66,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #fff;
+  color: var(--text);
   font-family: inherit;
   font-size: 16px;
   font-weight: 700;
@@ -120,7 +120,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--text);
   font-size: 28px;
   font-weight: 800;
 }
@@ -137,14 +137,14 @@
   line-height: 31px;
   font-weight: 800;
   letter-spacing: -0.03em;
-  color: #151517;
+  color: var(--text);
   overflow-wrap: break-word;
 }
 
 .mv-meta {
   margin: 6px 0 0;
   font-size: 15px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .mv-chips {
@@ -218,10 +218,10 @@
 }
 
 .mv-tab-btn.active {
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
   font-weight: 700;
-  color: #151517;
+  color: var(--text);
 }
 
 .mv-tab-badge {
@@ -242,14 +242,14 @@
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: #636366;
+  color: var(--muted);
 }
 
 .mv-label-action {
   margin-left: auto;
   font-size: 15px;
   font-weight: 600;
-  color: #0a55c4;
+  color: var(--accent);
   text-transform: none;
   letter-spacing: 0;
   background: none;
@@ -271,8 +271,8 @@
   padding: 0;
   border: 1px solid #d8d8de;
   border-radius: 26px;
-  background: #fff;
-  color: #151517;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   font-size: 15px;
   font-weight: 500;
@@ -285,8 +285,8 @@
 
 .mv-st.on {
   border: 0;
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
   font-weight: 650;
 }
 
@@ -301,7 +301,7 @@
 
 /* White detail card */
 .mv-card {
-  background: #fff;
+  background: var(--card);
   border-radius: 22px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
 }
@@ -357,13 +357,13 @@
   font-size: 22px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: #151517;
+  color: var(--text);
 }
 
 .mv-score-out {
   font-size: 15px;
   font-weight: 600;
-  color: #636366;
+  color: var(--muted);
 }
 
 /* Where to watch card */
@@ -394,7 +394,7 @@
 .mv-watch-updated {
   margin-left: auto;
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .mv-watch-modes {
@@ -407,8 +407,8 @@
   height: 44px;
   border-radius: 22px;
   border: 1px solid #d8d8de;
-  background: #fff;
-  color: #151517;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   font-size: 15px;
   font-weight: 500;
@@ -422,8 +422,8 @@
 
 .mv-watch-mode-btn.on {
   border: 0;
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
   font-weight: 650;
 }
 
@@ -433,7 +433,7 @@
 }
 
 .mv-watch-mode-btn.on .mv-watch-mode-count {
-  color: #fff;
+  color: var(--text);
 }
 
 .mv-provider-list {
@@ -454,7 +454,7 @@
   height: 48px;
   border-radius: 14px;
   background: #2b3040;
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -478,13 +478,13 @@
 .mv-provider-name {
   font-size: 16px;
   font-weight: 650;
-  color: #151517;
+  color: var(--text);
 }
 
 .mv-provider-desc {
   font-size: 13px;
   line-height: 18px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 1px;
 }
 
@@ -495,7 +495,7 @@
   border-radius: 22px;
   border: 0;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   font-family: inherit;
   font-size: 15px;
   font-weight: 700;
@@ -516,13 +516,13 @@
   border-top: 1px solid #ececf0;
   font-size: 13px;
   line-height: 18px;
-  color: #636366;
+  color: var(--muted);
 }
 
 .mv-watch-empty {
   padding: 18px 0;
   border-top: 1px solid #ececf0;
-  color: #636366;
+  color: var(--muted);
   font-size: 14px;
   text-align: center;
 }
@@ -575,7 +575,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--text);
   z-index: 2;
 }
 
@@ -587,7 +587,7 @@
   border-radius: 7px;
   font-size: 11px;
   font-weight: 600;
-  color: #fff;
+  color: var(--text);
   background: rgba(28, 28, 30, 0.78);
   z-index: 2;
 }
@@ -601,12 +601,12 @@
   font-size: 16px;
   font-weight: 650;
   line-height: 21px;
-  color: #151517;
+  color: var(--text);
 }
 
 .mv-trailer-sub {
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 2px;
 }
 
@@ -644,11 +644,11 @@
 
 .mv-kv-k {
   flex: none;
-  color: #636366;
+  color: var(--muted);
 }
 
 .mv-kv-v {
-  color: #151517;
+  color: var(--text);
   font-weight: 600;
   text-align: right;
   overflow-wrap: anywhere;
@@ -665,7 +665,7 @@
   min-width: 0;
   padding: 12px 8px;
   border-radius: 18px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
   text-align: center;
 }
@@ -675,7 +675,7 @@
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: #636366;
+  color: var(--muted);
   line-height: 1.25;
   min-height: 28px;
   display: flex;
@@ -689,12 +689,12 @@
   font-size: 22px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: #151517;
+  color: var(--text);
 }
 
 .mv-rating-sub {
   font-size: 12px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -721,7 +721,7 @@
   width: 44px;
   height: 44px;
   border-radius: 22px;
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -747,7 +747,7 @@
   font-size: 15px;
   font-weight: 650;
   line-height: 19px;
-  color: #151517;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -755,7 +755,7 @@
 
 .mv-cast-role {
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
   line-height: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -798,7 +798,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 14px;
-  color: #fff;
+  color: var(--text);
   font-size: 13px;
   font-weight: 700;
   display: flex;
@@ -822,7 +822,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #151517;
+  color: var(--text);
   cursor: pointer;
   z-index: 2;
   transition: transform 0.12s ease-out;
@@ -838,7 +838,7 @@
   line-height: 21px;
   font-weight: 650;
   letter-spacing: -0.01em;
-  color: #151517;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -846,7 +846,7 @@
 
 .mv-similar-meta {
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -859,7 +859,7 @@
   padding: 3px 9px;
   border-radius: 10px;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   font-size: 12px;
   font-weight: 600;
 }
@@ -895,7 +895,7 @@
 .mv-source-title {
   font-size: 16px;
   font-weight: 650;
-  color: #151517;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -903,7 +903,7 @@
 
 .mv-source-sub {
   font-size: 14px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 2px;
 }
 
@@ -917,7 +917,7 @@
 .mv-row-arrow {
   flex: none;
   display: flex;
-  color: #636366;
+  color: var(--muted);
 }
 
 /* Tab 2: Links */
@@ -948,7 +948,7 @@
   height: 44px;
   border-radius: 12px;
   background: #e4edfc;
-  color: #0a55c4;
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -957,12 +957,12 @@
 .mv-link-name {
   font-size: 16px;
   font-weight: 650;
-  color: #151517;
+  color: var(--text);
 }
 
 .mv-link-detail {
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
   margin-top: 2px;
 }
 
@@ -983,7 +983,7 @@
   border-radius: 14px;
   border: 1px solid #d8d8de;
   background: #f9f9fb;
-  color: #151517;
+  color: var(--text);
   font-family: inherit;
   font-size: 15px;
   line-height: 22px;
@@ -996,8 +996,8 @@
   padding: 0 18px;
   border-radius: 20px;
   border: 0;
-  background: #151517;
-  color: #fff;
+  background: var(--card);
+  color: var(--text);
   font-family: inherit;
   font-size: 14px;
   font-weight: 600;
@@ -1017,7 +1017,7 @@
 .mv-root button:focus-visible,
 .mv-root a:focus-visible,
 .mv-root textarea:focus-visible {
-  outline: 2px solid #0b5fd9;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -1045,7 +1045,7 @@
   border-radius: 22px;
   background: rgba(255, 255, 255, 0.22);
   border: 0;
-  color: #fff;
+  color: var(--text);
   font-size: 20px;
   font-weight: 700;
   display: flex;
@@ -1069,7 +1069,7 @@
 }
 
 .mv-poster-modal-title {
-  color: #fff;
+  color: var(--text);
   margin-top: 16px;
   font-size: 17px;
   font-weight: 700;
@@ -1084,7 +1084,7 @@
   gap: 14px;
   padding: 14px 16px;
   border-radius: 20px;
-  background: #ffffff;
+  background: var(--card);
   border: 1px solid rgba(0, 0, 0, 0.05);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 6px 18px rgba(0, 0, 0, 0.04);
   cursor: pointer;
@@ -1102,7 +1102,7 @@
   height: 44px;
   border-radius: 12px;
   background: #DCFCE7;
-  color: #16A34A;
+  color: var(--ok);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1119,12 +1119,12 @@
 .mv-saved-from-title {
   font-size: 15px;
   font-weight: 700;
-  color: #151517;
+  color: var(--text);
 }
 
 .mv-saved-from-sub {
   font-size: 13px;
-  color: #8E8E93;
+  color: var(--muted);
 }
 
 .mv-saved-from-arrow {
@@ -1138,7 +1138,7 @@
   gap: 12px;
   padding: 12px 14px;
   border-radius: 20px;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 18px rgba(0, 0, 0, 0.06);
   cursor: pointer;
   transition: transform 0.14s ease-out;
@@ -1176,7 +1176,7 @@
   height: 24px;
   border-radius: 12px;
   background: rgba(0, 0, 0, 0.45);
-  color: #fff;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1193,7 +1193,7 @@
 .mv-saved-reel-title {
   font-size: 15px;
   font-weight: 700;
-  color: #151517;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1201,7 +1201,7 @@
 
 .mv-saved-reel-mention {
   font-size: 13px;
-  color: #636366;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1209,7 +1209,7 @@
 
 .mv-saved-reel-date {
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--muted);
 }
 
 .mv-saved-reel-badge {
@@ -1218,7 +1218,7 @@
   height: 38px;
   border-radius: 12px;
   background: #f2f2f7;
-  color: #151517;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: center;

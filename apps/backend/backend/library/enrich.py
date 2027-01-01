@@ -52,14 +52,14 @@ log = logging.getLogger(__name__)
 #: not something to be summarised.
 MIN_ENRICHABLE_CHARS = 15
 MAX_ENRICH_CHARS = 24_000
-ENRICH_TIMEOUT = 75.0
+ENRICH_TIMEOUT = 28.0
 #: Nobody is waiting on this, so it walks further than a turn would. The journal's
 #: reasoning, unchanged.
 BACKGROUND_FALLBACK_LINKS = 4
 
 MAX_TAGS = 3
 MAX_RESOURCES = 50
-_GOOGLE_ENRICH_FALLBACKS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+_GOOGLE_ENRICH_FALLBACKS = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash")
 _GOOGLE_QUOTA_COOLDOWN: dict[str, float] = {}
 
 CATEGORIES = ("movie", "game", "travel", "food", "tool", "book", "music", "general")
@@ -345,28 +345,11 @@ Reply with JSON and nothing else:
  "resources": [{"type": "...", "name": "...", "detail": "...", "url": "..."}]}
 
 Rules:
-- Language: ALWAYS write all fields in ENGLISH, unless the provided source text is clearly written in another language. NEVER output Chinese characters for English, music-only, or sparse inputs.
-- Domain-agnostic coverage: Classify `content_domain` accurately as one of roundup|tutorial|review|analysis|reference|story|recipe|travel|media|general and handle every entity type uniformly.
-- No placeholders or truncation: NEVER emit placeholder text ("Mod 1 summary", "Item 1 summary", "Step 1 placeholder"), trailing ellipsis ("..." or "…") shortcuts, or YAML frontmatter prefixes (e.g. "category:"). Cover every item, section, and step completely.
-- Core Subject vs Secondary References: Distinguish the core subject from passing jokes, quotes, or examples.
-- category: one of movie|game|travel|food|tool|book|music|general. Pick the closest domain match; use "general" when none apply.
-- what_it_is: 1-2 crisp factual sentences stating what the saved item is and why it matters.
-- key_points: concrete, specific takeaways preserving exact names, versions, numbers, prices, and trade-offs.
-- sections: break long or multi-part content into complete, readable sections without dropping trailing parts.
-- entities: extract EVERY concrete named entity the source names uniformly across domains (up to 50), including structured `specs` key/values when stated and a short verbatim `source_excerpt`.
-- entity: optional primary-subject metadata card (attributes tailored to the subject's domain: Creator/Author/Director, Released, Pricing/License, Platforms, Cuisine/Servings/Prep Time, Location, etc.).
-- summary: Thorough, high-signal, easy-to-process synthesis scaled to the actual substance of the source content so the user gets full understanding without leaving the app (never pad ultra-short quotes, never truncate rich material).
-  * Use `<today>` and `<web_research>` (when provided) to ground current status without hallucinating unverified claims.
-  * Retain exact names, numbers, versions, prices, dates, platforms, URLs, and creator handles.
-  * State facts directly; avoid meta-commentary ("This video describes...", "In this reel...", "The speaker shares...").
-- tags: two to five lowercase canonical topic words.
-- resources: extract EVERY concrete named thing the user could look up, use, read, visit, or watch (up to 50).
-  `type` must be one of movie|show|game|travel|destination|food|restaurant|cafe|\
-recipe|tool|repo|code|product|book|place|person|link|other.
-  `detail` is concrete context (up to 25 words).
-  `url`: Use an exact URL from `<known_links>` or `<web_research>` when verified. NEVER invent fake domains or `google.com/search` URLs; leave `url` null when unverified.
-- An empty list is right when the text names nothing. Do not invent entities.
-- If the text is too thin to say anything true about, reply \
+- Write all fields in English unless the source text is clearly written in another language.
+- Ground every claim, entity, and resource strictly in the provided source text and `<web_research>` (when provided). Do not invent entities, specs, or URLs. Leave `url` null unless verified in `<known_links>` or `<web_research>`.
+- Match the post's actual subject: if a post showcases a port, mod, remake, benchmark, launcher, review, or feature built for or discussing another work, focus `title`, `what_it_is`, `summary`, and `key_points` on what the post itself presents, AND always emit BOTH the showcased tool/mod/feature AND the underlying base game/movie/book/app (e.g. `"Grand Theft Auto VI"`, `"Minecraft"`) as separate entries inside `entities` instead of omitting the base work.
+- Extract complete, untruncated sections, steps, takeaways, entities, and resources naturally matching whatever the content actually covers.
+- If the text is too thin to summarize meaningfully, reply \
 {"title": null, "content_domain": "general", "category": "general", "what_it_is": null, "summary": null, "tags": [], "key_points": [], "sections": [], "entities": [], "overview_block": null, "entity": null, "resources": []}."""
 
 
@@ -560,6 +543,14 @@ KNOWN_TOOL_URLS = {
     "vercel": "https://vercel.com",
     "docker": "https://docker.com",
     "obsidian": "https://obsidian.md",
+    "dlss": "https://www.nvidia.com/en-us/geforce/technologies/dlss/",
+    "dlss 5": "https://www.nvidia.com/en-us/geforce/technologies/dlss/",
+    "nvidia dlss": "https://www.nvidia.com/en-us/geforce/technologies/dlss/",
+    "xess": "https://www.intel.com/content/www/us/en/products/docs/arc-discrete-graphics/xess.html",
+    "renodx": "https://github.com/clshortfuse/renodx",
+    "renodx.4": "https://github.com/clshortfuse/renodx",
+    "rockstar": "https://www.rockstargames.com",
+    "rockstar games": "https://www.rockstargames.com",
     "tailwind": "https://tailwindcss.com",
     "nextjs": "https://nextjs.org",
     "react": "https://react.dev",
@@ -1517,7 +1508,7 @@ def _candidate_clients(
     target_provider = provider or (lib_settings.enrich_provider if lib_settings else None) or "google"
     target_model = model or (lib_settings.enrich_model if lib_settings else None)
     if not target_model and target_provider in ("google", "gemini"):
-        target_model = "gemini-3.5-flash"
+        target_model = "gemini-3-flash-preview"
 
     if target_provider and not target_model:
         cfgs = load_providers()
@@ -1539,12 +1530,16 @@ def _candidate_clients(
         pairs.append((p, m))
 
     if target_provider and target_model:
-        _add_pair(target_provider, target_model)
-        if target_provider in ("google", "gemini") and (
-            not is_explicit or target_model in _GOOGLE_ENRICH_FALLBACKS or target_model == "gemini-3.5-flash-lite"
-        ):
+        if not is_explicit and target_provider in ("google", "gemini") and target_model == "gemini-3.5-flash":
             for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
                 _add_pair(target_provider, fb_mod)
+        else:
+            _add_pair(target_provider, target_model)
+            if target_provider in ("google", "gemini") and (
+                not is_explicit or target_model in _GOOGLE_ENRICH_FALLBACKS or target_model == "gemini-3.5-flash-lite"
+            ):
+                for fb_mod in _GOOGLE_ENRICH_FALLBACKS:
+                    _add_pair(target_provider, fb_mod)
 
     if not is_explicit:
         for tier in ("default", "fast"):
@@ -1691,6 +1686,8 @@ async def enrich_text(
             last_quota_mod = cand_mod
         else:
             all_failed_were_quota = False
+            if result.note and cand_mod and ("did not answer within" in result.note or "404" in result.note or _is_eol_error(result.note)):
+                _GOOGLE_QUOTA_COOLDOWN[cand_mod] = _time.monotonic() + 300.0
             if result.note and _is_eol_error(result.note):
                 log.warning("enrichment model %s returned 410/EOL; cascading", label)
         last = result

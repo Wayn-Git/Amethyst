@@ -252,7 +252,7 @@ export function getProviderDetails(provName, movieTitle = 'Movie') {
       name: 'Apple TV',
       letter: 'A',
       bg: '#000000',
-      color: '#000000',
+      color: 'var(--rail)',
       iconUrl: 'https://www.google.com/s2/favicons?domain=tv.apple.com&sz=128',
       url: `https://tv.apple.com/search?term=${q}`,
       streamDesc: 'Included with Apple TV+',
@@ -1595,7 +1595,7 @@ export default function MovieScreen({
                           <span style={{ display: p.iconUrl ? 'none' : 'block', color: '#fff', fontWeight: 700 }}>{p.letter || p.name[0]}</span>
                         </span>
                         <span className="mv-row-body" style={{ flex: 1, minWidth: 0 }}>
-                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: '#151517' }}>{p.name}</span>
+                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: 'var(--card)' }}>{p.name}</span>
                           <span className="mv-link-detail" style={{ display: 'block', fontSize: 13, color: '#636366', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.desc}</span>
                         </span>
                         <span className="mv-row-arrow" style={{ color: '#8E8E93' }}>
@@ -1650,7 +1650,7 @@ export default function MovieScreen({
                           <span style={{ display: p.iconUrl ? 'none' : 'block', color: '#fff', fontWeight: 700 }}>{p.letter || p.name[0]}</span>
                         </span>
                         <span className="mv-row-body" style={{ flex: 1, minWidth: 0 }}>
-                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: '#151517' }}>{p.name}</span>
+                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: 'var(--card)' }}>{p.name}</span>
                           <span className="mv-link-detail" style={{ display: 'block', fontSize: 13, color: '#636366', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.desc}</span>
                         </span>
                         <span className="mv-row-arrow" style={{ color: '#8E8E93' }}>
@@ -1694,7 +1694,7 @@ export default function MovieScreen({
                           <img src="https://www.google.com/s2/favicons?domain=youtube.com&sz=128" alt="YouTube" style={{ width: 24, height: 24, objectFit: 'contain' }} />
                         </span>
                         <span className="mv-row-body" style={{ flex: 1, minWidth: 0 }}>
-                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: '#151517' }}>{tr.title}</span>
+                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: 'var(--card)' }}>{tr.title}</span>
                           <span className="mv-link-detail" style={{ display: 'block', fontSize: 13, color: '#636366', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tr.sub || 'YouTube'}</span>
                         </span>
                         <span className="mv-row-arrow" style={{ color: '#8E8E93' }}>
@@ -1738,11 +1738,11 @@ export default function MovieScreen({
                           {db.iconUrl ? (
                             <img src={db.iconUrl} alt={db.name} style={{ width: 24, height: 24, objectFit: 'contain' }} onError={(e) => { e.currentTarget.style.display = 'none' }} />
                           ) : (
-                            <span style={{ color: '#151517', fontWeight: 700 }}>{db.name[0]}</span>
+                            <span style={{ color: 'var(--card)', fontWeight: 700 }}>{db.name[0]}</span>
                           )}
                         </span>
                         <span className="mv-row-body" style={{ flex: 1, minWidth: 0 }}>
-                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: '#151517' }}>{db.name}</span>
+                          <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: 'var(--card)' }}>{db.name}</span>
                           <span className="mv-link-detail" style={{ display: 'block', fontSize: 13, color: '#636366', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{db.detail}</span>
                         </span>
                         <span className="mv-row-arrow" style={{ color: '#8E8E93' }}>
@@ -1782,7 +1782,7 @@ export default function MovieScreen({
                       <RealLinkIcon url={item.url} explicitType="movie" size={22} />
                     </span>
                     <span className="mv-row-body" style={{ flex: 1, minWidth: 0 }}>
-                      <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: '#151517' }}>Original link</span>
+                      <span className="mv-link-name" style={{ display: 'block', fontSize: 16, fontWeight: 650, color: 'var(--card)' }}>Original link</span>
                       <span className="mv-link-detail" style={{ display: 'block', fontSize: 13, color: '#636366', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.url}</span>
                     </span>
                     <span className="mv-row-arrow" style={{ color: '#8E8E93' }}>
@@ -1799,7 +1799,7 @@ export default function MovieScreen({
         {activeTab === 'notes' && (
           <Section delay={0.06}>
             <div className="mv-card mv-notes-card">
-              <label htmlFor="mv-notes-input" style={{ fontSize: 15, fontWeight: 650, color: '#151517' }}>
+              <label htmlFor="mv-notes-input" style={{ fontSize: 15, fontWeight: 650, color: 'var(--card)' }}>
                 Your Notes
               </label>
               <textarea

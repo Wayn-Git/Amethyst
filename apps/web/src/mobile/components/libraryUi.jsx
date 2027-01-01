@@ -648,6 +648,36 @@ export const ListRowCard = memo(function ListRowCard({
         {/* Thumbnail Image */}
         <LibraryThumbnail item={item} />
 
+        {(item.is_enriching || item.status === 'enriching' || item.status === 'processing') && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'rgba(10, 85, 196, 0.48)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 5,
+              zIndex: 5,
+            }}
+          >
+            <span
+              style={{
+                width: 18,
+                height: 18,
+                borderRadius: '50%',
+                border: '2.5px solid #FFFFFF',
+                borderTopColor: 'transparent',
+                animation: 'spin 0.8s linear infinite',
+              }}
+            />
+            <span style={{ fontSize: 10, fontWeight: 700, color: '#FFFFFF', letterSpacing: '-0.01em' }}>
+              Enriching…
+            </span>
+          </div>
+        )}
+
         {/* Badges on Thumbnail */}
         {kind === 'video' ? (
           <>

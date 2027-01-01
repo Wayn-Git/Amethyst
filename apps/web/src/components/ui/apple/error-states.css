@@ -33,7 +33,7 @@
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--apple-glass-border);
   box-shadow: var(--apple-shadow);
-  color: #1d1d1f;
+  color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   font-size: 13px;
   line-height: 1.35;
@@ -127,8 +127,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #000000;
-  color: #ffffff;
+  background: var(--rail);
+  color: var(--text);
   border-radius: 9999px;
   height: 32px;
   padding: 0 12px;
@@ -196,7 +196,7 @@
 
 .apple-pill-btn--primary {
   background: var(--apple-blue);
-  color: #ffffff;
+  color: var(--text);
 }
 
 .apple-pill-btn--primary:hover {
@@ -251,15 +251,15 @@
 
 @supports not ((-webkit-backdrop-filter: blur(10px)) or (backdrop-filter: blur(10px))) {
   .apple-glass-banner {
-    background: #ffffff !important;
+    background: var(--card) !important;
   }
   @media (prefers-color-scheme: dark) {
     .apple-glass-banner {
-      background: #1c1c1e !important;
+      background: var(--card) !important;
     }
   }
   .apple-rate-limit-card {
-    background: #1c1c1e !important;
+    background: var(--card) !important;
   }
 }
 

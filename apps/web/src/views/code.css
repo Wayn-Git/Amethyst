@@ -110,7 +110,7 @@
 
 .agents-btn-primary {
   background: var(--accent);
-  color: var(--on-accent, #ffffff);
+  color: var(--on-accent);
   border: 1px solid var(--accent-line, transparent);
 }
 

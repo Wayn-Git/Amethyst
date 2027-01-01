@@ -205,7 +205,7 @@ export default function AnimatedSelect({
               style={{
                 padding: '8px 10px',
                 borderBottom: '1px solid var(--hairline)',
-                background: 'var(--surface-2, rgba(255,255,255,0.03))',
+                background: 'var(--surface-2)',
                 flexShrink: 0,
               }}
             >

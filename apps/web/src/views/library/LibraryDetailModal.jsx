@@ -1348,7 +1348,7 @@ export default function LibraryDetailModal({
         {effectiveKind === 'note' || (!videoItem && !slideItems.length && !item.url) ? (
           <div className="lib-note-detail-container" style={{ flex: 1, overflowY: 'auto' }}>
             <div style={{ maxWidth: 720, margin: '0 auto', padding: '48px 24px 72px' }}>
-              <p className="lib-sub" style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-dim, #6e6e73)' }}>
+              <p className="lib-sub" style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-dim)' }}>
                 Note · {dateRelative ? `Saved ${dateRelative.toLowerCase() === 'today' ? 'today' : dateRelative}` : 'Saved'} · Stored locally
               </p>
               <h1 style={{ margin: '0 0 8px', fontSize: 36, lineHeight: 1.15, fontWeight: 700, letterSpacing: '-0.025em', color: 'var(--text)' }}>
@@ -1356,7 +1356,7 @@ export default function LibraryDetailModal({
               </h1>
 
               {/* Decorative quotation glyph and prominent quote text */}
-              <div style={{ margin: '28px 0 8px', fontFamily: 'Georgia, serif', fontSize: 64, lineHeight: 0.6, color: 'var(--hairline-strong, #c7c7cc)', height: 32 }} aria-hidden="true">
+              <div style={{ margin: '28px 0 8px', fontFamily: 'Georgia, serif', fontSize: 64, lineHeight: 0.6, color: 'var(--hairline-strong)', height: 32 }} aria-hidden="true">
                 “
               </div>
               <p style={{ margin: 0, fontSize: 26, lineHeight: 1.35, fontWeight: 500, letterSpacing: '-0.015em', color: 'var(--text)' }}>
@@ -1481,7 +1481,7 @@ export default function LibraryDetailModal({
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: 'var(--accent, #9333ea)',
+                    color: 'var(--accent)',
                     fontSize: 13,
                     fontWeight: 500,
                     cursor: 'pointer',
@@ -1820,7 +1820,7 @@ export default function LibraryDetailModal({
                       <span
                         className="lib-meta-chip lib-meta-chip--cloud"
                         title={item.cached_locally ? "Stored in Google Drive (Cached locally)" : "Stored in Google Drive"}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--accent, #6366f1)' }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--accent)' }}
                       >
                         <Icon name="cloud" size={11} />
                         <span>Drive</span>

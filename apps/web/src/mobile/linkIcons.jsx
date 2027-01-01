@@ -1,4 +1,66 @@
 import React, { useState } from 'react'
+import {
+  BookOpen,
+  Code2,
+  Cpu,
+  Film,
+  Gamepad2,
+  Globe,
+  Headphones,
+  Link2,
+  MapPin,
+  Music,
+  Package,
+  ShoppingBag,
+  SlidersHorizontal,
+  Sparkles,
+  User,
+  Wrench,
+} from 'lucide-react'
+import {
+  siAmd,
+  siAndroid,
+  siAnthropic,
+  siApple,
+  siBlender,
+  siCurseforge,
+  siDiscord,
+  siDocker,
+  siFigma,
+  siFramer,
+  siGodotengine,
+  siGooglegemini,
+  siHuggingface,
+  siImdb,
+  siIntel,
+  siItchdotio,
+  siLinux,
+  siModrinth,
+  siNetflix,
+  siNextdotjs,
+  siNpm,
+  siNvidia,
+  siObsidian,
+  siOllama,
+  siOpengl,
+  siPlaystation,
+  siPypi,
+  siPython,
+  siReact,
+  siRockstargames,
+  siRust,
+  siSteam,
+  siSupabase,
+  siTailwindcss,
+  siTwitch,
+  siTypescript,
+  siUnity,
+  siUnrealengine,
+  siVercel,
+  siVulkan,
+  siWikipedia,
+  siNotion,
+} from 'simple-icons'
 export {
   extractYoutubeId,
   getYoutubeThumbnail,
@@ -10,11 +72,56 @@ export {
 } from './linkPlatform.js'
 import { getLinkPlatform } from './linkPlatform.js'
 
+const BRAND_SIMPLE_ICONS = {
+  nvidia: siNvidia,
+  intel: siIntel,
+  amd: siAmd,
+  rockstar: siRockstargames,
+  vulkan: siVulkan,
+  opengl: siOpengl,
+  unreal: siUnrealengine,
+  unity: siUnity,
+  godot: siGodotengine,
+  playstation: siPlaystation,
+  steam: siSteam,
+  modrinth: siModrinth,
+  curseforge: siCurseforge,
+  itchio: siItchdotio,
+  twitch: siTwitch,
+  discord: siDiscord,
+  anthropic: siAnthropic,
+  gemini: siGooglegemini,
+  huggingface: siHuggingface,
+  ollama: siOllama,
+  react: siReact,
+  nextjs: siNextdotjs,
+  tailwind: siTailwindcss,
+  typescript: siTypescript,
+  python: siPython,
+  pypi: siPypi,
+  npm: siNpm,
+  rust: siRust,
+  docker: siDocker,
+  figma: siFigma,
+  blender: siBlender,
+  framer: siFramer,
+  vercel: siVercel,
+  supabase: siSupabase,
+  obsidian: siObsidian,
+  notion: siNotion,
+  apple: siApple,
+  android: siAndroid,
+  netflix: siNetflix,
+  linux: siLinux,
+  imdb: siImdb,
+  wikipedia: siWikipedia,
+}
+
 /**
- * Real Website Link Icon component with accurate brand SVGs and live Google favicon resolution.
+ * Real Website Link Icon component with authentic brand vectors, live domain favicons, and rich type icons.
  */
-export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }) {
-  const meta = getLinkPlatform(url, explicitType)
+export function RealLinkIcon({ url, explicitType = null, name = '', subtitle = '', size = 24, style = {} }) {
+  const meta = getLinkPlatform(url, explicitType, `${name || ''} ${subtitle || ''}`.trim())
   const [favError, setFavError] = useState(false)
 
   // Instagram SVG
@@ -41,7 +148,7 @@ export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }
   // X / Twitter SVG
   if (meta.platform === 'x') {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: '#151517', ...style }}>
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: 'var(--card)', ...style }}>
         <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
       </svg>
     )
@@ -50,7 +157,7 @@ export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }
   // TikTok SVG
   if (meta.platform === 'tiktok') {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: '#000000', ...style }}>
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" style={{ color: 'var(--rail)', ...style }}>
         <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64c.298-.002.595.042.88.13V9.4a6.33 6.33 0 0 0-1-.08A6.34 6.34 0 0 0 3 15.66a6.34 6.34 0 0 0 10.86 4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.52 4.8 4.8 0 0 1-1.28-1.4z" />
       </svg>
     )
@@ -84,31 +191,92 @@ export function RealLinkIcon({ url, explicitType = null, size = 24, style = {} }
     )
   }
 
-  // Live Favicon lookup via Google's high-res favicon service
-  if (meta.faviconUrl && !favError) {
+  // Known brand SVG from simple-icons (NVIDIA/DLSS, Intel, AMD, Rockstar, Steam, React, Figma, GitHub, etc.)
+  const brandSi = BRAND_SIMPLE_ICONS[meta.platform]
+  if (brandSi && (meta.platform !== 'nvidia' || !url || !meta.faviconUrl || favError || /\b(?:nvidia|dlss|rtx|xess|rockstar|unreal|unity|godot|steam|modrinth|curseforge|figma|blender|react|rust|docker|vercel|supabase|obsidian|notion|anthropic|gemini|huggingface|ollama|playstation)\b/i.test(`${name || ''} ${meta.domain || ''}`))) {
+    const color = meta.iconColor || `#${brandSi.hex}`
     return (
-      <img
-        src={meta.faviconUrl}
-        alt=""
+      <svg
         width={size}
         height={size}
-        style={{
-          borderRadius: 5,
-          objectFit: 'contain',
-          display: 'block',
-          ...style,
-        }}
-        onError={() => setFavError(true)}
-      />
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        aria-hidden="true"
+        style={{ color, ...style }}
+      >
+        <path d={brandSi.path} />
+      </svg>
     )
   }
 
-  // Fallback Globe SVG
+  // Type-specific crisp Lucide icons (offline-safe & works when no favicon/URL exists)
+  const t = String(explicitType || meta.platform || '').toLowerCase()
+  const typeColor = meta.iconColor || '#0A55C4'
+
+  if (!meta.faviconUrl || favError) {
+    if (meta.platform === 'hdr') {
+      return <SlidersHorizontal size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
+    }
+    if (['person', 'author', 'creator', 'director', 'actor'].includes(t)) {
+      return <User size={size} strokeWidth={2.2} style={{ color: '#4F46E5', ...style }} aria-hidden="true" />
+    }
+    if (['mod', 'shader', 'plugin', 'extension', 'package'].includes(t)) {
+      return <Package size={size} strokeWidth={2.2} style={{ color: '#7C3AED', ...style }} aria-hidden="true" />
+    }
+    if (['library', 'repo', 'code', 'framework'].includes(t)) {
+      return <Code2 size={size} strokeWidth={2.2} style={{ color: '#0A55C4', ...style }} aria-hidden="true" />
+    }
+    if (['tool', 'app', 'workflow', 'software', 'pc port', 'pc port / launcher'].includes(t)) {
+      const hintStr = `${name || ''} ${subtitle || ''}`
+      if (/\b(?:dx12|vulkan|port|launcher|engine|renderer|vram|gpu|cpu|frame\s*gen|upscaler|benchmark)\b/i.test(hintStr)) {
+        return <Cpu size={size} strokeWidth={2.2} style={{ color: '#0A55C4', ...style }} aria-hidden="true" />
+      }
+      if (/\b(?:ai|llm|agent|model)\b/i.test(hintStr)) {
+        return <Sparkles size={size} strokeWidth={2.2} style={{ color: '#7C3AED', ...style }} aria-hidden="true" />
+      }
+      return <Wrench size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
+    }
+    if (['book', 'paper', 'article', 'course'].includes(t)) {
+      return <BookOpen size={size} strokeWidth={2.2} style={{ color: '#9A3412', ...style }} aria-hidden="true" />
+    }
+    if (['movie', 'film', 'show', 'series', 'video'].includes(t)) {
+      return <Film size={size} strokeWidth={2.2} style={{ color: '#B45309', ...style }} aria-hidden="true" />
+    }
+    if (t === 'game') {
+      return <Gamepad2 size={size} strokeWidth={2.2} style={{ color: '#0B5560', ...style }} aria-hidden="true" />
+    }
+    if (['music', 'song', 'album'].includes(t)) {
+      return <Music size={size} strokeWidth={2.2} style={{ color: '#DB2777', ...style }} aria-hidden="true" />
+    }
+    if (['podcast', 'audio'].includes(t)) {
+      return <Headphones size={size} strokeWidth={2.2} style={{ color: '#7C3AED', ...style }} aria-hidden="true" />
+    }
+    if (['place', 'restaurant', 'cafe'].includes(t)) {
+      return <MapPin size={size} strokeWidth={2.2} style={{ color: '#059669', ...style }} aria-hidden="true" />
+    }
+    if (['product', 'hardware', 'gear', 'gadget'].includes(t)) {
+      return <ShoppingBag size={size} strokeWidth={2.2} style={{ color: '#B45309', ...style }} aria-hidden="true" />
+    }
+    if (t === 'link' || t === 'website' || t === 'site') {
+      return <Link2 size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
+    }
+    return <Globe size={size} strokeWidth={2.2} style={{ color: typeColor, ...style }} aria-hidden="true" />
+  }
+
+  // Live Favicon lookup via Google's high-res favicon service
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: meta.iconColor || '#0A55C4', ...style }}>
-      <circle cx="12" cy="12" r="10" />
-      <line x1="2" y1="12" x2="22" y2="12" />
-      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-    </svg>
+    <img
+      src={meta.faviconUrl}
+      alt=""
+      width={size}
+      height={size}
+      style={{
+        borderRadius: 5,
+        objectFit: 'contain',
+        display: 'block',
+        ...style,
+      }}
+      onError={() => setFavError(true)}
+    />
   )
 }
