@@ -58,13 +58,26 @@ def _probe_media(source: Path) -> dict[str, Any]:
         streams = data.get("streams", [])
         has_audio = any(s.get("codec_type") == "audio" for s in streams)
         has_video = any(s.get("codec_type") == "video" for s in streams)
+        video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+        width = int(video_stream.get("width") or 0) if video_stream else 0
+        height = int(video_stream.get("height") or 0) if video_stream else 0
+        duration = 0.0
+        fmt_dur = data.get("format", {}).get("duration")
+        if fmt_dur:
+            try:
+                duration = float(fmt_dur)
+            except (TypeError, ValueError):
+                duration = 0.0
         return {
             "has_audio": has_audio,
             "has_video": has_video,
+            "width": width,
+            "height": height,
+            "duration": duration,
             "streams": streams,
         }
     except Exception:
-        return {"has_audio": True, "has_video": True}
+        return {"has_audio": True, "has_video": True, "width": 0, "height": 0, "duration": 0.0}
 
 
 def _get_category(ext: str) -> str:
@@ -306,12 +319,21 @@ class ConverterService:
 
         has_audio = True
         has_thumbnail = False
+        width = 0
+        height = 0
+        duration = 0.0
         if category == "video":
             probe = _probe_media(target_path)
             has_audio = probe.get("has_audio", True)
+            width = int(probe.get("width") or 0)
+            height = int(probe.get("height") or 0)
+            duration = float(probe.get("duration") or 0.0)
             thumb_path = target_dir / "thumbnail.jpg"
             if self.generate_thumbnail(target_path, thumb_path):
                 has_thumbnail = True
+        elif category == "audio":
+            probe = _probe_media(target_path)
+            duration = float(probe.get("duration") or 0.0)
         elif category == "image":
             has_thumbnail = True
 
@@ -324,6 +346,9 @@ class ConverterService:
             "category": category,
             "mime_type": mime_type,
             "has_audio": has_audio,
+            "width": width,
+            "height": height,
+            "duration": duration,
             "has_thumbnail": has_thumbnail,
             "thumbnail_url": f"/api/converter/thumbnail/{file_id}" if has_thumbnail else None,
             "uploaded_at": int(time.time()),
@@ -398,7 +423,9 @@ class ConverterService:
                     source_path, target_clean, job_dir, options,
                 )
             elif operation == "resize":
-                result_file = await self._resize_image(source_path, job_dir, options)
+                result_file = await self._resize_image(
+                    source_path, job_dir, options, target_format=target_format,
+                )
             elif operation == "compress":
                 if source_category == "video":
                     result_file = await self._video_compress(source_path, job_dir, options)
@@ -563,12 +590,36 @@ class ConverterService:
 
         return dest
 
-    async def _resize_image(self, source: Path, job_dir: Path, options: dict[str, Any]) -> Path:
-        dest_path = job_dir / source.name
+    async def _resize_image(
+        self,
+        source: Path,
+        job_dir: Path,
+        options: dict[str, Any],
+        target_format: str | None = None,
+    ) -> Path:
+        raw_target = (target_format or options.get("target_format") or source.suffix.lstrip(".")).lower().lstrip(".")
+        target_ext = "jpg" if raw_target == "jpeg" else (raw_target or "png")
+        dest_path = job_dir / f"{source.stem}.{target_ext}"
+
+        fmt_map = {
+            "jpg": "JPEG",
+            "jpeg": "JPEG",
+            "png": "PNG",
+            "webp": "WEBP",
+            "avif": "AVIF",
+            "gif": "GIF",
+            "bmp": "BMP",
+            "tiff": "TIFF",
+            "ico": "ICO",
+            "pdf": "PDF",
+        }
+        pil_fmt = fmt_map.get(target_ext, target_ext.upper())
 
         def _do_resize():
-            from PIL import Image
-            with Image.open(source) as img:
+            from PIL import Image, ImageOps
+
+            with Image.open(source) as opened:
+                img = ImageOps.exif_transpose(opened)
                 orig_w, orig_h = img.size
 
                 scale_pct = options.get("percentage")
@@ -576,28 +627,58 @@ class ConverterService:
                 height = options.get("height")
                 maintain_aspect = options.get("maintain_aspect", True)
 
-                if scale_pct:
+                if scale_pct not in (None, ""):
                     pct = float(scale_pct) / 100.0
                     new_w = max(1, int(orig_w * pct))
                     new_h = max(1, int(orig_h * pct))
-                elif width and height:
-                    new_w = int(width)
-                    new_h = int(height)
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                elif width not in (None, "") and height not in (None, ""):
+                    new_w = max(1, int(width))
+                    new_h = max(1, int(height))
                     if maintain_aspect:
+                        img = img.copy()
                         img.thumbnail((new_w, new_h), Image.Resampling.LANCZOS)
-                        img.save(dest_path)
-                        return
-                elif width:
-                    new_w = int(width)
+                    else:
+                        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                elif width not in (None, ""):
+                    new_w = max(1, int(width))
                     new_h = max(1, int(orig_h * (new_w / orig_w)))
-                elif height:
-                    new_h = int(height)
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                elif height not in (None, ""):
+                    new_h = max(1, int(height))
                     new_w = max(1, int(orig_w * (new_h / orig_h)))
-                else:
-                    new_w, new_h = orig_w, orig_h
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-                resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                resized.save(dest_path)
+                angle = int(options.get("angle") or 0) % 360
+                if angle != 0:
+                    img = img.rotate(-angle, expand=True)
+
+                if options.get("grayscale"):
+                    img = img.convert("L")
+
+                if pil_fmt in {"JPEG", "PDF"} and img.mode in ("RGBA", "LA", "P"):
+                    background = Image.new("RGB", img.size, (255, 255, 255))
+                    if img.mode == "P":
+                        img = img.convert("RGBA")
+                    background.paste(img, mask=img.split()[-1] if img.mode == "RGBA" else None)
+                    save_img = background
+                else:
+                    save_img = img
+
+                quality = max(1, min(100, int(options.get("quality") or 85)))
+                save_kwargs: dict[str, Any] = {}
+                if pil_fmt == "JPEG":
+                    save_kwargs = {"quality": quality, "optimize": True}
+                elif pil_fmt == "WEBP":
+                    save_kwargs = {"quality": quality, "method": 6}
+                elif pil_fmt == "AVIF":
+                    save_kwargs = {"quality": quality}
+                elif pil_fmt == "PNG":
+                    save_kwargs = {"optimize": True}
+                elif pil_fmt == "ICO":
+                    save_kwargs = {"sizes": [(16, 16), (32, 32), (48, 48), (64, 64)]}
+
+                save_img.save(dest_path, format=pil_fmt, **save_kwargs)
 
         await asyncio.to_thread(_do_resize)
         return dest_path
@@ -1003,6 +1084,43 @@ class ConverterService:
         dest_path.write_text(extracted, encoding="utf-8")
         return dest_path
 
+    def _build_video_scale_filter(self, options: dict[str, Any]) -> str | None:
+        """Build an FFmpeg -vf filter for aspect_ratio and resolution options."""
+        ratio = str(options.get("aspect_ratio") or "original").lower()
+        res = str(options.get("resolution") or "source").lower()
+
+        height_map = {"1080p": 1080, "720p": 720, "480p": 480}
+        ratio_map = {
+            "16:9": (16, 9),
+            "9:16": (9, 16),
+            "1:1": (1, 1),
+            "4:5": (4, 5),
+            "4:3": (4, 3),
+        }
+
+        target_h = height_map.get(res)
+        dims = ratio_map.get(ratio)
+
+        if dims and target_h:
+            rw, rh = dims
+            target_w = max(2, int(round(target_h * rw / rh / 2) * 2))
+            target_h_even = max(2, int(round(target_h / 2) * 2))
+            return (
+                f"scale={target_w}:{target_h_even}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{target_h_even}:(ow-iw)/2:(oh-ih)/2:black"
+            )
+        if dims:
+            rw, rh = dims
+            base_h = 720
+            target_w = max(2, int(round(base_h * rw / rh / 2) * 2))
+            return (
+                f"scale={target_w}:{base_h}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{base_h}:(ow-iw)/2:(oh-ih)/2:black"
+            )
+        if target_h:
+            return f"scale=-2:{target_h}"
+        return None
+
     async def _ffmpeg_convert(
         self, source: Path, dest: Path, target: str, options: dict[str, Any],
     ) -> Path:
@@ -1012,18 +1130,32 @@ class ConverterService:
             )
 
         cmd = ["ffmpeg", "-y", "-i", str(source)]
+        vf = self._build_video_scale_filter(options) if target in {"mp4", "webm", "mkv", "mov", "avi"} else None
+        if vf:
+            cmd.extend(["-vf", vf])
 
-        # Specific video codecs
+        mute = bool(options.get("mute"))
+        bitrate = str(options.get("bitrate") or "192k")
+
+        # Specific video/audio codecs
         if target == "mp4":
-            cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac"])
+            cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p"])
+            cmd.extend(["-an"] if mute else ["-c:a", "aac", "-b:a", "128k"])
         elif target == "webm":
-            cmd.extend(["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus"])
+            cmd.extend(["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0"])
+            cmd.extend(["-an"] if mute else ["-c:a", "libopus"])
+        elif target in {"mkv", "mov", "avi"} and mute:
+            cmd.append("-an")
         elif target == "mp3":
-            cmd.extend(["-vn", "-acodec", "libmp3lame", "-q:a", "2"])
+            cmd.extend(["-vn", "-acodec", "libmp3lame", "-b:a", bitrate])
         elif target == "wav":
-            cmd.extend(["-vn"])
+            cmd.extend(["-vn", "-c:a", "pcm_s16le"])
         elif target == "aac":
-            cmd.extend(["-vn", "-acodec", "aac", "-b:a", "192k"])
+            cmd.extend(["-vn", "-acodec", "aac", "-b:a", bitrate])
+        elif target == "ogg":
+            cmd.extend(["-vn", "-c:a", "libvorbis", "-b:a", bitrate])
+        elif target == "flac":
+            cmd.extend(["-vn", "-c:a", "flac"])
 
         cmd.append(str(dest))
 
@@ -1048,19 +1180,19 @@ class ConverterService:
             )
 
         dest_path = job_dir / f"{source.stem}.{audio_format}"
+        bitrate = str(options.get("bitrate") or "192k")
         cmd = ["ffmpeg", "-y", "-i", str(source), "-vn", "-map", "0:a:0?"]
 
         if audio_format == "mp3":
-            bitrate = options.get("bitrate", "192k")
-            cmd.extend(["-c:a", "libmp3lame", "-b:a", str(bitrate)])
+            cmd.extend(["-c:a", "libmp3lame", "-b:a", bitrate])
         elif audio_format == "aac":
-            cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+            cmd.extend(["-c:a", "aac", "-b:a", bitrate])
         elif audio_format == "wav":
             cmd.extend(["-c:a", "pcm_s16le"])
         elif audio_format == "flac":
             cmd.extend(["-c:a", "flac"])
         elif audio_format == "ogg":
-            cmd.extend(["-c:a", "libvorbis", "-q:a", "5"])
+            cmd.extend(["-c:a", "libvorbis", "-b:a", bitrate])
 
         cmd.append(str(dest_path))
 
@@ -1078,15 +1210,39 @@ class ConverterService:
             raise RuntimeError("ffmpeg is not installed on PATH.")
 
         dest_path = job_dir / f"{source.stem}.gif"
-        fps = int(options.get("fps", 15))
-        width = int(options.get("width", 480))
+        fps = max(1, min(30, int(options.get("fps", 15))))
+        width = max(120, min(1920, int(options.get("width", 480))))
+        ratio = str(options.get("aspect_ratio") or "original").lower()
+        speed = max(0.25, min(4.0, float(options.get("speed", 1.0) or 1.0)))
+        loop_count = int(options.get("loop", 0))
+        start_time = options.get("start_time")
+        end_time = options.get("end_time")
 
-        # Using palettegen + paletteuse filter
+        ratio_map = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:5": (4, 5)}
+
+        if ratio in ratio_map:
+            rw, rh = ratio_map[ratio]
+            h = max(2, int(round(width * rh / rw / 2) * 2))
+            scale_expr = f"scale={width}:{h}:force_original_aspect_ratio=decrease,pad={width}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+        else:
+            scale_expr = f"scale={width}:-2:flags=lanczos"
+
+        pts_prefix = f"setpts=PTS/{speed:.3f}," if abs(speed - 1.0) > 0.01 else ""
+
         filter_str = (
-            f"fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];"
-            f"[s0]palettegen[p];[s1][p]paletteuse"
+            f"{pts_prefix}fps={fps},{scale_expr},split[s0][s1];"
+            f"[s0]palettegen=stats_mode=diff[p];"
+            f"[s1][p]paletteuse=dither=bayer:bayer_scale=5"
         )
-        cmd = ["ffmpeg", "-y", "-i", str(source), "-vf", filter_str, str(dest_path)]
+        cmd = ["ffmpeg", "-y"]
+        if start_time is not None and float(start_time) > 0:
+            cmd.extend(["-ss", f"{float(start_time):.2f}"])
+        if end_time is not None and float(end_time) > 0:
+            st = float(start_time) if start_time is not None else 0.0
+            dur = float(end_time) - st
+            if dur > 0.1:
+                cmd.extend(["-t", f"{dur:.2f}"])
+        cmd.extend(["-i", str(source), "-vf", filter_str, "-loop", str(loop_count), str(dest_path)])
 
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -1107,14 +1263,18 @@ class ConverterService:
 
         probe = _probe_media(source)
         has_audio = probe.get("has_audio", True)
+        mute = bool(options.get("mute"))
+        vf = self._build_video_scale_filter(options)
 
         cmd = [
             "ffmpeg", "-y", "-i", str(source),
             "-sn",  # strip subtitles so unsupported subtitles do not break MP4 container
-            "-c:v", "libx264", "-crf", crf, "-preset", preset,
         ]
+        if vf:
+            cmd.extend(["-vf", vf])
+        cmd.extend(["-c:v", "libx264", "-crf", crf, "-preset", preset, "-pix_fmt", "yuv420p"])
 
-        if has_audio:
+        if has_audio and not mute:
             cmd.extend(["-c:a", "aac", "-b:a", "128k"])
         else:
             cmd.append("-an")

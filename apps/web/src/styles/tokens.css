@@ -6,10 +6,7 @@
 :root,
 :root[data-theme='dark'],
 :root[data-theme-mode='dark'],
-:root[data-theme='light'],
-:root[data-theme-mode='light'],
-.dark,
-.light {
+.dark {
   color-scheme: dark;
 
   /* Core Palette */
@@ -192,6 +189,44 @@
   --chart-3: var(--muted);
   --chart-4: var(--warn);
   --chart-5: var(--bad);
+}
+
+:root[data-theme='light'],
+:root[data-theme-mode='light'],
+.light {
+  color-scheme: light;
+
+  /* Core Light Palette */
+  --rail: #f4f4f5;   /* title bar, menu bar, primary sidebar */
+  --bg: #ffffff;     /* main content panel */
+  --sub: #f7f7f8;    /* secondary sidebars (e.g. File Studio) */
+  --card: #ffffff;   /* cards, modals, menus, popovers, toasts */
+  --raise: #f1f2f4;  /* inputs, neutral buttons, tiles and chips inside cards */
+  --hover: #ebebee;  /* hover on rail and bg */
+  --active: #e6e8ec; /* selected item on primary sidebar */
+  --subon: #e8eaef;  /* selected item and hover on sub, card and raise */
+  --line: #e4e4e7;   /* borders and dividers */
+  --edge: #d4d4d8;   /* borders inside cards */
+  --text: #111113;
+  --muted: #64646c;
+  --ok: #0d9460;
+  --warn: #d97706;
+  --bad: #e11d48;
+
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, #080808);
+  --accent-pressed: color-mix(in srgb, var(--accent) 78%, #080808);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-wash: color-mix(in srgb, var(--accent) 9%, transparent);
+  --accent-tint: color-mix(in srgb, var(--accent) 14%, transparent);
+
+  --destructive-foreground: #ffffff;
+  --on-stop: #ffffff;
+
+  --glass: color-mix(in srgb, var(--card) 92%, transparent);
+  --scrim: color-mix(in srgb, #111113 38%, transparent);
+  --shadow-color: #111113;
+  --tint: 17 17 19;
+  --shade: 255 255 255;
 }
 
 /* Global scrollbars matching the palette */
